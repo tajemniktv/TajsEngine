@@ -73,7 +73,7 @@ Renderer::Renderer(Device &graphics, const std::filesystem::path &assets)
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, surface_id_rtv + 1),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3),
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, material_texture_srv + material_capacity_,
-            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
+            D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr, graphics::CommandQueue::slot_count),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
       scene_(graphics, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
@@ -205,6 +205,7 @@ void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestinati
 
     auto &slot = frame_slots_[graphics_.command_slot()];
     auto &list = graphics_.begin();
+    srvs_.begin_frame(graphics_.command_slot());
     if (slot.submitted) {
         slot.read_timings(timings_);
     }

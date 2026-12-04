@@ -17,7 +17,7 @@ struct StaticBufferUpload {
     const wchar_t *name = nullptr;
 };
 
-// Returns the destination buffers in request order after the copy completes.
+// Enqueues one ordered copy batch on the direct queue and returns destinations in request order.
 std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(
     Device &device, std::span<const StaticBufferUpload> requests);
 

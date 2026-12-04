@@ -33,6 +33,8 @@ add_library(tajs_engine STATIC
     renderer/transport/ray_scene.cpp
     renderer/visibility/frustum_culling.cpp
     scene/document.cpp
+    scene/transforms.cpp
+    scene/project_assets.cpp
 )
 add_library(Tajs::Engine ALIAS tajs_engine)
 

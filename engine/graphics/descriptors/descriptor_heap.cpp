@@ -7,8 +7,8 @@
 namespace tajs::graphics {
 
 DescriptorHeap::DescriptorHeap(ID3D12Device &device, D3D12_DESCRIPTOR_HEAP_TYPE type, unsigned count,
-                               D3D12_DESCRIPTOR_HEAP_FLAGS flags, const wchar_t *name)
-    : count_(count), shader_visible_((flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0) {
+                               D3D12_DESCRIPTOR_HEAP_FLAGS flags, const wchar_t *name, unsigned frame_versions)
+    : device_(&device), type_(type), count_(count), shader_visible_((flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0) {
     if (!count) {
         throw std::invalid_argument("A descriptor heap must contain at least one slot.");
     }
@@ -16,17 +16,61 @@ DescriptorHeap::DescriptorHeap(ID3D12Device &device, D3D12_DESCRIPTOR_HEAP_TYPE 
         type != D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER) {
         throw std::invalid_argument("Only resource and sampler descriptor heaps can be shader-visible.");
     }
+    if (frame_versions && !shader_visible_) {
+        throw std::invalid_argument("Descriptor heap versions require shader visibility.");
+    }
 
-    const D3D12_DESCRIPTOR_HEAP_DESC desc{.Type = type, .NumDescriptors = count, .Flags = flags};
+    const D3D12_DESCRIPTOR_HEAP_DESC desc{.Type = type, .NumDescriptors = count,
+                                         .Flags = frame_versions ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags};
     check(device.CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap_)), "Create descriptor heap");
     if (name) {
         check(heap_->SetName(name), "Name descriptor heap");
     }
     increment_ = device.GetDescriptorHandleIncrementSize(type);
     cpu_start_ = heap_->GetCPUDescriptorHandleForHeapStart();
-    if (shader_visible_) {
+    if (frame_versions) {
+        versions_.resize(frame_versions);
+        slot_revisions_.resize(count);
+        auto visible_desc = desc;
+        visible_desc.Flags = flags;
+        for (auto &version : versions_) {
+            check(device.CreateDescriptorHeap(&visible_desc, IID_PPV_ARGS(&version.heap)), "Create frame descriptor heap");
+            if (name) {
+                check(version.heap->SetName(name), "Name frame descriptor heap");
+            }
+        }
+    } else if (shader_visible_) {
         gpu_start_ = heap_->GetGPUDescriptorHandleForHeapStart();
     }
+}
+
+ID3D12DescriptorHeap *DescriptorHeap::native() const {
+    return versions_.empty() ? heap_.Get() : versions_[version_slot_].heap.Get();
+}
+
+void DescriptorHeap::begin_frame(unsigned slot) {
+    auto &version = versions_.at(slot);
+    version_slot_ = slot;
+    gpu_start_ = version.heap->GetGPUDescriptorHandleForHeapStart();
+    if (version.revision == revision_) {
+        return;
+    }
+    // Copy only populated runs changed since this slot last recorded a frame.
+    const auto destination = version.heap->GetCPUDescriptorHandleForHeapStart();
+    unsigned index = 0;
+    while (index < count_) {
+        if (slot_revisions_[index] <= version.revision) {
+            ++index;
+            continue;
+        }
+        const auto first = index++;
+        while (index < count_ && slot_revisions_[index] > version.revision) {
+            ++index;
+        }
+        const auto offset = static_cast<SIZE_T>(first) * increment_;
+        device_->CopyDescriptorsSimple(index - first, {destination.ptr + offset}, {cpu_start_.ptr + offset}, type_);
+    }
+    version.revision = revision_;
 }
 
 void DescriptorHeap::check_slot(unsigned slot) const {
@@ -37,6 +81,9 @@ void DescriptorHeap::check_slot(unsigned slot) const {
 
 D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeap::cpu(unsigned slot) const {
     check_slot(slot);
+    if (!versions_.empty()) {
+        slot_revisions_[slot] = ++revision_;
+    }
     return {cpu_start_.ptr + static_cast<SIZE_T>(slot) * increment_};
 }
 

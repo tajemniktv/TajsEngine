@@ -3,6 +3,9 @@
 #include "engine/graphics/synchronization/fence.h"
 
 #include <array>
+#include <deque>
+#include <span>
+#include <vector>
 
 namespace tajs::graphics {
 
@@ -17,20 +20,32 @@ public:
     void execute();
     static constexpr unsigned slot_count = 3;
     unsigned slot() const { return slot_; }
+    void prepare_slot();
+    void keep_alive(std::span<ID3D12Resource *const> resources);
+    void defer_release(std::span<ID3D12Resource *const> resources);
+    std::size_t retired_resource_count() const;
     void retire(bool wait);
     void wait_idle();
 
 private:
     enum class State { Idle, Recording, Submitted, Failed };
+    void collect_retired();
 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
     struct SubmissionSlot {
         Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
         Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
         std::uint64_t fence = 0;
     };
+    struct RetiredBatch {
+        std::uint64_t fence;
+        std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> resources;
+    };
     std::array<SubmissionSlot, slot_count> slots_;
+    std::deque<RetiredBatch> retired_;
     unsigned slot_ = 0;
+    bool prepared_ = false;
     Fence fence_;
     State state_ = State::Idle;
 };

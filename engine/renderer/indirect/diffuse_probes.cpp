@@ -31,14 +31,16 @@ void DiffuseProbes::prepare(const scene::Bounds &bounds, float requested_spacing
     const XMFLOAT4 origin_spacing{bounds.min.x - 0.5f * spacing, bounds.min.y - 0.5f * spacing,
                                   bounds.min.z - 0.5f * spacing, spacing};
     if (!probe_atlas_ || dimensions != probe_dimensions_) {
-        if (probe_atlas_) {
-            graphics_.wait_idle();
-        }
         const auto clear = color_clear(lighting_format, empty_background);
         auto &device = graphics_.native();
-        probe_atlas_ = create_texture_2d(device, dimensions[0] * dimensions[1], dimensions[2] * 6,
-                                         lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"World diffuse probes");
+        auto atlas = create_texture_2d(device, dimensions[0] * dimensions[1], dimensions[2] * 6,
+                                       lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"World diffuse probes");
+        if (probe_atlas_) {
+            ID3D12Resource *retired[] = {probe_atlas_.Get()};
+            graphics_.defer_release(retired);
+        }
+        probe_atlas_ = std::move(atlas);
         device.CreateRenderTargetView(probe_atlas_.Get(), nullptr, rtvs_.cpu(probe_rtv));
         shader_view(device, *probe_atlas_.Get(), lighting_format, srvs_.cpu(probe_atlas_srv));
         probe_dimensions_ = dimensions;

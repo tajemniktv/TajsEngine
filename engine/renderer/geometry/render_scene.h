@@ -58,6 +58,8 @@ private:
     };
 
     ResidentMesh upload_mesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
+    static ResidentMesh resident_mesh(Microsoft::WRL::ComPtr<ID3D12Resource> vertices,
+                                      Microsoft::WRL::ComPtr<ID3D12Resource> indices);
     std::array<ResidentMesh, 2> meshes_;
     std::unordered_map<const assets::MeshAsset *, ResidentMesh> imported_meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;

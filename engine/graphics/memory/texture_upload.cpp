@@ -13,7 +13,6 @@
 
 namespace tajs::graphics {
 namespace {
-using Microsoft::WRL::ComPtr;
 using platform::RgbaImage;
 
 constexpr unsigned rgba_components = 4;
@@ -69,8 +68,8 @@ RgbaImage downsample(const RgbaImage &source, TextureColorSpace color_space) {
 }
 
 struct StagedTexture {
-    ComPtr<ID3D12Resource> buffer;
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_REQ_MIP_LEVELS> layouts{};
+    std::uint64_t end = 0;
 };
 
 void validate(const RgbaImage &image) {
@@ -83,24 +82,19 @@ void validate(const RgbaImage &image) {
     }
 }
 
-StagedTexture stage_mips(ID3D12Device &device, const SampledTexture &texture, const SampledTextureUpload &request) {
+void stage_mips(ID3D12Resource &upload, const StagedTexture &staged, unsigned levels,
+                const SampledTextureUpload &request) {
     std::vector<RgbaImage> mips;
-    mips.reserve(texture.mip_levels - 1);
-    for (unsigned i = 1; i < texture.mip_levels; ++i) {
+    mips.reserve(levels - 1);
+    for (unsigned i = 1; i < levels; ++i) {
         const auto &parent = mips.empty() ? request.image : mips.back();
         mips.push_back(downsample(parent, request.color_space));
     }
 
-    StagedTexture staged;
-    UINT64 bytes = 0;
-    const auto description = texture.resource->GetDesc();
-    device.GetCopyableFootprints(&description, 0, texture.mip_levels, 0, staged.layouts.data(), nullptr, nullptr, &bytes);
-    staged.buffer = create_buffer(device, bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ,
-                                  L"Texture upload staging");
     const D3D12_RANGE no_read{0, 0};
     void *mapped = nullptr;
-    check(staged.buffer->Map(0, &no_read, &mapped), "Map texture upload staging buffer");
-    for (unsigned i = 0; i < texture.mip_levels; ++i) {
+    check(upload.Map(0, &no_read, &mapped), "Map texture upload arena");
+    for (unsigned i = 0; i < levels; ++i) {
         const auto &image = i ? mips[i - 1] : request.image;
         const auto &layout = staged.layouts[i];
         auto *target = static_cast<std::uint8_t *>(mapped) + layout.Offset;
@@ -110,9 +104,8 @@ StagedTexture stage_mips(ID3D12Device &device, const SampledTexture &texture, co
                         image.pixels.data() + row * source_pitch, source_pitch);
         }
     }
-    const D3D12_RANGE written{0, static_cast<SIZE_T>(bytes)};
-    staged.buffer->Unmap(0, &written);
-    return staged;
+    const D3D12_RANGE written{staged.layouts.front().Offset, staged.end};
+    upload.Unmap(0, &written);
 }
 
 } // namespace
@@ -137,8 +130,12 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
 
     std::vector<SampledTexture> textures;
     std::vector<StagedTexture> staged;
+    std::vector<ID3D12Resource *> keep_alive;
     textures.reserve(requests.size());
     staged.reserve(requests.size());
+    keep_alive.reserve(requests.size() + 1);
+    std::uint64_t total_bytes = 0;
+    constexpr std::uint64_t placement_mask = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1;
     for (const auto &request : requests) {
         const auto format = request.color_space == TextureColorSpace::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
                                                                            : DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -146,15 +143,36 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
         const auto levels = static_cast<unsigned>(std::bit_width(std::max(image.width, image.height)));
         auto resource = create_texture_2d(device.native(), image.width, image.height, format, D3D12_RESOURCE_FLAG_NONE,
                                           D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, levels);
+        auto &layout = staged.emplace_back();
+        const auto desc = resource->GetDesc();
+        UINT64 bytes = 0;
+        device.native().GetCopyableFootprints(&desc, 0, levels, 0, layout.layouts.data(), nullptr, nullptr, &bytes);
+        if (total_bytes > UINT64_MAX - placement_mask) {
+            throw std::length_error("The sampled texture batch exceeds the upload address range.");
+        }
+        const auto offset = (total_bytes + placement_mask) & ~placement_mask;
+        if (bytes == UINT64_MAX || bytes > UINT64_MAX - offset) {
+            throw std::length_error("The sampled texture batch exceeds the upload address range.");
+        }
+        for (unsigned mip = 0; mip < levels; ++mip) {
+            layout.layouts[mip].Offset += offset;
+        }
+        total_bytes = layout.end = offset + bytes;
+        keep_alive.push_back(resource.Get());
         textures.push_back({std::move(resource), format, levels});
-        staged.push_back(stage_mips(device.native(), textures.back(), request));
     }
 
+    auto upload = device.stage_upload(total_bytes);
+    for (std::size_t i = 0; i < textures.size(); ++i) {
+        stage_mips(*upload.Get(), staged[i], textures[i].mip_levels, requests[i]);
+    }
+    keep_alive.push_back(upload.Get());
+    device.retain_upload_targets(keep_alive);
     auto &list = device.begin();
     for (std::size_t i = 0; i < textures.size(); ++i) {
         const auto &texture = textures[i];
         for (unsigned mip = 0; mip < texture.mip_levels; ++mip) {
-            D3D12_TEXTURE_COPY_LOCATION source{.pResource = staged[i].buffer.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+            D3D12_TEXTURE_COPY_LOCATION source{.pResource = upload.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
             source.PlacedFootprint = staged[i].layouts[mip];
             D3D12_TEXTURE_COPY_LOCATION destination{.pResource = texture.resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
             destination.SubresourceIndex = mip;
@@ -162,7 +180,7 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
         }
         Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
     }
-    device.submit();
+    device.submit(false, false);
     return textures;
 }
 

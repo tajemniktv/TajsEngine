@@ -147,6 +147,10 @@ void LocalShadowMaps::resize(unsigned layers) {
         };
         native.CreateDepthStencilView(depth.Get(), &view, slices.cpu(slice));
     }
+    if (depth_) {
+        ID3D12Resource *retired[] = {depth_.Get()};
+        device_.defer_release(retired);
+    }
     slices_ = std::move(slices);
     depth_ = std::move(depth);
     layers_ = layers;

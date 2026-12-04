@@ -135,8 +135,16 @@ void MaterialTextures::write_descriptor(unsigned index, const Entry &entry) cons
     device_.native().CreateShaderResourceView(nullptr, &view, slot);
 }
 
+void MaterialTextures::retiring_resources(const Publication &publication, std::vector<ID3D12Resource *> &resources) const {
+    for (unsigned index = 1; index < current_.entries.size(); ++index) {
+        const auto previous = current_.entries[index].texture.resource.Get();
+        if (previous && previous != publication.entries[index].texture.resource.Get()) {
+            resources.push_back(previous);
+        }
+    }
+}
+
 void MaterialTextures::publish(Publication publication) {
-    // Scene publication drains the queue before mutating shared descriptors.
     for (unsigned index = 1; index < publication.entries.size(); ++index) {
         const auto &entry = publication.entries[index];
         const auto previous = index < current_.entries.size() ? current_.entries[index].texture.resource.Get() : nullptr;

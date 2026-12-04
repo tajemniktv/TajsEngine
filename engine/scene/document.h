@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/scene/project_assets.h"
+
 #include "engine/assets/mesh_asset.h"
 
 #include <DirectXMath.h>
@@ -8,7 +10,9 @@
 #include <filesystem>
 #include <iosfwd>
 #include <memory>
+#include <optional>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace tajs::scene {
@@ -32,10 +36,14 @@ struct Camera {
     void turn(float yaw_delta, float pitch_delta);
 };
 
-enum class Shape { Box, Column, Mesh, PointLight, SpotLight };
+enum class Shape { Box, Column, Mesh, PointLight, SpotLight, Group };
 
 constexpr bool is_local_light(Shape shape) {
     return shape == Shape::PointLight || shape == Shape::SpotLight;
+}
+
+constexpr bool has_geometry(Shape shape) {
+    return shape == Shape::Box || shape == Shape::Column || shape == Shape::Mesh;
 }
 
 struct LocalLight {
@@ -60,6 +68,8 @@ struct SceneObject {
     std::size_t mesh_index = 0;
     DirectX::XMFLOAT4X4 mesh_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     LocalLight light;
+    EntityId parent = 0; // Zero is the document root.
+    DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
 struct RenderSettings {
@@ -141,15 +151,36 @@ struct Bounds {
     DirectX::XMFLOAT3 max;
 };
 
+// An evaluated snapshot indexed in document order. Object dimensions and imported
+// mesh geometry are separate from the transforms inherited by child nodes.
+class SceneTransforms {
+public:
+    explicit SceneTransforms(const SceneDocument &document);
+    std::optional<std::size_t> index(EntityId id) const;
+    DirectX::XMMATRIX world(std::size_t index) const;
+    DirectX::XMFLOAT3 position(std::size_t index) const;
+
+private:
+    std::unordered_map<EntityId, std::size_t> indices_;
+    std::vector<DirectX::XMFLOAT4X4> world_;
+};
+
 struct Project {
     std::string name;
     std::filesystem::path startup_scene;
     std::vector<std::filesystem::path> scenes;
+    std::vector<ProjectAsset> assets;
+    AssetId next_asset_id = 1;
 };
 
 EntityId allocate_entity_id(SceneDocument &document);
+void reparent(SceneDocument &document, EntityId entity, EntityId parent);
+void remove_entity(SceneDocument &document, EntityId entity);
+void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
+DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
+Bounds object_bounds(const SceneObject &object, DirectX::FXMMATRIX node_world);
 void validate_camera_clip(const Camera &camera);
 void validate_directional_light(const SceneDocument &document);
 void validate_local_light(Shape shape, const LocalLight &light);

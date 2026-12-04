@@ -129,12 +129,13 @@ void read_object_options(std::istream &input, SceneObject &object) {
     bool has_roughness = false;
     bool has_metallic = false;
     bool has_shadow_flag = false;
+    bool has_basis = false;
     const bool is_mesh = object.shape == Shape::Mesh;
     const bool local_light = is_local_light(object.shape);
     while (!at_end(input)) {
         std::string option;
         input >> option;
-        if (option == "surface" && !is_mesh && !local_light && !has_roughness && !has_metallic) {
+        if (option == "surface" && has_geometry(object.shape) && !is_mesh && !has_roughness && !has_metallic) {
             object.material.roughness = read_surface_factor(input);
             object.material.metallic = read_surface_factor(input);
             has_roughness = has_metallic = true;
@@ -150,6 +151,16 @@ void read_object_options(std::istream &input, SceneObject &object) {
         } else if (option == "shadows" && local_light && !has_shadow_flag) {
             read_flag(input, object.light.shadows);
             has_shadow_flag = true;
+        } else if (option == "parent" && object.parent == 0) {
+            object.parent = read_id(input);
+        } else if (option == "basis" && !has_basis) {
+            for (unsigned row = 0; row < 3; ++row) {
+                const auto point = read_point(input);
+                object.local_basis(row, 0) = point.x;
+                object.local_basis(row, 1) = point.y;
+                object.local_basis(row, 2) = point.z;
+            }
+            has_basis = true;
         } else if (option == "id" && object.id == 0) {
             object.id = read_id(input);
             if (object.id == exhausted_entity_id) {
@@ -234,7 +245,18 @@ SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path 
     if (!is_gltf(object.mesh_source)) {
         throw std::runtime_error("A mesh must reference a .gltf or .glb source.");
     }
-    const auto index = read_unsigned(input, "Expected a nonnegative source mesh index.");
+    auto index = read_unsigned(input, "Expected a nonnegative source mesh index.");
+    std::string mesh_key;
+    std::uint64_t primitive_key = 0;
+    input >> std::ws;
+    if (input.peek() == 'k') {
+        std::string token;
+        input >> token >> std::ws;
+        if (token != "key" || input.peek() != '"' || !(input >> std::quoted(mesh_key)) || mesh_key.empty()) {
+            throw std::runtime_error("Expected a quoted glTF mesh key.");
+        }
+        primitive_key = read_unsigned(input, "Expected a primitive index after the glTF mesh key.");
+    }
     object.position = read_point(input);
     object.size = read_size(input);
     for (unsigned row = 0; row < 3; ++row) {
@@ -253,11 +275,24 @@ SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path 
         auto imported = assets::load_gltf(object.mesh_source);
         source = sources.emplace(object.mesh_source, std::move(imported)).first;
     }
-    if (index >= source->second.meshes.size() || !source->second.meshes[static_cast<std::size_t>(index)]) {
+    const auto &meshes = source->second.meshes;
+    if (!mesh_key.empty()) {
+        const auto matches = [&](const auto &mesh) {
+            return mesh && mesh->source_name_unique && mesh->source_mesh_name == mesh_key &&
+                   mesh->source_primitive_index == primitive_key;
+        };
+        if (index >= meshes.size() || !matches(meshes[static_cast<std::size_t>(index)])) {
+            const auto match = std::ranges::find_if(meshes, matches);
+            if (match == meshes.end()) {
+                throw std::runtime_error(std::format("Mesh key '{}' is unavailable in its glTF source scene.", mesh_key));
+            }
+            index = static_cast<std::size_t>(match - meshes.begin());
+        }
+    } else if (index >= meshes.size() || !meshes[static_cast<std::size_t>(index)]) {
         throw std::runtime_error(std::format("Mesh {} is unavailable in its glTF source scene.", index));
     }
     object.mesh_index = static_cast<std::size_t>(index);
-    object.mesh = source->second.meshes[object.mesh_index];
+    object.mesh = meshes[object.mesh_index];
     object.material = object.mesh->material;
     read_object_options(input, object);
     return object;
@@ -440,10 +475,28 @@ void write_asset_path(std::ostream &target, const std::filesystem::path &file, c
     target << std::quoted(std::string_view(reinterpret_cast<const char *>(path.data()), path.size()));
 }
 
+void write_object_transform_options(std::ostream &target, const SceneObject &object) {
+    if (object.parent != 0) {
+        target << "   parent " << object.parent;
+    }
+    if (!XMMatrixIsIdentity(XMLoadFloat4x4(&object.local_basis))) {
+        target << "   basis";
+        for (unsigned row = 0; row < 3; ++row) {
+            target << ' ';
+            write_point(target, {object.local_basis(row, 0), object.local_basis(row, 1), object.local_basis(row, 2)});
+        }
+    }
+    target << "   id " << object.id << '\n';
+}
+
 void write_mesh_instance(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
     target << "mesh ";
     write_asset_path(target, object.mesh_source, directory);
-    target << ' ' << object.mesh_index << "   ";
+    target << ' ' << object.mesh_index;
+    if (object.mesh->source_name_unique) {
+        target << " key " << std::quoted(object.mesh->source_mesh_name) << ' ' << object.mesh->source_primitive_index;
+    }
+    target << "   ";
     write_point(target, object.position);
     target << "   ";
     write_point(target, object.size);
@@ -467,7 +520,7 @@ void write_mesh_instance(std::ostream &target, const SceneObject &object, const 
     if (material.metallic != inherited.metallic) {
         target << "   metallic " << material.metallic;
     }
-    target << "   id " << object.id << '\n';
+    write_object_transform_options(target, object);
 }
 
 void write_local_light(std::ostream &target, const SceneObject &object) {
@@ -487,7 +540,7 @@ void write_local_light(std::ostream &target, const SceneObject &object) {
     if (!object.light.shadows) {
         target << "   shadows false";
     }
-    target << "   id " << object.id << '\n';
+    write_object_transform_options(target, object);
 }
 
 void validate_document_metadata(const SceneDocument &document) {
@@ -509,6 +562,7 @@ void validate_document_metadata(const SceneDocument &document) {
     if (document.next_entity_id == 0) {
         throw std::runtime_error("Expected a positive next entity ID.");
     }
+    static_cast<void>(SceneTransforms(document));
     if (document.render_settings.shadow_technique > RenderSettings::max_shadow_technique) {
         throw std::runtime_error("Shadow technique must be between 0 and 3.");
     }
@@ -550,6 +604,7 @@ void validate_project(const Project &project) {
     if (std::ranges::any_of(project.name, [](char character) { return static_cast<unsigned char>(character) < 32; })) {
         throw std::runtime_error("The project name must fit on one line.");
     }
+    validate_project_assets(project);
 }
 } // namespace
 
@@ -590,44 +645,6 @@ EntityId allocate_entity_id(SceneDocument &document) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
     return document.next_entity_id++;
-}
-
-XMMATRIX mesh_transform(const SceneObject &object) {
-    return XMLoadFloat4x4(&object.mesh_basis) * XMMatrixScalingFromVector(XMLoadFloat3(&object.size)) *
-           XMMatrixTranslationFromVector(XMLoadFloat3(&object.position));
-}
-
-Bounds object_bounds(const SceneObject &object) {
-    if (is_local_light(object.shape)) {
-        const auto center = XMLoadFloat3(&object.position);
-        const auto radius = XMVectorReplicate(local_light_marker_radius);
-        Bounds bounds;
-        XMStoreFloat3(&bounds.min, center - radius);
-        XMStoreFloat3(&bounds.max, center + radius);
-        return bounds;
-    }
-    if (object.shape == Shape::Mesh) {
-        const auto transform = mesh_transform(object);
-        const auto &min = object.mesh->min;
-        const auto &max = object.mesh->max;
-        const auto minimum = XMLoadFloat3(&min);
-        const auto maximum = XMLoadFloat3(&max);
-        const auto center = XMVector3TransformCoord(minimum * 0.5f + maximum * 0.5f, transform);
-        const auto half = maximum * 0.5f - minimum * 0.5f;
-        const auto extents = XMVectorAbs(transform.r[0]) * XMVectorGetX(half) +
-                             XMVectorAbs(transform.r[1]) * XMVectorGetY(half) +
-                             XMVectorAbs(transform.r[2]) * XMVectorGetZ(half);
-        Bounds bounds;
-        XMStoreFloat3(&bounds.min, center - extents);
-        XMStoreFloat3(&bounds.max, center + extents);
-        return bounds;
-    }
-    const auto [x, y, z] = object.position;
-    const auto [width, height, depth] = object.size;
-    if (object.shape == Shape::Column) {
-        return {{x - width, y, z - width}, {x + width, y + height, z + width}};
-    }
-    return {{x - width / 2, y - height / 2, z - depth / 2}, {x + width / 2, y + height / 2, z + depth / 2}};
 }
 
 void validate_camera_clip(const Camera &camera) {
@@ -714,6 +731,7 @@ Project read_project(const std::filesystem::path &path) {
     const auto directory = std::filesystem::absolute(path).parent_path().lexically_normal();
     bool has_header = false;
     bool has_name = false;
+    bool has_next_asset_id = false;
     std::uint64_t version = 0;
     Project project;
     std::string line;
@@ -730,8 +748,8 @@ Project read_project(const std::filesystem::path &path) {
         }
         try {
             if (!has_header) {
-                constexpr auto message = "Expected a 'tajs_project 1' or 'tajs_project 2' header.";
-                if (kind != "tajs_project" || ((version = read_unsigned(input, message)) != 1 && version != 2)) {
+                constexpr auto message = "Expected a 'tajs_project' header with version 1, 2, or 3.";
+                if (kind != "tajs_project" || (version = read_unsigned(input, message)) < 1 || version > 3) {
                     throw std::runtime_error(message);
                 }
                 has_header = true;
@@ -743,8 +761,14 @@ Project read_project(const std::filesystem::path &path) {
                 has_name = true;
             } else if (kind == "startup_scene" && project.startup_scene.empty()) {
                 project.startup_scene = read_asset_path(input, directory);
-            } else if (kind == "scene" && version == 2) {
+            } else if (kind == "scene" && version >= 2) {
                 project.scenes.push_back(read_asset_path(input, directory));
+            } else if (kind == "asset" && version >= 3) {
+                const auto id = read_unsigned(input, "Expected a positive project asset ID.");
+                project.assets.push_back({id, read_asset_path(input, directory)});
+            } else if (kind == "next_asset_id" && version >= 3 && !has_next_asset_id) {
+                project.next_asset_id = read_unsigned(input, "Expected a positive next asset ID.");
+                has_next_asset_id = true;
             } else {
                 throw std::runtime_error("Unknown or repeated project statement.");
             }
@@ -761,6 +785,9 @@ Project read_project(const std::filesystem::path &path) {
     if (!has_header) {
         throw std::runtime_error("Expected a TajsEngine project header.");
     }
+    if (version == 3 && !has_next_asset_id) {
+        throw std::runtime_error("A version 3 project needs a next_asset_id statement.");
+    }
     validate_project(project);
     if (std::ranges::find(project.scenes, project.startup_scene) == project.scenes.end()) {
         project.scenes.insert(project.scenes.begin(), project.startup_scene);
@@ -771,7 +798,8 @@ Project read_project(const std::filesystem::path &path) {
 void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination) {
     validate_project(project);
     const auto directory = std::filesystem::absolute(destination).parent_path().lexically_normal();
-    target << "tajs_project 2\n";
+    const bool has_asset_catalog = !project.assets.empty() || project.next_asset_id != 1;
+    target << "tajs_project " << (has_asset_catalog ? 3 : 2) << '\n';
     if (!project.name.empty()) {
         target << "name " << std::quoted(project.name) << '\n';
     }
@@ -782,6 +810,14 @@ void write_project(std::ostream &target, const Project &project, const std::file
         target << "scene ";
         write_asset_path(target, scene, directory);
         target << '\n';
+    }
+    if (has_asset_catalog) {
+        target << "next_asset_id " << project.next_asset_id << '\n';
+        for (const auto &asset : project.assets) {
+            target << "asset " << asset.id << ' ';
+            write_asset_path(target, asset.source, directory);
+            target << '\n';
+        }
     }
 }
 
@@ -849,12 +885,17 @@ SceneDocument read_scene(const std::filesystem::path &path) {
             } else if (kind == "next_id" && !has_next_id) {
                 document.next_entity_id = read_id(input);
                 has_next_id = true;
-            } else if (kind == "box" || kind == "column" || kind == "mesh" || kind == "point_light" || kind == "spot_light") {
+            } else if (kind == "box" || kind == "column" || kind == "mesh" || kind == "point_light" ||
+                       kind == "spot_light" || kind == "group") {
                 SceneObject object;
                 if (kind == "mesh") {
                     object = read_mesh_instance(input, directory, mesh_sources);
                 } else if (kind == "point_light" || kind == "spot_light") {
                     object = read_local_light(input, kind == "point_light" ? Shape::PointLight : Shape::SpotLight);
+                } else if (kind == "group") {
+                    object.shape = Shape::Group;
+                    object.position = read_point(input);
+                    read_object_options(input, object);
                 } else {
                     object.position = read_point(input);
                     if (kind == "box") {
@@ -892,7 +933,17 @@ SceneDocument read_scene(const std::filesystem::path &path) {
     if (!has_camera || !has_light) {
         throw std::runtime_error("A scene needs a camera and a light.");
     }
+    for (const auto &object : document.objects) {
+        if (object.parent != 0 && !explicit_ids.contains(object.parent)) {
+            throw std::runtime_error(std::format("Parent entity {} needs an explicit ID in the scene.", object.parent));
+        }
+    }
     assign_legacy_ids(document, explicit_ids);
+    try {
+        static_cast<void>(SceneTransforms(document));
+    } catch (const std::invalid_argument &error) {
+        throw std::runtime_error(error.what());
+    }
     return document;
 }
 
@@ -967,6 +1018,15 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
             write_local_light(target, object);
             continue;
         }
+        if (object.shape == Shape::Group) {
+            target << "group ";
+            write_point(target, object.position);
+            if (!object.name.empty()) {
+                target << "   " << std::quoted(object.name);
+            }
+            write_object_transform_options(target, object);
+            continue;
+        }
         target << (object.shape == Shape::Box ? "box " : "column ");
         write_point(target, object.position);
         target << "   ";
@@ -983,7 +1043,7 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         if (object.material.roughness != assets::SurfaceMaterial{}.roughness || object.material.metallic != 0) {
             target << "   surface " << object.material.roughness << ' ' << object.material.metallic;
         }
-        target << "   id " << object.id << '\n';
+        write_object_transform_options(target, object);
     }
 }
 

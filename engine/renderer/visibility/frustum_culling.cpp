@@ -90,7 +90,7 @@ FrustumCulling::FrustumCulling(Device &device, const std::filesystem::path &asse
     check(native.CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
 }
 
-void FrustumCulling::publish(std::span<const CullingBounds> bounds, std::span<const CullingBatch> batches) {
+FrustumCulling::Publication FrustumCulling::prepare(std::span<const CullingBounds> bounds, std::span<const CullingBatch> batches) {
     if (bounds.size() > std::numeric_limits<unsigned>::max() / instance_stride_ ||
         batches.size() > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) {
         throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
@@ -134,13 +134,24 @@ void FrustumCulling::publish(std::span<const CullingBounds> bounds, std::span<co
                                                      D3D12_RESOURCE_STATE_COMMON, L"Camera indexed indirect draws", allow_compute_write);
         }
     }
-    bounds_ = std::move(next_bounds);
-    batches_ = std::move(next_batches);
-    visible_instances_ = std::move(next_instances);
-    draw_arguments_ = std::move(next_arguments);
-    stream_bytes_ = stream_bytes;
-    batch_count_ = batch_count;
-    if (resized) {
+    return {std::move(next_bounds), std::move(next_batches), std::move(next_instances), std::move(next_arguments),
+            stream_bytes, batch_count, resized};
+}
+
+std::array<ID3D12Resource *, 4> FrustumCulling::retired_resources(const Publication &publication) const {
+    return {bounds_.Get(), batches_.Get(),
+            publication.resized ? visible_instances_.Get() : nullptr,
+            publication.resized ? draw_arguments_.Get() : nullptr};
+}
+
+void FrustumCulling::publish(Publication publication) {
+    bounds_ = std::move(publication.bounds);
+    batches_ = std::move(publication.batches);
+    visible_instances_ = std::move(publication.visible_instances);
+    draw_arguments_ = std::move(publication.draw_arguments);
+    stream_bytes_ = publication.stream_bytes;
+    batch_count_ = publication.batch_count;
+    if (publication.resized) {
         recorded_ = false;
     }
 }

@@ -28,7 +28,7 @@ public:
 
     explicit LocalShadowMaps(graphics::Device &device, std::vector<DirectX::XMFLOAT4X4> matrices = {});
 
-    // Refresh the SRV after committing a prepared atlas. Do this between completed frames.
+    // Refresh the CPU SRV after committing a prepared atlas, and retain replaced GPU backing until retirement.
     void publish(std::vector<DirectX::XMFLOAT4X4> matrices);
     void swap_storage(LocalShadowMaps &other) noexcept;
     unsigned layers() const { return layers_; }

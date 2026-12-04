@@ -17,6 +17,7 @@ public:
     std::uint64_t signal(ID3D12CommandQueue &queue);
     void wait(std::uint64_t value);
     std::uint64_t latest() const { return value_; }
+    std::uint64_t completed() const;
 
 private:
     ID3D12Device &device_;

@@ -25,12 +25,71 @@ std::uint64_t CommandQueue::timestamp_frequency() const {
     return frequency;
 }
 
-ID3D12GraphicsCommandList &CommandQueue::begin() {
+void CommandQueue::prepare_slot() {
     if (state_ != State::Idle) {
         throw std::logic_error("The graphics queue cannot start a new command list.");
     }
+    if (prepared_) {
+        return;
+    }
     auto &slot = slots_[slot_];
     fence_.wait(slot.fence);
+    slot.fence = 0;
+    slot.resources.clear();
+    collect_retired();
+    prepared_ = true;
+}
+
+void CommandQueue::keep_alive(std::span<ID3D12Resource *const> resources) {
+    prepare_slot();
+    auto &kept = slots_[slot_].resources;
+    kept.reserve(kept.size() + resources.size());
+    for (auto *resource : resources) {
+        if (resource) {
+            kept.emplace_back(resource);
+        }
+    }
+}
+
+void CommandQueue::defer_release(std::span<ID3D12Resource *const> resources) {
+    if (state_ != State::Idle) {
+        throw std::logic_error("Resources can be retired only between command lists.");
+    }
+    collect_retired();
+    const auto fence = fence_.latest();
+    if (resources.empty() || fence_.completed() >= fence) {
+        return;
+    }
+    if (retired_.empty() || retired_.back().fence != fence) {
+        retired_.push_back({fence, {}});
+    }
+    auto &kept = retired_.back().resources;
+    kept.reserve(kept.size() + resources.size());
+    for (auto *resource : resources) {
+        if (resource) {
+            kept.emplace_back(resource);
+        }
+    }
+}
+
+std::size_t CommandQueue::retired_resource_count() const {
+    std::size_t count = 0;
+    for (const auto &batch : retired_) {
+        count += batch.resources.size();
+    }
+    return count;
+}
+
+void CommandQueue::collect_retired() {
+    const auto completed = fence_.completed();
+    while (!retired_.empty() && retired_.front().fence <= completed) {
+        retired_.pop_front();
+    }
+}
+
+ID3D12GraphicsCommandList &CommandQueue::begin() {
+    prepare_slot();
+    auto &slot = slots_[slot_];
     state_ = State::Failed;
     check(slot.allocator->Reset(), "Reset command allocator");
     check(slot.list->Reset(slot.allocator.Get(), nullptr), "Reset command list");
@@ -61,6 +120,7 @@ void CommandQueue::retire(bool wait) {
     state_ = State::Failed;
     slots_[slot_].fence = fence_.signal(*queue_.Get());
     slot_ = (slot_ + 1) % slot_count;
+    prepared_ = false;
     state_ = State::Idle;
     if (wait) {
         wait_idle();
@@ -69,6 +129,13 @@ void CommandQueue::retire(bool wait) {
 
 void CommandQueue::wait_idle() {
     fence_.wait(fence_.latest());
+    for (auto &slot : slots_) {
+        if (slot.fence) {
+            slot.resources.clear();
+            slot.fence = 0;
+        }
+    }
+    collect_retired();
 }
 
 } // namespace tajs::graphics

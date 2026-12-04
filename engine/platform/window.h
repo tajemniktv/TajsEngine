@@ -41,6 +41,8 @@ public:
     SIZE viewport_size() const;
     void title(const std::wstring &text) const;
     std::filesystem::path select_scene() const;
+    std::filesystem::path select_mesh_asset() const;
+    void wait_for_events(DWORD timeout = INFINITE) const;
     std::filesystem::path select_scene_destination(const std::wstring &filename) const;
     std::filesystem::path select_project_destination(const std::wstring &filename) const;
     std::filesystem::path select_environment() const;

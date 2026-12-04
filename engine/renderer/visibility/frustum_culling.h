@@ -4,6 +4,7 @@
 #include <d3d12.h>
 #include <wrl/client.h>
 
+#include <array>
 #include <filesystem>
 #include <span>
 
@@ -26,10 +27,19 @@ struct CullingBatch {
 
 class FrustumCulling {
 public:
+    struct Publication {
+        Microsoft::WRL::ComPtr<ID3D12Resource> bounds, batches, visible_instances, draw_arguments;
+        unsigned stream_bytes = 0;
+        unsigned batch_count = 0;
+        bool resized = false;
+    };
+
     FrustumCulling(graphics::Device &device, const std::filesystem::path &assets, unsigned instance_stride);
 
     // Publish contiguous ranges covering the instance stream before beginning a frame.
-    void publish(std::span<const CullingBounds> bounds, std::span<const CullingBatch> batches);
+    Publication prepare(std::span<const CullingBounds> bounds, std::span<const CullingBatch> batches);
+    std::array<ID3D12Resource *, 4> retired_resources(const Publication &publication) const;
+    void publish(Publication publication);
     // The input enters and leaves in VERTEX_AND_CONSTANT_BUFFER state. Record once per view before drawing.
     void record(ID3D12GraphicsCommandList &list, const DirectX::XMFLOAT4X4 &view_projection, ID3D12Resource &instances);
     D3D12_VERTEX_BUFFER_VIEW vertex_view() const;

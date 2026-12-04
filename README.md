@@ -24,6 +24,8 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | --- | --- |
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
 | Project Scenes | Switch between scenes listed in the active project |
+| Assets | Browse the project mesh catalog, import glTF/GLB, place another instance, or reimport |
+| Outliner → Group / Parent… | Create a transform group or change an object’s parent while preserving its world placement |
 | Left click, then V or G | Pick in Final lighting, then select or drag along the ground plane. Use the scene list to select in any pass preview |
 | Inspector | Rename objects, edit positions and dimensions, set base color, roughness, and metallic, or adjust the directional light. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
@@ -46,6 +48,8 @@ ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
 Use `--scene FILE` to open or capture a project, native scene, or glTF/GLB. The textured scene in the Lab shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
+
+Use **File → Save Project** to persist changes to the asset catalog. **Reimport** refreshes geometry and inherited material properties on matching instances in the active scene. It preserves authored instance properties. Child position fields are relative to the parent. Deleting a parent promotes its children while preserving their world placement.
 
 ### Units
 

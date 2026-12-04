@@ -1,7 +1,9 @@
-tajs_project 2
+tajs_project 3
 name "TajsEngine Lab"
 startup_scene "cornell.scene"
 scene "cornell.scene"
 scene "courtyard.scene"
 scene "fixture.scene"
 scene "textured.gltf"
+next_asset_id 2
+asset 1 "textured.gltf"

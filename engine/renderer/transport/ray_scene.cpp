@@ -58,6 +58,14 @@ RayScene::Publication RayScene::prepare(std::span<const RayInstanceInput> placem
     return publication;
 }
 
+void RayScene::retiring_resources(const Publication &publication, std::vector<ID3D12Resource *> &resources) const {
+    for (unsigned index = 0; index < resources_.size(); ++index) {
+        if (publication.counts[index] && resources_[index]) {
+            resources.push_back(resources_[index].Get());
+        }
+    }
+}
+
 void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers) {
     unsigned buffer = 0;
     for (unsigned index = 0; index < resources_.size(); ++index) {

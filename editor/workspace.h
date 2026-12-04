@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/render_preferences.h"
+#include "editor/scene_tools.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
@@ -14,9 +15,11 @@ constexpr int no_selection = -1;
 constexpr int light_selection = -2;
 
 enum class Action : unsigned {
+    AddGroup = 520, ChooseParent, SetParent,
     Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
+    ShowOutliner, ShowAssets, ImportAsset, PlaceAsset, ReimportAsset,
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
     AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
@@ -58,7 +61,12 @@ public:
     enum class Panel { Inspector, SceneSettings, EditorSettings };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
+    void show_asset_browser(bool visible);
+    void set_assets(const scene::Project &project, scene::AssetId selected = 0);
+    void set_assets_busy(bool busy);
+    scene::AssetId selected_asset() const;
     void show_open_menu();
+    void show_parent_menu(const scene::SceneDocument &document, int selection);
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
 private:
@@ -81,6 +89,7 @@ private:
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
     void sync_panels();
+    void sync_asset_browser();
     void refresh_settings();
     float render_parameter_value(unsigned index) const;
     std::wstring render_parameter_text(unsigned index) const;
@@ -93,6 +102,7 @@ private:
     std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
+    HWND asset_list_ = nullptr;
     HWND output_choice_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
@@ -106,6 +116,11 @@ private:
     HBRUSH panel_background_ = nullptr;
     std::vector<Event> events_;
     std::vector<scene::Shape> object_shapes_;
+    std::vector<OutlinerEntry> hierarchy_;
+    bool local_position_ = false;
+    std::vector<scene::AssetId> asset_rows_;
+    bool asset_browser_ = false;
+    bool assets_busy_ = false;
     std::wstring scene_name_;
     std::wstring project_name_;
     std::wstring object_kind_;

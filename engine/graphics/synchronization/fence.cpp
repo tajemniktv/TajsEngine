@@ -30,12 +30,16 @@ std::uint64_t Fence::signal(ID3D12CommandQueue &queue) {
     return value_;
 }
 
-void Fence::wait(std::uint64_t value) {
-    const auto completed = fence_->GetCompletedValue();
-    if (completed == UINT64_MAX) {
+std::uint64_t Fence::completed() const {
+    const auto value = fence_->GetCompletedValue();
+    if (value == UINT64_MAX) {
         check_device_removed(device_, "Check graphics fence");
     }
-    if (completed >= value) {
+    return value;
+}
+
+void Fence::wait(std::uint64_t value) {
+    if (completed() >= value) {
         return;
     }
     const HRESULT set_event = fence_->SetEventOnCompletion(value, event_);
@@ -49,7 +53,7 @@ void Fence::wait(std::uint64_t value) {
         const DWORD wait_result = WaitForSingleObject(event_, static_cast<DWORD>(deadline - now));
         const DWORD wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
         // A stale event from a previous timeout or device removal can wake the wait early.
-        const auto observed = fence_->GetCompletedValue();
+        const auto observed = completed();
         check_device_removed(device_, "Wait for graphics fence");
         if (wait_result == WAIT_FAILED) {
             check(HRESULT_FROM_WIN32(wait_error), "Wait for graphics fence");

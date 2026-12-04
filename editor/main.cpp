@@ -165,6 +165,14 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                                           static_cast<double>(budget->budget_bytes) / mib);
             }
             std::wcout << L'\n';
+            const auto staging = graphics.upload_staging_stats();
+            constexpr double mib = 1024.0 * 1024.0;
+            std::wcout << std::format(L"Upload staging | {:.1f} MiB copied, {:.1f} MiB reusable, "
+                                      L"{} arena allocations, {} reuses, {} transient allocations, {} retired resources pending\n",
+                                      static_cast<double>(staging.staged_bytes) / mib,
+                                      static_cast<double>(staging.reusable_capacity_bytes) / mib,
+                                      staging.reusable_allocations, staging.reuses, staging.transient_allocations,
+                                      staging.deferred_resources);
         }
         if (options.path_samples != 0) {
             const auto &frame = frames.front();

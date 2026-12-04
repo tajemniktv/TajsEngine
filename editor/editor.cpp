@@ -3,6 +3,7 @@
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "editor/workspace.h"
+#include "engine/assets/gltf.h"
 #include "engine/platform/png.h"
 #include "engine/scene/units.h"
 
@@ -12,10 +13,12 @@
 #include <chrono>
 #include <cmath>
 #include <format>
+#include <future>
 #include <deque>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <variant>
 
 namespace tajs::editor {
 namespace {
@@ -44,7 +47,19 @@ struct Move {
     Edit before;
     XMFLOAT3 ground_start;
     XMFLOAT3 object_start;
+    XMFLOAT3 last_position;
     bool changed = false;
+};
+
+enum class AssetOperation { Place, Reimport };
+
+using LoadedAsset = std::variant<SceneDocument, assets::GltfAsset>;
+
+struct PendingAsset {
+    AssetOperation operation;
+    std::filesystem::path path;
+    std::uint64_t scene_session;
+    std::future<LoadedAsset> result;
 };
 
 struct RenderNumber {
@@ -160,6 +175,7 @@ public:
         } else {
             project_ = scene::read_project(lab_path());
             project_path_ = lab_path();
+            workspace_.set_assets(project_);
             open(scene);
         }
         if (!preference_issue.empty()) {
@@ -189,6 +205,7 @@ public:
             if (closed_) {
                 break;
             }
+            finish_asset_operation();
             handle_keys();
             const SIZE size = window_.viewport_size();
             for (const auto &event : window_.take_pointer_events()) {
@@ -198,15 +215,11 @@ public:
             const bool window_redraw = window_.take_redraw();
             redraw_ = redraw_ || moving_camera || window_redraw;
             if (size.cx <= 0 || size.cy <= 0 || !redraw_) {
-                WaitMessage();
+                window_.wait_for_events(pending_asset_ ? 32 : INFINITE);
                 continue;
             }
             renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
-            std::optional<Bounds> outline;
-            if (const int index = selection_index(); index >= 0) {
-                outline = object_bounds(current_.document.objects[index]);
-            }
-            renderer_.draw(camera_, frame_, FrameDestination::Window, outline ? &*outline : nullptr);
+            renderer_.draw(camera_, frame_, FrameDestination::Window, selection_bounds_ ? &*selection_bounds_ : nullptr);
             const auto path_samples = renderer_.path_samples();
             workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples);
             const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
@@ -242,6 +255,8 @@ private:
             active_scene_ = startup;
             project_ = std::move(project);
             project_path_ = path;
+            project_assets_dirty_ = false;
+            workspace_.set_assets(project_);
             workspace_.set_status(L"Opened project " + project_name());
             sync_view();
             return;
@@ -261,6 +276,7 @@ private:
         redo_.clear();
         move_.reset();
         saved_revision_ = current_.revision;
+        ++scene_session_;
         name_ = std::move(name);
         path_ = std::move(destination);
         active_scene_ = path_;
@@ -308,11 +324,24 @@ private:
         return true;
     }
 
-    void save_project() {
+    bool finish_before_project_change() {
+        if (!finish_before_leaving()) {
+            return false;
+        }
+        if (!project_assets_dirty_) {
+            return true;
+        }
+        const int answer = MessageBoxW(window_.handle(), L"Save changes to the project asset catalog?",
+                                       L"TajsEngine", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON1);
+        return answer == IDNO || (answer == IDYES && save_project(false));
+    }
+
+    bool save_project(bool choose_destination = true) {
         const auto filename = project_path_.empty() ? L"Project.tajsproject" : project_path_.filename().wstring();
-        const auto destination = window_.select_project_destination(filename);
+        const auto destination = choose_destination || project_path_.empty() || bundled(project_path_)
+            ? window_.select_project_destination(filename) : project_path_;
         if (destination.empty()) {
-            return;
+            return false;
         }
         if (!scene::is_project(destination)) {
             throw std::runtime_error("Save projects with a .tajsproject extension.");
@@ -321,19 +350,88 @@ private:
             throw std::runtime_error("Save a copy of the project outside the installed assets folder.");
         }
         if ((active_scene_.empty() || dirty()) && !save(false)) {
-            return;
+            return false;
         }
         auto project = project_;
-        project.name = utf8(destination.stem().wstring());
-        project.startup_scene = active_scene_;
+        if (choose_destination || project.name.empty()) {
+            project.name = utf8(destination.stem().wstring());
+        }
+        if (choose_destination || project.startup_scene.empty()) {
+            project.startup_scene = active_scene_;
+        }
         if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
             project.scenes.push_back(active_scene_);
         }
         save_project_file(destination, project);
         project_ = std::move(project);
         project_path_ = std::filesystem::absolute(destination).lexically_normal();
+        project_assets_dirty_ = false;
         workspace_.set_status(L"Saved " + destination.filename().wstring());
         sync_view();
+        return true;
+    }
+
+    void begin_asset_operation(AssetOperation operation, const std::filesystem::path &source) {
+        if (source.empty() || pending_asset_) {
+            return;
+        }
+        auto path = scene::canonical_asset_source(source);
+        auto task = std::async(std::launch::async, [operation, path] {
+            if (operation == AssetOperation::Reimport) {
+                return LoadedAsset(assets::load_gltf(path));
+            }
+            return LoadedAsset(scene::read_scene(path));
+        });
+        pending_asset_ = PendingAsset{operation, path, scene_session_, std::move(task)};
+        workspace_.set_assets_busy(true);
+        workspace_.set_status((operation == AssetOperation::Reimport ? L"Reimporting " : L"Importing ") +
+                              path.filename().wstring() + L"...");
+    }
+
+    void finish_asset_operation() {
+        if (!pending_asset_ || pending_asset_->result.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+        auto pending = std::move(*pending_asset_);
+        pending_asset_.reset();
+        workspace_.set_assets_busy(false);
+        if (pending.scene_session != scene_session_) {
+            return;
+        }
+        try {
+            auto loaded = pending.result.get();
+            finish_move(false);
+            auto document = current_.document;
+            if (pending.operation == AssetOperation::Reimport) {
+                const auto updated = scene::reimport_mesh_asset(document, pending.path, std::get<assets::GltfAsset>(loaded));
+                if (updated != 0) {
+                    change(std::move(document), current_.selection);
+                }
+                workspace_.set_status(updated == 0 ? L"Asset verified. The current scene has no instances."
+                                                    : std::format(L"Reimported {} mesh instances.", updated));
+                return;
+            }
+
+            auto project = project_;
+            const auto asset_id = scene::register_project_asset(project, pending.path);
+            auto &instances = std::get<SceneDocument>(loaded).objects;
+            document.objects.reserve(document.objects.size() + instances.size());
+            Selection selection;
+            for (auto &object : instances) {
+                object.id = scene::allocate_entity_id(document);
+                if (!selection.id) {
+                    selection.id = object.id;
+                }
+                document.objects.push_back(std::move(object));
+            }
+            change(std::move(document), selection);
+            project_assets_dirty_ |= project.assets.size() != project_.assets.size();
+            project_ = std::move(project);
+            workspace_.set_assets(project_, asset_id);
+            workspace_.set_status(std::format(L"Added {} mesh instances.", instances.size()));
+        } catch (const std::exception &error) {
+            workspace_.set_status(wide(error.what()));
+        }
     }
 
     std::wstring project_name() const {
@@ -394,7 +492,13 @@ private:
     }
 
     void sync_inspector() {
-        workspace_.set_inspector(current_.document, selection_index());
+        const int index = selection_index();
+        selection_bounds_.reset();
+        if (index >= 0) {
+            const scene::SceneTransforms transforms(current_.document);
+            selection_bounds_ = scene::object_bounds(current_.document.objects[index], transforms.world(index));
+        }
+        workspace_.set_inspector(current_.document, index);
     }
 
     void select(Selection selection) {
@@ -666,8 +770,23 @@ private:
             return;
         }
         auto document = current_.document;
-        document.objects.erase(document.objects.begin() + index);
+        scene::remove_entity(document, document.objects[index].id);
         change(std::move(document), {});
+    }
+
+    void parent_selection(int parent_index) {
+        const int index = selection_index();
+        const auto &source = current_.document.objects;
+        if (index < 0 || parent_index < -1 || (parent_index >= 0 && static_cast<std::size_t>(parent_index) >= source.size())) {
+            return;
+        }
+        const auto parent = parent_index < 0 ? 0 : source[parent_index].id;
+        if (source[index].parent == parent) {
+            return;
+        }
+        auto document = current_.document;
+        scene::reparent(document, source[index].id, parent);
+        change(std::move(document), current_.selection);
     }
 
     void capture() {
@@ -692,7 +811,8 @@ private:
         switch (event.action) {
             case Action::Open: workspace_.show_open_menu(); break;
             case Action::OpenFile:
-                if (const auto path = window_.select_scene(); !path.empty() && finish_before_leaving()) {
+                if (const auto path = window_.select_scene(); !path.empty() &&
+                    (scene::is_project(path) ? finish_before_project_change() : finish_before_leaving())) {
                     open(path);
                 }
                 break;
@@ -704,11 +824,27 @@ private:
                 }
                 break;
             case Action::OpenLab:
-                if (finish_before_leaving()) {
+                if (finish_before_project_change()) {
                     open(lab_path());
                 }
                 break;
             case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_); break;
+            case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
+            case Action::ShowAssets: workspace_.show_asset_browser(true); break;
+            case Action::ImportAsset:
+                if (!pending_asset_) {
+                    begin_asset_operation(AssetOperation::Place, window_.select_mesh_asset());
+                }
+                break;
+            case Action::PlaceAsset:
+            case Action::ReimportAsset: {
+                const auto asset = std::ranges::find(project_.assets, workspace_.selected_asset(), &scene::ProjectAsset::id);
+                if (asset != project_.assets.end()) {
+                    begin_asset_operation(event.action == Action::PlaceAsset ? AssetOperation::Place : AssetOperation::Reimport,
+                                          asset->source);
+                }
+                break;
+            }
             case Action::OpenProjectScene:
                 if (event.index >= 0 && static_cast<std::size_t>(event.index) < project_.scenes.size() &&
                     finish_before_leaving()) {
@@ -718,7 +854,7 @@ private:
             case Action::Save: save(false); break;
             case Action::SaveAs: save(true); break;
             case Action::SaveProject: save_project(); break;
-            case Action::Close: closed_ = finish_before_leaving(); break;
+            case Action::Close: closed_ = finish_before_project_change(); break;
             case Action::Undo: restore(undo_, redo_); break;
             case Action::Redo: restore(redo_, undo_); break;
             case Action::SelectTool:
@@ -728,6 +864,9 @@ private:
                 sync_view();
                 SetFocus(window_.viewport());
                 break;
+            case Action::AddGroup: add(Shape::Group); break;
+            case Action::ChooseParent: workspace_.show_parent_menu(current_.document, selection_index()); break;
+            case Action::SetParent: parent_selection(event.index); break;
             case Action::AddBox: add(Shape::Box); break;
             case Action::AddColumn: add(Shape::Column); break;
             case Action::AddPointLight: add(Shape::PointLight); break;
@@ -969,23 +1108,31 @@ private:
             }
             select({pick_object(current_.document, camera_, x, y, width, height)});
             if (const int index = selection_index(); move_tool_ && index >= 0) {
-                const auto position = current_.document.objects[index].position;
+                const scene::SceneTransforms transforms(current_.document);
+                const auto position = transforms.position(index);
                 if (auto start = ground_point(camera_, x, y, width, height, position.y)) {
-                    move_ = Move{current_, *start, position};
+                    move_ = Move{current_, *start, position, position};
                 }
             }
         } else if (move_) {
             if (auto point = ground_point(camera_, x, y, width, height, move_->object_start.y)) {
-                auto &position = current_.document.objects[selection_index()].position;
                 const auto &start = move_->object_start;
                 const auto &ground = move_->ground_start;
                 const XMFLOAT3 next{start.x + point->x - ground.x, start.y, start.z + point->z - ground.z};
-                if (std::abs(next.x - position.x) + std::abs(next.z - position.z) > 0.0001f) {
-                    position = next;
-                    move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                    renderer_.set_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
-                    sync_inspector();
-                    sync_view();
+                const auto &last = move_->last_position;
+                if (std::abs(next.x - last.x) + std::abs(next.z - last.z) > 0.0001f) {
+                    try {
+                        auto document = current_.document;
+                        scene::set_world_position(document, current_.selection.id, next);
+                        renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame_));
+                        current_.document = std::move(document);
+                        move_->last_position = next;
+                        move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
+                        sync_inspector();
+                        sync_view();
+                    } catch (const std::exception &error) {
+                        workspace_.set_status(wide(error.what()));
+                    }
                 }
             }
             if (event.phase == PointerPhase::Release) {
@@ -1017,10 +1164,14 @@ private:
     Edit current_;
     std::deque<Edit> undo_, redo_;
     std::optional<Move> move_;
+    std::optional<Bounds> selection_bounds_;
     Camera camera_, bookmark_;
     std::filesystem::path path_;
     std::filesystem::path active_scene_, project_path_;
     scene::Project project_;
+    std::optional<PendingAsset> pending_asset_;
+    std::uint64_t scene_session_ = 0;
+    bool project_assets_dirty_ = false;
     std::wstring name_;
     std::uint64_t next_revision_ = 1;
     std::uint64_t saved_revision_ = 0;

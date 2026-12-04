@@ -71,39 +71,37 @@ std::vector<Vertex> primitive_vertices(scene::Shape shape) {
 }
 
 Scene build_scene(const scene::SceneDocument &document) {
-    Scene scene;
-    XMStoreFloat3(&scene.direction_to_light, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
-    scene.instances.reserve(document.objects.size());
-    if (std::ranges::all_of(document.objects, [](const auto &object) { return scene::is_local_light(object.shape); })) {
-        scene.min = {-1, -1, -1};
-        scene.max = {1, 1, 1};
-        return scene;
-    }
+    return build_scene(document, scene::SceneTransforms(document));
+}
+
+Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransforms &transforms) {
+    Scene published;
+    XMStoreFloat3(&published.direction_to_light, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
+    published.instances.reserve(document.objects.size());
     const float infinity = std::numeric_limits<float>::infinity();
-    scene.min = {infinity, infinity, infinity};
-    scene.max = {-infinity, -infinity, -infinity};
-    for (const auto &object : document.objects) {
-        if (scene::is_local_light(object.shape)) {
+    published.min = {infinity, infinity, infinity};
+    published.max = {-infinity, -infinity, -infinity};
+    for (std::size_t index = 0; index < document.objects.size(); ++index) {
+        const auto &object = document.objects[index];
+        if (!scene::has_geometry(object.shape)) {
             continue;
         }
-        XMFLOAT4X4 transform;
-        if (object.shape == scene::Shape::Mesh) {
-            if (!object.mesh || object.mesh->indices.empty()) {
-                throw std::invalid_argument("An imported instance requires triangle geometry.");
-            }
-            XMStoreFloat4x4(&transform, scene::mesh_transform(object));
-        } else {
-            const auto scale = object.size;
-            const auto depth = object.shape == scene::Shape::Column ? scale.x : scale.z;
-            XMStoreFloat4x4(&transform, XMMatrixScaling(scale.x, scale.y, depth) *
-                                         XMMatrixTranslation(object.position.x, object.position.y, object.position.z));
+        if (object.shape == scene::Shape::Mesh && (!object.mesh || object.mesh->indices.empty())) {
+            throw std::invalid_argument("An imported instance requires triangle geometry.");
         }
-        const auto bounds = scene::object_bounds(object);
-        scene.instances.push_back({object.shape, object.mesh, transform, object.material, bounds, object.id});
-        XMStoreFloat3(&scene.min, XMVectorMin(XMLoadFloat3(&scene.min), XMLoadFloat3(&bounds.min)));
-        XMStoreFloat3(&scene.max, XMVectorMax(XMLoadFloat3(&scene.max), XMLoadFloat3(&bounds.max)));
+        const auto world = transforms.world(index);
+        XMFLOAT4X4 transform;
+        XMStoreFloat4x4(&transform, scene::geometry_transform(object, world));
+        const auto bounds = scene::object_bounds(object, world);
+        published.instances.push_back({object.shape, object.mesh, transform, object.material, bounds, object.id});
+        XMStoreFloat3(&published.min, XMVectorMin(XMLoadFloat3(&published.min), XMLoadFloat3(&bounds.min)));
+        XMStoreFloat3(&published.max, XMVectorMax(XMLoadFloat3(&published.max), XMLoadFloat3(&bounds.max)));
     }
-    return scene;
+    if (published.instances.empty()) {
+        published.min = {-1, -1, -1};
+        published.max = {1, 1, 1};
+    }
+    return published;
 }
 
 } // namespace tajs::renderer

@@ -7,6 +7,13 @@
 
 namespace tajs::editor {
 
+struct OutlinerEntry {
+    std::size_t object;
+    unsigned depth;
+};
+
+std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document);
+
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
                             float x, float y, float width, float height);
 std::optional<DirectX::XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y,

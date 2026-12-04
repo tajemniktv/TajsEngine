@@ -18,5 +18,6 @@ struct AnalyticLight {
 };
 
 std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document);
+std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document, const scene::SceneTransforms &transforms);
 
 } // namespace tajs::renderer

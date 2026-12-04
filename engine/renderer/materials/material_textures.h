@@ -34,6 +34,7 @@ public:
 
     MaterialTextures(graphics::Device &device, const graphics::DescriptorHeap &heap, unsigned first_slot, unsigned capacity);
     Publication prepare(std::span<const SceneInstance> instances);
+    void retiring_resources(const Publication &publication, std::vector<ID3D12Resource *> &resources) const;
     void publish(Publication publication);
 
 private:

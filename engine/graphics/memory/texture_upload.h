@@ -31,7 +31,7 @@ struct SampledTexture {
     void write_srv(ID3D12Device &device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
 };
 
-// Creates resident textures in request order and retires the staging copies before returning.
+// Enqueues copies of resident textures in request order on the direct queue.
 std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<const SampledTextureUpload> requests);
 
 } // namespace tajs::graphics

@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <stdexcept>
 
 namespace tajs::renderer {
 using namespace DirectX;
@@ -24,6 +25,10 @@ XMFLOAT3 photometric_rgb(const XMFLOAT3 &color, float magnitude) {
 } // namespace
 
 std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document) {
+    return build_lights(document, scene::SceneTransforms(document));
+}
+
+std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document, const scene::SceneTransforms &transforms) {
     scene::validate_directional_light(document);
     std::vector<AnalyticLight> lights(1);
     auto &sun = lights.front();
@@ -31,20 +36,28 @@ std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document) {
     sun.radiance = photometric_rgb(document.directional_color, document.directional_intensity);
     sun.shadows = 1;
 
-    for (const auto &object : document.objects) {
+    for (std::size_t index = 0; index < document.objects.size(); ++index) {
+        const auto &object = document.objects[index];
         if (!scene::is_local_light(object.shape)) {
             continue;
         }
         const auto &source = object.light;
         scene::validate_local_light(object.shape, source);
         auto &light = lights.emplace_back();
-        light.position = object.position;
+        light.position = transforms.position(index);
         light.range = source.range;
         light.radiance = photometric_rgb(source.color, source.intensity);
         light.shadows = source.shadows ? 1U : 0U;
         light.kind = object.shape == scene::Shape::SpotLight ? 2U : 1U;
         if (light.kind == 2U) {
-            XMStoreFloat3(&light.direction, XMVector3Normalize(XMLoadFloat3(&source.direction)));
+            const auto local_direction = XMVector3Normalize(XMLoadFloat3(&source.direction));
+            const auto transformed = XMVector3TransformNormal(local_direction, transforms.world(index));
+            const auto absolute = XMVectorAbs(transformed);
+            const float maximum = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
+            if (!std::isfinite(maximum) || maximum == 0) {
+                throw std::invalid_argument("A spotlight's world direction must be finite and nonzero.");
+            }
+            XMStoreFloat3(&light.direction, XMVector3Normalize(transformed / maximum));
             light.outer_cosine = std::cos(XMConvertToRadians(source.outer_degrees));
             light.inner_cosine = std::cos(XMConvertToRadians(source.inner_degrees));
         }

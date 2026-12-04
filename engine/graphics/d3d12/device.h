@@ -25,6 +25,15 @@ struct VideoMemoryBudget {
     std::uint64_t reserved_bytes;
 };
 
+struct UploadStagingStats {
+    std::uint64_t staged_bytes = 0;
+    std::uint64_t reusable_capacity_bytes = 0;
+    std::uint64_t reusable_allocations = 0;
+    std::uint64_t reuses = 0;
+    std::uint64_t transient_allocations = 0;
+    std::size_t deferred_resources = 0;
+};
+
 class Device {
 public:
     static constexpr DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -41,11 +50,17 @@ public:
     ID3D12GraphicsCommandList &begin();
     void submit(bool present_frame = false, bool wait = true);
     void wait_idle();
+    void enqueue_wait(ID3D12Fence &fence, std::uint64_t value);
     unsigned command_slot() const { return commands_->slot(); }
     void resize_swap_chain(unsigned width, unsigned height);
     void copy_to_back_buffer(ID3D12Resource &image);
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<const std::byte> bytes) const;
+    // Reserve a single upload arena for the next submission. Reuse waits only for that slot.
+    Microsoft::WRL::ComPtr<ID3D12Resource> stage_upload(std::uint64_t bytes);
+    void retain_upload_targets(std::span<ID3D12Resource *const> resources);
+    void defer_release(std::span<ID3D12Resource *const> resources);
+    UploadStagingStats upload_staging_stats() const;
     std::vector<std::uint8_t> read_rgba(ID3D12Resource &image);
     std::vector<std::uint8_t> read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state);
 
@@ -61,6 +76,8 @@ private:
     UINT64 validation_cursor_ = 0;
     std::optional<CommandQueue> commands_;
     std::optional<SwapChain> swap_chain_;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;
+    UploadStagingStats staging_stats_;
 };
 
 } // namespace tajs::graphics

@@ -9,6 +9,7 @@
 #include <limits>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 
 namespace tajs::editor {
 namespace {
@@ -37,13 +38,10 @@ Ray viewport_ray(const scene::Camera &camera, float x, float y, float width, flo
     return ray;
 }
 
-float column_hit(const Ray &ray, const scene::SceneObject &object) {
+float column_hit(const Ray &ray, const XMFLOAT3 &size) {
     const auto [x, y, z] = ray.direction;
-    const auto [base_x, base_y, base_z] = object.position;
-    const float ox = ray.origin.x - base_x;
-    const float oy = ray.origin.y - base_y;
-    const float oz = ray.origin.z - base_z;
-    const float radius_squared = object.size.x * object.size.x;
+    const auto [ox, oy, oz] = ray.origin;
+    const float radius_squared = size.x * size.x;
     float nearest = std::numeric_limits<float>::infinity();
     const float length_squared = x * x + z * z;
     if (length_squared > 1e-8f) {
@@ -53,14 +51,14 @@ float column_hit(const Ray &ray, const scene::SceneObject &object) {
             const float root = std::sqrt(discriminant);
             for (const float t : {(-half_b - root) / length_squared, (-half_b + root) / length_squared}) {
                 const float elevation = oy + t * y;
-                if (t >= 0 && elevation >= 0 && elevation <= object.size.y) {
+                if (t >= 0 && elevation >= 0 && elevation <= size.y) {
                     nearest = std::min(nearest, t);
                 }
             }
         }
     }
     if (std::abs(y) > 1e-6f) {
-        for (const float plane : {0.0f, object.size.y}) {
+        for (const float plane : {0.0f, size.y}) {
             const float t = (plane - oy) / y;
             const float radial_x = ox + t * x;
             const float radial_z = oz + t * z;
@@ -72,8 +70,8 @@ float column_hit(const Ray &ray, const scene::SceneObject &object) {
     return nearest;
 }
 
-float box_hit(const Ray &ray, const scene::SceneObject &object) {
-    const BoundingBox box{object.position, {object.size.x / 2, object.size.y / 2, object.size.z / 2}};
+float box_hit(const Ray &ray, const XMFLOAT3 &size) {
+    const BoundingBox box{{}, {size.x / 2, size.y / 2, size.z / 2}};
     float distance;
     if (box.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
         return std::max(distance, 0.0f);
@@ -81,53 +79,61 @@ float box_hit(const Ray &ray, const scene::SceneObject &object) {
     return std::numeric_limits<float>::infinity();
 }
 
-float mesh_hit(const Ray &ray, const scene::SceneObject &object) {
-    const auto bounds = scene::object_bounds(object);
-    const auto min = XMLoadFloat3(&bounds.min);
-    const auto max = XMLoadFloat3(&bounds.max);
-    BoundingBox box;
-    XMStoreFloat3(&box.Center, min * 0.5f + max * 0.5f);
-    XMStoreFloat3(&box.Extents, max * 0.5f - min * 0.5f);
+float mesh_hit(const Ray &ray, const assets::MeshAsset &mesh) {
     const auto origin = XMLoadFloat3(&ray.origin);
     const auto direction = XMLoadFloat3(&ray.direction);
+    const auto min = XMLoadFloat3(&mesh.min);
+    const auto max = XMLoadFloat3(&mesh.max);
+    BoundingBox box;
+    XMStoreFloat3(&box.Center, (min + max) * 0.5f);
+    XMStoreFloat3(&box.Extents, (max - min) * 0.5f);
     float distance;
     if (!box.Intersects(origin, direction, distance)) {
         return std::numeric_limits<float>::infinity();
     }
 
-    const auto inverse = XMMatrixInverse(nullptr, scene::mesh_transform(object));
-    const auto local_origin = XMVector3TransformCoord(origin, inverse);
-    const auto local_direction = XMVector3TransformNormal(direction, inverse);
-    const float direction_length = XMVectorGetX(XMVector3Length(local_direction));
-    if (!std::isfinite(direction_length) || direction_length <= 0) {
-        return std::numeric_limits<float>::infinity();
-    }
-    const auto unit_direction = local_direction / direction_length;
-    const auto &mesh = *object.mesh;
     float nearest = std::numeric_limits<float>::infinity();
     for (std::size_t triangle = 0; triangle + 2 < mesh.indices.size(); triangle += 3) {
         const auto a = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle]].position);
         const auto b = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 1]].position);
         const auto c = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 2]].position);
-        if (TriangleTests::Intersects(local_origin, unit_direction, a, b, c, distance)) {
+        if (TriangleTests::Intersects(origin, direction, a, b, c, distance)) {
             nearest = std::min(nearest, distance);
         }
     }
-    return nearest / direction_length;
+    return nearest;
 }
 
-float object_hit(const Ray &ray, const scene::SceneObject &object) {
+float object_hit(const Ray &ray, const scene::SceneObject &object, const XMMATRIX &world) {
+    if (scene::is_local_light(object.shape)) {
+        XMFLOAT3 center;
+        XMStoreFloat3(&center, world.r[3]);
+        const BoundingSphere marker{center, scene::local_light_marker_radius};
+        float distance;
+        return marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)
+            ? std::max(distance, 0.0f) : std::numeric_limits<float>::infinity();
+    }
+    if (object.shape == scene::Shape::Group) {
+        return std::numeric_limits<float>::infinity();
+    }
+    const auto transform = object.shape == scene::Shape::Mesh ? scene::geometry_transform(object, world) : world;
+    const auto inverse = XMMatrixInverse(nullptr, transform);
+    const auto direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);
+    const auto scale = XMVectorGetX(XMVector3Length(direction));
+    if (!(scale > 0) || !std::isfinite(scale)) {
+        return std::numeric_limits<float>::infinity();
+    }
+    Ray local;
+    XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
+    XMStoreFloat3(&local.direction, direction / scale);
+    local.limit = ray.limit * scale;
     switch (object.shape) {
-        case scene::Shape::Box: return box_hit(ray, object);
-        case scene::Shape::Column: return column_hit(ray, object);
-        case scene::Shape::Mesh: return mesh_hit(ray, object);
+        case scene::Shape::Box: return box_hit(local, object.size) / scale;
+        case scene::Shape::Column: return column_hit(local, object.size) / scale;
+        case scene::Shape::Mesh: return mesh_hit(local, *object.mesh) / scale;
         case scene::Shape::PointLight:
-        case scene::Shape::SpotLight: {
-            const BoundingSphere marker{object.position, scene::local_light_marker_radius};
-            float distance;
-            return marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)
-                ? std::max(distance, 0.0f) : std::numeric_limits<float>::infinity();
-        }
+        case scene::Shape::SpotLight:
+        case scene::Shape::Group: break;
     }
     return std::numeric_limits<float>::infinity();
 }
@@ -154,16 +160,44 @@ void write_atomically(const std::filesystem::path &path, const Write &write) {
 }
 } // namespace
 
+std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) {
+    std::unordered_map<scene::EntityId, std::vector<std::size_t>> children;
+    for (std::size_t index = 0; index < document.objects.size(); ++index) {
+        children[document.objects[index].parent].push_back(index);
+    }
+    std::vector<OutlinerEntry> ordered, pending;
+    ordered.reserve(document.objects.size());
+    const auto push_children = [&](scene::EntityId parent, unsigned depth) {
+        if (const auto found = children.find(parent); found != children.end()) {
+            for (auto item = found->second.rbegin(); item != found->second.rend(); ++item) {
+                pending.push_back({*item, depth});
+            }
+        }
+    };
+    push_children(0, 0);
+    while (!pending.empty()) {
+        const auto entry = pending.back();
+        pending.pop_back();
+        ordered.push_back(entry);
+        if (const auto id = document.objects[entry.object].id) {
+            push_children(id, entry.depth + 1);
+        }
+    }
+    return ordered;
+}
+
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
                             float x, float y, float width, float height) {
     if (width <= 0 || height <= 0) {
         return 0;
     }
     const Ray ray = viewport_ray(camera, x, y, width, height);
+    const scene::SceneTransforms transforms(document);
     scene::EntityId selected = 0;
     float nearest = ray.limit;
-    for (const auto &object : document.objects) {
-        const float distance = object_hit(ray, object);
+    for (std::size_t index = 0; index < document.objects.size(); ++index) {
+        const auto &object = document.objects[index];
+        const float distance = object_hit(ray, object, transforms.world(index));
         if (distance < nearest) {
             nearest = distance;
             selected = object.id;

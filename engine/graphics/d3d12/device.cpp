@@ -4,6 +4,8 @@
 
 #include <d3d12sdklayers.h>
 
+#include <algorithm>
+#include <bit>
 #include <cstring>
 #include <format>
 #include <stdexcept>
@@ -102,6 +104,10 @@ void Device::wait_idle() {
     validate(true);
 }
 
+void Device::enqueue_wait(ID3D12Fence &fence, std::uint64_t value) {
+    check(commands_->native().Wait(&fence, value), "Queue graphics dependency");
+}
+
 void Device::validate(bool clear) {
     if (!info_) {
         return;
@@ -156,6 +162,49 @@ ComPtr<ID3D12Resource> Device::upload(std::span<const std::byte> bytes) const {
     const D3D12_RANGE written{0, bytes.size()};
     resource->Unmap(0, &written);
     return resource;
+}
+
+ComPtr<ID3D12Resource> Device::stage_upload(std::uint64_t bytes) {
+    if (!bytes) {
+        throw std::invalid_argument("An upload submission requires a nonempty staging arena.");
+    }
+    commands_->prepare_slot();
+    constexpr std::uint64_t max_pooled_bytes = 16 * 1024 * 1024;
+    auto &pooled = staging_[command_slot()];
+    ComPtr<ID3D12Resource> resource;
+    if (bytes > max_pooled_bytes) {
+        resource = create_buffer(native(), bytes, D3D12_HEAP_TYPE_UPLOAD,
+                                 D3D12_RESOURCE_STATE_GENERIC_READ, L"Large upload staging");
+        ++staging_stats_.transient_allocations;
+    } else {
+        const auto old_capacity = pooled ? pooled->GetDesc().Width : 0;
+        if (bytes > old_capacity) {
+            const auto capacity = std::bit_ceil(std::max<std::uint64_t>(bytes, 64 * 1024));
+            pooled = create_buffer(native(), capacity, D3D12_HEAP_TYPE_UPLOAD,
+                                   D3D12_RESOURCE_STATE_GENERIC_READ, L"Reusable upload staging");
+            staging_stats_.reusable_capacity_bytes += capacity - old_capacity;
+            ++staging_stats_.reusable_allocations;
+        } else {
+            ++staging_stats_.reuses;
+        }
+        resource = pooled;
+    }
+    staging_stats_.staged_bytes += bytes;
+    return resource;
+}
+
+void Device::retain_upload_targets(std::span<ID3D12Resource *const> resources) {
+    commands_->keep_alive(resources);
+}
+
+void Device::defer_release(std::span<ID3D12Resource *const> resources) {
+    commands_->defer_release(resources);
+}
+
+UploadStagingStats Device::upload_staging_stats() const {
+    auto stats = staging_stats_;
+    stats.deferred_resources = commands_->retired_resource_count();
+    return stats;
 }
 
 std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image) {

@@ -107,7 +107,10 @@ SampledTexture upload_hdr_texture(Device &device, const LinearImage &image, cons
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_REQ_MIP_LEVELS> layouts{};
     UINT64 bytes = 0;
     native.GetCopyableFootprints(&description, 0, levels, 0, layouts.data(), nullptr, nullptr, &bytes);
-    auto staging = create_buffer(native, bytes, D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ, L"HDR texture staging");
+    if (bytes == UINT64_MAX) {
+        throw std::length_error("The HDR texture upload is too large.");
+    }
+    auto staging = device.stage_upload(bytes);
 
     stage_mip(*staging.Get(), layouts[0], image, format);
     const auto *parent = &image;
@@ -118,6 +121,8 @@ SampledTexture upload_hdr_texture(Device &device, const LinearImage &image, cons
         parent = &generated;
     }
 
+    ID3D12Resource *references[] = {staging.Get(), resource.Get()};
+    device.retain_upload_targets(references);
     auto &list = device.begin();
     for (unsigned mip = 0; mip < levels; ++mip) {
         D3D12_TEXTURE_COPY_LOCATION source{.pResource = staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
@@ -127,7 +132,7 @@ SampledTexture upload_hdr_texture(Device &device, const LinearImage &image, cons
         list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
     }
     Device::transition(list, *resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
-    device.submit();
+    device.submit(false, false);
     return {std::move(resource), format, levels};
 }
 

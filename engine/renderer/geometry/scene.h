@@ -41,5 +41,6 @@ struct Scene {
 
 std::vector<Vertex> primitive_vertices(scene::Shape shape);
 Scene build_scene(const scene::SceneDocument &document);
+Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransforms &transforms);
 
 } // namespace tajs::renderer

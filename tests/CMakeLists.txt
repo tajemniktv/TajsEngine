@@ -103,3 +103,31 @@ if(MSVC)
     target_compile_options(tajs_frame_plan_test PRIVATE /W4 /permissive-)
     target_compile_options(tajs_motion_surface_test PRIVATE /W4 /permissive-)
 endif()
+
+add_executable(tajs_scene_hierarchy_test scene_hierarchy.cpp)
+target_link_libraries(tajs_scene_hierarchy_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_scene_hierarchy_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME scene.hierarchy
+    COMMAND tajs_scene_hierarchy_test "${CMAKE_CURRENT_BINARY_DIR}/scene-hierarchy"
+)
+
+add_executable(tajs_project_assets_test project_assets.cpp)
+target_link_libraries(tajs_project_assets_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_project_assets_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME assets.project_catalog
+    COMMAND tajs_project_assets_test "${CMAKE_CURRENT_BINARY_DIR}/project-assets"
+)
+
+add_executable(tajs_resource_lifetimes_test resource_lifetimes.cpp)
+target_link_libraries(tajs_resource_lifetimes_test PRIVATE Tajs::Engine)
+add_dependencies(tajs_resource_lifetimes_test TajsEngineAssets)
+if(MSVC)
+    target_compile_options(tajs_resource_lifetimes_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME graphics.resource_lifetimes
+    COMMAND tajs_resource_lifetimes_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)

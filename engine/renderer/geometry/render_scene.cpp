@@ -19,6 +19,19 @@ using namespace frame_layout;
 using graphics::Device;
 using Microsoft::WRL::ComPtr;
 
+std::array<graphics::StaticBufferUpload, 2> mesh_uploads(std::span<const Vertex> vertices,
+                                                        std::span<const std::uint32_t> indices) {
+    const auto vertex_bytes = std::as_bytes(vertices);
+    const auto index_bytes = std::as_bytes(indices);
+    if (vertex_bytes.size() > UINT_MAX || index_bytes.size() > UINT_MAX) {
+        throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
+    }
+    return {{
+        {vertex_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Mesh vertices"},
+        {index_bytes, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Mesh indices"}
+    }};
+}
+
 bool same_mesh(const SceneInstance &left, const SceneInstance &right) {
     return left.shape == right.shape && left.mesh == right.mesh;
 }
@@ -111,21 +124,16 @@ void RenderScene::cull(ID3D12GraphicsCommandList &list, const XMFLOAT4X4 &view_p
 
 RenderScene::ResidentMesh RenderScene::upload_mesh(std::span<const Vertex> vertices,
                                                 std::span<const std::uint32_t> indices) {
-    const auto vertex_bytes = std::as_bytes(vertices);
-    const auto index_bytes = std::as_bytes(indices);
-    if (vertex_bytes.size() > UINT_MAX || index_bytes.size() > UINT_MAX) {
-        throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
-    }
-    const graphics::StaticBufferUpload uploads[] = {
-        {vertex_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Mesh vertices"},
-        {index_bytes, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Mesh indices"}
-    };
-    auto buffers = graphics::upload_static_buffers(graphics_, uploads);
+    auto buffers = graphics::upload_static_buffers(graphics_, mesh_uploads(vertices, indices));
+    return resident_mesh(std::move(buffers[0]), std::move(buffers[1]));
+}
+
+RenderScene::ResidentMesh RenderScene::resident_mesh(ComPtr<ID3D12Resource> vertices, ComPtr<ID3D12Resource> indices) {
     ResidentMesh mesh;
-    mesh.vertices = std::move(buffers[0]);
-    mesh.indices = std::move(buffers[1]);
-    mesh.vertex_view = {mesh.vertices->GetGPUVirtualAddress(), static_cast<UINT>(vertex_bytes.size()), sizeof(Vertex)};
-    mesh.index_view = {mesh.indices->GetGPUVirtualAddress(), static_cast<UINT>(index_bytes.size()), DXGI_FORMAT_R32_UINT};
+    mesh.vertices = std::move(vertices);
+    mesh.indices = std::move(indices);
+    mesh.vertex_view = {mesh.vertices->GetGPUVirtualAddress(), static_cast<UINT>(mesh.vertices->GetDesc().Width), sizeof(Vertex)};
+    mesh.index_view = {mesh.indices->GetGPUVirtualAddress(), static_cast<UINT>(mesh.indices->GetDesc().Width), DXGI_FORMAT_R32_UINT};
     return mesh;
 }
 
@@ -140,10 +148,9 @@ void RenderScene::make_primitive_meshes() {
 }
 
 ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool ray_queries, ShadowSystem &shadows) {
-    // Scene descriptors and uploads are shared by all queued frames.
-    graphics_.wait_idle();
-    auto scene = build_scene(document);
-    auto lights = build_lights(document);
+    const scene::SceneTransforms transforms(document);
+    auto scene = build_scene(document, transforms);
+    auto lights = build_lights(document, transforms);
     scene::validate_environment(document.environment);
     auto pending_environment = document.environment;
     const bool environment_changed = environment_ != pending_environment;
@@ -161,6 +168,8 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     SceneUploadStats stats;
     std::array<bool, 2> primitive_used{};
     decltype(imported_meshes_) new_meshes;
+    std::vector<const assets::MeshAsset *> new_mesh_sources;
+    std::vector<graphics::StaticBufferUpload> mesh_requests;
     for (const auto &instance : scene.instances) {
         if (!instance.mesh) {
             primitive_used[static_cast<unsigned>(instance.shape)] = true;
@@ -171,10 +180,18 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
                 continue;
             }
             const auto &source = *instance.mesh;
-            new_meshes.emplace(&source, upload_mesh(source.vertices, source.indices));
-            ++stats.mesh_uploads;
+            new_meshes.try_emplace(&source);
+            new_mesh_sources.push_back(&source);
+            const auto requests = mesh_uploads(source.vertices, source.indices);
+            mesh_requests.insert(mesh_requests.end(), requests.begin(), requests.end());
         }
     }
+    auto mesh_buffers = graphics::upload_static_buffers(graphics_, mesh_requests);
+    for (std::size_t index = 0; index < new_mesh_sources.size(); ++index) {
+        new_meshes.at(new_mesh_sources[index]) = resident_mesh(std::move(mesh_buffers[2 * index]),
+                                                              std::move(mesh_buffers[2 * index + 1]));
+    }
+    stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(std::ranges::count(primitive_used, true) + new_meshes.size());
     const bool geometry_changed = !std::ranges::equal(instances_, scene.instances, same_geometry);
     const bool casters_changed = !std::ranges::equal(instances_, scene.instances, same_shadow_caster);
@@ -277,16 +294,62 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     if (local_storage_changed) {
         pending_atlas.emplace(graphics_, std::move(local_shadow_views));
     }
-    ComPtr<ID3D12Resource> dirty_upload;
-    if (!updates.empty()) {
-        dirty_upload = graphics_.upload(instance_bytes);
-    }
+    std::optional<FrustumCulling::Publication> culling_publication;
     if (geometry_changed) {
-        culling_.publish(culling_bounds, batches);
+        culling_publication = culling_.prepare(culling_bounds, batches);
     }
-    if (instance_count_changed) {
-        instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
-    } else if (dirty_upload) {
+    std::optional<decltype(previous_surfaces_)> still_present;
+    if (surfaces_changed && !previous_surfaces_.empty()) {
+        // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
+        still_present.emplace();
+        for (const auto &instance : scene.instances) {
+            const auto found = previous_surfaces_.find(instance.id);
+            if (found != previous_surfaces_.end() && found->second.shape == instance.shape &&
+                found->second.mesh == instance.mesh) {
+                still_present->emplace(instance.id, found->second);
+            }
+        }
+    }
+    std::vector<ID3D12Resource *> retiring;
+    if (instance_count_changed && instance_buffer_) {
+        retiring.push_back(instance_buffer_.Get());
+    }
+    if (environment_source_changed && environment_texture_.resource) {
+        retiring.push_back(environment_texture_.resource.Get());
+    }
+    for (const auto &[source, mesh] : imported_meshes_) {
+        if (!new_meshes.contains(source)) {
+            retiring.push_back(mesh.vertices.Get());
+            retiring.push_back(mesh.indices.Get());
+        }
+    }
+    if (lights_changed) {
+        retiring.push_back(light_buffer_.Get());
+        retiring.push_back(local_shadow_matrices_.Get());
+        if (pending_atlas) {
+            retiring.push_back(&local_shadows.resource());
+        }
+    }
+    if (culling_publication) {
+        const auto resources = culling_.retired_resources(*culling_publication);
+        retiring.insert(retiring.end(), resources.begin(), resources.end());
+    }
+    material_textures_.retiring_resources(textures, retiring);
+    if (ray_publication) {
+        rays_.retiring_resources(*ray_publication, retiring);
+    }
+    graphics_.defer_release(retiring);
+
+    if (!updates.empty()) {
+        auto dirty_upload = graphics_.stage_upload(instance_bytes.size());
+        const D3D12_RANGE no_read{0, 0};
+        void *mapped = nullptr;
+        graphics::check(dirty_upload->Map(0, &no_read, &mapped), "Map instance upload arena");
+        std::memcpy(mapped, instance_bytes.data(), instance_bytes.size());
+        const D3D12_RANGE written{0, instance_bytes.size()};
+        dirty_upload->Unmap(0, &written);
+        ID3D12Resource *references[] = {dirty_upload.Get(), instance_buffer_.Get()};
+        graphics_.retain_upload_targets(references);
         auto &list = graphics_.begin();
         constexpr auto vertex_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
         constexpr auto copy_state = D3D12_RESOURCE_STATE_COPY_DEST;
@@ -298,7 +361,13 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
             source_offset += length;
         }
         Device::transition(list, *instance_buffer_.Get(), copy_state, vertex_state);
-        graphics_.submit();
+        graphics_.submit(false, false);
+    }
+    if (instance_count_changed) {
+        instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
+    }
+    if (culling_publication) {
+        culling_.publish(std::move(*culling_publication));
     }
     stats.instance_bytes = instance_bytes.size();
     if (environment_source_changed) {
@@ -347,18 +416,9 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     }
     if (geometry_changed || surfaces_changed) {
         ++surface_revision_;
-        if (surfaces_changed && !previous_surfaces_.empty()) {
-            // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
-            decltype(previous_surfaces_) still_present;
-            for (const auto &instance : scene.instances) {
-                const auto found = previous_surfaces_.find(instance.id);
-                if (found != previous_surfaces_.end() && found->second.shape == instance.shape &&
-                    found->second.mesh == instance.mesh) {
-                    still_present.emplace(instance.id, found->second);
-                }
-            }
-            previous_surfaces_.swap(still_present);
-        }
+    }
+    if (still_present) {
+        previous_surfaces_.swap(*still_present);
     }
     instances_ = std::move(scene.instances);
     instance_data_ = std::move(new_data);

@@ -20,6 +20,7 @@ constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tajsproject;*.s
                                   L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
 constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
+constexpr wchar_t mesh_asset_filter[] = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
 }
 
 Window::Window(HMENU menu) {
@@ -139,6 +140,14 @@ void Window::title(const std::wstring &text) const {
 
 std::filesystem::path Window::select_scene() const {
     return file_dialog(false, open_filter, L"scene", {});
+}
+
+std::filesystem::path Window::select_mesh_asset() const {
+    return file_dialog(false, mesh_asset_filter, L"gltf", {});
+}
+
+void Window::wait_for_events(DWORD timeout) const {
+    MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 
 std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {

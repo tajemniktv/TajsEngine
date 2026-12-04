@@ -174,6 +174,41 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
         saw_hole |= masked.pixels[i] == 0 && opaque.pixels[i] == cutout.objects.front().id;
     }
     require(saw_hole, "Alpha-masked pixels must leave the raw surface ID cleared.");
+
+    scene::SceneDocument hierarchy;
+    hierarchy.camera.position = {0, 0, -6};
+    scene::SceneObject child;
+    child.id = 10;
+    child.parent = 11;
+    scene::SceneObject group;
+    group.id = 11;
+    group.shape = scene::Shape::Group;
+    group.position.x = -0.4f;
+    hierarchy.objects = {child, group};
+
+    viewer.reset_surface_history();
+    frame.output = renderer::Output::MotionVectors;
+    viewer.set_scene(hierarchy, true);
+    viewer.draw(hierarchy.camera, frame, renderer::FrameDestination::Window);
+    const auto before_group_move = project({-0.4f, 0, -0.5f}, hierarchy.camera);
+    hierarchy.objects[1].position.x = 0.6f;
+    const auto publication = viewer.set_scene(hierarchy, true);
+    require(publication.ray_tlas_refitted && !publication.ray_blas_uploaded,
+            "Moving a group must refit the child's world-space TLAS placement and retain mesh BLAS data.");
+    viewer.draw(hierarchy.camera, frame, renderer::FrameDestination::Window);
+    const auto after_group_move = project({0.6f, 0, -0.5f}, hierarchy.camera);
+    const auto location = pixel(after_group_move);
+    require(viewer.capture_surface_ids().pixels[location] == child.id,
+            "A group transform must move its child without replacing the child's surface ID.");
+    check_motion(sample(viewer.capture_linear(frame.output), location),
+                 before_group_move.x - after_group_move.x, 0, before_group_move.depth);
+
+    scene::remove_entity(hierarchy, group.id);
+    viewer.set_scene(hierarchy, true);
+    viewer.draw(hierarchy.camera, frame);
+    require(viewer.capture_surface_ids().pixels[location] == child.id,
+            "Removing the group should preserve the child's world position and surface identity.");
+    check_motion(sample(viewer.capture_linear(frame.output), location), 0, 0, after_group_move.depth);
 }
 
 } // namespace

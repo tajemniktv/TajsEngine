@@ -15,6 +15,7 @@
 #include <span>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <utility>
 
 namespace tajs::assets {
@@ -530,7 +531,7 @@ void generate_tangents(MeshAsset &mesh, bool has_texture_coordinates, unsigned t
     }
 }
 
-std::shared_ptr<const MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialReader &materials) {
+std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialReader &materials) {
     if (primitive.type != cgltf_primitive_type_triangles || primitive.has_draco_mesh_compression ||
         primitive.targets_count != 0) {
         throw std::runtime_error("Only static, uncompressed glTF triangle primitives are supported.");
@@ -664,9 +665,15 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
                                     0, 0, 1, 0,
                                     0, 0, 0, 1);
     std::vector<std::size_t> bases(data.meshes_count);
+    std::vector<std::string> names(data.meshes_count);
+    std::unordered_map<std::string, std::size_t> name_counts;
     std::size_t total_primitives = 0;
     for (std::size_t index = 0; index < data.meshes_count; ++index) {
         bases[index] = total_primitives;
+        names[index] = decoded_json_string(data.meshes[index].name);
+        if (!names[index].empty()) {
+            ++name_counts[names[index]];
+        }
         if (data.meshes[index].primitives_count > max_vertices - total_primitives) {
             throw std::runtime_error("The glTF file exceeds the primitive count limit.");
         }
@@ -723,19 +730,26 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
             if (!std::isfinite(determinant) || determinant == 0) {
                 throw std::runtime_error("An imported glTF mesh has a singular transform.");
             }
+            const auto source_mesh = cgltf_mesh_index(&data, node->mesh);
+            const auto &mesh_name = names[source_mesh];
             auto name = decoded_json_string(node->name);
             if (name.empty()) {
-                name = decoded_json_string(node->mesh->name);
+                name = mesh_name;
             }
             if (name.empty()) {
                 name = "Mesh " + std::to_string(node_index + 1);
             }
-            const auto base = bases[cgltf_mesh_index(&data, node->mesh)];
+            const auto base = bases[source_mesh];
             for (std::size_t index = 0; index < node->mesh->primitives_count; ++index) {
                 const auto mesh_index = base + index;
                 auto &mesh = result.meshes[mesh_index];
                 if (!mesh) {
-                    mesh = read_mesh(node->mesh->primitives[index], materials);
+                    auto primitive = read_mesh(node->mesh->primitives[index], materials);
+                    primitive->source_mesh_name = mesh_name;
+                    primitive->source_primitive_index = index;
+                    primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1 &&
+                        std::ranges::none_of(mesh_name, [](unsigned char value) { return value < 32; });
+                    mesh = std::move(primitive);
                     if (mesh->vertices.size() > max_vertices - vertices || mesh->indices.size() > max_indices - indices) {
                         throw std::runtime_error("The glTF scene exceeds the importer geometry limit.");
                     }
