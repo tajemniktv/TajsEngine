@@ -35,10 +35,40 @@ find_program(SLANG_COMPILER NAMES slangc REQUIRED
 
 set(shader_frame_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame")
 set(shader_common "${shader_frame_dir}/frame.slangh")
+set(shader_notices "${CMAKE_CURRENT_BINARY_DIR}/generated/third-party-notices.txt")
+file(GENERATE OUTPUT "${shader_notices}" CONTENT [=[
+Third-party shader notices
+
+Intel ASSAO sampling pattern (ambient_occlusion.slang)
+Copyright (c) 2016, Intel Corporation
+
+Environment BRDF fit used by Godot's mobile renderer (pbr.slangh)
+Copyright (c) 2014-present Godot Engine contributors
+Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur
+
+Permission is hereby granted, free of charge, to any person obtaining a copy
+of this software and associated documentation files (the "Software"), to deal
+in the Software without restriction, including without limitation the rights
+to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
+copies of the Software, and to permit persons to whom the Software is
+furnished to do so, subject to the following conditions:
+
+The above copyright notice and this permission notice shall be included in
+all copies or substantial portions of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
+IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
+FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
+AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
+LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
+OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
+THE SOFTWARE.
+]=])
+
 set(viewer_assets
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
-    "${CMAKE_CURRENT_SOURCE_DIR}/docs/third-party-notices.txt"
+    "${shader_notices}"
 )
 
 function(tajs_shader source entry stage)
