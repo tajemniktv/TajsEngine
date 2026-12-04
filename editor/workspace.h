@@ -14,10 +14,11 @@ constexpr int light_selection = -2;
 enum class Action : unsigned {
     Open = 100, Save, SaveAs, NewScene, Courtyard, Fixture, Capture, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
-    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, TexturedSample,
+    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, TexturedSample, CornellProject,
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
     AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
-    ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion,
+    ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
+    ToggleHybridReflections, ToggleTemporalAntialiasing,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter
 };

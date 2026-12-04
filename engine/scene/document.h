@@ -92,6 +92,8 @@ struct RenderSettings {
     unsigned reference_samples = default_reference_samples;
     unsigned reference_bounces = default_reference_bounces;
     bool ray_ambient_occlusion = false;
+    bool hybrid_reflections = false;
+    bool temporal_antialiasing = false;
 
     bool operator==(const RenderSettings &) const = default;
 };
@@ -123,6 +125,11 @@ struct Bounds {
     DirectX::XMFLOAT3 max;
 };
 
+struct Project {
+    std::string name;
+    std::filesystem::path startup_scene;
+};
+
 EntityId allocate_entity_id(SceneDocument &document);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
@@ -130,6 +137,9 @@ void validate_directional_light(const SceneDocument &document);
 void validate_local_light(Shape shape, const LocalLight &light);
 void validate_environment(const Environment &environment);
 bool is_gltf(const std::filesystem::path &path);
+bool is_project(const std::filesystem::path &path);
+Project read_project(const std::filesystem::path &path);
+void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination);
 SceneDocument read_scene(const std::filesystem::path &path);
 void write_scene(std::ostream &target, const SceneDocument &document,
                  const std::filesystem::path &destination = {});

@@ -48,6 +48,8 @@ constexpr int shadow_technique_y = top + 228;
 constexpr int ao_toggle_y = top + 179;
 constexpr int ray_ao_toggle_y = top + 219;
 constexpr int reflection_toggle_y = top + 349;
+constexpr int hybrid_reflection_y = top + 389;
+constexpr int temporal_antialiasing_y = top + 248;
 
 struct RenderSetting {
     const wchar_t *label;
@@ -58,8 +60,8 @@ struct RenderSetting {
 constexpr std::array render_settings{
     RenderSetting{L"Radius (m)", &FrameOptions::ao_radius, top + 260},
     RenderSetting{L"Strength", &FrameOptions::ao_intensity, top + 298},
-    RenderSetting{L"Maximum distance (m)", &FrameOptions::reflection_range, top + 390},
-    RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 428},
+    RenderSetting{L"Maximum distance (m)", &FrameOptions::reflection_range, top + 430},
+    RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 468},
     RenderSetting{L"Filter scale", &FrameOptions::shadow_filter_scale, top + 270},
     RenderSetting{L"Strength", nullptr, top + 430},
     RenderSetting{L"Yaw (\u00B0)", nullptr, top + 468},
@@ -127,7 +129,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         return message(type, wparam, lparam);
     });
     try {
-        button(Action::Open, L"Open");
+        button(Action::Open, L"File");
         button(Action::Save, L"Save");
         button(Action::SaveAs, L"Save as");
         button(Action::Undo, L"Undo");
@@ -171,6 +173,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         add_render_field(RenderParameter::AoRadius);
         add_render_field(RenderParameter::AoIntensity);
         button(Action::ToggleReflections, L"Screen-space reflections");
+        button(Action::ToggleHybridReflections, L"Ray-traced fallback");
         add_render_field(RenderParameter::ReflectionRange);
         add_render_field(RenderParameter::ReflectionStrength);
         add_render_field(RenderParameter::EnvironmentStrength);
@@ -180,6 +183,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::ChooseEnvironment, L"Choose HDR...");
         button(Action::ClearEnvironment, L"Clear");
         exposure_field_ = number_field(exposure_id, exposure_subclass);
+        button(Action::ToggleTemporalAntialiasing, L"Temporal antialiasing");
         button(Action::ToggleGpuCulling, L"GPU frustum culling");
         button(Action::ToggleTimings, L"Show GPU timings");
         button(Action::ResetSettings, L"Restore scene defaults");
@@ -334,10 +338,12 @@ void Workspace::layout() {
     place(button_handle(Action::ToggleOcclusion), side, ao_toggle_y, right - 30, 32);
     place(button_handle(Action::ToggleRayOcclusion), side, ray_ao_toggle_y, right - 30, 32);
     place(button_handle(Action::ToggleReflections), side, reflection_toggle_y, right - 30, 32);
+    place(button_handle(Action::ToggleHybridReflections), side, hybrid_reflection_y, right - 30, 32);
     for (unsigned index = 0; index < render_fields_.size(); ++index) {
         place(render_fields_[index], side + 164, render_settings[index].y, 88, 29);
     }
     place(exposure_field_, side + 164, exposure_y, 88, 29);
+    place(button_handle(Action::ToggleTemporalAntialiasing), side, temporal_antialiasing_y, right - 30, 32);
     place(button_handle(Action::ChooseEnvironment), side, top + 391, 164, 30);
     place(button_handle(Action::ClearEnvironment), side + 172, top + 391, 80, 30);
     place(button_handle(Action::ToggleGpuCulling), side, top + 169, right - 30, 32);
@@ -606,6 +612,8 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleOcclusion, frame_.ambient_occlusion},
             std::pair{Action::ToggleRayOcclusion, frame_.ray_ambient_occlusion},
             std::pair{Action::ToggleReflections, frame_.screen_reflections},
+            std::pair{Action::ToggleHybridReflections, frame_.hybrid_reflections},
+            std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
             std::pair{Action::ToggleTimings, gpu_timings_},
             std::pair{Action::ToggleLightShadows, light_shadows_},
             std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
@@ -812,6 +820,8 @@ void Workspace::sync_panels() {
     show(button_handle(Action::ToggleOcclusion), indirect);
     show(button_handle(Action::ToggleRayOcclusion), indirect);
     show(button_handle(Action::ToggleReflections), indirect);
+    show(button_handle(Action::ToggleHybridReflections), indirect);
+    show(button_handle(Action::ToggleTemporalAntialiasing), display);
     show(button_handle(Action::ToggleGpuCulling), geometry);
     show(button_handle(Action::ToggleTimings), editor_visible);
     show(button_handle(Action::ResetSettings), scene_visible);
@@ -837,6 +847,8 @@ void Workspace::refresh_settings() {
     EnableWindow(button_handle(Action::ToggleRayOcclusion), frame_.ambient_occlusion);
     enable(RenderParameter::ReflectionRange, frame_.screen_reflections);
     enable(RenderParameter::ReflectionStrength, frame_.screen_reflections);
+    EnableWindow(button_handle(Action::ToggleHybridReflections), frame_.screen_reflections || frame_.output == Output::Reflections);
+    EnableWindow(button_handle(Action::ToggleTemporalAntialiasing), frame_.output != Output::PathReference);
     enable(RenderParameter::ShadowFilterScale, frame_.technique == Technique::Filtered || frame_.technique == Technique::Soft);
     const bool loaded = !environment_.source.empty();
     enable(RenderParameter::EnvironmentStrength, loaded);
@@ -856,12 +868,14 @@ float Workspace::render_parameter_value(unsigned index) const {
 
 void Workspace::show_open_menu() {
     const HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open scene or glTF...");
+    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open...");
     AppendMenuW(menu, MF_STRING, number(Action::NewScene), L"New scene");
+    AppendMenuW(menu, MF_STRING, number(Action::SaveProject), L"Save project...");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, number(Action::Courtyard), L"Courtyard");
     AppendMenuW(menu, MF_STRING, number(Action::Fixture), L"Shadow fixture");
     AppendMenuW(menu, MF_STRING, number(Action::TexturedSample), L"Textured sample");
+    AppendMenuW(menu, MF_STRING, number(Action::CornellProject), L"Cornell lighting lab");
     RECT source{};
     GetWindowRect(button_handle(Action::Open), &source);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, source.left, source.bottom,

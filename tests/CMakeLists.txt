@@ -58,3 +58,13 @@ add_dependencies(tajs_reference_path_test TajsEngineAssets)
 add_test(NAME renderer.reference_path
     COMMAND tajs_reference_path_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
 )
+
+add_executable(tajs_reconstruction_test reconstruction.cpp)
+target_link_libraries(tajs_reconstruction_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_reconstruction_test PRIVATE /W4 /permissive-)
+endif()
+add_dependencies(tajs_reconstruction_test TajsEngineAssets)
+add_test(NAME renderer.reconstruction
+    COMMAND tajs_reconstruction_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)

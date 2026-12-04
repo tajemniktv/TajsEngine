@@ -76,6 +76,7 @@ set(viewer_assets
     "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/textured.gltf"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/cornell.scene"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/lab.tajsproject"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
     "${shader_notices}"
@@ -110,6 +111,8 @@ tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)
 tajs_shader("${shader_frame_dir}/material_preview.slang" MaterialPreview fragment)
 tajs_shader("${shader_frame_dir}/sky_preview.slang" SkyPreview fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/hybrid_reflections.slang" HybridReflections fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/temporal_resolve.slang" TemporalResolve fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReference fragment)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)

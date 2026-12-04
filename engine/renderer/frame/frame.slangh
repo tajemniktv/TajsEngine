@@ -1,3 +1,6 @@
+#ifndef TAJS_FRAME_SLANGH
+#define TAJS_FRAME_SLANGH
+
 cbuffer Frame : register(b0) {
     row_major float4x4 view_projection;
     row_major float4x4 light_view_projection;
@@ -7,6 +10,8 @@ cbuffer Frame : register(b0) {
     float4 environment_controls;
     uint4 path_options;
     float4 ambient_controls;
+    row_major float4x4 previous_view_projection;
+    float4 temporal_controls;
 };
 
 struct Vertex {
@@ -70,3 +75,5 @@ Surface ViewVertex(Vertex input) {
 
 Texture2D<float4> pass_input : register(t0);
 SamplerState point_clamp : register(s0);
+
+#endif

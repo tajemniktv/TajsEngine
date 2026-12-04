@@ -19,7 +19,7 @@ namespace tajs::renderer {
 enum class FrameDestination { Offscreen, Window };
 enum class Technique { Hard, Filtered, Soft, RayTraced };
 enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, PathReference };
-enum class Stage : unsigned { Culling, Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Materials, Reference, Preview, Count };
+enum class Stage : unsigned { Culling, Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Materials, Reference, Reconstruction, Preview, Count };
 
 struct FrameOptions {
     Technique technique = Technique::Hard;
@@ -27,6 +27,8 @@ struct FrameOptions {
     bool ambient_occlusion = true;
     bool ray_ambient_occlusion = false;
     bool screen_reflections = false;
+    bool hybrid_reflections = false;
+    bool temporal_antialiasing = false;
     float exposure_ev = 0;
     float ao_radius = 1.15f;
     float ao_intensity = 2.4f;
@@ -108,6 +110,7 @@ public:
     std::vector<std::uint8_t> capture();
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return path_samples_; }
+    bool temporal_pending() const { return temporal_settle_ != 0; }
     const PassTimings &timings() const { return timings_; }
 
 private:
@@ -125,9 +128,11 @@ private:
     void draw_sky(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
     void ensure_path_history();
     void draw_reference(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
-    void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection);
+    void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection, bool hybrid);
+    void ensure_temporal_history();
+    void draw_temporal(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
     void draw_material_preview(ID3D12GraphicsCommandList &list, Output output);
-    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection);
+    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection, bool temporal);
 
     graphics::Device &graphics_;
     PassTimings timings_;
@@ -140,12 +145,23 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
                                                 outline_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_,
                                                 reflections_pipeline_, material_pipeline_, sky_pipeline_,
-                                                path_pipeline_;
+                                                path_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
     Microsoft::WRL::ComPtr<ID3D12Resource> shadow_, view_depth_, visibility_, lighting_,
                                           occlusion_, preview_, normals_, geometric_normals_, reflections_, material_preview_, ray_nodes_, ray_triangles_,
                                           ray_blas_nodes_, ray_instances_, ray_materials_, light_buffer_, local_shadow_matrices_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
+
+    struct TemporalHistory {
+        Microsoft::WRL::ComPtr<ID3D12Resource> color, depth;
+    };
+    std::array<TemporalHistory, 2> temporal_history_;
+    DirectX::XMFLOAT4X4 temporal_previous_view_{};
+    DirectX::XMFLOAT4X4 temporal_camera_{};
+    FrameOptions temporal_inputs_{};
+    unsigned temporal_frames_ = 0;
+    unsigned temporal_settle_ = 0;
+    bool temporal_resolved_ = false;
     Microsoft::WRL::ComPtr<ID3D12Resource> frame_buffer_;
     graphics::SampledTexture environment_texture_;
     scene::Environment environment_;

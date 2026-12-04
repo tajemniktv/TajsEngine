@@ -344,6 +344,10 @@ void read_render_settings(std::istream &input, RenderSettings &settings) {
             read_flag(input, settings.ray_ambient_occlusion);
         } else if (name == "screen_reflections") {
             read_flag(input, settings.screen_reflections);
+        } else if (name == "hybrid_reflections") {
+            read_flag(input, settings.hybrid_reflections);
+        } else if (name == "temporal_antialiasing") {
+            read_flag(input, settings.temporal_antialiasing);
         } else if (name == "gpu_frustum_culling") {
             read_flag(input, settings.gpu_frustum_culling);
         } else if (name == "reference_samples" || name == "reference_bounces") {
@@ -491,6 +495,16 @@ std::wstring normalized_extension(const std::filesystem::path &path) {
                            [](wchar_t character) { return static_cast<wchar_t>(std::towlower(character)); });
     return extension;
 }
+
+void validate_project(const Project &project) {
+    const auto extension = normalized_extension(project.startup_scene);
+    if (extension != L".scene" && extension != L".gltf" && extension != L".glb") {
+        throw std::runtime_error("A project needs a .scene, .gltf, or .glb startup scene.");
+    }
+    if (std::ranges::any_of(project.name, [](char character) { return static_cast<unsigned char>(character) < 32; })) {
+        throw std::runtime_error("The project name must fit on one line.");
+    }
+}
 } // namespace
 
 DirectX::XMVECTOR Camera::forward() const {
@@ -616,7 +630,82 @@ bool is_gltf(const std::filesystem::path &path) {
     return extension == L".gltf" || extension == L".glb";
 }
 
+bool is_project(const std::filesystem::path &path) {
+    return normalized_extension(path) == L".tajsproject";
+}
+
+Project read_project(const std::filesystem::path &path) {
+    std::ifstream source(path);
+    if (!source) {
+        throw std::runtime_error("Could not open the TajsEngine project.");
+    }
+    const auto directory = std::filesystem::absolute(path).parent_path();
+    bool has_header = false;
+    bool has_name = false;
+    Project project;
+    std::string line;
+    unsigned line_number = 0;
+    while (std::getline(source, line)) {
+        if (++line_number == 1 && line.starts_with("\xEF\xBB\xBF")) {
+            line.erase(0, 3);
+        }
+        std::istringstream input(line);
+        input.imbue(std::locale::classic());
+        std::string kind;
+        if (!(input >> kind) || kind.starts_with('#')) {
+            continue;
+        }
+        try {
+            if (!has_header) {
+                constexpr auto message = "Expected a 'tajs_project 1' header.";
+                if (kind != "tajs_project" || read_unsigned(input, message) != 1) {
+                    throw std::runtime_error(message);
+                }
+                has_header = true;
+            } else if (kind == "name" && !has_name) {
+                input >> std::ws;
+                if (input.peek() != '"' || !(input >> std::quoted(project.name))) {
+                    throw std::runtime_error("Expected a quoted project name.");
+                }
+                has_name = true;
+            } else if (kind == "startup_scene" && project.startup_scene.empty()) {
+                project.startup_scene = read_asset_path(input, directory);
+            } else {
+                throw std::runtime_error("Unknown or repeated project statement.");
+            }
+            if (!at_end(input)) {
+                throw std::runtime_error("Unexpected values at end of line.");
+            }
+        } catch (const std::runtime_error &error) {
+            throw std::runtime_error(std::format("Project line {}: {}", line_number, error.what()));
+        }
+    }
+    if (source.bad()) {
+        throw std::runtime_error("Could not finish reading the TajsEngine project.");
+    }
+    if (!has_header) {
+        throw std::runtime_error("Expected a 'tajs_project 1' header.");
+    }
+    validate_project(project);
+    return project;
+}
+
+void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination) {
+    validate_project(project);
+    const auto directory = std::filesystem::absolute(destination).parent_path().lexically_normal();
+    target << "tajs_project 1\n";
+    if (!project.name.empty()) {
+        target << "name " << std::quoted(project.name) << '\n';
+    }
+    target << "startup_scene ";
+    write_asset_path(target, project.startup_scene, directory);
+    target << '\n';
+}
+
 SceneDocument read_scene(const std::filesystem::path &path) {
+    if (is_project(path)) {
+        return read_scene(read_project(path).startup_scene);
+    }
     if (is_gltf(path)) {
         return import_scene(path);
     }
@@ -756,6 +845,12 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     }
     if (settings.ray_ambient_occlusion) {
         target << " ray_ambient_occlusion true";
+    }
+    if (settings.hybrid_reflections) {
+        target << " hybrid_reflections true";
+    }
+    if (settings.temporal_antialiasing) {
+        target << " temporal_antialiasing true";
     }
     if (settings.reference_samples != RenderSettings::default_reference_samples) {
         target << " reference_samples " << settings.reference_samples;

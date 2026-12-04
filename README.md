@@ -22,7 +22,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 
 | Input | Action |
 | --- | --- |
-| Open | Open a saved `.scene`, import glTF/GLB, or open a bundled scene |
+| Open | Open a `.tajsproject` or `.scene`, import glTF/GLB, or open a bundled sample |
 | Left click, then V or G | Pick in Final lighting, then select or drag along the ground plane. Use the scene list to select in any pass preview |
 | Inspector | Rename objects, edit positions and dimensions, set base color, roughness, and metallic, or adjust the directional light. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
@@ -47,10 +47,10 @@ Use `--scene FILE` to open or capture a native scene or glTF/GLB. **Open > Textu
 
 ### Rendering and capture
 
-The Cornell-style fixture ships with the editor. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render.
+Open **Cornell lighting lab** for the bundled Cornell-style project. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render. The Reflections preview can use a world-space ray fallback for screen misses. Temporal antialiasing in the Lighting viewport uses camera reprojection and depth rejection, and restarts its history after scene changes.
 
 ```powershell
-./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/cornell.scene --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
+./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/lab.tajsproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
 ```
 
 The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.

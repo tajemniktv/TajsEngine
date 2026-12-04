@@ -13,7 +13,9 @@ namespace {
 constexpr wchar_t class_name[] = L"TajsEngineEditor";
 constexpr wchar_t viewport_class[] = L"TajsEngineViewport";
 constexpr wchar_t scene_filter[] = L"TajsEngine scene (*.scene)\0*.scene\0";
-constexpr wchar_t open_filter[] = L"Scenes and glTF (*.scene;*.gltf;*.glb)\0*.scene;*.gltf;*.glb\0"
+constexpr wchar_t project_filter[] = L"TajsEngine project (*.tajsproject)\0*.tajsproject\0";
+constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tajsproject;*.scene;*.gltf;*.glb\0"
+                                  L"TajsEngine project (*.tajsproject)\0*.tajsproject\0"
                                   L"TajsEngine scene (*.scene)\0*.scene\0"
                                   L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
@@ -141,6 +143,10 @@ std::filesystem::path Window::select_scene() const {
 
 std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {
     return file_dialog(true, scene_filter, L"scene", filename);
+}
+
+std::filesystem::path Window::select_project_destination(const std::wstring &filename) const {
+    return file_dialog(true, project_filter, L"tajsproject", filename);
 }
 
 std::filesystem::path Window::select_environment() const {

@@ -71,7 +71,9 @@ constexpr std::array render_numbers{
 static_assert(render_numbers.size() == static_cast<unsigned>(RenderParameter::EnvironmentStrength));
 
 bool uses_ray_scene(const FrameOptions &frame) {
-    return frame.technique == Technique::RayTraced || frame.output == Output::PathReference || frame.ray_ambient_occlusion;
+    const bool reflections = frame.screen_reflections || frame.output == Output::Reflections;
+    return frame.technique == Technique::RayTraced || frame.output == Output::PathReference ||
+           frame.ray_ambient_occlusion || (reflections && frame.hybrid_reflections);
 }
 
 float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
@@ -196,12 +198,26 @@ public:
             renderer_.draw(camera_, frame_, FrameDestination::Window, outline ? &*outline : nullptr);
             const auto path_samples = renderer_.path_samples();
             workspace_.set_timings(renderer_.timings(), path_samples);
-            redraw_ = frame_.output == Output::PathReference && path_samples != 0 && path_samples < frame_.reference_samples;
+            const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
+                                           path_samples < frame_.reference_samples;
+            const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
+                                          renderer_.temporal_pending();
+            redraw_ = reference_pending || temporal_pending;
         }
     }
 
 private:
     void open(const std::filesystem::path &path, bool editable) {
+        if (scene::is_project(path)) {
+            const auto project = scene::read_project(path);
+            const auto &startup = project.startup_scene;
+            auto document = scene::read_scene(startup);
+            const auto project_name = project.name.empty() ? path.stem().wstring() : wide(project.name);
+            establish(std::move(document), editable ? startup.stem().wstring() : project_name,
+                      editable && !scene::is_gltf(startup) ? startup : std::filesystem::path{});
+            workspace_.set_status(L"Opened project " + project_name);
+            return;
+        }
         auto document = scene::read_scene(path);
         const auto name = editable ? path.stem().wstring() : path.stem() == L"textured" ? L"Textured sample" :
             path.stem() == L"fixture" ? L"Shadow fixture" : L"Courtyard";
@@ -254,6 +270,21 @@ private:
         workspace_.set_status(L"Saved " + path_.filename().wstring());
         sync_view();
         return true;
+    }
+
+    void save_project() {
+        const auto destination = window_.select_project_destination(name_ + L".tajsproject");
+        if (destination.empty()) {
+            return;
+        }
+        if (!scene::is_project(destination)) {
+            throw std::runtime_error("Save projects with a .tajsproject extension.");
+        }
+        if ((path_.empty() || dirty()) && !save(false)) {
+            return;
+        }
+        save_project_file(destination, {utf8(destination.stem().wstring()), path_});
+        workspace_.set_status(L"Saved " + destination.filename().wstring());
     }
 
     void sync_view() {
@@ -577,8 +608,14 @@ private:
                     open(assets_ / L"textured.gltf", false);
                 }
                 break;
+            case Action::CornellProject:
+                if (finish_before_leaving()) {
+                    open(assets_ / L"lab.tajsproject", false);
+                }
+                break;
             case Action::Save: save(false); break;
             case Action::SaveAs: save(true); break;
+            case Action::SaveProject: save_project(); break;
             case Action::Close: closed_ = finish_before_leaving(); break;
             case Action::Undo: restore(undo_, redo_); break;
             case Action::Redo: restore(redo_, undo_); break;
@@ -680,6 +717,18 @@ private:
             case Action::ToggleReflections: {
                 auto settings = current_.document.render_settings;
                 settings.screen_reflections = !settings.screen_reflections;
+                change_render_settings(settings);
+                break;
+            }
+            case Action::ToggleHybridReflections: {
+                auto settings = current_.document.render_settings;
+                settings.hybrid_reflections = !settings.hybrid_reflections;
+                change_render_settings(settings);
+                break;
+            }
+            case Action::ToggleTemporalAntialiasing: {
+                auto settings = current_.document.render_settings;
+                settings.temporal_antialiasing = !settings.temporal_antialiasing;
                 change_render_settings(settings);
                 break;
             }

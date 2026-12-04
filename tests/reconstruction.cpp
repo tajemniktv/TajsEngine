@@ -1,0 +1,110 @@
+#include "engine/renderer/frame/renderer.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+
+void require(bool condition, const char *message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+constexpr unsigned width = 99;
+constexpr unsigned height = 67;
+
+void verify_reflections(renderer::Renderer &renderer) {
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.directional_intensity = 0;
+
+    scene::SceneObject mirror;
+    mirror.id = scene::allocate_entity_id(document);
+    mirror.size = {4, 3, 0.1f};
+    mirror.material.roughness = 0.06f;
+    mirror.material.base_color = {0.1f, 0.1f, 0.1f};
+    mirror.material.metallic = 1.0f;
+    document.objects.push_back(mirror);
+    scene::SceneObject emitter;
+    emitter.id = scene::allocate_entity_id(document);
+    emitter.position = {0, 0, -8};
+    emitter.size = {4, 3, 0.1f};
+    emitter.material.base_color = {0, 0, 0};
+    emitter.material.metallic = 1.0f;
+    emitter.material.emission = {4, 0, 0};
+    document.objects.push_back(emitter);
+
+    renderer.set_scene(document, true);
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.output = renderer::Output::Reflections;
+    frame.ambient_occlusion = false;
+    const auto capture = [&] {
+        renderer.draw(document.camera, frame);
+        const auto data = renderer.capture();
+        const auto *pixel = data.data() + ((height / 2) * width + width / 2) * 4;
+        return std::array{unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2])};
+    };
+    const auto screen = capture();
+    frame.hybrid_reflections = true;
+    const auto hybrid = capture();
+    require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24,
+            "Only the world-ray fallback should see the emitter behind the camera.");
+    document.objects.pop_back();
+    renderer.set_scene(document, true);
+    require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");
+}
+
+void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &assets) {
+    auto document = scene::read_scene(assets / "lab.tajsproject");
+    require(document.objects.size() > 7, "The bundled project must resolve to its Cornell startup scene.");
+    renderer.set_scene(document, false);
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.temporal_antialiasing = true;
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "Enabling TAA should request history samples.");
+    const auto initial = renderer.capture();
+    for (unsigned sample = 1; sample < 8; ++sample) {
+        renderer.draw(document.camera, frame);
+    }
+    require(!renderer.temporal_pending(), "A stationary camera should settle after eight frames.");
+    require(initial != renderer.capture(), "Settling must change the jittered edge samples.");
+    const auto linear = renderer.capture_linear();
+    require(linear.width == width && linear.height == height &&
+                linear.pixels.size() == 4 * width * height, "Temporal history should provide linear HDR at viewport size.");
+
+    document.camera.position.x += 0.15f;
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "Camera motion should restart settling.");
+    frame.temporal_antialiasing = false;
+    renderer.draw(document.camera, frame);
+    require(!renderer.temporal_pending(), "Disabling TAA should stop settling.");
+}
+} // namespace
+
+int wmain(int argc, wchar_t **argv) {
+    try {
+        if (argc < 2) {
+            throw std::invalid_argument("Provide the staged asset directory.");
+        }
+        bool warp = true;
+        bool validate = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::wstring_view option = argv[i];
+            warp &= option != L"--hardware";
+            validate |= option == L"--validate";
+        }
+        graphics::Device device(nullptr, warp, validate);
+        renderer::Renderer renderer(device, argv[1]);
+        renderer.resize(width, height);
+        verify_reflections(renderer);
+        verify_temporal(renderer, argv[1]);
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

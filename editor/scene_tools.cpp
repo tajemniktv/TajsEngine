@@ -122,6 +122,27 @@ float object_hit(const Ray &ray, const scene::SceneObject &object) {
     }
     return std::numeric_limits<float>::infinity();
 }
+
+template<class Write>
+void write_atomically(const std::filesystem::path &path, const Write &write) {
+    auto temporary = path;
+    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    try {
+        std::ofstream target(temporary, std::ios::binary | std::ios::trunc);
+        if (!target) {
+            throw std::runtime_error("Could not create a temporary file in the selected directory.");
+        }
+        write(target);
+        target.close();
+        if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            throw std::runtime_error("Could not save to the selected file.");
+        }
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw;
+    }
+}
 } // namespace
 
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
@@ -162,23 +183,18 @@ void save_scene_file(const std::filesystem::path &path, const scene::SceneDocume
     if (CompareStringOrdinal(path.extension().c_str(), -1, L".scene", -1, TRUE) != CSTR_EQUAL) {
         throw std::runtime_error("Save scenes with a .scene extension.");
     }
-    auto temporary = path;
-    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-    try {
-        std::ofstream target(temporary, std::ios::binary | std::ios::trunc);
-        if (!target) {
-            throw std::runtime_error("Could not create a temporary scene file in the selected directory.");
-        }
+    write_atomically(path, [&](std::ostream &target) {
         scene::write_scene(target, document, path);
-        target.close();
-        if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            throw std::runtime_error("Could not save the scene to the selected file.");
-        }
-    } catch (...) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        throw;
+    });
+}
+
+void save_project_file(const std::filesystem::path &path, const scene::Project &project) {
+    if (!scene::is_project(path)) {
+        throw std::runtime_error("Save projects with a .tajsproject extension.");
     }
+    write_atomically(path, [&](std::ostream &target) {
+        scene::write_project(target, project, path);
+    });
 }
 
 std::wstring wide(std::string_view text) {

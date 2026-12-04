@@ -42,6 +42,7 @@ public:
     void title(const std::wstring &text) const;
     std::filesystem::path select_scene() const;
     std::filesystem::path select_scene_destination(const std::wstring &filename) const;
+    std::filesystem::path select_project_destination(const std::wstring &filename) const;
     std::filesystem::path select_environment() const;
     std::filesystem::path select_capture(const std::wstring &filename) const;
 

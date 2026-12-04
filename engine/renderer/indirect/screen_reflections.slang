@@ -1,7 +1,10 @@
 #include "frame.slangh"
 
 Texture2D<float4> reflection_normal_roughness : register(t1);
-Texture2D<float4> reflection_source : register(t2);
+#ifndef TAJS_REFLECTION_RADIANCE_REGISTER
+#define TAJS_REFLECTION_RADIANCE_REGISTER t2
+#endif
+Texture2D<float4> reflection_source : register(TAJS_REFLECTION_RADIANCE_REGISTER);
 
 cbuffer ReflectionCamera : register(b1) {
     row_major float4x4 inverse_view_projection;

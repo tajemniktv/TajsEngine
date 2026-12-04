@@ -1,7 +1,5 @@
-#include "ray_query.slangh"
+#include "ray_surface.slangh"
 #include "../emitters/environment.slangh"
-#include "../emitters/lights.slangh"
-#include "../materials/pbr.slangh"
 
 cbuffer ReferenceCamera : register(b1) {
     row_major float4x4 inverse_view_projection;
@@ -9,15 +7,6 @@ cbuffer ReferenceCamera : register(b1) {
 
 static const float path_infinity = 3.402823e38;
 static const uint path_max_bounces = 16;
-
-struct PathMaterial {
-    float3 base_color;
-    float3 emission;
-    float3 geometric_normal;
-    float3 normal;
-    float roughness;
-    float metallic;
-};
 
 uint path_hash(uint input) {
     const uint state = input * 747796405u + 2891336453u;
@@ -30,114 +19,6 @@ float path_random(inout uint state) {
     return float(state >> 8u) * (1.0 / 16777216.0);
 }
 
-float3 path_normalize(float3 vector, float3 fallback) {
-    const float length_squared = dot(vector, vector);
-    return isfinite(length_squared) && length_squared > 1e-20 ? vector * rsqrt(length_squared) : fallback;
-}
-
-float4 path_texture(uint binding, RayHit hit) {
-    const uint texture = binding & 255u;
-    if (texture == 0u) {
-        return 1.0;
-    }
-    const uint sampler = (binding >> 9u) & 15u;
-    const float2 uv = (binding & 256u) == 0u ? hit.uv0 : hit.uv1;
-    // The reference has no propagated ray footprint yet. Use the same base image for every hit.
-    return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
-        material_samplers[NonUniformResourceIndex(sampler)], uv, 0.0);
-}
-
-float3 path_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial material) {
-    const uint binding = material.textures.z;
-    if ((binding & 255u) == 0u) {
-        return geometric;
-    }
-    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
-    const bool second_uv = (binding & 256u) != 0u;
-    const float2 uv_a = second_uv ? triangle.uv1_a : triangle.uv0_a;
-    const float2 uv_b = second_uv ? triangle.uv1_b : triangle.uv0_b;
-    const float2 uv_c = second_uv ? triangle.uv1_c : triangle.uv0_c;
-    const float2 ab = uv_b - uv_a;
-    const float2 ac = uv_c - uv_a;
-    const float uv_determinant = ab.x * ac.y - ab.y * ac.x;
-    if (abs(uv_determinant) < 1e-12) {
-        return geometric;
-    }
-
-    // Reconstruct the tangent frame from the selected UV set and the actual affine triangle.
-    const float3x3 world_to_local = (float3x3)ray_instances[hit.instance].world_to_local;
-    const float3 cofactor_x = cross(world_to_local[1], world_to_local[2]);
-    const float3 cofactor_y = cross(world_to_local[2], world_to_local[0]);
-    const float3 cofactor_z = cross(world_to_local[0], world_to_local[1]);
-    const float determinant = dot(world_to_local[0], cofactor_x);
-    if (determinant == 0.0 || !isfinite(determinant)) {
-        return geometric;
-    }
-    const float3x3 local_to_world = transpose(float3x3(cofactor_x, cofactor_y, cofactor_z)) / determinant;
-    const float3 edge_ab = mul(triangle.b - triangle.a, local_to_world);
-    const float3 edge_ac = mul(triangle.c - triangle.a, local_to_world);
-    float3 tangent = (edge_ab * ac.y - edge_ac * ab.y) / uv_determinant;
-    const float3 bitangent = (edge_ac * ab.x - edge_ab * ac.x) / uv_determinant;
-    tangent -= geometric * dot(geometric, tangent);
-    tangent = path_normalize(tangent, 0.0);
-    if (dot(tangent, tangent) == 0.0) {
-        return geometric;
-    }
-    const float3 cross_bitangent = cross(geometric, tangent);
-    const float sign = dot(cross_bitangent, bitangent) < 0.0 ? -1.0 : 1.0;
-    float3 mapped = 2.0 * path_texture(binding, hit).xyz - 1.0;
-    mapped.xy *= material.material_factors.z;
-    return path_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + geometric * mapped.z, geometric);
-}
-
-PathMaterial path_material(RayHit hit, float3 view) {
-    const RayGpuMaterial source = ray_materials[hit.instance];
-    PathMaterial material;
-    material.base_color = saturate(source.color_opacity.rgb * path_texture(source.textures.x, hit).rgb);
-    material.emission = max(source.emission_cutoff.rgb * path_texture(source.emissive_sided.x, hit).rgb, 0.0);
-    const float2 packed = path_texture(source.textures.y, hit).gb;
-    material.roughness = clamp(source.material_factors.x * packed.x, pbr_min_roughness, 1.0);
-    material.metallic = saturate(source.material_factors.y * packed.y);
-    material.geometric_normal = dot(hit.geometric_normal, view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
-    material.normal = path_shading_normal(hit, material.geometric_normal, source);
-    if (dot(material.normal, view) <= 0.0 || dot(material.normal, material.geometric_normal) <= 0.0) {
-        material.normal = material.geometric_normal;
-    }
-    return material;
-}
-
-float path_bias(float3 position) {
-    return max(0.00025, max(max(abs(position.x), abs(position.y)), abs(position.z)) * 0.00000025);
-}
-
-float3 path_direct(RayHit hit, PathMaterial material, float3 view) {
-    float3 result = 0.0;
-    const float bias = path_bias(hit.position);
-    uint light_count, stride;
-    scene_lights.GetDimensions(light_count, stride);
-    [loop] for (uint index = 0u; index < light_count; ++index) {
-        const AnalyticLight light = scene_lights[index];
-        float3 direction = light.direction;
-        float3 incident = light.radiance;
-        float distance = path_infinity;
-        if (light.kind != 0u && !local_light_incident(light, hit.position, direction, incident, distance)) {
-            continue;
-        }
-        if (dot(material.geometric_normal, direction) <= 0.0 || dot(material.normal, direction) <= 0.0) {
-            continue;
-        }
-        if (light.shadows != 0u) {
-            const float3 shadow_origin = hit.position + (material.geometric_normal + direction) * bias;
-            if (ray_occluded(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias), true)) {
-                continue;
-            }
-        }
-        result += pbr_direct_light(material.base_color, material.roughness, material.metallic,
-                                   material.normal, view, direction) * incident;
-    }
-    return result;
-}
-
 float3 path_to_world(float3 local, float3 normal) {
     const float3 auxiliary = abs(normal.z) < 0.999 ? float3(0, 0, 1) : float3(0, 1, 0);
     const float3 tangent = normalize(cross(auxiliary, normal));
@@ -145,7 +26,7 @@ float3 path_to_world(float3 local, float3 normal) {
 }
 
 float path_ggx_pdf(float3 normal, float3 view, float3 outgoing, float alpha_squared) {
-    const float3 half_vector = path_normalize(view + outgoing, normal);
+    const float3 half_vector = ray_surface_normalize(view + outgoing, normal);
     const float nh = saturate(dot(normal, half_vector));
     const float vh = saturate(dot(view, half_vector));
     const float denominator = (1.0 - nh) * (1.0 + nh) + alpha_squared * nh * nh;
@@ -153,7 +34,7 @@ float path_ggx_pdf(float3 normal, float3 view, float3 outgoing, float alpha_squa
     return vh > 0.0 ? distribution * nh / (4.0 * vh) : 0.0;
 }
 
-bool path_scatter(PathMaterial material, float3 view, inout uint random_state,
+bool path_scatter(RaySurfaceMaterial material, float3 view, inout uint random_state,
                   out float3 direction, out float3 weight) {
     const float nv = saturate(dot(material.normal, view));
     const float3 f0 = pbr_normal_reflectance(material.base_color, material.metallic);
@@ -183,7 +64,7 @@ bool path_scatter(PathMaterial material, float3 view, inout uint random_state,
             direction = 0.0;
             return false;
         }
-        direction = path_normalize(reflect(-view, half_vector), material.normal);
+        direction = ray_surface_normalize(reflect(-view, half_vector), material.normal);
     } else {
         // Cosine hemisphere sampling has density NdotL / pi in solid angle.
         const float radius = sqrt(u);
@@ -220,9 +101,9 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         }
 
         const float3 view = -direction;
-        const PathMaterial material = path_material(hit, view);
+        const RaySurfaceMaterial material = ray_surface_material(hit, view);
         // Delta lights are sampled explicitly. Emissive triangles and the environment are reached by BSDF sampling.
-        radiance += throughput * (material.emission + path_direct(hit, material, view));
+        radiance += throughput * (material.emission + ray_surface_direct(hit, material, view));
         if (bounce + 1u == bounce_limit) {
             break;
         }
@@ -243,7 +124,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
             }
             throughput /= survival;
         }
-        origin = hit.position + material.geometric_normal * path_bias(hit.position);
+        origin = hit.position + material.geometric_normal * ray_surface_bias(hit.position);
         direction = continuation;
     }
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
@@ -265,7 +146,7 @@ float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV
     const float3 origin = camera_position.xyz;
     const float3 near_point = near_clip.xyz / near_clip.w - origin;
     const float3 far_point = far_clip.xyz / far_clip.w - origin;
-    const float3 direction = path_normalize(far_point, float3(0, 0, 1));
+    const float3 direction = ray_surface_normalize(far_point, float3(0, 0, 1));
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
     const float3 sample = path_sample(origin, direction, max(dot(near_point, direction), 0.0),
                                       dot(far_point, direction), bounce_limit, random_state);

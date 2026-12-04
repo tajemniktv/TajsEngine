@@ -131,7 +131,8 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
     for (const auto &path : scenes) {
         const auto scene = tajs::scene::read_scene(path);
         const bool need_rays = options.path_samples != 0 || !options.technique ||
-                               options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion;
+                               options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion ||
+                               scene.render_settings.hybrid_reflections;
         const auto uploads = renderer.set_scene(scene, need_rays);
         if (options.timings) {
             std::wcout << path.filename().wstring() << L" | " << uploads.meshes_in_use << L" resident meshes, "
@@ -170,6 +171,9 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                 frame.technique = static_cast<Technique>(technique);
                 frame.output = static_cast<Output>(index);
                 renderer.draw(scene.camera, frame);
+                while (frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending()) {
+                    renderer.draw(scene.camera, frame);
+                }
                 const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
                                       outputs[index].file_stem + L".png";
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
@@ -179,10 +183,10 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                 }
                 std::wcout << filename;
                 if (options.timings) {
-                    const auto &[culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, preview] = renderer.timings().milliseconds;
+                    const auto &[culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, reconstruction, preview] = renderer.timings().milliseconds;
                     std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
-                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, preview {:.3f}",
-                                              culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, preview);
+                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, temporal {:.3f}, preview {:.3f}",
+                                              culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, reconstruction, preview);
                 }
                 std::wcout << L'\n';
             }
