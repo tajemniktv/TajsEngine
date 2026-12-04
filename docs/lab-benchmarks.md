@@ -1,6 +1,6 @@
 # Lab benchmarks
 
-Run the native capture benchmark from the repository root with Python 3.11 or later. It uses the Release editor and its staged Cornell scene by default. Each run writes a separate directory under `.codex/temp/benchmarks/` with `lab.json`, capture logs, PNG previews, and linear PFM images.
+Run the native capture benchmark from the repository root with Python 3.11 or later. It uses the Release editor and its staged Cornell scene by default. Each run writes a separate directory under `.codex/temp/benchmarks/` with `lab.json` and the capture reports, logs, PNG previews, and linear PFM images from each invocation.
 
 ```powershell
 python tools/benchmarks/lab.py
@@ -12,10 +12,20 @@ Use `--exe` to select the installed `TajsEngine.exe` or a different staged build
 
 ## Cornell accuracy
 
-The benchmark renders two independent processes at the same reference sample count and compares their raw PFM hashes. It also renders raster lighting with ray-traced shadows and compares that PFM against the path reference. All three runs use the same authored camera, resolution, and scene lighting. The report includes linear RGB mean absolute error, root mean squared error, maximum absolute error, and RMSE relative to the reference's RGB root mean square. Finite-sample noise and differences between raster and path-traced lighting contribute to the error. Use the replay result to check determinism and increase `--reference-samples` when comparing subtle changes.
+The benchmark renders two independent processes at the same reference sample count and compares their raw PFM hashes. It also requests ray-traced shadows for a raster lighting capture and compares that PFM against the path reference. Its report records the effective shadow provider and any fallback. All three runs use the same authored camera, resolution, and scene lighting. The report includes linear RGB mean absolute error, root mean squared error, maximum absolute error, and RMSE relative to the reference's RGB root mean square. Finite-sample noise and differences between raster and path-traced lighting contribute to the error. Use the replay result to check determinism and increase `--reference-samples` when comparing subtle changes.
 
 ## Scale and culling
 
 The scale scene runs with hard shadows and otherwise identical settings in paired GPU-culling and direct-draw captures. The order alternates between pairs. Warmups exercise whole processes and are excluded from the summary. Every measured capture still starts a fresh engine process and includes any shadow or history initialization in the stage intervals where that work occurs. GPU timings cover the final captured frame. Process wall time also includes startup, upload, readback, and file output. This measures offscreen captures and does not measure presentation or steady interactive frame pacing.
 
-The report includes per-stage GPU times, local-memory telemetry after upload when available, and median and range across measured trials. The paired GPU time ratio divides direct-draw total by GPU-culling total. It is emitted only when every measured image is byte-identical and the culling timings confirm both modes. Use hardware reports for hardware comparisons. WARP and D3D12 validation runs are useful for correctness checks and should be compared under their own settings.
+The report includes per-stage GPU times, local-memory telemetry after upload when available, and median and range across measured trials. The paired GPU time ratio divides direct-draw total by GPU-culling total. It requires byte-identical measured images, matching culling execution flags, and complete timings for the executed passes. Use hardware reports for hardware comparisons. WARP and D3D12 validation runs are useful for correctness checks and should be compared under their own settings.
+
+## Capture reports
+
+```powershell
+.\cmake-build-release\TajsEngine.exe --scene .\cmake-build-release\assets\cornell.scene --technique ray --output lighting --linear --capture-dir .codex\temp\cornell --capture-report .codex\temp\cornell\capture.json
+```
+
+The capture report uses `schema_version: 1`. Each scene records residency and upload stats. Each capture records the output, requested and effective providers for the output and individual features, fallback reasons, reference sample counts, and artifact paths. Stage entries describe the final captured frame and distinguish work that executed, cached work, and work the view did not require. A stage's `milliseconds` is null when it has no measured duration. `--timings` also prints human-readable timing lines.
+
+The aggregate `lab.json` uses schema version 2. It links each native report and preserves its providers, pass status, and artifact paths. Totals and summary timings are null when an executed pass could not be measured.

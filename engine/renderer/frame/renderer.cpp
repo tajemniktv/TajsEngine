@@ -107,10 +107,11 @@ Renderer::FrameSlot::FrameSlot(Device &device)
                                         D3D12_RESOURCE_STATE_GENERIC_READ, L"Frame constants")) {}
 
 void Renderer::FrameSlot::read_timings(PassTimings &timings) const {
-    timestamps.read(timings.milliseconds);
+    timestamps.read(timings.milliseconds, timings.available);
     for (unsigned index = 0; index < stages.size(); ++index) {
         if (!stages[index]) {
             timings.milliseconds[index] = 0;
+            timings.available[index] = false;
         }
     }
 }

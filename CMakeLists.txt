@@ -24,6 +24,16 @@ endif()
 
 add_subdirectory(engine)
 
+add_library(tajs_capture STATIC
+    tools/capture/capture.cpp
+    tools/capture/capture_report.cpp
+)
+add_library(Tajs::Capture ALIAS tajs_capture)
+target_link_libraries(tajs_capture PUBLIC Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_capture PRIVATE /W4 /permissive-)
+endif()
+
 add_executable(TajsEngine
     editor/main.cpp
     editor/output_log.cpp
@@ -38,7 +48,7 @@ add_executable(TajsEngine
     editor/workspace.cpp
     editor/workspace_layout.cpp
 )
-target_link_libraries(TajsEngine PRIVATE Tajs::Engine comctl32 comdlg32 uxtheme)
+target_link_libraries(TajsEngine PRIVATE Tajs::Capture comctl32 comdlg32 uxtheme)
 if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()

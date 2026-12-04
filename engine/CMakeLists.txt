@@ -13,6 +13,7 @@ add_library(tajs_engine STATIC
     graphics/resources/resource.cpp
     graphics/shaders/bytecode.cpp
     graphics/synchronization/fence.cpp
+    platform/atomic_file.cpp
     platform/hdr_image.cpp
     platform/image.cpp
     platform/png.cpp

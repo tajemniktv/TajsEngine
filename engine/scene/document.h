@@ -177,6 +177,8 @@ EntityId allocate_entity_id(SceneDocument &document);
 void reparent(SceneDocument &document, EntityId entity, EntityId parent);
 void remove_entity(SceneDocument &document, EntityId entity);
 void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
+// Edits the entity's material instance. Returns false if the authored factor is already equal.
+bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness);
 DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
@@ -192,5 +194,7 @@ void write_project(std::ostream &target, const Project &project, const std::file
 SceneDocument read_scene(const std::filesystem::path &path);
 void write_scene(std::ostream &target, const SceneDocument &document,
                  const std::filesystem::path &destination = {});
+void save_project_file(const std::filesystem::path &path, const Project &project);
+void save_scene_file(const std::filesystem::path &path, const SceneDocument &document);
 
 } // namespace tajs::scene

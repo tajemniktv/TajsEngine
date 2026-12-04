@@ -1,0 +1,148 @@
+#include "tools/capture/capture.h"
+
+#include <array>
+#include <cmath>
+#include <format>
+#include <ostream>
+#include <string>
+#include <string_view>
+
+namespace tajs::capture {
+namespace {
+using namespace renderer;
+
+std::string json_string(std::string_view text) {
+    std::string result = "\"";
+    for (const unsigned char byte : text) {
+        if (byte == '"' || byte == '\\') {
+            result += '\\';
+        }
+        if (byte < 0x20) {
+            result += std::format("\\u{:04x}", byte);
+        } else {
+            result += static_cast<char>(byte);
+        }
+    }
+    result += '"';
+    return result;
+}
+
+std::string json_path(const std::filesystem::path &path) {
+    if (path.empty()) {
+        return "null";
+    }
+    const auto utf8 = path.generic_u8string();
+    return json_string({reinterpret_cast<const char *>(utf8.data()), utf8.size()});
+}
+
+std::string_view provider_id(FrameProvider provider) {
+    switch (provider) {
+        case FrameProvider::Unavailable: return {};
+        case FrameProvider::ShadowDepth: return "shadow_depth";
+        case FrameProvider::HardShadows: return "hard_shadows";
+        case FrameProvider::FilteredShadows: return "filtered_shadows";
+        case FrameProvider::ContactHardeningShadows: return "contact_hardening_shadows";
+        case FrameProvider::RayTracedShadows: return "ray_traced_shadows";
+        case FrameProvider::CameraSurfaces: return "camera_surfaces";
+        case FrameProvider::ScreenSpaceOcclusion: return "screen_space_occlusion";
+        case FrameProvider::RayTracedOcclusion: return "ray_traced_occlusion";
+        case FrameProvider::RasterLighting: return "raster_lighting";
+        case FrameProvider::TemporalLighting: return "temporal_lighting";
+        case FrameProvider::ScreenSpaceReflections: return "screen_space_reflections";
+        case FrameProvider::HybridReflections: return "hybrid_reflections";
+        case FrameProvider::RasterMaterial: return "raster_material";
+        case FrameProvider::EnvironmentDiffuse: return "environment_diffuse";
+        case FrameProvider::DiffuseProbes: return "diffuse_probes";
+        case FrameProvider::SoftwarePath: return "software_path";
+    }
+    return {};
+}
+
+std::string_view fallback_id(FrameFallback fallback) {
+    switch (fallback) {
+        case FrameFallback::None: return {};
+        case FrameFallback::RaySceneUnavailable: return "ray_scene_unavailable";
+    }
+    return {};
+}
+
+std::string json_provider(const ProviderChoice &provider) {
+    const auto identifier = [](std::string_view value) { return value.empty() ? "null" : json_string(value); };
+    return std::format("{{\"requested\": {}, \"effective\": {}, \"fallback\": {}}}",
+                       identifier(provider_id(provider.requested)), identifier(provider_id(provider.effective)),
+                       identifier(fallback_id(provider.fallback)));
+}
+
+void write_frame(std::ostream &out, const FrameReport &report) {
+    constexpr std::array names{"culling", "shadow", "surfaces", "visibility", "ao", "probes", "lighting",
+                               "reflections", "materials", "reference", "temporal", "preview"};
+    static_assert(names.size() == static_cast<unsigned>(Stage::Count));
+    const auto &plan = report.plan;
+    const auto output = plan.requested.output;
+    const auto technique = plan.requested.technique;
+    const auto samples = report.samples_per_pixel;
+    out << std::format("        {{\"output\": {}, \"technique\": {},\n"
+                       "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {},\n"
+                       "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
+                       "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
+                       "                       \"reflections\": {}, \"diffuse\": {}}},\n"
+                       "         \"stages\": {{\n",
+                       json_path(outputs[static_cast<unsigned>(output)].file_stem),
+                       output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
+                       samples ? std::to_string(plan.requested.reference_samples) : "null",
+                       samples ? std::to_string(*samples) : "null",
+                       json_path(report.display), json_path(report.linear),
+                       json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion),
+                       json_provider(plan.reflections), json_provider(plan.diffuse));
+    for (unsigned index = 0; index < names.size(); ++index) {
+        const auto stage = static_cast<Stage>(index);
+        const auto &pass = plan.pass(stage);
+        const auto ms = report.timings.stage(stage);
+        const bool measured = pass.execute && report.timings.measured(stage) && std::isfinite(ms) && ms >= 0.0;
+        out << std::format("           \"{}\": {{\"required\": {}, \"executed\": {}, \"cached\": {}, \"milliseconds\": {}}}{}\n",
+                           names[index], pass.required, pass.execute, pass.required && !pass.execute,
+                           measured ? std::format("{}", ms) : "null", index + 1 == names.size() ? "" : ",");
+    }
+    out << "         }}";
+}
+
+void write_scene(std::ostream &out, const SceneReport &report) {
+    const auto &uploads = report.uploads;
+    out << std::format("    {{\"path\": {}, \"resident_meshes\": {}, \"entities\": {},\n", json_path(report.path),
+                       uploads.meshes_in_use, report.entities);
+    out << "     \"local_memory\": ";
+    if (const auto &memory = report.local_memory) {
+        out << std::format("{{\"usage_bytes\": {}, \"budget_bytes\": {}}}", memory->usage_bytes, memory->budget_bytes);
+    } else {
+        out << "null";
+    }
+    out << std::format(",\n     \"uploads\": {{\"mesh_uploads\": {}, \"texture_uploads\": {}, \"instance_bytes\": {},\n"
+                       "                 \"ray_tlas_rebuilt\": {}, \"ray_blas_uploaded\": {}, \"ray_tlas_refitted\": {}}},\n",
+                       uploads.mesh_uploads, uploads.texture_uploads, uploads.instance_bytes, uploads.ray_tlas_rebuilt,
+                       uploads.ray_blas_uploaded, uploads.ray_tlas_refitted);
+    const auto &staging = report.staging;
+    out << std::format("     \"upload_staging\": {{\"staged_bytes\": {}, \"reusable_capacity_bytes\": {},\n"
+                       "                         \"reusable_allocations\": {}, \"reuses\": {},\n"
+                       "                         \"transient_allocations\": {}, \"deferred_resources\": {}}},\n"
+                       "     \"captures\": [\n",
+                       staging.staged_bytes, staging.reusable_capacity_bytes, staging.reusable_allocations, staging.reuses,
+                       staging.transient_allocations, staging.deferred_resources);
+    for (std::size_t index = 0; index < report.captures.size(); ++index) {
+        write_frame(out, report.captures[index]);
+        out << (index + 1 == report.captures.size() ? "\n" : ",\n");
+    }
+    out << "     ]}";
+}
+} // namespace
+
+void write_capture_report(std::ostream &out, const CaptureReport &report) {
+    out << std::format("{{\n  \"schema_version\": 1,\n  \"status\": \"success\",\n  \"resolution\": [{}, {}],\n"
+                       "  \"timing_scope\": \"final_frame\",\n  \"scenes\": [\n", report.width, report.height);
+    for (std::size_t index = 0; index < report.scenes.size(); ++index) {
+        write_scene(out, report.scenes[index]);
+        out << (index + 1 == report.scenes.size() ? "\n" : ",\n");
+    }
+    out << "  ]\n}\n";
+}
+
+} // namespace tajs::capture

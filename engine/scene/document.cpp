@@ -2,6 +2,7 @@
 #include "engine/core/log.h"
 
 #include "engine/assets/gltf.h"
+#include "engine/platform/atomic_file.h"
 
 #include <algorithm>
 #include <charconv>
@@ -113,11 +114,18 @@ void read_flag(std::istream &input, bool &value) {
     }
 }
 
-float read_surface_factor(std::istream &input) {
-    float factor;
-    if (!(input >> factor) || !std::isfinite(factor) || factor < 0 || factor > 1) {
+void validate_surface_factor(float factor) {
+    if (!std::isfinite(factor) || factor < 0 || factor > 1) {
         throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
     }
+}
+
+float read_surface_factor(std::istream &input) {
+    float factor = 0;
+    if (!(input >> factor)) {
+        throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
+    }
+    validate_surface_factor(factor);
     return factor;
 }
 
@@ -648,6 +656,22 @@ EntityId allocate_entity_id(SceneDocument &document) {
     return document.next_entity_id++;
 }
 
+bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness) {
+    validate_surface_factor(roughness);
+    const auto object = std::ranges::find(document.objects, entity, &SceneObject::id);
+    if (entity == 0 || object == document.objects.end()) {
+        throw std::runtime_error(std::format("Scene entity {} was not found.", entity));
+    }
+    if (!has_geometry(object->shape)) {
+        throw std::runtime_error(std::format("Scene entity {} has no surface material.", entity));
+    }
+    if (object->material.roughness == roughness) {
+        return false;
+    }
+    object->material.roughness = roughness;
+    return true;
+}
+
 void validate_camera_clip(const Camera &camera) {
     if (!std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
         camera.near_distance_m < std::numeric_limits<float>::min() || camera.far_distance_m <= camera.near_distance_m) {
@@ -1056,6 +1080,24 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         }
         write_object_transform_options(target, object);
     }
+}
+
+void save_project_file(const std::filesystem::path &path, const Project &project) {
+    if (!is_project(path)) {
+        throw std::runtime_error("Save projects with a .tajsproject extension.");
+    }
+    platform::write_atomic_file(path, [&](std::ostream &target) {
+        write_project(target, project, path);
+    });
+}
+
+void save_scene_file(const std::filesystem::path &path, const SceneDocument &document) {
+    if (normalized_extension(path) != L".scene") {
+        throw std::runtime_error("Save scenes with a .scene extension.");
+    }
+    platform::write_atomic_file(path, [&](std::ostream &target) {
+        write_scene(target, document, path);
+    });
 }
 
 } // namespace tajs::scene

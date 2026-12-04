@@ -62,7 +62,15 @@ For repeatable captures, run the offscreen mode. It uses the saved scene setting
 ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
+Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/lab-benchmarks.md#capture-reports) with the effective providers, pass execution, timings, and artifact paths.
+
 Use `--scene FILE` to open or capture a project, native scene, or glTF/GLB. The textured scene in the Lab shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
+
+Use the same roughness edit as the Details panel from the command line. The entity ID is the number after `id` in a saved scene, and roughness ranges from 0 to 1.
+
+```powershell
+.\cmake-build-release\TajsEngine.exe --scene .\scene.scene --set-roughness 42 0.35 --save-scene .\roughness-study.scene
+```
 
 Use **File → Save Project** to persist changes to the asset catalog. **Reimport** refreshes geometry and inherited material properties on matching instances in the active scene. It preserves authored instance properties. Child position fields are relative to the parent. Deleting a parent promotes its children while preserving their world placement.
 

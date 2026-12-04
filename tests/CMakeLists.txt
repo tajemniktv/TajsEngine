@@ -2,6 +2,20 @@ add_test(NAME renderer.warp_capture
     COMMAND TajsEngine --warp --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 
+add_executable(tajs_capture_report_test capture_report.cpp)
+target_link_libraries(tajs_capture_report_test PRIVATE Tajs::Capture)
+add_dependencies(tajs_capture_report_test TajsEngineAssets)
+if(MSVC)
+    target_compile_options(tajs_capture_report_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME renderer.capture_report_fallback
+    COMMAND "${CMAKE_COMMAND}"
+            "-Dcapturer=$<TARGET_FILE:tajs_capture_report_test>"
+            "-Dassets=$<TARGET_FILE_DIR:TajsEngine>/assets"
+            "-Doutput=${CMAKE_CURRENT_BINARY_DIR}/capture-report"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/capture_report.cmake"
+)
+
 add_executable(tajs_log_history_test log_history.cpp)
 target_link_libraries(tajs_log_history_test PRIVATE Tajs::Engine)
 if(MSVC)

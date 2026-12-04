@@ -48,7 +48,9 @@ struct SceneUploadStats {
 
 struct PassTimings {
     std::array<double, static_cast<unsigned>(Stage::Count)> milliseconds{};
+    std::array<bool, static_cast<unsigned>(Stage::Count)> available{};
     double stage(Stage stage) const { return milliseconds[static_cast<unsigned>(stage)]; }
+    bool measured(Stage stage) const { return available[static_cast<unsigned>(stage)]; }
 };
 
 struct ShadowTechnique {

@@ -5,9 +5,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <fstream>
 #include <limits>
-#include <stdexcept>
 #include <string_view>
 #include <unordered_map>
 
@@ -138,26 +136,6 @@ float object_hit(const Ray &ray, const scene::SceneObject &object, const XMMATRI
     return std::numeric_limits<float>::infinity();
 }
 
-template<class Write>
-void write_atomically(const std::filesystem::path &path, const Write &write) {
-    auto temporary = path;
-    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
-    try {
-        std::ofstream target(temporary, std::ios::binary | std::ios::trunc);
-        if (!target) {
-            throw std::runtime_error("Could not create a temporary file in the selected directory.");
-        }
-        write(target);
-        target.close();
-        if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            throw std::runtime_error("Could not save to the selected file.");
-        }
-    } catch (...) {
-        std::error_code ignored;
-        std::filesystem::remove(temporary, ignored);
-        throw;
-    }
-}
 } // namespace
 
 std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) {
@@ -257,24 +235,6 @@ std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float
         return std::nullopt;
     }
     return XMFLOAT3{ray.origin.x + ray.direction.x * distance, elevation, ray.origin.z + ray.direction.z * distance};
-}
-
-void save_scene_file(const std::filesystem::path &path, const scene::SceneDocument &document) {
-    if (CompareStringOrdinal(path.extension().c_str(), -1, L".scene", -1, TRUE) != CSTR_EQUAL) {
-        throw std::runtime_error("Save scenes with a .scene extension.");
-    }
-    write_atomically(path, [&](std::ostream &target) {
-        scene::write_scene(target, document, path);
-    });
-}
-
-void save_project_file(const std::filesystem::path &path, const scene::Project &project) {
-    if (!scene::is_project(path)) {
-        throw std::runtime_error("Save projects with a .tajsproject extension.");
-    }
-    write_atomically(path, [&](std::ostream &target) {
-        scene::write_project(target, project, path);
-    });
 }
 
 std::wstring wide(std::string_view text) {

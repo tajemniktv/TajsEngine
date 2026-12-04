@@ -16,12 +16,6 @@ import time
 
 
 ROOT = Path(__file__).resolve().parents[2]
-SAMPLE_COUNT = re.compile(r"\| (\d+) samples/pixel\s*$", re.MULTILINE)
-GPU_TIMINGS = re.compile(r"\| GPU ms: ([^\r\n]+)")
-RESIDENCY = re.compile(
-    r"\| (\d+) resident meshes, (\d+) entities"
-    r"(?:, local memory (\d+(?:\.\d+)?)/(\d+(?:\.\d+)?) MiB)?"
-)
 
 
 def sha256(path):
@@ -31,8 +25,9 @@ def sha256(path):
 
 def capture(exe, scene, directory, size, common_flags, extra_flags, timeout):
     directory.mkdir()
+    report_path = directory / "capture.json"
     command = [str(exe), "--scene", str(scene), "--capture-dir", str(directory),
-               "--size", size, *common_flags, *extra_flags]
+               "--capture-report", str(report_path), "--size", size, *common_flags, *extra_flags]
     log = directory / "capture.log"
     started = time.perf_counter()
     try:
@@ -45,9 +40,23 @@ def capture(exe, scene, directory, size, common_flags, extra_flags, timeout):
     log.write_bytes(result.stdout)
     if result.returncode != 0:
         raise RuntimeError(f"TajsEngine exited with code {result.returncode}. See {log}")
-    return {"command": command, "process_seconds": duration, "log": str(log)}, result.stdout.decode(
-        "utf-8", errors="replace"
-    )
+    try:
+        report = json.loads(report_path.read_text(encoding="utf-8"))
+        if report["schema_version"] != 1 or report["status"] != "success":
+            raise ValueError("Expected a successful capture report with schema version 1.")
+        if report["resolution"] != list(map(int, size.split("x"))):
+            raise ValueError(f"Expected a capture at {size}.")
+        scene_report, = report["scenes"]
+        if Path(scene_report["path"]).resolve() != scene.resolve():
+            raise ValueError(f"Expected a report for {scene}.")
+        captured, = scene_report["captures"]
+    except (OSError, KeyError, TypeError, ValueError) as error:
+        raise RuntimeError(f"Invalid capture report {report_path}: {error}") from error
+    record = {
+        "command": command, "process_seconds": duration, "log": str(log), "capture_report": str(report_path),
+        "providers": captured["providers"], "stages": captured["stages"], "artifacts": captured["artifacts"],
+    }
+    return record, scene_report, captured
 
 
 def read_pfm(path, size):
@@ -87,30 +96,31 @@ def rgb_error(reference, candidate):
 
 
 def raster_capture(exe, scene, directory, size, common_flags, technique, culling, timeout):
-    flags = ["--technique", technique, "--output", "lighting", "--linear", "--timings"]
+    flags = ["--technique", technique, "--output", "lighting", "--linear"]
     if not culling:
         flags.append("--no-gpu-culling")
-    record, output = capture(exe, scene, directory, size, common_flags, flags, timeout)
-    timing_lines = GPU_TIMINGS.findall(output)
-    residency = RESIDENCY.search(output)
-    if len(timing_lines) != 1 or not residency:
-        raise RuntimeError(f"Expected timings and residency for one lighting capture. See {record['log']}")
-    timings = {}
-    for item in timing_lines[0].split(","):
-        name, value = item.strip().rsplit(None, 1)
-        if name in timings:
-            raise RuntimeError(f"Duplicate GPU stage timing. See {record['log']}")
-        timings[name] = float(value)
-    if not {"culling", "lighting", "preview"} <= timings.keys() or any(
-            not math.isfinite(value) or value < 0 for value in timings.values()):
-        raise RuntimeError(f"Invalid GPU stage timings. See {record['log']}")
-    pfm = directory / f"{scene.stem}-{technique}-lighting.pfm"
+    record, scene_report, captured = capture(exe, scene, directory, size, common_flags, flags, timeout)
+    if captured["output"] != "lighting" or captured["technique"] != technique or not captured["artifacts"]["linear"]:
+        raise RuntimeError(f"Expected a linear {technique} lighting capture. See {record['capture_report']}")
+    stages = captured["stages"]
+    timings = {"AO" if name == "ao" else name: stage["milliseconds"] for name, stage in stages.items()}
+    executed = []
+    for stage in stages.values():
+        milliseconds = stage["milliseconds"]
+        if milliseconds is not None and (not stage["executed"] or not math.isfinite(milliseconds) or milliseconds < 0):
+            raise RuntimeError(f"Invalid GPU stage timing. See {record['capture_report']}")
+        if stage["executed"]:
+            executed.append(milliseconds)
+    total = sum(executed) if executed and None not in executed else None
+    pfm = Path(captured["artifacts"]["linear"])
+    memory = scene_report["local_memory"]
+    mib = 1024**2
     record.update({
         "pfm": str(pfm), "pfm_sha256": sha256(pfm),
-        "gpu_stage_ms": timings, "gpu_stage_total_ms": sum(timings.values()),
-        "resident_meshes": int(residency[1]), "entities": int(residency[2]),
-        "post_upload_local_memory_mib": float(residency[3]) if residency[3] else None,
-        "local_memory_budget_mib": float(residency[4]) if residency[4] else None,
+        "gpu_stage_ms": timings, "gpu_stage_total_ms": total,
+        "resident_meshes": scene_report["resident_meshes"], "entities": scene_report["entities"],
+        "post_upload_local_memory_mib": memory["usage_bytes"] / mib if memory is not None else None,
+        "local_memory_budget_mib": memory["budget_bytes"] / mib if memory is not None else None,
     })
     return record
 
@@ -122,15 +132,19 @@ def cornell_benchmark(args, exe, scene, output, flags):
     samples = args.reference_samples
     for name in ("reference", "reference_repeat"):
         directory = output / f"cornell-{name}"
-        record, log = capture(exe, scene, directory, args.cornell_size, flags,
-                              ["--path-samples", str(samples)], args.timeout)
-        if SAMPLE_COUNT.findall(log) != [str(samples)]:
-            raise RuntimeError(f"Unexpected reference sample count. See {record['log']}")
-        pfm = directory / f"{scene.stem}-path-reference.pfm"
+        record, _, captured = capture(exe, scene, directory, args.cornell_size, flags,
+                                      ["--path-samples", str(samples)], args.timeout)
+        if (captured["output"] != "path-reference" or captured["requested_samples_per_pixel"] != samples or
+                captured["samples_per_pixel"] != samples or not captured["artifacts"]["linear"]):
+            raise RuntimeError(f"Unexpected path reference capture. See {record['capture_report']}")
+        pfm = Path(captured["artifacts"]["linear"])
         captures[name] = {**record, "samples_per_pixel": samples, "pfm": str(pfm), "pfm_sha256": sha256(pfm)}
     raster = raster_capture(exe, scene, output / "cornell-raster", args.cornell_size,
                             flags, "ray", True, args.timeout)
     captures["raster"] = raster
+    visibility = raster["providers"]["visibility"]
+    if visibility["fallback"] is not None:
+        print(f"  Shadow provider fell back to {visibility['effective']} ({visibility['fallback']})", flush=True)
     reference = read_pfm(Path(captures["reference"]["pfm"]), args.cornell_size)
     for name in ("reference_repeat", "raster"):
         candidates[name] = rgb_error(reference, read_pfm(Path(captures[name]["pfm"]), args.cornell_size))
@@ -141,19 +155,19 @@ def cornell_benchmark(args, exe, scene, output, flags):
             "reference_exact_replay": same_reference, "captures": captures, "linear_errors": candidates}
 
 
-def timing_summary(records, key):
-    values = [record[key] for record in records]
+def timing_summary(values):
+    if None in values:
+        return None
     return {"median": statistics.median(values), "min": min(values), "max": max(values)}
 
 
 def culling_summary(records):
+    stages = [record["gpu_stage_ms"] for record in records]
+    stage_summaries = {name: timing_summary([trial[name] for trial in stages]) for name in stages[0]}
     return {
-        "gpu_stage_total_ms": timing_summary(records, "gpu_stage_total_ms"),
-        "process_seconds": timing_summary(records, "process_seconds"),
-        "median_stage_ms": {
-            stage: statistics.median(record["gpu_stage_ms"][stage] for record in records)
-            for stage in records[0]["gpu_stage_ms"]
-        },
+        "gpu_stage_total_ms": timing_summary([record["gpu_stage_total_ms"] for record in records]),
+        "process_seconds": timing_summary([record["process_seconds"] for record in records]),
+        "median_stage_ms": {name: summary["median"] if summary else None for name, summary in stage_summaries.items()},
     }
 
 
@@ -181,11 +195,13 @@ def scale_benchmark(args, exe, scene, output, flags):
     summaries = {mode: culling_summary([pair["captures"][mode] for pair in trials]) for mode in ("on", "off")}
     captures = [record for pair in trials for record in pair["captures"].values()]
     exact = len({record["pfm_sha256"] for record in captures}) == 1
-    culling_on_observed = all(pair["captures"]["on"]["gpu_stage_ms"]["culling"] > 0 for pair in trials)
-    culling_off_observed = all(pair["captures"]["off"]["gpu_stage_ms"]["culling"] == 0 for pair in trials)
-    qualified = exact and culling_on_observed and culling_off_observed
+    culling_on_observed = all(pair["captures"]["on"]["stages"]["culling"]["executed"] for pair in trials)
+    culling_off_observed = all(not pair["captures"]["off"]["stages"]["culling"]["executed"] for pair in trials)
+    complete_timings = all(record["gpu_stage_total_ms"] is not None for record in captures)
+    qualified = (exact and culling_on_observed and culling_off_observed and complete_timings and
+                 all(pair["captures"]["on"]["gpu_stage_total_ms"] > 0 for pair in trials))
     ratio = None
-    if qualified and summaries["on"]["gpu_stage_total_ms"]["median"] > 0:
+    if qualified:
         ratio = statistics.median(
             pair["captures"]["off"]["gpu_stage_total_ms"] / pair["captures"]["on"]["gpu_stage_total_ms"]
             for pair in trials
@@ -250,7 +266,7 @@ def main():
     build = build_fingerprint(exe, assets)
     scenes = {scene: sha256(scene) for scene in [cornell, scale] if scene is not None}
     report = {
-        "schema_version": 1, "utc": datetime.now(timezone.utc).isoformat(), "backend": args.backend,
+        "schema_version": 2, "utc": datetime.now(timezone.utc).isoformat(), "backend": args.backend,
         "d3d12_validation": args.validate, "executable": str(exe), **build,
         "timing_scope": "Fresh process per capture. GPU intervals are for the final frame and exclude initialization and readback.",
         "warmup_pairs": args.warmups if scale else 0, "measured_pairs": args.trials if scale else 0,
@@ -261,7 +277,7 @@ def main():
             report["scale"] = scale_benchmark(args, exe, scale, output, flags)
         if build != build_fingerprint(exe, assets) or any(sha256(path) != digest for path, digest in scenes.items()):
             raise RuntimeError("The executable, shaders, or a scene entry file changed during the run. Repeat the run with fixed inputs.")
-    except (OSError, RuntimeError, ValueError) as error:
+    except (OSError, RuntimeError, ValueError, KeyError, TypeError) as error:
         report["error"] = str(error)
         print(f"Lab benchmark: {error}", file=sys.stderr)
     destination = output / "lab.json"

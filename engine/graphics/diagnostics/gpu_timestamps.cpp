@@ -26,8 +26,8 @@ void GpuTimestamps::resolve(ID3D12GraphicsCommandList &list) const {
     list.ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, count_, readback_.Get(), 0);
 }
 
-void GpuTimestamps::read(std::span<double> milliseconds) const {
-    if (milliseconds.size() != count_ - 1) {
+void GpuTimestamps::read(std::span<double> milliseconds, std::span<bool> available) const {
+    if (milliseconds.size() != count_ - 1 || available.size() != milliseconds.size()) {
         throw std::invalid_argument("GPU timestamp output does not match the interval count.");
     }
     const D3D12_RANGE read_range{0, count_ * sizeof(std::uint64_t)};
@@ -35,7 +35,8 @@ void GpuTimestamps::read(std::span<double> milliseconds) const {
     check(readback_->Map(0, &read_range, &data), "Map completed GPU timestamps");
     const auto *ticks = static_cast<const std::uint64_t *>(data);
     for (unsigned index = 0; index < milliseconds.size(); ++index) {
-        milliseconds[index] = ticks[index + 1] >= ticks[index]
+        available[index] = frequency_ != 0 && ticks[index + 1] >= ticks[index];
+        milliseconds[index] = available[index]
             ? static_cast<double>(ticks[index + 1] - ticks[index]) * 1000.0 / static_cast<double>(frequency_) : 0.0;
     }
     const D3D12_RANGE no_writes{0, 0};

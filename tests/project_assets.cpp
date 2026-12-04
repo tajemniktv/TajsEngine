@@ -5,6 +5,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -17,6 +18,41 @@ void require(bool condition, const char *message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
+}
+
+void check_roughness() {
+    SceneDocument scene;
+    scene.objects = {
+        {.shape = Shape::Group, .id = 19},
+        {.shape = Shape::Box, .id = 42},
+        {.shape = Shape::Column, .id = 7},
+        {.shape = Shape::PointLight, .id = 3},
+    };
+    scene.objects[1].material.metallic = 0.25f;
+    require(set_material_roughness(scene, 42, 0.0f) && scene.objects[1].material.roughness == 0.0f &&
+                scene.objects[1].material.metallic == 0.25f && scene.objects[2].material.roughness == 0.62f,
+            "Editing by entity ID must change only the selected geometry's roughness, including zero.");
+    require(!set_material_roughness(scene, 42, 0.0f), "An unchanged roughness must be reported as a no-op.");
+    require(set_material_roughness(scene, 42, 1.0f), "Roughness must permit the upper bound.");
+
+    const auto reject = [&](EntityId id, float roughness) {
+        try {
+            static_cast<void>(set_material_roughness(scene, id, roughness));
+        } catch (const std::runtime_error &) {
+            return;
+        }
+        throw std::runtime_error("Roughness edit accepted invalid input.");
+    };
+    for (const auto id : {EntityId{0}, EntityId{19}, EntityId{3}, EntityId{100}}) {
+        reject(id, 0.5f);
+    }
+    for (const auto value : {-0.01f, 1.01f, std::numeric_limits<float>::infinity(),
+                             std::numeric_limits<float>::quiet_NaN()}) {
+        reject(42, value);
+    }
+    require(scene.objects[1].material.roughness == 1.0f && scene.objects[0].material.roughness == 0.62f &&
+                scene.objects[3].material.roughness == 0.62f,
+            "Rejected edits must leave the authored scene unchanged.");
 }
 
 void write_mesh(const std::filesystem::path &path, Fixture fixture) {
@@ -80,9 +116,11 @@ void check_reimport(const std::filesystem::path &directory, const std::filesyste
     auto &authored = scene.objects[0];
     authored.name = "Edited Beacon";
     authored.position.x = 9.0f;
-    authored.material.roughness = 0.2f;
     const auto id = authored.id;
     const auto old_mesh = authored.mesh;
+    require(set_material_roughness(scene, id, 0.2f) &&
+                authored.material.roughness == 0.2f && scene.objects[2].material.roughness == 0.8f,
+            "An imported material edit must leave other instances of the same primitive inherited.");
     const auto saved = directory / "authored.scene";
     {
         std::ofstream target(saved, std::ios::binary | std::ios::trunc);
@@ -95,6 +133,8 @@ void check_reimport(const std::filesystem::path &directory, const std::filesyste
     require(reloaded.objects[0].mesh_index == 1 && reloaded.objects[0].mesh->source_mesh_name == "Beacon" &&
                 reloaded.objects[1].mesh_index == 0 && reloaded.objects[1].mesh->source_mesh_name == "Bracket",
             "A saved scene must resolve named primitives after source reordering.");
+    require(reloaded.objects[0].material.roughness == 0.2f && reloaded.objects[2].material.roughness == 0.4f,
+            "Only the edited instance should retain a serialized roughness override.");
     const auto fresh = assets::load_gltf(source);
     require(reimport_mesh_asset(scene, source, fresh) == 3, "Reimport should refresh every source instance.");
     require(authored.id == id && authored.name == "Edited Beacon" && authored.position.x == 9.0f &&
@@ -124,6 +164,7 @@ int wmain(int argc, wchar_t **argv) {
         std::filesystem::create_directories(directory);
         const auto source = directory / "sample.gltf";
         write_mesh(source, Fixture::Original);
+        check_roughness();
         check_catalog(directory, source);
         check_reimport(directory, source);
         return 0;

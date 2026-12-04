@@ -16,7 +16,7 @@ public:
 
     void stamp(ID3D12GraphicsCommandList &list, unsigned slot) const;
     void resolve(ID3D12GraphicsCommandList &list) const;
-    void read(std::span<double> milliseconds) const;
+    void read(std::span<double> milliseconds, std::span<bool> available) const;
 
 private:
     Microsoft::WRL::ComPtr<ID3D12QueryHeap> queries_;

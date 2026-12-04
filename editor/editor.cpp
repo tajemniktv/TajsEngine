@@ -368,7 +368,7 @@ private:
         if (bundled(destination)) {
             throw std::runtime_error("Save a copy of bundled scenes outside the installed assets folder.");
         }
-        save_scene_file(destination, current_.document);
+        scene::save_scene_file(destination, current_.document);
         path_ = std::filesystem::absolute(destination).lexically_normal();
         active_scene_ = path_;
         if (std::ranges::find(project_.scenes, path_) == project_.scenes.end()) {
@@ -419,7 +419,7 @@ private:
         if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
             project.scenes.push_back(active_scene_);
         }
-        save_project_file(destination, project);
+        scene::save_project_file(destination, project);
         project_ = std::move(project);
         project_path_ = std::filesystem::absolute(destination).lexically_normal();
         project_assets_dirty_ = false;
@@ -810,9 +810,16 @@ private:
         if (field < first_axis || field >= static_cast<unsigned>(Field::Count)) {
             return;
         }
+        if (field == roughness) {
+            if (object && scene::has_geometry(object->shape) && displayed_value(object->material.roughness) != value &&
+                scene::set_material_roughness(document, object->id, number_from(value, std::numeric_limits<float>::max()))) {
+                change(std::move(document), current_.selection);
+            }
+            return;
+        }
         const bool local_light = object && scene::is_local_light(object->shape);
         const bool light_field = field >= first_light_value;
-        const bool material_field = field >= roughness && !light_field;
+        const bool material_field = field == static_cast<unsigned>(Field::Metallic);
         const bool dimension = field >= first_size && field < roughness;
         const bool distance = object && (field < first_size || field == static_cast<unsigned>(Field::LightRange) ||
                                           (dimension && object->shape != Shape::Mesh));
@@ -822,8 +829,7 @@ private:
                 component = light_value(document, object, field);
             }
         } else if (material_field && object && !local_light) {
-            auto &material = object->material;
-            component = field == roughness ? &material.roughness : &material.metallic;
+            component = &object->material.metallic;
         } else if (dimension && object && !local_light) {
             component = &axis(object->size, field - first_size);
         } else if (field < first_size) {
