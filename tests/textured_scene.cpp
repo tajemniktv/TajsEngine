@@ -1,4 +1,5 @@
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/materials/material_textures.h"
 
 #include <algorithm>
 #include <fstream>
@@ -43,6 +44,76 @@ bool has_sample(const Pixels &image, unsigned from, unsigned to, std::uint8_t r,
         }
     }
     return false;
+}
+
+std::shared_ptr<const assets::ImageAsset> solid_texture(bool visible) {
+    // Keep distinct CPU asset identities even when multiple instances use the same tiny PNG.
+    static constexpr std::uint8_t blue[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x32, 0xbe, 0x0f,
+        0x00, 0x01, 0x7f, 0x01, 0x25, 0xde, 0x1d, 0xf0, 0xb2, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    static constexpr std::uint8_t red[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x78, 0xae, 0x25, 0x09,
+        0x00, 0x03, 0x26, 0x01, 0x2b, 0x54, 0xc3, 0x43, 0xd8, 0x00, 0x00, 0x00,
+        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const auto bytes = visible ? std::span(red) : std::span(blue);
+    return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
+}
+
+void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewer) {
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    constexpr unsigned texture_count = 260;
+    for (unsigned index = 0; index < texture_count; ++index) {
+        auto &object = document.objects.emplace_back();
+        object.id = scene::allocate_entity_id(document);
+        object.position.x = 120;
+        object.material.base_color = {1, 1, 1};
+        object.material.base_color_texture.image = solid_texture(false);
+    }
+    auto &visible = document.objects.back();
+    visible.position.x = 0;
+    visible.material.base_color_texture.image = solid_texture(true);
+
+    if (renderer::MaterialTextures::capacity_for(device) == renderer::MaterialTextures::tier1_capacity) {
+        bool reported_limit = false;
+        try {
+            viewer.set_scene(document, false);
+        } catch (const std::length_error &) {
+            reported_limit = true;
+        }
+        require(reported_limit, "Tier 1 should report when a scene exceeds its texture binding limit.");
+        std::cout << "Verified the Tier 1 material binding limit.\n";
+        return;
+    }
+
+    const auto initial = viewer.set_scene(document, false);
+    require(initial.texture_uploads == texture_count, "All 260 distinct material texture views should publish.");
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.output = renderer::Output::BaseColor;
+    frame.ambient_occlusion = false;
+    const auto capture = [&] {
+        viewer.draw(document.camera, frame);
+        return viewer.capture();
+    };
+    const auto many = capture();
+    require(has_sample(many, width / 2 - 1, width / 2 + 1, 231, 42, 25),
+            "A visible texture above slot 255 must sample its own SRV.");
+    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    // Keep the highest binding resident while freeing earlier slots used by a submitted frame.
+    document.objects.erase(document.objects.begin(), document.objects.end() - 1);
+    require(viewer.set_scene(document, false).texture_uploads == 0,
+            "Removing lower texture slots must preserve the retained high binding.");
+    require(capture() == many, "Releasing earlier textures must preserve the high binding's pixels.");
+    std::cout << "Verified 260 material views and sampling past slot 255.\n";
 }
 
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
@@ -147,6 +218,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
             "Saving must preserve imported asset sharing, stable IDs, and material overrides.");
     viewer.set_scene(reopened, true);
     require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
+    check_extended_bindings(device, viewer);
 }
 } // namespace
 

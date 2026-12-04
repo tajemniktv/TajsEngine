@@ -19,7 +19,7 @@ Fence::~Fence() {
     CloseHandle(event_);
 }
 
-void Fence::signal_and_wait(ID3D12CommandQueue &queue) {
+std::uint64_t Fence::signal(ID3D12CommandQueue &queue) {
     const auto next_value = value_ + 1;
     const HRESULT signal = queue.Signal(fence_.Get(), next_value);
     if (FAILED(signal)) {
@@ -27,22 +27,41 @@ void Fence::signal_and_wait(ID3D12CommandQueue &queue) {
         check(signal, "Signal graphics fence");
     }
     value_ = next_value;
-    const HRESULT set_event = fence_->SetEventOnCompletion(value_, event_);
+    return value_;
+}
+
+void Fence::wait(std::uint64_t value) {
+    const auto completed = fence_->GetCompletedValue();
+    if (completed == UINT64_MAX) {
+        check_device_removed(device_, "Check graphics fence");
+    }
+    if (completed >= value) {
+        return;
+    }
+    const HRESULT set_event = fence_->SetEventOnCompletion(value, event_);
     if (FAILED(set_event)) {
         check_device_removed(device_, "Set fence completion event");
         check(set_event, "Set fence completion event");
     }
 
-    const DWORD wait_result = WaitForSingleObject(event_, 30'000);
-    const DWORD wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
-    // Device removal can wake a fence wait as if the submitted work completed.
-    check_device_removed(device_, "Wait for graphics fence");
-    if (wait_result == WAIT_FAILED) {
-        check(HRESULT_FROM_WIN32(wait_error), "Wait for graphics fence");
+    const auto deadline = GetTickCount64() + 30'000;
+    for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64()) {
+        const DWORD wait_result = WaitForSingleObject(event_, static_cast<DWORD>(deadline - now));
+        const DWORD wait_error = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+        // A stale event from a previous timeout or device removal can wake the wait early.
+        const auto observed = fence_->GetCompletedValue();
+        check_device_removed(device_, "Wait for graphics fence");
+        if (wait_result == WAIT_FAILED) {
+            check(HRESULT_FROM_WIN32(wait_error), "Wait for graphics fence");
+        }
+        if (observed >= value) {
+            return;
+        }
+        if (wait_result != WAIT_OBJECT_0) {
+            break;
+        }
     }
-    if (wait_result != WAIT_OBJECT_0) {
-        throw std::runtime_error("The GPU did not complete the submitted frame.");
-    }
+    throw std::runtime_error("The GPU did not complete the submitted frame.");
 }
 
 } // namespace tajs::graphics

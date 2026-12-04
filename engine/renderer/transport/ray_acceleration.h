@@ -27,11 +27,12 @@ struct RayGeometryTriangle {
     DirectX::XMFLOAT3 a;
     std::uint32_t source_triangle;
     DirectX::XMFLOAT3 b;
-    std::uint32_t padding_0 = 0;
+    std::uint32_t normal_a;
     DirectX::XMFLOAT3 c;
-    std::uint32_t padding_1 = 0;
+    std::uint32_t normal_b;
     DirectX::XMFLOAT2 uv0_a, uv0_b, uv0_c;
     DirectX::XMFLOAT2 uv1_a, uv1_b, uv1_c;
+    std::uint32_t normal_c;
 };
 
 struct RayGpuInstance {
@@ -41,9 +42,10 @@ struct RayGpuInstance {
     std::array<std::uint32_t, 2> padding{};
 };
 
-static_assert(sizeof(RayGeometryTriangle) == 96);
+static_assert(sizeof(RayGeometryTriangle) == 100);
 static_assert(offsetof(RayGeometryTriangle, uv0_a) == 48);
 static_assert(offsetof(RayGeometryTriangle, uv1_a) == 72);
+static_assert(offsetof(RayGeometryTriangle, normal_c) == 96);
 static_assert(sizeof(RayGpuInstance) == 80);
 static_assert(offsetof(RayGpuInstance, blas_root) == 64);
 

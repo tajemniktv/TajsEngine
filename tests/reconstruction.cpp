@@ -76,6 +76,18 @@ void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &
     require(linear.width == width && linear.height == height &&
                 linear.pixels.size() == 4 * width * height, "Temporal history should provide linear HDR at viewport size.");
 
+    document.objects.front().material.emission = {80, 30, 8};
+    renderer.set_scene(document, false);
+    renderer.draw(document.camera, frame);
+    require(renderer.temporal_pending(), "A material edit should restart settling.");
+    const auto first_after_edit = renderer.capture_linear().pixels;
+    frame.temporal_antialiasing = false;
+    renderer.draw(document.camera, frame);
+    frame.temporal_antialiasing = true;
+    renderer.draw(document.camera, frame);
+    require(first_after_edit == renderer.capture_linear().pixels,
+            "The first frame after an edit must match a fresh temporal history.");
+
     document.camera.position.x += 0.15f;
     renderer.draw(document.camera, frame);
     require(renderer.temporal_pending(), "Camera motion should restart settling.");

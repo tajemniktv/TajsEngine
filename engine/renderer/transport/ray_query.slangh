@@ -14,11 +14,12 @@ struct RayGeometryTriangle {
     float3 a;
     uint source_triangle;
     float3 b;
-    uint padding_0;
+    uint normal_a;
     float3 c;
-    uint padding_1;
+    uint normal_b;
     float2 uv0_a, uv0_b, uv0_c;
     float2 uv1_a, uv1_b, uv1_c;
+    uint normal_c;
 };
 
 struct RayGpuInstance {
@@ -164,7 +165,7 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     const float cutoff = material.emission_cutoff.w;
     if (cutoff > 0.0) {
         const uint binding = material.textures.x;
-        const float2 uv = (binding & 256u) == 0u ?
+        const float2 uv = (binding & 65536u) == 0u ?
             ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c, barycentrics) :
             ray_interpolate_uv(triangle.uv1_a, triangle.uv1_b, triangle.uv1_c, barycentrics);
         if (material.color_opacity.w * sample_alpha(binding, uv) < cutoff) {

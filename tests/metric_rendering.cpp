@@ -115,7 +115,11 @@ void verify_metric_camera(renderer::Renderer &renderer) {
 }
 
 void verify_probes(renderer::Renderer &renderer, const std::filesystem::path &assets) {
-    const auto scene = scene::read_scene(assets / "lab.tajsproject");
+    auto scene = scene::read_scene(assets / "lab.tajsproject");
+    for (auto &object : scene.objects) {
+        object.position.x += 50.0f;
+    }
+    scene.camera.position.x += 50.0f;
     renderer.set_scene(scene, true);
     auto frame = renderer::frame_options(scene.render_settings);
     frame.output = renderer::Output::ProbeDiffuse;
@@ -134,6 +138,18 @@ void verify_probes(renderer::Renderer &renderer, const std::filesystem::path &as
             "A static probe update should be skipped after publication.");
     require(renderer.timings().stage(renderer::Stage::Shadow) == 0,
             "Unchanged light transforms and casters should reuse their shadow maps.");
+
+    for (auto &object : scene.objects) {
+        if (!scene::is_local_light(object.shape)) {
+            object.material.emission = {80, 11, 3};
+        }
+    }
+    renderer.set_scene(scene, true);
+    renderer.draw(scene.camera, frame);
+    require(renderer.timings().stage(renderer::Stage::Probes) > 0 && renderer.capture() != lit,
+            "A material-only radiance edit must regenerate the translated probe grid.");
+    require(renderer.timings().stage(renderer::Stage::Shadow) == 0,
+            "A material-only emission edit must keep unchanged shadow maps cached.");
 }
 } // namespace
 

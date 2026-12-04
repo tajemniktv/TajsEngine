@@ -20,24 +20,45 @@ float3 ray_surface_normalize(float3 vector, float3 fallback) {
 }
 
 float4 ray_surface_texture(uint binding, RayHit hit) {
-    const uint texture = binding & 255u;
+    const uint texture = binding & 65535u;
     if (texture == 0u) {
         return 1.0;
     }
-    const uint sampler = (binding >> 9u) & 15u;
-    const float2 uv = (binding & 256u) == 0u ? hit.uv0 : hit.uv1;
+    const uint sampler = (binding >> 17u) & 15u;
+    const float2 uv = (binding & 65536u) == 0u ? hit.uv0 : hit.uv1;
     // The ray has no propagated texture footprint. Use the base image consistently across hits.
     return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
         material_samplers[NonUniformResourceIndex(sampler)], uv, 0.0);
 }
 
-float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial material) {
-    const uint binding = material.textures.z;
-    if ((binding & 255u) == 0u) {
-        return geometric;
+float3 unpack_normal(uint code, float3 fallback) {
+    if (code == 0x80008000u) {
+        return fallback;
     }
+    const float2 oct = float2(int(code << 16u) >> 16, int(code) >> 16) / 32767.0;
+    float3 normal = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    const float2 signs = float2(normal.x >= 0.0 ? 1.0 : -1.0, normal.y >= 0.0 ? 1.0 : -1.0);
+    normal.xy -= max(0.0, -normal.z) * signs;
+    return normalize(normal);
+}
+
+float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial material) {
     const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
-    const bool second_uv = (binding & 256u) != 0u;
+    const float3x3 world_to_local = (float3x3)ray_instances[hit.instance].world_to_local;
+    const float3 a = unpack_normal(triangle.normal_a, 0.0);
+    const float3 b = unpack_normal(triangle.normal_b, 0.0);
+    const float3 c = unpack_normal(triangle.normal_c, 0.0);
+    const float3 local_normal = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
+    float3 normal = ray_surface_normalize(mul(world_to_local, local_normal), geometric);
+    if (dot(normal, geometric) < 0.0) {
+        normal = -normal;
+    }
+
+    const uint binding = material.textures.z;
+    if ((binding & 65535u) == 0u) {
+        return normal;
+    }
+    const bool second_uv = (binding & 65536u) != 0u;
     const float2 uv_a = second_uv ? triangle.uv1_a : triangle.uv0_a;
     const float2 uv_b = second_uv ? triangle.uv1_b : triangle.uv0_b;
     const float2 uv_c = second_uv ? triangle.uv1_c : triangle.uv0_c;
@@ -45,33 +66,32 @@ float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial m
     const float2 ac = uv_c - uv_a;
     const float uv_determinant = ab.x * ac.y - ab.y * ac.x;
     if (abs(uv_determinant) < 1e-12) {
-        return geometric;
+        return normal;
     }
 
     // Reconstruct the tangent frame from the selected UV set and the actual affine triangle.
-    const float3x3 world_to_local = (float3x3)ray_instances[hit.instance].world_to_local;
     const float3 cofactor_x = cross(world_to_local[1], world_to_local[2]);
     const float3 cofactor_y = cross(world_to_local[2], world_to_local[0]);
     const float3 cofactor_z = cross(world_to_local[0], world_to_local[1]);
     const float determinant = dot(world_to_local[0], cofactor_x);
     if (determinant == 0.0 || !isfinite(determinant)) {
-        return geometric;
+        return normal;
     }
     const float3x3 local_to_world = transpose(float3x3(cofactor_x, cofactor_y, cofactor_z)) / determinant;
     const float3 edge_ab = mul(triangle.b - triangle.a, local_to_world);
     const float3 edge_ac = mul(triangle.c - triangle.a, local_to_world);
     float3 tangent = (edge_ab * ac.y - edge_ac * ab.y) / uv_determinant;
     const float3 bitangent = (edge_ac * ab.x - edge_ab * ac.x) / uv_determinant;
-    tangent -= geometric * dot(geometric, tangent);
+    tangent -= normal * dot(normal, tangent);
     tangent = ray_surface_normalize(tangent, 0.0);
     if (dot(tangent, tangent) == 0.0) {
-        return geometric;
+        return normal;
     }
-    const float3 cross_bitangent = cross(geometric, tangent);
+    const float3 cross_bitangent = cross(normal, tangent);
     const float sign = dot(cross_bitangent, bitangent) < 0.0 ? -1.0 : 1.0;
     float3 mapped = 2.0 * ray_surface_texture(binding, hit).xyz - 1.0;
     mapped.xy *= material.material_factors.z;
-    return ray_surface_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + geometric * mapped.z, geometric);
+    return ray_surface_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + normal * mapped.z, normal);
 }
 
 RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
@@ -94,9 +114,8 @@ float ray_surface_bias(float3 position) {
     return world_ray_bias(position);
 }
 
-float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) {
+float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias) {
     float3 result = 0.0;
-    const float bias = ray_surface_bias(hit.position);
     uint light_count, stride;
     scene_lights.GetDimensions(light_count, stride);
     [loop] for (uint index = 0u; index < light_count; ++index) {
@@ -120,6 +139,10 @@ float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) 
                                    material.normal, view, direction) * incident;
     }
     return result;
+}
+
+float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) {
+    return ray_surface_direct(hit, material, view, ray_surface_bias(hit.position));
 }
 
 #endif

@@ -72,18 +72,27 @@ void append_matrices(std::vector<XMFLOAT4X4> &matrices, const AnalyticLight &lig
 } // namespace
 
 LocalShadowMaps::LocalShadowMaps(Device &device, std::vector<XMFLOAT4X4> matrices)
-    : device_(device), slices_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, max_layers,
-                               D3D12_DESCRIPTOR_HEAP_FLAG_NONE, L"Local shadow slices") {
+    : device_(device) {
     publish(std::move(matrices));
 }
 
-std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights) {
+unsigned LocalShadowMaps::layer_budget(const Device &device) {
+    constexpr std::uint64_t bytes_per_layer = extent * extent * sizeof(float);
+    if (const auto memory = device.video_memory_budget(); memory && memory->budget_bytes != 0) {
+        return static_cast<unsigned>(std::clamp(memory->budget_bytes / (8 * bytes_per_layer),
+                                                std::uint64_t{32}, std::uint64_t{max_layers}));
+    }
+    return 128;
+}
+
+std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget) {
     std::vector<XMFLOAT4X4> matrices;
-    matrices.reserve(LocalShadowMaps::max_layers);
+    layer_budget = std::min(layer_budget, LocalShadowMaps::max_layers);
+    matrices.reserve(std::min<std::size_t>(lights.size() * 6, layer_budget));
     for (auto &light : lights) {
         light.shadow_slice = no_local_shadow_slice;
         const auto needed = light.kind == point_light ? point_directions.size() : 1;
-        if (matrices.size() + needed <= LocalShadowMaps::max_layers && can_project(light)) {
+        if (matrices.size() + needed <= layer_budget && can_project(light)) {
             light.shadow_slice = static_cast<std::uint32_t>(matrices.size());
             append_matrices(matrices, light);
         }
@@ -128,14 +137,17 @@ void LocalShadowMaps::resize(unsigned layers) {
     check(native.CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),
           "Create local shadow depth array");
     check(depth->SetName(L"Local light shadow maps"), "Name local shadow depth array");
+    graphics::DescriptorHeap slices(native, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, layers,
+                                    D3D12_DESCRIPTOR_HEAP_FLAG_NONE, L"Local shadow slices");
     for (unsigned slice = 0; slice < layers; ++slice) {
         const D3D12_DEPTH_STENCIL_VIEW_DESC view{
             .Format = DXGI_FORMAT_D32_FLOAT,
             .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
             .Texture2DArray = {.MipSlice = 0, .FirstArraySlice = slice, .ArraySize = 1},
         };
-        native.CreateDepthStencilView(depth.Get(), &view, slices_.cpu(slice));
+        native.CreateDepthStencilView(depth.Get(), &view, slices.cpu(slice));
     }
+    slices_ = std::move(slices);
     depth_ = std::move(depth);
     layers_ = layers;
 }

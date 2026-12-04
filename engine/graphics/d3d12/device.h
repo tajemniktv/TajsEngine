@@ -39,7 +39,9 @@ public:
     std::optional<VideoMemoryBudget> video_memory_budget(
         DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList &begin();
-    void submit(bool present_frame = false);
+    void submit(bool present_frame = false, bool wait = true);
+    void wait_idle();
+    unsigned command_slot() const { return commands_->slot(); }
     void resize_swap_chain(unsigned width, unsigned height);
     void copy_to_back_buffer(ID3D12Resource &image);
 
@@ -50,11 +52,12 @@ public:
                            D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);
 
 private:
-    void validate() const;
+    void validate(bool clear);
 
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> info_;
+    UINT64 validation_cursor_ = 0;
     std::optional<CommandQueue> commands_;
     std::optional<SwapChain> swap_chain_;
 };

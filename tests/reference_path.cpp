@@ -6,6 +6,7 @@
 #include <fstream>
 #include <format>
 #include <iostream>
+#include <numbers>
 #include <stdexcept>
 #include <string_view>
 
@@ -54,15 +55,218 @@ void check_shape(const platform::LinearImage &capture) {
             "Reference readback must contain finite nonnegative channels.");
 }
 
-void check_pixel(const platform::LinearImage &capture, unsigned x, unsigned y, Rgb expected) {
-    const auto *pixel = capture.pixels.data() + (y * width + x) * 4;
+void check_pixel(const platform::LinearImage &capture, unsigned x, unsigned y, Rgb expected,
+                 float tolerance = 0.0001f) {
+    const auto *pixel = capture.pixels.data() + (y * capture.width + x) * 4;
     for (std::size_t channel = 0; channel < expected.size(); ++channel) {
-        if (std::abs(pixel[channel] - expected[channel]) > 0.0001f) {
+        if (!std::isfinite(pixel[channel]) || std::abs(pixel[channel] - expected[channel]) > tolerance) {
             throw std::runtime_error(std::format("Reference pixel ({}, {}) channel {} was {}, expected {}.",
                                                  x, y, channel, pixel[channel], expected[channel]));
         }
     }
     require(pixel[3] == 1.0f, "Reference output must carry opaque alpha.");
+}
+
+scene::SceneObject &add_patch(scene::SceneDocument &document) {
+    auto &patch = document.objects.emplace_back();
+    patch.id = scene::allocate_entity_id(document);
+    patch.size = {4, 4, 0.1f};
+    return patch;
+}
+
+renderer::FrameOptions reference_options(const scene::SceneDocument &document) {
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.output = renderer::Output::PathReference;
+    return frame;
+}
+
+void verify_direct(renderer::Renderer &viewer) {
+    constexpr double pi = std::numbers::pi_v<double>;
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.direction_to_light = {0, 0, -1};
+    document.directional_color = {1, 1, 1};
+    document.directional_intensity = 10;
+    auto &patch = add_patch(document);
+    patch.material.base_color = {1, 1, 1};
+    patch.material.roughness = 1;
+    patch.material.metallic = 1;
+    auto frame = reference_options(document);
+    frame.reference_bounces = 1;
+    frame.reference_samples = 1;
+    const auto capture = [&] {
+        viewer.set_scene(document, true);
+        viewer.draw(document.camera, frame);
+        return viewer.capture_linear(frame.output);
+    };
+    const auto check_center = [&](float expected, float tolerance) {
+        check_pixel(capture(), width / 2, height / 2, {expected, expected, expected}, tolerance);
+    };
+    // Unity-Fresnel GGX, alpha=1, normal incidence: F=1, D=1/pi, visibility=1/4.
+    const auto perpendicular = static_cast<float>(10 / (4 * pi));
+    check_center(perpendicular, 0.001f);
+
+    document.directional_intensity = 0;
+    auto &point = document.objects.emplace_back();
+    point.id = scene::allocate_entity_id(document);
+    point.shape = scene::Shape::PointLight;
+    point.position = {2, 0, -2.05f};
+    point.light.range = 20;
+    point.light.intensity = 80;
+    // 80 cd / (2^2 + 2^2) = 10 lx perpendicular to the ray. A 45-degree
+    // receiver and the rough GGX lobe give the remaining normal and masking terms.
+    const double incidence_cosine = std::sqrt(0.5);
+    const auto point_expected = static_cast<float>(10 * incidence_cosine / (2 * pi * (1 + incidence_cosine)));
+    check_center(point_expected, 0.035f);
+    point.position = {4, 0, -4.05f};
+    check_center(point_expected / 4, 0.008f);
+
+    auto &blocker = document.objects.emplace_back();
+    blocker.id = scene::allocate_entity_id(document);
+    blocker.position = {1, 0, -1.05f};
+    blocker.size = {0.35f, 0.5f, 0.35f};
+    check_center(0, 0.0001f);
+    document.objects[1].light.shadows = false;
+    check_center(point_expected / 4, 0.008f);
+}
+
+void verify_primary_projection(renderer::Renderer &viewer, const std::filesystem::path &environment) {
+    scene::SceneDocument document;
+    document.directional_intensity = 0;
+    document.environment.source = environment;
+    document.environment.strength = 0;
+    document.camera.position = {10'000, -10'000, -6};
+    document.camera.near_distance_m = 0.001f;
+    document.camera.far_distance_m = 100'000;
+    auto &patch = add_patch(document);
+    patch.position = {10'000, -10'000, 0};
+    patch.material.emission = {2, 3, 5};
+    auto frame = reference_options(document);
+    frame.reference_bounces = 1;
+    frame.reference_samples = 2;
+    const auto check_center = [&](Rgb expected) {
+        viewer.draw(document.camera, frame);
+        check_pixel(viewer.capture_linear(frame.output), width / 2, height / 2, expected);
+    };
+    viewer.set_scene(document, true);
+    check_center({2, 3, 5});
+    document.camera.far_distance_m = 3;
+    check_center({0, 0, 0});
+    require(viewer.path_samples() == 1, "Changing only the far clip must restart the path mean.");
+    document.camera.near_distance_m = 7;
+    document.camera.far_distance_m = 100'000;
+    check_center({0, 0, 0});
+}
+
+void verify_shading_normal(renderer::Renderer &viewer) {
+    constexpr double pi = std::numbers::pi_v<double>;
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.direction_to_light = {1, 0, -1};
+    document.directional_color = {1, 1, 1};
+    document.directional_intensity = 10;
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = {{{-10, -10, 0}, {0.8f, 0, -0.6f}},
+                      {{0, 10, 0}, {0, 0, -1}},
+                      {{10, -10, 0}, {0.8f, 0, -0.6f}}};
+    mesh->indices = {0, 1, 2};
+    mesh->min = {-10, -10, 0};
+    mesh->max = {10, 10, 0};
+    auto &object = document.objects.emplace_back();
+    object.id = scene::allocate_entity_id(document);
+    object.shape = scene::Shape::Mesh;
+    object.mesh = mesh;
+    object.material.base_color = {1, 1, 1};
+    object.material.roughness = 1;
+    object.material.metallic = 1;
+    auto frame = reference_options(document);
+    frame.reference_bounces = 1;
+    viewer.set_scene(document, true);
+    viewer.draw(document.camera, frame);
+    // The center's barycentrics are [1/4, 1/2, 1/4]. The resulting normal is
+    // normalize([0.4, 0, -0.8]), even though the geometric normal is [0, 0, -1].
+    const double normal_z = 2 / std::sqrt(5.0);
+    const double cosine_to_light = 3 / std::sqrt(10.0);
+    const auto expected = static_cast<float>(10 * cosine_to_light / (2 * pi * (cosine_to_light + normal_z)));
+    check_pixel(viewer.capture_linear(frame.output), width / 2, height / 2,
+                {expected, expected, expected}, 0.01f);
+}
+
+void verify_indirect(renderer::Renderer &viewer, const std::filesystem::path &environment) {
+    constexpr unsigned size = 32;
+    constexpr unsigned sample_count = 128;
+    viewer.resize(size, size);
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.directional_intensity = 0;
+    document.environment.source = environment;
+    document.environment.strength = 0.5f;
+    for (unsigned metal = 0; metal < 2; ++metal) {
+        auto &patch = add_patch(document);
+        patch.position.x = metal ? 4.0f : -4.0f;
+        patch.size = {8, 16, 0.1f};
+        patch.material.base_color = {1, 1, 1};
+        patch.material.roughness = 1;
+        patch.material.metallic = static_cast<float>(metal);
+    }
+    auto frame = reference_options(document);
+    frame.reference_bounces = 1;
+    frame.reference_samples = sample_count;
+    viewer.set_scene(document, true);
+    viewer.draw(document.camera, frame);
+    check_pixel(viewer.capture_linear(frame.output), size / 2, size / 2, {0, 0, 0});
+
+    frame.reference_bounces = 2;
+    for (unsigned pass = 0; pass < sample_count; ++pass) {
+        viewer.draw(document.camera, frame);
+        require(viewer.path_samples() == pass + 1, "The bounce count starts a new running mean.");
+    }
+    const auto image = viewer.capture_linear(frame.output);
+    constexpr std::array<double, 3> radiance{4.015625, 2.015625, 0.515625};
+    // With normal incidence and a unity-Fresnel alpha=1 GGX conductor, integrating
+    // the correlated Smith term over the hemisphere gives int_0^1 u / (1 + u) du.
+    const double metal_reflectance = 1 - std::log(2.0);
+    // The same integral applies to dielectric specular with its Fresnel term.
+    // The dielectric diffuse term integrates analytically to 0.96^2 * 20/21.
+    double dielectric_reflectance = 0.96 * 0.96 * 20 / 21;
+    constexpr unsigned intervals = 4096;
+    for (unsigned index = 0; index < intervals; ++index) {
+        const double u = (index + 0.5) / intervals;
+        const double fresnel = 0.04 + 0.96 * std::pow(1 - std::sqrt((1 + u) / 2), 5);
+        dielectric_reflectance += fresnel * u / (1 + u) / intervals;
+    }
+    constexpr unsigned patch_width = 4;
+    for (unsigned metal = 0; metal < 2; ++metal) {
+        const unsigned x_start = metal != 0 ? size / 2 + 1 : size / 2 - patch_width - 1;
+        const double reflectance = metal ? metal_reflectance : dielectric_reflectance;
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            double sum = 0;
+            for (unsigned y = (size - patch_width) / 2; y < (size + patch_width) / 2; ++y) {
+                for (unsigned x = x_start; x < x_start + patch_width; ++x) {
+                    sum += image.pixels[(y * size + x) * 4 + channel];
+                }
+            }
+            const double measured = sum / (patch_width * patch_width * radiance[channel]);
+            // Nearby pixels view the plane slightly off normal. The tolerance includes
+            // that angular variation and the stochastic error of 2048 samples.
+            if (!std::isfinite(measured) || std::abs(measured - reflectance) > 0.015) {
+                throw std::runtime_error(std::format("{} HDR hemispherical reflectance was {}, expected {}.",
+                                                     metal ? "Conductor" : "Dielectric", measured, reflectance));
+            }
+        }
+    }
+    frame.exposure_ev = -4;
+    viewer.draw(document.camera, frame);
+    require(viewer.path_samples() == sample_count && viewer.capture_linear(frame.output).pixels == image.pixels,
+            "Display exposure must leave the completed reference mean and samples unchanged.");
+
+    viewer.resize(size + 1, size);
+    viewer.resize(size, size);
+    for (unsigned pass = 0; pass < sample_count; ++pass) {
+        viewer.draw(document.camera, frame);
+    }
+    require(viewer.capture_linear(frame.output).pixels == image.pixels,
+            "Replaying the same camera and scene must exactly reproduce the scene-linear mean on one backend.");
 }
 
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
@@ -73,15 +277,12 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     scene::SceneDocument document;
     document.directional_intensity = 0;
     document.camera.position = {0, 0, -6};
-    auto &patch = document.objects.emplace_back();
-    patch.id = scene::allocate_entity_id(document);
-    patch.size = {4, 4, 0.1f};
+    auto &patch = add_patch(document);
     patch.material.emission = {2.5f, 0.5f, 0.125f};
     document.render_settings.reference_bounces = 1;
     document.render_settings.reference_samples = 4;
 
-    auto frame = renderer::frame_options(document.render_settings);
-    frame.output = renderer::Output::PathReference;
+    auto frame = reference_options(document);
     // Exposure applies only to the display preview.
     frame.exposure_ev = 1.5f;
     const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
@@ -133,6 +334,10 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     for (const auto [x, y] : {std::pair{0u, 0u}, std::pair{width / 2, height / 2}, std::pair{width - 1, height - 1}}) {
         check_pixel(sky, x, y, {4.015625f, 2.015625f, 0.515625f});
     }
+    verify_direct(viewer);
+    verify_primary_projection(viewer, environment.path());
+    verify_shading_normal(viewer);
+    verify_indirect(viewer, environment.path());
 }
 
 } // namespace

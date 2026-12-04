@@ -14,6 +14,24 @@ constexpr unsigned blas_leaf_size = 4;
 constexpr auto no_node = std::numeric_limits<std::uint32_t>::max();
 constexpr auto infinity = std::numeric_limits<float>::infinity();
 
+std::uint32_t pack_normal(XMFLOAT3 normal) {
+    const float scale = std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
+    if (!(scale > 0) || !std::isfinite(scale)) {
+        return 0x80008000u; // Reserved value outside the signed normalized range.
+    }
+    float x = normal.x / scale;
+    float y = normal.y / scale;
+    if (normal.z < 0) {
+        const auto folded_x = std::copysign(1.0f - std::abs(y), x < 0 ? -1.0f : 1.0f);
+        y = std::copysign(1.0f - std::abs(x), y < 0 ? -1.0f : 1.0f);
+        x = folded_x;
+    }
+    const auto encode = [](float value) {
+        return static_cast<std::uint16_t>(std::lround(value * 32'767.0f));
+    };
+    return static_cast<std::uint32_t>(encode(x)) | (static_cast<std::uint32_t>(encode(y)) << 16);
+}
+
 constexpr bool leaf(const RayBvhNode &node) {
     return (node.right_or_count & ray_bvh_leaf_flag) != 0;
 }
@@ -313,8 +331,9 @@ std::shared_ptr<const RayBlas> build_ray_blas(std::span<const assets::MeshVertex
         const auto &a = vertices[indices[index * 3]];
         const auto &b = vertices[indices[index * 3 + 1]];
         const auto &c = vertices[indices[index * 3 + 2]];
-        result->triangles_.push_back({a.position, index, b.position, 0, c.position, 0,
-                                      a.uv, b.uv, c.uv, a.uv1, b.uv1, c.uv1});
+        result->triangles_.push_back({a.position, index, b.position, pack_normal(a.normal),
+                                      c.position, pack_normal(b.normal), a.uv, b.uv, c.uv,
+                                      a.uv1, b.uv1, c.uv1, pack_normal(c.normal)});
     }
     return result;
 }

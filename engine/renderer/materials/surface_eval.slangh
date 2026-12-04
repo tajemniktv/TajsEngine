@@ -1,28 +1,32 @@
 #include "frame.slangh"
 
-Texture2D<float4> material_textures[112] : register(t4);
+#ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
+Texture2D<float4> material_textures[] : register(t0, space1);
+#else
+Texture2D<float4> material_textures[112] : register(t0, space1);
+#endif
 SamplerState material_samplers[9] : register(s1);
 
 float2 texture_uv(uint binding, float4 uv) {
-    return (binding & 256u) == 0 ? uv.xy : uv.zw;
+    return (binding & 65536u) == 0 ? uv.xy : uv.zw;
 }
 
 float4 sample_material_texture(uint binding, float2 uv) {
-    const uint texture = binding & 255u;
+    const uint texture = binding & 65535u;
     if (texture == 0) {
         return 1.0;
     }
-    const uint sampler = (binding >> 9u) & 15u;
+    const uint sampler = (binding >> 17u) & 15u;
     return material_textures[NonUniformResourceIndex(texture)].Sample(
         material_samplers[NonUniformResourceIndex(sampler)], uv);
 }
 
 float sample_alpha(uint binding, float2 uv) {
-    const uint texture = binding & 255u;
+    const uint texture = binding & 65535u;
     if (texture == 0) {
         return 1.0;
     }
-    const uint sampler = (binding >> 9u) & 15u;
+    const uint sampler = (binding >> 17u) & 15u;
     // The explicit level gives raster and software rays the same cutout contract.
     return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
         material_samplers[NonUniformResourceIndex(sampler)], uv, 0).a;
@@ -65,7 +69,7 @@ float3 shading_normal(Surface input, bool front_face) {
     const float2 uv = texture_uv(binding, input.uv);
     float3 tangent = input.tangent.xyz;
     float handedness = input.tangent.w;
-    if (handedness == 0.0 || (binding & 256u) != 0u) {
+    if (handedness == 0.0 || (binding & 65536u) != 0u) {
         const float3 dpdx = ddx(input.world);
         const float3 dpdy = ddy(input.world);
         const float2 duvdx = ddx(uv);

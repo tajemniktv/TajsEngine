@@ -2,6 +2,8 @@
 
 #include "engine/graphics/synchronization/fence.h"
 
+#include <array>
+
 namespace tajs::graphics {
 
 class CommandQueue {
@@ -13,15 +15,22 @@ public:
     ID3D12GraphicsCommandList &begin();
     ID3D12GraphicsCommandList &recording_list() const;
     void execute();
-    void retire();
-    void require_idle() const;
+    static constexpr unsigned slot_count = 3;
+    unsigned slot() const { return slot_; }
+    void retire(bool wait);
+    void wait_idle();
 
 private:
     enum class State { Idle, Recording, Submitted, Failed };
 
     Microsoft::WRL::ComPtr<ID3D12CommandQueue> queue_;
-    Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator_;
-    Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list_;
+    struct SubmissionSlot {
+        Microsoft::WRL::ComPtr<ID3D12CommandAllocator> allocator;
+        Microsoft::WRL::ComPtr<ID3D12GraphicsCommandList> list;
+        std::uint64_t fence = 0;
+    };
+    std::array<SubmissionSlot, slot_count> slots_;
+    unsigned slot_ = 0;
     Fence fence_;
     State state_ = State::Idle;
 };

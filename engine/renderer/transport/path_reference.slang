@@ -87,6 +87,14 @@ bool path_scatter(RaySurfaceMaterial material, float3 view, inout uint random_st
     return all(isfinite(weight));
 }
 
+float reference_ray_bias(RayHit hit, float3 normal, float3 incoming) {
+    // Stand clear of FP32 position and ray reconstruction error without tying transport
+    // to the editor camera's near plane or a global world-space shadow bias.
+    const float position_scale = dot(abs(hit.position), abs(normal));
+    const float travel_scale = hit.distance * abs(dot(incoming, normal));
+    return max(1.0e-7, (position_scale + travel_scale) * 4.76837158e-7);
+}
+
 float3 path_sample(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
                    uint bounce_limit, inout uint random_state) {
     float3 radiance = 0.0;
@@ -102,8 +110,9 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
 
         const float3 view = -direction;
         const RaySurfaceMaterial material = ray_surface_material(hit, view);
+        const float bias = reference_ray_bias(hit, material.geometric_normal, direction);
         // Delta lights are sampled explicitly. Emissive triangles and the environment are reached by BSDF sampling.
-        radiance += throughput * (material.emission + ray_surface_direct(hit, material, view));
+        radiance += throughput * (material.emission + ray_surface_direct(hit, material, view, bias));
         if (bounce + 1u == bounce_limit) {
             break;
         }
@@ -124,7 +133,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
             }
             throughput /= survival;
         }
-        origin = hit.position + material.geometric_normal * ray_surface_bias(hit.position);
+        origin = hit.position + material.geometric_normal * bias;
         direction = continuation;
     }
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);
@@ -141,15 +150,15 @@ float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV
     const float2 jitter = float2(jitter_x, jitter_y) - 0.5;
     const float2 sample_uv = uv + jitter / float2(width, height);
     const float2 ndc = sample_uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float4 near_clip = mul(float4(ndc, 0.0, 1.0), inverse_view_projection);
-    const float4 far_clip = mul(float4(ndc, 1.0, 1.0), inverse_view_projection);
-    const float3 origin = camera_position.xyz;
-    const float3 near_point = near_clip.xyz / near_clip.w - origin;
-    const float3 far_point = far_clip.xyz / far_clip.w - origin;
-    const float3 direction = ray_surface_normalize(far_point, float3(0, 0, 1));
+    // The inverse matrix has no camera translation. Its homogeneous xyz describes
+    // a direction at unit view depth, even when projected far-plane depth rounds to 1.
+    const float3 ray = mul(float4(ndc, 0.0, 1.0), inverse_view_projection).xyz;
+    const float ray_length = length(ray);
+    const float3 direction = ray / ray_length;
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
-    const float3 sample = path_sample(origin, direction, max(dot(near_point, direction), 0.0),
-                                      dot(far_point, direction), bounce_limit, random_state);
+    const float3 sample = path_sample(camera_position.xyz, direction,
+                                      camera_clip_distances.x * ray_length,
+                                      camera_clip_distances.y * ray_length, bounce_limit, random_state);
     if (sample_index == 0u) {
         return float4(sample, 1.0);
     }

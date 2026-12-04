@@ -83,17 +83,27 @@ set(viewer_assets
 )
 
 function(tajs_shader source entry stage)
-    set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}.dxil")
+    set(variant "")
+    set(shader_defines "")
+    if(ARGN)
+        set(variant "-extended")
+        set(shader_defines "-DTAJS_EXTENDED_MATERIAL_BINDINGS=1")
+    endif()
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
         COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_frame_dir}"
             -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
-            -matrix-layout-row-major -depfile "${output}.d" -o "${output}"
+            ${shader_defines} -matrix-layout-row-major -depfile "${output}.d" -o "${output}"
         DEPENDS "${source}" "${SLANG_COMPILER}"
         DEPFILE "${output}.d"
         VERBATIM
     )
-    set(viewer_assets ${viewer_assets} "${output}" PARENT_SCOPE)
+    list(APPEND viewer_assets "${output}")
+    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|MaterialPreview|HybridReflections|TraceReference|Shade)$")
+        tajs_shader("${source}" "${entry}" "${stage}" EXTENDED)
+    endif()
+    set(viewer_assets ${viewer_assets} PARENT_SCOPE)
 endfunction()
 
 set(shadow_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/shadow.slang")

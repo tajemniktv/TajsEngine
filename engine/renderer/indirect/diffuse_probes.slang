@@ -23,6 +23,11 @@ float3 probe_cosine_direction(uint sample, float azimuth_offset, float3 axis, fl
     return (tangent * cosine + bitangent * sine) * sqrt(radius_squared) + axis * sqrt(1.0 - radius_squared);
 }
 
+float probe_ray_bias(float3 position) {
+    const float coordinate_scale = max(max(abs(position.x), abs(position.y)), abs(position.z));
+    return max(clamp(probe_origin_spacing.w * 0.00001, 0.000001, 0.00025), coordinate_scale * 0.00000025);
+}
+
 float3 probe_first_hit_radiance(RayHit hit, float3 view) {
     const RaySurfaceMaterial material = ray_surface_material(hit, view);
     const float nv = saturate(dot(material.normal, view));
@@ -30,7 +35,7 @@ float3 probe_first_hit_radiance(RayHit hit, float3 view) {
                                                            : environment_radiance(material.normal);
     const float3 diffuse_environment = material.base_color * (1.0 - material.metallic) *
                                        pbr_dielectric_transmittance(nv) * environment;
-    return material.emission + ray_surface_direct(hit, material, view) + diffuse_environment;
+    return material.emission + ray_surface_direct(hit, material, view, probe_ray_bias(hit.position)) + diffuse_environment;
 }
 
 float4 UpdateDiffuseProbes(float4 position : SV_Position) : SV_Target0 {
@@ -58,7 +63,7 @@ float4 UpdateDiffuseProbes(float4 position : SV_Position) : SV_Target0 {
         const float3 direction = probe_cosine_direction(sample, azimuth_offset, axis, tangent, bitangent);
         RayHit hit;
         float3 incident;
-        if (path_options.z != 0u && ray_nearest(origin, direction, ray_surface_bias(origin), radius, hit)) {
+        if (path_options.z != 0u && ray_nearest(origin, direction, probe_ray_bias(origin), radius, hit)) {
             incident = probe_first_hit_radiance(hit, -direction);
             free_distance += saturate(hit.distance / radius);
         } else {

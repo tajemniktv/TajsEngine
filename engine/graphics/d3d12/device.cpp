@@ -52,7 +52,15 @@ Device::Device(HWND window, bool warp, bool validation) {
     }
 }
 
-Device::~Device() = default;
+Device::~Device() {
+    if (commands_) {
+        try {
+            commands_->wait_idle();
+        } catch (...) {
+            // GPU removal has already invalidated the queued work.
+        }
+    }
+}
 
 std::uint64_t Device::timestamp_frequency() const {
     return commands_->timestamp_frequency();
@@ -73,7 +81,7 @@ ID3D12GraphicsCommandList &Device::begin() try {
     throw;
 }
 
-void Device::submit(bool present_frame) {
+void Device::submit(bool present_frame, bool wait) {
     try {
         commands_->execute();
     } catch (...) {
@@ -81,21 +89,25 @@ void Device::submit(bool present_frame) {
         throw;
     }
     const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present() : S_OK;
-    // Retire both the copy and queued presentation before releasing a resized back buffer.
-    commands_->retire();
+    commands_->retire(wait);
     if (FAILED(present_result)) {
         check_device_removed(native(), "Present viewer frame");
         check(present_result, "Present viewer frame");
     }
-    validate();
+    validate(wait);
 }
 
-void Device::validate() const {
+void Device::wait_idle() {
+    commands_->wait_idle();
+    validate(true);
+}
+
+void Device::validate(bool clear) {
     if (!info_) {
         return;
     }
     const UINT64 count = info_->GetNumStoredMessages();
-    for (UINT64 index = 0; index < count; ++index) {
+    for (UINT64 index = validation_cursor_; index < count; ++index) {
         SIZE_T size = 0;
         check(info_->GetMessage(index, nullptr, &size), "Read D3D12 message size");
         std::vector<std::byte> storage(size);
@@ -106,12 +118,16 @@ void Device::validate() const {
                                                  message->pDescription));
         }
     }
-    info_->ClearStoredMessages();
+    validation_cursor_ = count;
+    if (clear) {
+        info_->ClearStoredMessages();
+        validation_cursor_ = 0;
+    }
 }
 
 void Device::resize_swap_chain(unsigned width, unsigned height) try {
     if (swap_chain_) {
-        commands_->require_idle();
+        wait_idle();
         swap_chain_->resize(width, height);
     }
 } catch (...) {

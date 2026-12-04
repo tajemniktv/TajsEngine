@@ -14,7 +14,9 @@ public:
     Fence(const Fence &) = delete;
     Fence &operator=(const Fence &) = delete;
 
-    void signal_and_wait(ID3D12CommandQueue &queue);
+    std::uint64_t signal(ID3D12CommandQueue &queue);
+    void wait(std::uint64_t value);
+    std::uint64_t latest() const { return value_; }
 
 private:
     ID3D12Device &device_;

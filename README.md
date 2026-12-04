@@ -22,7 +22,8 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 
 | Input | Action |
 | --- | --- |
-| Open | Open a `.tajsproject` or `.scene`, import glTF/GLB, or open a bundled sample |
+| File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
+| Project Scenes | Switch between scenes listed in the active project |
 | Left click, then V or G | Pick in Final lighting, then select or drag along the ground plane. Use the scene list to select in any pass preview |
 | Inspector | Rename objects, edit positions and dimensions, set base color, roughness, and metallic, or adjust the directional light. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
@@ -30,11 +31,12 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
 | Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
-| Settings or Ctrl+, | Tune shadows, ambient occlusion, screen-space reflections, and exposure under Scene. Toggle GPU timing display under Editor |
+| Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
+| Editor Settings or Ctrl+, | Set fly speed, GPU timing display, and distance units for the editor |
 | Output or 1–7 | Inspect final lighting, camera depth, surface normals, the shadow map, visibility, ambient occlusion, or reflections |
 | Save PNG or F12 | Save the selected output as a PNG |
 
-Scene settings apply to the live viewport, participate in undo, and are written with Ctrl+S to the `.scene` file. Editor preferences such as GPU timing display are saved per user at `%LOCALAPPDATA%\TajemnikTV\TajsEngine\settings.ini`. Restore Defaults resets the current settings scope.
+The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file. Editor Settings are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch.
 
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
@@ -43,17 +45,19 @@ For repeatable captures, run the offscreen mode. It uses the saved scene setting
 ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
-Use `--scene FILE` to open or capture a native scene or glTF/GLB. **Open > Textured sample** shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
+Use `--scene FILE` to open or capture a project, native scene, or glTF/GLB. The textured scene in the Lab shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
 
 ### Units
 
-Geometry, camera clip planes, light ranges, and effect distances are stored in meters. The editor accepts `mm`, `cm`, `m`, and `km`, such as `12 mm` or `1.5 km`. Unadorned distances are meters. Imported mesh scale stays dimensionless. Set the fly camera speed in meters per second under Editor settings.
+Geometry, camera clip planes, light ranges, and effect distances are stored in meters. The editor accepts `mm`, `cm`, `m`, and `km`, such as `12 mm` or `1.5 km`. Unadorned distances are meters. Imported mesh scale stays dimensionless. Enable **Always show meters** in Editor Settings for a fixed unit display. Input still accepts all four suffixes. Fly speed is in meters per second.
 
 Directional light illuminance is in lux (lx). Point and spot intensity is in candela (cd), with inverse-square falloff inside the authored range. Surface emission is linear RGB luminance in cd/m². Calibrate a Radiance environment with its luminance scale. Exposure compensation in EV changes the display mapping. Linear PFM capture records computed luminance before exposure compensation.
 
 ### Rendering and capture
 
-Open **Cornell lighting lab** for the bundled Cornell-style project. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render. The Reflections preview can use a world-space ray fallback for screen misses. Diffuse probes can replace the ambient diffuse approximation. The **Probe diffuse** output shows their contribution. Temporal antialiasing in the Lighting viewport uses camera reprojection and depth rejection, and restarts its history after scene changes.
+Lab’s Cornell scene combines point and spot lights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate scene-linear radiance. Scene Settings controls the sample limit, bounce limit, and Radiance HDR environment. The reference covers the current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many samples. The bounce limit truncates transport, and ray texture sampling uses mip level zero.
+
+The **Probe diffuse** output isolates cached diffuse lighting. The Lighting output can use temporal antialiasing. Changes to scene geometry, textures, materials, or lighting invalidate affected histories.
 
 ```powershell
 ./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/lab.tajsproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
@@ -63,4 +67,4 @@ The reference capture writes a display PNG and a scene-linear PFM. For raster ex
 
 ### Imported assets
 
-The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material textures use up to 111 typed texture views per scene with trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, imported mesh instances, one directional light, and multiple point and spot lights. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.
+The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, imported mesh instances, one directional light, and multiple point and spot lights. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.

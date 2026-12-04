@@ -18,12 +18,13 @@ inline constexpr auto no_local_shadow_slice = std::numeric_limits<std::uint32_t>
 
 // In scene order, reserve six contiguous views per point light and one per spot.
 // Only the supplied lights change. The caller can stage their GPU records before committing the atlas.
-std::vector<DirectX::XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights);
+std::vector<DirectX::XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget);
 
 class LocalShadowMaps {
 public:
     static constexpr unsigned extent = 512;
-    static constexpr unsigned max_layers = 32;
+    static constexpr unsigned max_layers = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
+    static unsigned layer_budget(const graphics::Device &device);
 
     explicit LocalShadowMaps(graphics::Device &device, std::vector<DirectX::XMFLOAT4X4> matrices = {});
 

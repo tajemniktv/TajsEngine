@@ -1,0 +1,86 @@
+#include "engine/renderer/frame/frame_targets.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/resources/resource.h"
+#include "engine/renderer/frame/frame_layout.h"
+
+namespace tajs::renderer {
+using namespace frame_layout;
+using graphics::create_texture_2d;
+using graphics::Device;
+
+bool FrameTargets::resize(unsigned width, unsigned height) {
+    if (width == 0 || height == 0 || (width == width_ && height == height_)) {
+        return false;
+    }
+    graphics_.wait_idle();
+    auto &device = graphics_.native();
+    D3D12_CLEAR_VALUE depth_clear{.Format = depth_format};
+    depth_clear.DepthStencil = {1, 0};
+    const auto visibility_clear = color_clear(visibility_format, visibility_background);
+    const auto lighting_clear = color_clear(lighting_format, light_background);
+    const auto radiance_clear = color_clear(lighting_format, empty_background);
+    const auto preview_clear = color_clear(Device::color_format, preview_background);
+    const auto occlusion_clear = color_clear(visibility_format, occlusion_background);
+    const auto surface_clear = color_clear(scene_color_format, empty_background);
+    auto view_depth = create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS,
+                                        D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL, D3D12_RESOURCE_STATE_DEPTH_WRITE,
+                                        &depth_clear, L"Camera depth");
+    auto visibility = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility");
+    auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting");
+    auto preview = create_texture_2d(device, width, height, Device::color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                     D3D12_RESOURCE_STATE_COPY_SOURCE, &preview_clear, L"Display preview");
+    auto occlusion = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion");
+    auto normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"World normals and roughness");
+    auto geometric_normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &surface_clear, L"Geometric normals");
+    auto reflections = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear, L"Screen reflection hits");
+    auto material_preview = create_texture_2d(device, width, height, lighting_format,
+                                              D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                              D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear,
+                                              L"Material diagnostics");
+    graphics_.resize_swap_chain(width, height);
+    view_depth_ = std::move(view_depth);
+    visibility_ = std::move(visibility);
+    lighting_ = std::move(lighting);
+    preview_ = std::move(preview);
+    occlusion_ = std::move(occlusion);
+    normals_ = std::move(normals);
+    geometric_normals_ = std::move(geometric_normals);
+    reflections_ = std::move(reflections);
+    material_preview_ = std::move(material_preview);
+    D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D};
+    device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(1));
+    depth_view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+    device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(2));
+    device.CreateRenderTargetView(visibility_.Get(), nullptr, rtvs_.cpu(0));
+    device.CreateRenderTargetView(lighting_.Get(), nullptr, rtvs_.cpu(1));
+    device.CreateRenderTargetView(preview_.Get(), nullptr, rtvs_.cpu(2));
+    device.CreateRenderTargetView(occlusion_.Get(), nullptr, rtvs_.cpu(3));
+    device.CreateRenderTargetView(normals_.Get(), nullptr, rtvs_.cpu(4));
+    device.CreateRenderTargetView(reflections_.Get(), nullptr, rtvs_.cpu(5));
+    device.CreateRenderTargetView(material_preview_.Get(), nullptr, rtvs_.cpu(6));
+    device.CreateRenderTargetView(geometric_normals_.Get(), nullptr, rtvs_.cpu(7));
+    shader_view(device, *geometric_normals_.Get(), scene_color_format, srvs_.cpu(geometric_normal_srv));
+    for (unsigned index = static_cast<unsigned>(Output::BaseColor); index <= static_cast<unsigned>(Output::Emission); ++index) {
+        shader_view(device, *material_preview_.Get(), lighting_format, srvs_.cpu(index));
+    }
+    shader_view(device, *visibility_.Get(), visibility_format, srvs_.cpu(static_cast<unsigned>(Output::Visibility)));
+    shader_view(device, *lighting_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Lighting)));
+    shader_view(device, *lighting_.Get(), lighting_format, srvs_.cpu(reflection_source_srv));
+    shader_view(device, *material_preview_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::ProbeDiffuse)));
+    shader_view(device, *occlusion_.Get(), visibility_format, srvs_.cpu(static_cast<unsigned>(Output::Occlusion)));
+    shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(static_cast<unsigned>(Output::Depth)));
+    shader_view(device, *normals_.Get(), scene_color_format, srvs_.cpu(static_cast<unsigned>(Output::Normals)));
+    shader_view(device, *reflections_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Reflections)));
+    width_ = width;
+    height_ = height;
+    return true;
+}
+
+} // namespace tajs::renderer

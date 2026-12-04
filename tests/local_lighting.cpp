@@ -1,10 +1,14 @@
 #include "engine/renderer/frame/renderer.h"
+#include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
+#include <future>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
+#include <thread>
 
 namespace {
 using namespace tajs;
@@ -27,6 +31,108 @@ double linear_sum(const platform::LinearImage &image) {
     return sum;
 }
 
+void check_local_shadow_budget(graphics::Device &device) {
+    std::vector<renderer::AnalyticLight> lights(7);
+    for (auto &light : lights) {
+        light.range = 10;
+        light.kind = 1;
+        light.shadows = 1;
+    }
+    auto &spot = lights.back();
+    spot.kind = 2;
+    spot.direction = {0, 0, 1};
+    spot.outer_cosine = 0.8f;
+
+    const auto reduced_plan = renderer::plan_local_shadow_matrices(lights, 32);
+    require(reduced_plan.size() == 31 && lights[5].shadow_slice == renderer::no_local_shadow_slice && spot.shadow_slice == 30,
+            "A full point cube must fit contiguously, and a later spot may fit in the remaining budget.");
+
+    auto grown = renderer::plan_local_shadow_matrices(lights, 37);
+    require(grown.size() == 37 && lights[5].shadow_slice == 30 && spot.shadow_slice == 36,
+            "Larger budgets should admit local shadow views past the old layer 32 ceiling.");
+    renderer::LocalShadowMaps atlas(device, std::move(grown));
+    require(atlas.layers() == 37 && atlas.resource().GetDesc().DepthOrArraySize == atlas.layers(),
+            "The shadow resource must be sized to the published layers.");
+    auto &list = device.begin();
+    atlas.begin_depth(list);
+    list.ClearDepthStencilView(atlas.dsv(36), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
+    atlas.end_depth(list);
+    device.submit();
+
+    atlas.publish({});
+    require(atlas.layers() == 1 && atlas.matrices().empty(),
+            "Removing all shadow lights must release the large atlas and leave a valid empty view.");
+}
+
+void check_nonblocking_submissions(graphics::Device &device) {
+    graphics::CommandQueue queue(device.native());
+    Microsoft::WRL::ComPtr<ID3D12Fence> gate;
+    graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "Create test fence");
+    graphics::check(queue.native().Wait(gate.Get(), 1), "Hold test GPU submissions");
+    std::promise<void> queued;
+    auto completion = queued.get_future();
+    std::jthread submitter([&] {
+        try {
+            for (unsigned i = 0; i < graphics::CommandQueue::slot_count; ++i) {
+                queue.begin();
+                queue.execute();
+                queue.retire(false);
+            }
+            queued.set_value();
+        } catch (...) {
+            queued.set_exception(std::current_exception());
+        }
+    });
+    const auto status = completion.wait_for(std::chrono::seconds(3));
+    graphics::check(gate->Signal(1), "Release test GPU submissions");
+    submitter.join();
+    queue.wait_idle();
+    device.wait_idle();
+    completion.get();
+    require(status == std::future_status::ready, "All free ring slots should submit while the GPU is gated.");
+}
+
+void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument document) {
+    constexpr unsigned width = 64;
+    constexpr unsigned height = 48;
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.output = renderer::Output::PathReference;
+    frame.reference_bounces = 2;
+    frame.reference_samples = graphics::CommandQueue::slot_count + 2;
+    const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
+    const auto sequence = [&](renderer::FrameDestination destination) {
+        for (unsigned index = 0; index < frame.reference_samples; ++index) {
+            viewer.draw(document.camera, frame, destination);
+        }
+        require(viewer.path_samples() == frame.reference_samples, "Each submitted reference frame must add one sample.");
+        return capture();
+    };
+
+    viewer.set_scene(document, true);
+    viewer.resize(width, height);
+    const auto serial = sequence(renderer::FrameDestination::Offscreen);
+    viewer.resize(width + 1, height);
+    viewer.resize(width, height);
+    const auto queued = sequence(renderer::FrameDestination::Window);
+    require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
+
+    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    for (auto &object : document.objects) {
+        if (scene::is_local_light(object.shape)) {
+            object.light.intensity = 0;
+        }
+    }
+    viewer.set_scene(document, true);
+    require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
+    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.resize(width / 2, height / 2);
+    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    const auto republished = capture();
+    require(republished.width == width / 2 && republished.height == height / 2 &&
+                viewer.path_samples() == 1 && linear_sum(republished) < linear_sum(queued) / 4,
+            "Scene publication and resize must safely retire queued work and capture the new frame.");
+}
+
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
     auto doc = scene::read_scene(assets / "cornell.scene");
     const auto luminaires = static_cast<unsigned>(std::ranges::count_if(doc.objects,
@@ -34,6 +140,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(luminaires == 2 && doc.directional_intensity == 0, "Cornell fixture must exercise both local light kinds.");
 
     graphics::Device device(nullptr, warp, validate);
+    check_local_shadow_budget(device);
+    check_nonblocking_submissions(device);
     renderer::Renderer renderer(device, assets);
     renderer.resize(160, 120);
     auto frame = renderer::frame_options(doc.render_settings);
@@ -79,6 +187,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(std::ranges::count_if(contact, [](std::uint8_t value) { return value < 220; }) > 200,
             "Ray AO should detect near-field blockers in the Cornell room.");
 
+    check_submission_ring(renderer, doc);
 }
 } // namespace
 

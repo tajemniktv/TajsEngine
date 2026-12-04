@@ -18,11 +18,18 @@ add_library(tajs_engine STATIC
     platform/window.cpp
     renderer/emitters/lights.cpp
     renderer/frame/renderer.cpp
+    renderer/frame/frame_pipelines.cpp
+    renderer/frame/frame_targets.cpp
+    renderer/indirect/diffuse_probes.cpp
     renderer/geometry/indexed_mesh.cpp
     renderer/geometry/scene.cpp
+    renderer/geometry/render_scene.cpp
     renderer/materials/material_textures.cpp
+    renderer/reconstruction/view_history.cpp
     renderer/shadows/local_shadow_maps.cpp
+    renderer/shadows/shadow_system.cpp
     renderer/transport/ray_acceleration.cpp
+    renderer/transport/ray_scene.cpp
     renderer/visibility/frustum_culling.cpp
     scene/document.cpp
 )

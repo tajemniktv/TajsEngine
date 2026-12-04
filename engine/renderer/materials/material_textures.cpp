@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <stdexcept>
+#include <format>
 
 namespace tajs::renderer {
 namespace {
@@ -17,8 +18,8 @@ struct Request {
     bool operator==(const Request &) const = default;
 };
 
-Request request(const MaterialTextures::Entry &entry) {
-    return {entry.image, entry.color_space};
+unsigned color_slot(TextureColorSpace space) {
+    return space == TextureColorSpace::Srgb ? 0 : 1;
 }
 } // namespace
 
@@ -27,32 +28,45 @@ std::uint32_t MaterialTextures::Publication::binding(const assets::TextureBindin
     if (!binding.image) {
         return 0;
     }
-    const auto slot = std::ranges::find(entries, Request{binding.image, color_space}, request);
-    if (slot == entries.end()) {
+    const auto slot = slots.find(binding.image.get());
+    const auto index = slot == slots.end() ? 0 : slot->second[color_slot(color_space)];
+    if (!index) {
         throw std::logic_error("A material references a texture outside the publication.");
     }
-    const auto index = static_cast<std::uint32_t>(slot - entries.begin());
     const auto sampler = 3U * static_cast<unsigned>(binding.address_u) + static_cast<unsigned>(binding.address_v);
-    return index | (binding.texcoord << 8U) | (sampler << 9U);
+    return index | (binding.texcoord << 16U) | (sampler << 17U);
 }
 
-MaterialTextures::MaterialTextures(graphics::Device &device, const graphics::DescriptorHeap &heap, unsigned first_slot)
-    : device_(device), heap_(heap), first_slot_(first_slot) {
-    // Populate unused entries with valid null SRVs for devices that validate the entire table.
-    for (unsigned index = 0; index < capacity; ++index) {
-        write_descriptor(index, current_.entries[index]);
+unsigned MaterialTextures::capacity_for(graphics::Device &device) {
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    graphics::check(device.native().CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)),
+                    "Read D3D12 resource binding tier");
+    return options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
+}
+
+MaterialTextures::MaterialTextures(graphics::Device &device, const graphics::DescriptorHeap &heap, unsigned first_slot,
+                                   unsigned capacity)
+    : device_(device), heap_(heap), first_slot_(first_slot), capacity_(capacity) {
+    const unsigned initial_bindings = capacity == tier1_capacity ? capacity : 1;
+    for (unsigned index = 0; index < initial_bindings; ++index) {
+        write_descriptor(index, {});
     }
 }
 
 MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneInstance> instances) {
     std::vector<Request> requests;
+    Publication publication;
     const auto add = [&](const assets::TextureBinding &binding, TextureColorSpace color_space) {
-        const Request key{binding.image, color_space};
-        if (binding.image && std::ranges::find(requests, key) == requests.end()) {
-            if (requests.size() == capacity - 1) {
-                throw std::length_error("This scene exceeds the renderer's 111 material texture view limit.");
+        if (!binding.image) {
+            return;
+        }
+        auto &requested_slot = publication.slots[binding.image.get()][color_slot(color_space)];
+        if (requested_slot == 0) {
+            if (requests.size() == capacity_ - 1) {
+                throw std::length_error(std::format("This adapter supports {} material texture views per scene.", capacity_ - 1));
             }
-            requests.push_back(key);
+            requested_slot = capacity_;
+            requests.push_back({binding.image, color_space});
         }
     };
     for (const auto &instance : instances) {
@@ -64,11 +78,13 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
         add(m.emissive_texture, TextureColorSpace::Srgb);
     }
 
-    Publication publication;
-    for (std::size_t index = 1; index < capacity; ++index) {
+    publication.entries.resize(std::max(current_.entries.size(), requests.size() + 1));
+    for (unsigned index = 1; index < current_.entries.size(); ++index) {
         const auto &old = current_.entries[index];
-        if (old.image && std::ranges::find(requests, request(old)) != requests.end()) {
+        const auto match = publication.slots.find(old.image.get());
+        if (match != publication.slots.end() && match->second[color_slot(old.color_space)] != 0) {
             publication.entries[index] = old;
+            match->second[color_slot(old.color_space)] = index;
         }
     }
 
@@ -76,7 +92,8 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
     std::vector<unsigned> new_slots;
     unsigned free_slot = 1;
     for (const auto &needed : requests) {
-        if (std::ranges::find(publication.entries, needed, request) != publication.entries.end()) {
+        auto &slot = publication.slots.at(needed.image.get())[color_slot(needed.color_space)];
+        if (slot != capacity_) {
             continue;
         }
         while (publication.entries[free_slot].image) {
@@ -84,6 +101,7 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
         }
         publication.entries[free_slot] = {needed.image, needed.color_space, {}};
         decoded.push_back(platform::decode_texture_image(needed.image->encoded));
+        slot = free_slot;
         new_slots.push_back(free_slot++);
     }
 
@@ -118,12 +136,16 @@ void MaterialTextures::write_descriptor(unsigned index, const Entry &entry) cons
 }
 
 void MaterialTextures::publish(Publication publication) {
-    // The direct queue retires every frame before a scene is mutated.
-    for (unsigned index = 1; index < capacity; ++index) {
+    // Scene publication drains the queue before mutating shared descriptors.
+    for (unsigned index = 1; index < publication.entries.size(); ++index) {
         const auto &entry = publication.entries[index];
-        if (entry.texture.resource.Get() != current_.entries[index].texture.resource.Get()) {
+        const auto previous = index < current_.entries.size() ? current_.entries[index].texture.resource.Get() : nullptr;
+        if (entry.texture.resource.Get() != previous) {
             write_descriptor(index, entry);
         }
+    }
+    while (publication.entries.size() > 1 && !publication.entries.back().image) {
+        publication.entries.pop_back();
     }
     current_ = std::move(publication);
 }
