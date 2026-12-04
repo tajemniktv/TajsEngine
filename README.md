@@ -57,7 +57,7 @@ Directional light illuminance is in lux (lx). Point and spot intensity is in can
 
 Lab’s Cornell scene combines point and spot lights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate scene-linear radiance. Scene Settings controls the sample limit, bounce limit, and Radiance HDR environment. The reference covers the current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many samples. The bounce limit truncates transport, and ray texture sampling uses mip level zero.
 
-The **Probe diffuse** output isolates cached diffuse lighting. The Lighting output can use temporal antialiasing. Changes to scene geometry, textures, materials, or lighting invalidate affected histories.
+The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors** and **Surface IDs** show the camera surface inputs used by temporal antialiasing. The viewport shows the active output provider and reports fallbacks. [Repeatable Lab benchmarks](docs/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a larger scene.
 
 ```powershell
 ./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/lab.tajsproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
