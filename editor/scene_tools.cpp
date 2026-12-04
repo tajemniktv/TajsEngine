@@ -71,6 +71,50 @@ float box_hit(const Ray &ray, const scene::SceneObject &object) {
     }
     return std::numeric_limits<float>::infinity();
 }
+
+float mesh_hit(const Ray &ray, const scene::SceneObject &object) {
+    const auto bounds = scene::object_bounds(object);
+    const auto min = XMLoadFloat3(&bounds.min);
+    const auto max = XMLoadFloat3(&bounds.max);
+    BoundingBox box;
+    XMStoreFloat3(&box.Center, min * 0.5f + max * 0.5f);
+    XMStoreFloat3(&box.Extents, max * 0.5f - min * 0.5f);
+    const auto origin = XMLoadFloat3(&ray.origin);
+    const auto direction = XMLoadFloat3(&ray.direction);
+    float distance;
+    if (!box.Intersects(origin, direction, distance)) {
+        return std::numeric_limits<float>::infinity();
+    }
+
+    const auto inverse = XMMatrixInverse(nullptr, scene::mesh_transform(object));
+    const auto local_origin = XMVector3TransformCoord(origin, inverse);
+    const auto local_direction = XMVector3TransformNormal(direction, inverse);
+    const float direction_length = XMVectorGetX(XMVector3Length(local_direction));
+    if (!std::isfinite(direction_length) || direction_length <= 0) {
+        return std::numeric_limits<float>::infinity();
+    }
+    const auto unit_direction = local_direction / direction_length;
+    const auto &mesh = *object.mesh;
+    float nearest = std::numeric_limits<float>::infinity();
+    for (std::size_t triangle = 0; triangle + 2 < mesh.indices.size(); triangle += 3) {
+        const auto a = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle]].position);
+        const auto b = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 1]].position);
+        const auto c = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 2]].position);
+        if (TriangleTests::Intersects(local_origin, unit_direction, a, b, c, distance)) {
+            nearest = std::min(nearest, distance);
+        }
+    }
+    return nearest / direction_length;
+}
+
+float object_hit(const Ray &ray, const scene::SceneObject &object) {
+    switch (object.shape) {
+        case scene::Shape::Box: return box_hit(ray, object);
+        case scene::Shape::Column: return column_hit(ray, object);
+        case scene::Shape::Mesh: return mesh_hit(ray, object);
+    }
+    return std::numeric_limits<float>::infinity();
+}
 } // namespace
 
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
@@ -82,7 +126,7 @@ scene::EntityId pick_object(const scene::SceneDocument &document, const scene::C
     scene::EntityId selected = 0;
     float nearest = scene::Camera::far_clip;
     for (const auto &object : document.objects) {
-        const float distance = object.shape == scene::Shape::Box ? box_hit(ray, object) : column_hit(ray, object);
+        const float distance = object_hit(ray, object);
         if (distance < nearest) {
             nearest = distance;
             selected = object.id;
@@ -108,6 +152,9 @@ std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float
 }
 
 void save_scene_file(const std::filesystem::path &path, const scene::SceneDocument &document) {
+    if (CompareStringOrdinal(path.extension().c_str(), -1, L".scene", -1, TRUE) != CSTR_EQUAL) {
+        throw std::runtime_error("Save scenes with a .scene extension.");
+    }
     auto temporary = path;
     temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     try {
@@ -115,7 +162,7 @@ void save_scene_file(const std::filesystem::path &path, const scene::SceneDocume
         if (!target) {
             throw std::runtime_error("Could not create a temporary scene file in the selected directory.");
         }
-        scene::write_scene(target, document);
+        scene::write_scene(target, document, path);
         target.close();
         if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             throw std::runtime_error("Could not save the scene to the selected file.");

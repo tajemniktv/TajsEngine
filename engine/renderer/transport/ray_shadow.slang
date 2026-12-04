@@ -1,4 +1,4 @@
-#include "frame.slangh"
+#include "../materials/surface_eval.slangh"
 
 struct RayBvhNode {
     float3 minimum;
@@ -8,9 +8,14 @@ struct RayBvhNode {
 };
 
 struct RayTriangle {
-    float4 a;
-    float4 b;
-    float4 c;
+    float3 a;
+    float alpha_threshold;
+    float3 b;
+    uint alpha_texture;
+    float3 c;
+    int front_sign;
+    float2 uv_a, uv_b, uv_c;
+    float2 padding;
 };
 
 StructuredBuffer<RayBvhNode> ray_bvh_nodes : register(t2);
@@ -51,7 +56,8 @@ bool intersects_triangle(ShadowRay ray, RayTriangle triangle) {
     const float3 edge_v = triangle.c.xyz - a;
     const float3 direction_cross_v = cross(ray.direction, edge_v);
     const float determinant = dot(edge_u, direction_cross_v);
-    if (abs(determinant) < 1.0e-12) {
+    // A shadow ray travels toward the emitter, opposite the raster light view.
+    if (abs(determinant) < 1.0e-12 || (triangle.front_sign != 0 && determinant * triangle.front_sign > 0.0)) {
         return false;
     }
     const float3 relative_origin = ray.origin - a;
@@ -61,7 +67,14 @@ bool intersects_triangle(ShadowRay ray, RayTriangle triangle) {
     const float v = dot(ray.direction, origin_cross_u) * inverse_determinant;
     const float distance = dot(edge_v, origin_cross_u) * inverse_determinant;
     const float edge_tolerance = 1.0e-6;
-    return u >= -edge_tolerance && v >= -edge_tolerance && u + v <= 1.0 + edge_tolerance && distance > 0.0;
+    if (u < -edge_tolerance || v < -edge_tolerance || u + v > 1.0 + edge_tolerance || distance <= 0.0) {
+        return false;
+    }
+    if (triangle.alpha_threshold > 0.0) {
+        const float2 uv = (1.0 - u - v) * triangle.uv_a + u * triangle.uv_b + v * triangle.uv_c;
+        return sample_alpha(triangle.alpha_texture, uv) >= triangle.alpha_threshold;
+    }
+    return true;
 }
 
 bool has_blocker(ShadowRay ray) {
@@ -115,8 +128,9 @@ bool has_blocker(ShadowRay ray) {
     }
 }
 
-float RayVisibility(Surface input) : SV_Target0 {
-    const float3 normal = normalize(input.normal);
+float RayVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target0 {
+    require_coverage(input, front_face);
+    const float3 normal = material_geometric_normal(input, front_face);
     const float3 direction = direction_to_light.xyz;
     if (dot(normal, direction) <= 0.0) {
         return 0.0;

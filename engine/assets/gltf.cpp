@@ -1,0 +1,790 @@
+#include "engine/assets/gltf.h"
+
+#pragma warning(push, 0)
+#define CGLTF_IMPLEMENTATION
+#include "thirdparty/cgltf/cgltf.h"
+#pragma warning(pop)
+
+#include <algorithm>
+#include <array>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <numeric>
+#include <ranges>
+#include <span>
+#include <stdexcept>
+#include <string_view>
+#include <utility>
+
+namespace tajs::assets {
+namespace {
+using namespace DirectX;
+using Bytes = std::vector<std::uint8_t>;
+
+constexpr std::size_t max_payload_bytes = 1ULL << 30;
+constexpr std::size_t max_vertices = max_payload_bytes / sizeof(MeshVertex);
+constexpr std::size_t max_indices = max_payload_bytes / sizeof(std::uint32_t);
+
+std::string utf8_path(const std::filesystem::path &path) {
+    const auto value = path.u8string();
+    return {reinterpret_cast<const char *>(value.data()), value.size()};
+}
+
+Bytes read_bytes(const std::filesystem::path &path, std::size_t limit) {
+    std::ifstream input(path, std::ios::binary | std::ios::ate);
+    if (!input) {
+        throw std::runtime_error("Could not open glTF source or a referenced local file: " + utf8_path(path));
+    }
+    const auto size = input.tellg();
+    if (size < 0 || static_cast<std::uint64_t>(size) > limit) {
+        throw std::runtime_error("A glTF file exceeds the importer payload limit.");
+    }
+    Bytes bytes(static_cast<std::size_t>(size));
+    input.seekg(0);
+    if (!input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()))) {
+        throw std::runtime_error("Could not read glTF source or a referenced local file.");
+    }
+    return bytes;
+}
+
+int hex_digit(char digit) {
+    constexpr std::string_view digits = "0123456789abcdef";
+    const auto found = digits.find(digit >= 'A' && digit <= 'F' ? static_cast<char>(digit - 'A' + 'a') : digit);
+    return found == std::string_view::npos ? -1 : static_cast<int>(found);
+}
+
+std::string decoded_json_string(const char *value) {
+    if (!value) {
+        return {};
+    }
+    std::u8string result;
+    const std::string_view source(value);
+    result.reserve(source.size());
+    for (std::size_t index = 0; index < source.size(); ++index) {
+        if (source[index] != '\\') {
+            result.push_back(static_cast<char8_t>(source[index]));
+            continue;
+        }
+        // cgltf preserves JSON escapes in strings. Windows paths also need paired surrogates decoded.
+        if (++index >= source.size()) {
+            throw std::runtime_error("A glTF JSON string ends in an escape.");
+        }
+        constexpr std::string_view escapes = "\"\\/bfnrt";
+        constexpr std::u8string_view replacements = u8"\"\\/\b\f\n\r\t";
+        if (const auto escape = escapes.find(source[index]); escape != std::string_view::npos) {
+            result.push_back(replacements[escape]);
+            continue;
+        }
+        const auto read_code_unit = [&] {
+            if (source[index] != 'u' || source.size() - index <= 4) {
+                throw std::runtime_error("A glTF JSON string contains an invalid escape.");
+            }
+            unsigned code_unit = 0;
+            for (unsigned hex = 0; hex < 4; ++hex) {
+                const int digit = hex_digit(source[++index]);
+                if (digit < 0) {
+                    throw std::runtime_error("A glTF JSON string contains an invalid Unicode escape.");
+                }
+                code_unit = code_unit * 16 + static_cast<unsigned>(digit);
+            }
+            return code_unit;
+        };
+        unsigned code_point = read_code_unit();
+        if (code_point >= 0xd800 && code_point <= 0xdbff) {
+            if (source.size() - index <= 2 || source[++index] != '\\') {
+                throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
+            }
+            ++index;
+            const auto tail = read_code_unit();
+            if (tail < 0xdc00 || tail > 0xdfff) {
+                throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
+            }
+            code_point = 0x10000 + ((code_point - 0xd800) << 10) + tail - 0xdc00;
+        } else if (code_point >= 0xdc00 && code_point <= 0xdfff) {
+            throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
+        }
+        if (code_point <= 0x7f) {
+            result.push_back(static_cast<char8_t>(code_point));
+        } else {
+            const unsigned tail_bytes = code_point <= 0x7ff ? 1 : code_point <= 0xffff ? 2 : 3;
+            const unsigned leading = tail_bytes == 1 ? 0xc0 : tail_bytes == 2 ? 0xe0 : 0xf0;
+            result.push_back(static_cast<char8_t>(leading | (code_point >> (tail_bytes * 6))));
+            for (unsigned tail = tail_bytes; tail > 0; --tail) {
+                result.push_back(static_cast<char8_t>(0x80 | ((code_point >> ((tail - 1) * 6)) & 0x3f)));
+            }
+        }
+    }
+    return {reinterpret_cast<const char *>(result.data()), result.size()};
+}
+
+std::filesystem::path relative_uri_path(std::string_view uri) {
+    std::string decoded;
+    decoded.reserve(uri.size());
+    for (std::size_t index = 0; index < uri.size(); ++index) {
+        char character = uri[index];
+        if (character == '%') {
+            if (uri.size() - index < 3) {
+                throw std::runtime_error("A glTF URI has an incomplete escape.");
+            }
+            const int high = hex_digit(uri[index + 1]);
+            const int low = hex_digit(uri[index + 2]);
+            if (high < 0 || low < 0) {
+                throw std::runtime_error("A glTF URI has an invalid escape.");
+            }
+            character = static_cast<char>(high * 16 + low);
+            index += 2;
+        } else if (character == '?' || character == '#') {
+            throw std::runtime_error("glTF external URI queries and fragments are unsupported.");
+        }
+        if (character == '\0' || character == ':') {
+            throw std::runtime_error("A glTF external reference must be a local relative path.");
+        }
+        decoded.push_back(character);
+    }
+    const auto path = std::filesystem::path(std::u8string(decoded.begin(), decoded.end()));
+    if (path.empty() || path.has_root_path()) {
+        throw std::runtime_error("A glTF external reference must be a local relative path.");
+    }
+    return path;
+}
+
+Bytes decode_data_uri(std::string_view uri, std::size_t limit) {
+    constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    const auto comma = uri.find(',');
+    if (comma == std::string_view::npos || !uri.substr(0, comma).ends_with(";base64")) {
+        throw std::runtime_error("Expected a base64 glTF data URI.");
+    }
+    auto encoded = uri.substr(comma + 1);
+    const auto coded_size = encoded.size();
+    if (const auto padding = encoded.find('='); padding != std::string_view::npos) {
+        const auto suffix = encoded.substr(padding);
+        if (coded_size % 4 != 0 || (suffix != "=" && suffix != "==")) {
+            throw std::runtime_error("Malformed base64 padding in a glTF data URI.");
+        }
+        encoded = encoded.substr(0, padding);
+    }
+    if (encoded.size() % 4 == 1) {
+        throw std::runtime_error("Malformed base64 length in a glTF data URI.");
+    }
+    const auto decoded_size = encoded.size() / 4 * 3 + encoded.size() % 4 * 3 / 4;
+    if (decoded_size > limit) {
+        throw std::runtime_error("A glTF data URI exceeds the importer payload limit.");
+    }
+    Bytes decoded;
+    decoded.reserve(decoded_size);
+    unsigned bits = 0;
+    unsigned value = 0;
+    for (const char character : encoded) {
+        const auto digit = alphabet.find(character);
+        if (digit == std::string_view::npos) {
+            throw std::runtime_error("Malformed base64 in a glTF data URI.");
+        }
+        value = (value << 6) | static_cast<unsigned>(digit);
+        bits += 6;
+        if (bits >= 8) {
+            bits -= 8;
+            decoded.push_back(static_cast<std::uint8_t>(value >> bits));
+        }
+    }
+    return decoded;
+}
+
+class SourcePayload {
+public:
+    explicit SourcePayload(std::filesystem::path directory) : directory_(std::move(directory)) {}
+
+    Bytes read(const char *value) {
+        const auto uri = decoded_json_string(value);
+        auto bytes = uri.starts_with("data:") ? decode_data_uri(uri, remaining_)
+                                             : read_bytes(directory_ / relative_uri_path(uri), remaining_);
+        remaining_ -= bytes.size();
+        return bytes;
+    }
+
+    Bytes copy(const std::uint8_t *data, std::size_t size) {
+        if (size > remaining_) {
+            throw std::runtime_error("Embedded glTF images exceed the importer payload limit.");
+        }
+        remaining_ -= size;
+        return {data, data + size};
+    }
+
+private:
+    std::filesystem::path directory_;
+    std::size_t remaining_ = max_payload_bytes;
+};
+
+void load_buffers(cgltf_data &data, SourcePayload &payload, std::vector<Bytes> &buffers) {
+    buffers.resize(data.buffers_count);
+    for (std::size_t index = 0; index < data.buffers_count; ++index) {
+        auto &buffer = data.buffers[index];
+        if (buffer.size == 0) {
+            throw std::runtime_error("A glTF buffer has zero length.");
+        }
+        if (buffer.uri) {
+            buffers[index] = payload.read(buffer.uri);
+            if (buffers[index].size() < buffer.size) {
+                throw std::runtime_error("A glTF buffer is shorter than declared.");
+            }
+            buffer.data = buffers[index].data();
+        } else if (index == 0 && data.bin && data.bin_size >= buffer.size) {
+            buffer.data = const_cast<void *>(data.bin);
+        } else {
+            throw std::runtime_error("A glTF buffer has no data.");
+        }
+    }
+}
+
+void check_span(const cgltf_buffer_view &view, std::size_t offset, std::size_t stride,
+                std::size_t count, std::size_t element, std::size_t component) {
+    const bool aligned = component && offset % component == 0 && view.offset % component == 0 &&
+                         stride % component == 0;
+    if (!aligned || !count || offset > view.size || element > view.size - offset || stride < element ||
+        count - 1 > (view.size - offset - element) / stride) {
+        throw std::runtime_error("A glTF accessor is misaligned or exceeds its buffer view.");
+    }
+}
+
+void check_accessors(const cgltf_data &data) {
+    for (const auto &view : std::span(data.buffer_views, data.buffer_views_count)) {
+        if (view.has_meshopt_compression) {
+            throw std::runtime_error("EXT_meshopt_compression is unsupported.");
+        }
+        if (!view.buffer || view.offset > view.buffer->size || view.size > view.buffer->size - view.offset) {
+            throw std::runtime_error("A glTF buffer view exceeds its buffer.");
+        }
+    }
+    for (const auto &accessor : std::span(data.accessors, data.accessors_count)) {
+        const auto size = cgltf_calc_size(accessor.type, accessor.component_type);
+        const auto component = cgltf_component_size(accessor.component_type);
+        if (accessor.type == cgltf_type_invalid || !size || !component || !accessor.count ||
+            accessor.count > max_indices || (accessor.normalized && accessor.component_type == cgltf_component_type_r_32f)) {
+            throw std::runtime_error("A glTF accessor has invalid element storage.");
+        }
+        if (accessor.buffer_view) {
+            check_span(*accessor.buffer_view, accessor.offset, accessor.stride, accessor.count, size, component);
+        }
+        if (accessor.is_sparse) {
+            const auto &sparse = accessor.sparse;
+            const auto index_size = cgltf_component_size(sparse.indices_component_type);
+            if (!sparse.indices_buffer_view || !sparse.values_buffer_view || sparse.count > accessor.count) {
+                throw std::runtime_error("Invalid glTF sparse accessor.");
+            }
+            check_span(*sparse.indices_buffer_view, sparse.indices_byte_offset, index_size, sparse.count, index_size, index_size);
+            check_span(*sparse.values_buffer_view, sparse.values_byte_offset, size, sparse.count, size, component);
+        }
+    }
+}
+
+cgltf_accessor view_accessor(cgltf_buffer_view *view, cgltf_type type, cgltf_component_type component,
+                             bool normalized, std::size_t offset, std::size_t count) {
+    cgltf_accessor result{};
+    result.buffer_view = view;
+    result.type = type;
+    result.component_type = component;
+    result.normalized = normalized;
+    result.offset = offset;
+    result.count = count;
+    result.stride = cgltf_calc_size(type, component);
+    return result;
+}
+
+std::vector<std::uint32_t> read_indices(const cgltf_accessor &accessor) {
+    std::vector<std::uint32_t> indices(accessor.count);
+    auto base = accessor;
+    base.is_sparse = false;
+    if (base.buffer_view && cgltf_accessor_unpack_indices(&base, indices.data(), sizeof(indices.front()), indices.size()) !=
+                                indices.size()) {
+        throw std::runtime_error("Could not decode glTF indices.");
+    }
+    if (accessor.is_sparse) {
+        const auto &sparse = accessor.sparse;
+        const auto offset_accessor = view_accessor(sparse.indices_buffer_view, cgltf_type_scalar,
+                                                  sparse.indices_component_type, false, sparse.indices_byte_offset, sparse.count);
+        const auto value_accessor = view_accessor(sparse.values_buffer_view, cgltf_type_scalar,
+                                                 accessor.component_type, false, sparse.values_byte_offset, sparse.count);
+        const auto offsets = read_indices(offset_accessor);
+        const auto values = read_indices(value_accessor);
+        for (std::size_t index = 0; index < offsets.size(); ++index) {
+            if (offsets[index] >= indices.size() || (index && offsets[index] <= offsets[index - 1])) {
+                throw std::runtime_error("Invalid glTF sparse accessor offsets.");
+            }
+            indices[offsets[index]] = values[index];
+        }
+    }
+    return indices;
+}
+
+std::vector<float> read_attribute(const cgltf_accessor &accessor, cgltf_type type, std::size_t count) {
+    if (accessor.type != type || accessor.count != count) {
+        throw std::runtime_error("A glTF vertex attribute has an unexpected type or count.");
+    }
+    const auto components = cgltf_num_components(type);
+    std::vector<float> values(count * components);
+    auto base = accessor;
+    base.is_sparse = false;
+    if (cgltf_accessor_unpack_floats(&base, values.data(), values.size()) != values.size()) {
+        throw std::runtime_error("Could not decode a glTF vertex attribute.");
+    }
+    if (accessor.is_sparse) {
+        const auto &sparse = accessor.sparse;
+        const auto offset_accessor = view_accessor(sparse.indices_buffer_view, cgltf_type_scalar,
+                                                  sparse.indices_component_type, false, sparse.indices_byte_offset, sparse.count);
+        const auto value_accessor = view_accessor(sparse.values_buffer_view, type, accessor.component_type,
+                                                 accessor.normalized != 0, sparse.values_byte_offset, sparse.count);
+        const auto offsets = read_indices(offset_accessor);
+        const auto replacements = read_attribute(value_accessor, type, sparse.count);
+        for (std::size_t index = 0; index < offsets.size(); ++index) {
+            if (offsets[index] >= count || (index && offsets[index] <= offsets[index - 1])) {
+                throw std::runtime_error("Invalid glTF sparse accessor offsets.");
+            }
+            std::copy_n(replacements.data() + index * components, components, values.data() + offsets[index] * components);
+        }
+    }
+    if (!std::ranges::all_of(values, [](float value) { return std::isfinite(value); })) {
+        throw std::runtime_error("A glTF vertex attribute contains a nonfinite value.");
+    }
+    return values;
+}
+
+TextureAddress address_mode(cgltf_wrap_mode wrap) {
+    switch (wrap) {
+        case cgltf_wrap_mode_repeat: return TextureAddress::Repeat;
+        case cgltf_wrap_mode_clamp_to_edge: return TextureAddress::Clamp;
+        case cgltf_wrap_mode_mirrored_repeat: return TextureAddress::Mirror;
+        default: throw std::runtime_error("A glTF sampler uses an invalid wrap mode.");
+    }
+}
+
+class MaterialReader {
+public:
+    MaterialReader(const cgltf_data &data, SourcePayload &payload)
+        : data_(data), payload_(payload), images_(data.images_count) {}
+
+    SurfaceMaterial read(const cgltf_material *source) {
+        SurfaceMaterial material;
+        material.base_color = {1, 1, 1};
+        material.roughness = 1;
+        material.metallic = 1;
+        material.double_sided = false;
+        if (!source) {
+            return material;
+        }
+        if (source->alpha_mode == cgltf_alpha_mode_blend) {
+            throw std::runtime_error("glTF alpha BLEND materials are unsupported.");
+        }
+        if (source->unlit || source->has_pbr_specular_glossiness) {
+            throw std::runtime_error("glTF unlit and specular-glossiness materials are unsupported.");
+        }
+        const auto &pbr = source->pbr_metallic_roughness;
+        material.base_color = {pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]};
+        material.opacity = pbr.base_color_factor[3];
+        material.roughness = pbr.roughness_factor;
+        material.metallic = pbr.metallic_factor;
+        material.double_sided = source->double_sided != 0;
+        material.alpha_cutoff = source->alpha_mode == cgltf_alpha_mode_mask ? source->alpha_cutoff : 0;
+        material.normal_scale = source->normal_texture.texture ? source->normal_texture.scale : 1;
+        material.occlusion_strength = source->occlusion_texture.texture ? source->occlusion_texture.scale : 1;
+        const float strength = source->has_emissive_strength ? source->emissive_strength.emissive_strength : 1;
+        material.emission = {source->emissive_factor[0] * strength, source->emissive_factor[1] * strength,
+                             source->emissive_factor[2] * strength};
+
+        const std::array unit_values{material.base_color.x, material.base_color.y, material.base_color.z, material.opacity,
+                                     material.roughness, material.metallic, material.occlusion_strength};
+        const std::array emission{material.emission.x, material.emission.y, material.emission.z};
+        if (!std::ranges::all_of(unit_values, [](float x) { return x >= 0 && x <= 1; }) ||
+            !std::ranges::all_of(emission, [](float x) { return std::isfinite(x) && x >= 0; }) ||
+            !std::isfinite(material.normal_scale) || !std::isfinite(material.alpha_cutoff) || material.alpha_cutoff < 0) {
+            throw std::runtime_error("A glTF material has an out-of-range factor.");
+        }
+        material.base_color_texture = texture(pbr.base_color_texture);
+        material.metallic_roughness_texture = texture(pbr.metallic_roughness_texture);
+        material.normal_texture = texture(source->normal_texture);
+        material.occlusion_texture = texture(source->occlusion_texture);
+        material.emissive_texture = texture(source->emissive_texture);
+        return material;
+    }
+
+private:
+    std::shared_ptr<const ImageAsset> image(const cgltf_image &source) {
+        auto &entry = images_[cgltf_image_index(&data_, &source)];
+        if (!entry) {
+            auto value = std::make_shared<ImageAsset>();
+            if (source.uri && !source.buffer_view) {
+                value->encoded = payload_.read(source.uri);
+            } else if (!source.uri && source.buffer_view && source.buffer_view->size) {
+                value->encoded = payload_.copy(cgltf_buffer_view_data(source.buffer_view), source.buffer_view->size);
+            } else {
+                throw std::runtime_error("A glTF image needs a URI or an embedded buffer view.");
+            }
+            constexpr std::array<std::uint8_t, 8> png{137, 'P', 'N', 'G', 13, 10, 26, 10};
+            constexpr std::array<std::uint8_t, 3> jpeg{0xff, 0xd8, 0xff};
+            const auto is_png = value->encoded.size() >= png.size() && std::ranges::equal(png, value->encoded | std::views::take(png.size()));
+            const auto is_jpeg = value->encoded.size() >= jpeg.size() && std::ranges::equal(jpeg, value->encoded | std::views::take(jpeg.size()));
+            const std::string_view mime = source.mime_type ? source.mime_type : "";
+            if ((!is_png && !is_jpeg) || (!mime.empty() && !((is_png && mime == "image/png") ||
+                                                            (is_jpeg && mime == "image/jpeg")))) {
+                throw std::runtime_error("Only matching core PNG and JPEG glTF images are supported.");
+            }
+            entry = std::move(value);
+        }
+        return entry;
+    }
+
+    TextureBinding texture(const cgltf_texture_view &source) {
+        if (!source.texture) {
+            return {};
+        }
+        if (!source.texture->image || source.has_transform || source.texcoord < 0 || source.texcoord > 1) {
+            throw std::runtime_error("glTF textures require a core image and untransformed TEXCOORD_0 or TEXCOORD_1.");
+        }
+        TextureBinding binding{image(*source.texture->image), static_cast<unsigned>(source.texcoord)};
+        if (const cgltf_sampler *sampler = source.texture->sampler) {
+            binding.address_u = address_mode(sampler->wrap_s);
+            binding.address_v = address_mode(sampler->wrap_t);
+        }
+        return binding;
+    }
+
+    const cgltf_data &data_;
+    SourcePayload &payload_;
+    std::vector<std::shared_ptr<const ImageAsset>> images_;
+};
+
+XMVECTOR normalized_or(XMVECTOR value, XMVECTOR fallback) {
+    const float length_squared = XMVectorGetX(XMVector3LengthSq(value));
+    return std::isfinite(length_squared) && length_squared > 1e-20f ? value / std::sqrt(length_squared) : fallback;
+}
+
+void generate_flat_normals(MeshAsset &mesh) {
+    if (mesh.indices.size() > max_vertices) {
+        throw std::runtime_error("Flat normals would exceed the glTF vertex limit.");
+    }
+    std::vector<MeshVertex> flat;
+    flat.reserve(mesh.indices.size());
+    for (std::size_t index = 0; index < mesh.indices.size(); index += 3) {
+        auto a = mesh.vertices[mesh.indices[index]];
+        auto b = mesh.vertices[mesh.indices[index + 1]];
+        auto c = mesh.vertices[mesh.indices[index + 2]];
+        const auto origin = XMLoadFloat3(&a.position);
+        const auto normal = normalized_or(XMVector3Cross(XMLoadFloat3(&b.position) - origin,
+                                                       XMLoadFloat3(&c.position) - origin), XMVectorSet(0, 1, 0, 0));
+        XMStoreFloat3(&a.normal, normal);
+        b.normal = c.normal = a.normal;
+        flat.insert(flat.end(), {a, b, c});
+    }
+    mesh.vertices = std::move(flat);
+    std::iota(mesh.indices.begin(), mesh.indices.end(), std::uint32_t{});
+}
+
+void generate_tangents(MeshAsset &mesh, bool has_texture_coordinates, unsigned texcoord) {
+    struct TangentFrame {
+        XMFLOAT3 tangent{};
+        XMFLOAT3 bitangent{};
+    };
+    std::vector<TangentFrame> sums(has_texture_coordinates ? mesh.vertices.size() : 0);
+    if (has_texture_coordinates) {
+        for (std::size_t index = 0; index < mesh.indices.size(); index += 3) {
+            const auto a = mesh.indices[index];
+            const auto b = mesh.indices[index + 1];
+            const auto c = mesh.indices[index + 2];
+            const auto va = mesh.vertices[a];
+            const auto vb = mesh.vertices[b];
+            const auto vc = mesh.vertices[c];
+            const auto uv_a = texcoord == 0 ? va.uv : va.uv1;
+            const auto uv_b = texcoord == 0 ? vb.uv : vb.uv1;
+            const auto uv_c = texcoord == 0 ? vc.uv : vc.uv1;
+            const float u1 = uv_b.x - uv_a.x, u2 = uv_c.x - uv_a.x;
+            const float v1 = uv_b.y - uv_a.y, v2 = uv_c.y - uv_a.y;
+            const float determinant = u1 * v2 - u2 * v1;
+            if (!std::isfinite(determinant) || std::abs(determinant) < 1e-12f) {
+                continue;
+            }
+            const auto edge_a = XMLoadFloat3(&vb.position) - XMLoadFloat3(&va.position);
+            const auto edge_b = XMLoadFloat3(&vc.position) - XMLoadFloat3(&va.position);
+            const auto tangent = (edge_a * v2 - edge_b * v1) / determinant;
+            const auto bitangent = (edge_b * u1 - edge_a * u2) / determinant;
+            for (const auto corner : {a, b, c}) {
+                auto &sum = sums[corner];
+                XMStoreFloat3(&sum.tangent, XMLoadFloat3(&sum.tangent) + tangent);
+                XMStoreFloat3(&sum.bitangent, XMLoadFloat3(&sum.bitangent) + bitangent);
+            }
+        }
+    }
+    for (std::size_t index = 0; index < mesh.vertices.size(); ++index) {
+        auto &vertex = mesh.vertices[index];
+        const auto normal = XMLoadFloat3(&vertex.normal);
+        const auto axis = std::abs(vertex.normal.x) < 0.8f ? XMVectorSet(1, 0, 0, 0) : XMVectorSet(0, 1, 0, 0);
+        const auto fallback = XMVector3Normalize(XMVector3Cross(axis, normal));
+        auto tangent = fallback;
+        float handedness = 1;
+        if (has_texture_coordinates) {
+            const auto sum = XMLoadFloat3(&sums[index].tangent);
+            const auto projected = sum - normal * XMVector3Dot(sum, normal);
+            tangent = normalized_or(projected, fallback);
+            const auto bitangent = XMLoadFloat3(&sums[index].bitangent);
+            handedness = XMVectorGetX(XMVector3Dot(XMVector3Cross(normal, tangent), bitangent)) < 0 ? -1.0f : 1.0f;
+        }
+        XMStoreFloat4(&vertex.tangent, XMVectorSetW(tangent, handedness));
+    }
+}
+
+std::shared_ptr<const MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialReader &materials) {
+    if (primitive.type != cgltf_primitive_type_triangles || primitive.has_draco_mesh_compression ||
+        primitive.targets_count != 0) {
+        throw std::runtime_error("Only static, uncompressed glTF triangle primitives are supported.");
+    }
+    if (cgltf_find_accessor(&primitive, cgltf_attribute_type_color, 0)) {
+        throw std::runtime_error("glTF COLOR_0 vertex colors are unsupported.");
+    }
+    const auto *positions = cgltf_find_accessor(&primitive, cgltf_attribute_type_position, 0);
+    const auto *normals = cgltf_find_accessor(&primitive, cgltf_attribute_type_normal, 0);
+    const auto *tangents = cgltf_find_accessor(&primitive, cgltf_attribute_type_tangent, 0);
+    const auto *uv0 = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 0);
+    const auto *uv1 = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 1);
+    if (!positions || positions->component_type != cgltf_component_type_r_32f || positions->count > max_vertices) {
+        throw std::runtime_error("A glTF primitive needs a supported floating-point POSITION accessor.");
+    }
+    const auto vertex_count = positions->count;
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->vertices.resize(vertex_count);
+    mesh->material = materials.read(primitive.material);
+    const auto &material = mesh->material;
+    for (const auto *binding : {&material.base_color_texture, &material.metallic_roughness_texture, &material.normal_texture,
+                               &material.occlusion_texture, &material.emissive_texture}) {
+        if (binding->image && !(binding->texcoord == 0 ? uv0 : uv1)) {
+            throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
+        }
+    }
+    const auto index_count = primitive.indices ? primitive.indices->count : vertex_count;
+    if (index_count < 3 || index_count % 3 || index_count > max_indices) {
+        throw std::runtime_error("A glTF triangle primitive needs a nonempty, complete index stream.");
+    }
+    if (primitive.indices) {
+        if (primitive.indices->normalized) {
+            throw std::runtime_error("A glTF primitive has normalized indices.");
+        }
+        mesh->indices = read_indices(*primitive.indices);
+    } else {
+        mesh->indices.resize(vertex_count);
+        std::iota(mesh->indices.begin(), mesh->indices.end(), std::uint32_t{});
+    }
+    if (std::ranges::any_of(mesh->indices, [vertex_count](std::uint32_t index) { return index >= vertex_count; })) {
+        throw std::runtime_error("A glTF primitive index is out of range.");
+    }
+    for (std::size_t index = 0; index < mesh->indices.size(); index += 3) {
+        std::swap(mesh->indices[index + 1], mesh->indices[index + 2]);
+    }
+
+    {
+        const auto values = read_attribute(*positions, cgltf_type_vec3, vertex_count);
+        const float infinity = std::numeric_limits<float>::infinity();
+        auto minimum = XMVectorReplicate(infinity);
+        auto maximum = XMVectorReplicate(-infinity);
+        for (std::size_t index = 0; index < vertex_count; ++index) {
+            mesh->vertices[index].position = {values[index * 3], values[index * 3 + 1], -values[index * 3 + 2]};
+            const auto point = XMLoadFloat3(&mesh->vertices[index].position);
+            minimum = XMVectorMin(minimum, point);
+            maximum = XMVectorMax(maximum, point);
+        }
+        XMStoreFloat3(&mesh->min, minimum);
+        XMStoreFloat3(&mesh->max, maximum);
+    }
+    if (normals) {
+        if (normals->component_type != cgltf_component_type_r_32f) {
+            throw std::runtime_error("A glTF NORMAL accessor must use floating-point components.");
+        }
+        const auto values = read_attribute(*normals, cgltf_type_vec3, vertex_count);
+        for (std::size_t index = 0; index < vertex_count; ++index) {
+            const auto normal = XMVectorSet(values[index * 3], values[index * 3 + 1], -values[index * 3 + 2], 0);
+            XMStoreFloat3(&mesh->vertices[index].normal, normalized_or(normal, XMVectorSet(0, 1, 0, 0)));
+        }
+    }
+    for (const auto [source, member] : {std::pair{uv0, &MeshVertex::uv}, std::pair{uv1, &MeshVertex::uv1}}) {
+        if (!source) {
+            continue;
+        }
+        const auto component = source->component_type;
+        if (component != cgltf_component_type_r_32f &&
+            !(source->normalized && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u))) {
+            throw std::runtime_error("A glTF UV accessor must use float or normalized unsigned components.");
+        }
+        const auto values = read_attribute(*source, cgltf_type_vec2, vertex_count);
+        for (std::size_t index = 0; index < vertex_count; ++index) {
+            mesh->vertices[index].*member = {values[index * 2], values[index * 2 + 1]};
+        }
+    }
+    if (normals && tangents) {
+        if (tangents->component_type != cgltf_component_type_r_32f) {
+            throw std::runtime_error("A glTF TANGENT accessor must use floating-point components.");
+        }
+        const auto values = read_attribute(*tangents, cgltf_type_vec4, vertex_count);
+        for (std::size_t index = 0; index < vertex_count; ++index) {
+            const float sign = values[index * 4 + 3];
+            if (std::abs(sign) != 1) {
+                throw std::runtime_error("A glTF tangent handedness must be -1 or 1.");
+            }
+            mesh->vertices[index].tangent = {values[index * 4], values[index * 4 + 1], -values[index * 4 + 2], -sign};
+        }
+    } else {
+        if (!normals) {
+            generate_flat_normals(*mesh);
+        }
+        const auto channel = material.normal_texture.image ? material.normal_texture.texcoord : 0;
+        generate_tangents(*mesh, (channel == 0 ? uv0 : uv1) != nullptr, channel);
+    }
+    return mesh;
+}
+
+const char *parse_error(cgltf_result result) {
+    switch (result) {
+        case cgltf_result_data_too_short: return "The glTF data is incomplete.";
+        case cgltf_result_unknown_format: return "Expected glTF 2.0 or GLB.";
+        case cgltf_result_invalid_json: return "The glTF JSON is invalid.";
+        case cgltf_result_out_of_memory: return "Not enough memory to parse glTF.";
+        case cgltf_result_legacy_gltf: return "glTF 1.x is unsupported.";
+        default: return "The glTF document is invalid.";
+    }
+}
+
+bool finite_affine(const XMFLOAT4X4 &matrix) {
+    for (const auto &row : matrix.m) {
+        if (!std::ranges::all_of(row, [](float value) { return std::isfinite(value); })) {
+            return false;
+        }
+    }
+    return matrix._14 == 0 && matrix._24 == 0 && matrix._34 == 0 && matrix._44 == 1;
+}
+
+GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
+    const auto reflect = XMMatrixScaling(1, 1, -1);
+    const auto identity = XMFLOAT4X4(1, 0, 0, 0,
+                                    0, 1, 0, 0,
+                                    0, 0, 1, 0,
+                                    0, 0, 0, 1);
+    std::vector<std::size_t> bases(data.meshes_count);
+    std::size_t total_primitives = 0;
+    for (std::size_t index = 0; index < data.meshes_count; ++index) {
+        bases[index] = total_primitives;
+        if (data.meshes[index].primitives_count > max_vertices - total_primitives) {
+            throw std::runtime_error("The glTF file exceeds the primitive count limit.");
+        }
+        total_primitives += data.meshes[index].primitives_count;
+    }
+
+    struct PendingNode {
+        const cgltf_node *node;
+        XMFLOAT4X4 parent;
+    };
+    std::vector<PendingNode> pending;
+    const auto *scene = data.scene ? data.scene : data.scenes_count ? &data.scenes[0] : nullptr;
+    if (scene) {
+        for (std::size_t index = scene->nodes_count; index != 0; --index) {
+            pending.push_back({scene->nodes[index - 1], identity});
+        }
+    } else {
+        for (std::size_t index = data.nodes_count; index != 0; --index) {
+            if (!data.nodes[index - 1].parent) {
+                pending.push_back({&data.nodes[index - 1], identity});
+            }
+        }
+    }
+
+    GltfAsset result;
+    result.meshes.resize(total_primitives);
+    std::vector<bool> visited(data.nodes_count);
+    std::size_t vertices = 0;
+    std::size_t indices = 0;
+    while (!pending.empty()) {
+        const auto [node, parent] = pending.back();
+        pending.pop_back();
+        const auto node_index = cgltf_node_index(&data, node);
+        if (visited[node_index]) {
+            throw std::runtime_error("A glTF scene references a node more than once.");
+        }
+        visited[node_index] = true;
+
+        std::array<float, 16> source{};
+        cgltf_node_transform_local(node, source.data());
+        const XMFLOAT4X4 local(source.data());
+        XMFLOAT4X4 world;
+        const auto transform = reflect * XMLoadFloat4x4(&local) * reflect * XMLoadFloat4x4(&parent);
+        XMStoreFloat4x4(&world, transform);
+        if (!finite_affine(local) || !finite_affine(world)) {
+            throw std::runtime_error("A glTF node has an invalid affine transform.");
+        }
+        if (node->skin || node->has_mesh_gpu_instancing) {
+            throw std::runtime_error("glTF skins and EXT_mesh_gpu_instancing are unsupported.");
+        }
+
+        if (node->mesh) {
+            const float determinant = XMVectorGetX(XMMatrixDeterminant(transform));
+            if (!std::isfinite(determinant) || determinant == 0) {
+                throw std::runtime_error("An imported glTF mesh has a singular transform.");
+            }
+            auto name = decoded_json_string(node->name);
+            if (name.empty()) {
+                name = decoded_json_string(node->mesh->name);
+            }
+            if (name.empty()) {
+                name = "Mesh " + std::to_string(node_index + 1);
+            }
+            const auto base = bases[cgltf_mesh_index(&data, node->mesh)];
+            for (std::size_t index = 0; index < node->mesh->primitives_count; ++index) {
+                const auto mesh_index = base + index;
+                auto &mesh = result.meshes[mesh_index];
+                if (!mesh) {
+                    mesh = read_mesh(node->mesh->primitives[index], materials);
+                    if (mesh->vertices.size() > max_vertices - vertices || mesh->indices.size() > max_indices - indices) {
+                        throw std::runtime_error("The glTF scene exceeds the importer geometry limit.");
+                    }
+                    vertices += mesh->vertices.size();
+                    indices += mesh->indices.size();
+                }
+                result.instances.push_back({node->mesh->primitives_count == 1 ? name
+                    : name + " / " + std::to_string(index + 1), mesh_index, world});
+            }
+        }
+
+        for (std::size_t index = node->children_count; index != 0; --index) {
+            pending.push_back({node->children[index - 1], world});
+        }
+    }
+
+    if (result.instances.empty()) {
+        throw std::runtime_error("The selected glTF scene has no triangle meshes.");
+    }
+    return result;
+}
+} // namespace
+
+GltfAsset load_gltf(const std::filesystem::path &path) {
+    const auto bytes = read_bytes(path, max_payload_bytes);
+    const cgltf_options options{};
+    cgltf_data *parsed = nullptr;
+    if (const auto result = cgltf_parse(&options, bytes.data(), bytes.size(), &parsed); result != cgltf_result_success) {
+        throw std::runtime_error(parse_error(result));
+    }
+    std::vector<Bytes> buffers;
+    const std::unique_ptr<cgltf_data, decltype(&cgltf_free)> data(parsed, &cgltf_free);
+    if (decoded_json_string(data->asset.version) != "2.0" ||
+        (data->asset.min_version && decoded_json_string(data->asset.min_version) != "2.0")) {
+        throw std::runtime_error("Only glTF asset version 2.0 is supported.");
+    }
+    for (const auto *extension : std::span(data->extensions_required, data->extensions_required_count)) {
+        if (std::string_view(extension) != "KHR_materials_emissive_strength") {
+            throw std::runtime_error("Required glTF extension is unsupported: " + std::string(extension));
+        }
+    }
+    SourcePayload payload(path.parent_path());
+    load_buffers(*data, payload, buffers);
+    check_accessors(*data);
+    if (const auto result = cgltf_validate(data.get()); result != cgltf_result_success) {
+        throw std::runtime_error(parse_error(result));
+    }
+    MaterialReader materials(*data, payload);
+    return read_scene(*data, materials);
+}
+
+} // namespace tajs::assets

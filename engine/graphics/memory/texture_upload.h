@@ -1,0 +1,37 @@
+#pragma once
+
+#include "engine/platform/image.h"
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <span>
+#include <vector>
+
+namespace tajs::graphics {
+
+class Device;
+
+enum class TextureColorSpace { Linear, Srgb };
+
+struct SampledTextureUpload {
+    const platform::RgbaImage &image;
+    TextureColorSpace color_space = TextureColorSpace::Linear;
+    const wchar_t *name = nullptr;
+};
+
+struct SampledTexture {
+    static constexpr D3D12_RESOURCE_STATES read_state =
+        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+
+    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
+    DXGI_FORMAT srv_format = DXGI_FORMAT_UNKNOWN;
+    unsigned mip_levels = 0;
+
+    void write_srv(ID3D12Device &device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
+};
+
+// Creates resident textures in request order and retires the staging copies before returning.
+std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<const SampledTextureUpload> requests);
+
+} // namespace tajs::graphics

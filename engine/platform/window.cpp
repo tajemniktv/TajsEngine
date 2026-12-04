@@ -12,6 +12,11 @@ namespace tajs::platform {
 namespace {
 constexpr wchar_t class_name[] = L"TajsEngineEditor";
 constexpr wchar_t viewport_class[] = L"TajsEngineViewport";
+constexpr wchar_t scene_filter[] = L"TajsEngine scene (*.scene)\0*.scene\0";
+constexpr wchar_t open_filter[] = L"Scenes and glTF (*.scene;*.gltf;*.glb)\0*.scene;*.gltf;*.glb\0"
+                                  L"TajsEngine scene (*.scene)\0*.scene\0"
+                                  L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
+constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
 }
 
 Window::Window(HMENU menu) {
@@ -147,7 +152,8 @@ std::filesystem::path Window::file_dialog(bool save, bool png, const std::wstrin
     OPENFILENAMEW options{};
     options.lStructSize = sizeof(options);
     options.hwndOwner = window_;
-    options.lpstrFilter = png ? L"PNG image (*.png)\0*.png\0\0" : L"TajsEngine scene (*.scene)\0*.scene\0\0";
+    options.lpstrFilter = png ? capture_filter : save ? scene_filter : open_filter;
+    options.nFilterIndex = 1;
     options.lpstrFile = buffer.data();
     options.nMaxFile = static_cast<DWORD>(buffer.size());
     options.lpstrDefExt = png ? L"png" : L"scene";

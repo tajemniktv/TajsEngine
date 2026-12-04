@@ -14,7 +14,7 @@ constexpr int light_selection = -2;
 enum class Action : unsigned {
     Open = 100, Save, SaveAs, NewScene, Courtyard, Fixture, Capture, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
-    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings,
+    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, TexturedSample,
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter
@@ -89,7 +89,7 @@ private:
     HBRUSH field_background_ = nullptr;
     HBRUSH panel_background_ = nullptr;
     std::vector<Event> events_;
-    std::vector<bool> columns_;
+    std::vector<scene::Shape> object_shapes_;
     std::wstring scene_name_;
     std::wstring object_kind_;
     std::wstring status_;

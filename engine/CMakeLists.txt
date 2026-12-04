@@ -1,18 +1,23 @@
 add_library(tajs_engine STATIC
+    assets/gltf.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
     graphics/descriptors/descriptor_heap.cpp
+    graphics/diagnostics/device_removed.cpp
     graphics/diagnostics/gpu_timestamps.cpp
     graphics/memory/static_upload.cpp
+    graphics/memory/texture_upload.cpp
     graphics/presentation/swap_chain.cpp
     graphics/resources/resource.cpp
     graphics/shaders/bytecode.cpp
     graphics/synchronization/fence.cpp
+    platform/image.cpp
     platform/png.cpp
     platform/window.cpp
     renderer/frame/renderer.cpp
     renderer/geometry/indexed_mesh.cpp
     renderer/geometry/scene.cpp
+    renderer/materials/material_textures.cpp
     renderer/transport/ray_bvh.cpp
     scene/document.cpp
 )

@@ -1,23 +1,31 @@
 #pragma once
 
+#include "engine/assets/mesh_asset.h"
 #include "engine/scene/document.h"
+
+#include <array>
 
 namespace tajs::renderer {
 
-struct Vertex {
-    DirectX::XMFLOAT3 position;
-    DirectX::XMFLOAT3 normal;
-};
+using Vertex = assets::MeshVertex;
 
+// Input-assembler data. Keep these fields synchronized with frame.slangh.
 struct InstanceData {
-    DirectX::XMFLOAT3 position;
-    DirectX::XMFLOAT3 scale;
-    assets::SurfaceMaterial material;
+    std::array<DirectX::XMFLOAT3, 3> axes{};
+    std::array<DirectX::XMFLOAT3, 3> normal_axes{};
+    DirectX::XMFLOAT4 origin_orientation{};
+    DirectX::XMFLOAT4 color_opacity{};
+    DirectX::XMFLOAT4 material_factors{};
+    DirectX::XMFLOAT4 emission_cutoff{};
+    std::array<std::uint32_t, 5> textures{};
+    std::uint32_t double_sided = 0;
 };
 
 struct SceneInstance {
     scene::Shape shape;
-    InstanceData data;
+    std::shared_ptr<const assets::MeshAsset> mesh;
+    DirectX::XMFLOAT4X4 transform;
+    assets::SurfaceMaterial material;
 };
 
 struct Scene {

@@ -1,4 +1,5 @@
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <d3d12sdklayers.h>
@@ -25,6 +26,7 @@ Device::Device(HWND window, bool warp, bool validation) {
         check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "Enable D3D12 Graphics Tools");
         debug->EnableDebugLayer();
         debug->SetEnableGPUBasedValidation(TRUE);
+        enable_device_removed_diagnostics();
     }
 
     ComPtr<IDXGIFactory6> factory;
@@ -34,9 +36,11 @@ Device::Device(HWND window, bool warp, bool validation) {
         check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "Find WARP adapter");
         check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
               "Create WARP device");
+        adapter.As(&adapter_);
     } else {
         check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
               "Create D3D12 device");
+        factory->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
     }
     if (validation) {
         check(device_.As(&info_), "Get D3D12 debug messages");
@@ -54,16 +58,35 @@ std::uint64_t Device::timestamp_frequency() const {
     return commands_->timestamp_frequency();
 }
 
-ID3D12GraphicsCommandList &Device::begin() {
+std::optional<VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment) const {
+    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+    if (!adapter_ || FAILED(adapter_->QueryVideoMemoryInfo(0, segment, &info))) {
+        return std::nullopt;
+    }
+    return VideoMemoryBudget{info.Budget, info.CurrentUsage, info.AvailableForReservation, info.CurrentReservation};
+}
+
+ID3D12GraphicsCommandList &Device::begin() try {
     return commands_->begin();
+} catch (...) {
+    check_device_removed(native(), "Begin graphics commands");
+    throw;
 }
 
 void Device::submit(bool present_frame) {
-    commands_->execute();
+    try {
+        commands_->execute();
+    } catch (...) {
+        check_device_removed(native(), "Submit graphics commands");
+        throw;
+    }
     const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present() : S_OK;
     // Retire both the copy and queued presentation before releasing a resized back buffer.
     commands_->retire();
-    check(present_result, "Present viewer frame");
+    if (FAILED(present_result)) {
+        check_device_removed(native(), "Present viewer frame");
+        check(present_result, "Present viewer frame");
+    }
     validate();
 }
 
@@ -86,11 +109,14 @@ void Device::validate() const {
     info_->ClearStoredMessages();
 }
 
-void Device::resize_swap_chain(unsigned width, unsigned height) {
+void Device::resize_swap_chain(unsigned width, unsigned height) try {
     if (swap_chain_) {
         commands_->require_idle();
         swap_chain_->resize(width, height);
     }
+} catch (...) {
+    check_device_removed(native(), "Resize swap chain");
+    throw;
 }
 
 void Device::copy_to_back_buffer(ID3D12Resource &image) {

@@ -1,0 +1,168 @@
+#include "engine/renderer/frame/renderer.h"
+
+#include <algorithm>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+
+void require(bool condition, const char *message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+constexpr unsigned width = 360;
+constexpr unsigned height = 240;
+using Pixels = std::vector<std::uint8_t>;
+
+const std::uint8_t *pixel(const Pixels &image, unsigned x, unsigned y) {
+    return image.data() + (y * width + x) * 4;
+}
+
+bool half_matches(const Pixels &a, const Pixels &b, bool right) {
+    for (unsigned y = 0; y < height; ++y) {
+        const auto *first = pixel(a, right ? width / 2 : 0, y);
+        if (!std::equal(first, first + 2 * width, pixel(b, right ? width / 2 : 0, y))) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool has_sample(const Pixels &image, unsigned from, unsigned to, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+    for (unsigned y = 0; y < height; ++y) {
+        for (unsigned x = from; x < to; ++x) {
+            const auto *p = pixel(image, x, y);
+            if (std::abs(int(p[0]) - r) <= 1 && std::abs(int(p[1]) - g) <= 1 && std::abs(int(p[2]) - b) <= 1) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+void run(const std::filesystem::path &assets, bool warp, bool validate) {
+    auto document = scene::read_scene(assets / "textured.gltf");
+    require(document.objects.size() == 2 && document.objects[0].mesh &&
+                document.objects[0].mesh == document.objects[1].mesh,
+            "Two imported nodes should share one source mesh.");
+    document.camera = {};
+    document.camera.position = {0, 0, -6};
+
+    graphics::Device device(nullptr, warp, validate);
+    renderer::Renderer viewer(device, assets);
+    viewer.resize(width, height);
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.ambient_occlusion = false;
+    const auto initial = viewer.set_scene(document, true);
+    require(initial.meshes_in_use == 1 && initial.mesh_uploads == 1 && initial.texture_uploads == 4 &&
+                initial.ray_bvh_rebuilt, "The imported instances must share mesh and typed texture GPU allocations.");
+    const auto capture = [&](renderer::Output output) {
+        frame.output = output;
+        viewer.draw(document.camera, frame);
+        return viewer.capture();
+    };
+
+    const auto base_color = capture(renderer::Output::BaseColor);
+    require(base_color.size() == 4 * width * height, "Unexpected viewport image format.");
+    for (unsigned from : {0U, width / 2}) {
+        require(has_sample(base_color, from, from + width / 2, 224, 42, 33), "The sRGB red texture color changed.");
+        require(has_sample(base_color, from, from + width / 2, 24, 165, 102), "The sRGB green texture color changed.");
+    }
+    const auto roughness = capture(renderer::Output::Roughness);
+    const auto metallic = capture(renderer::Output::Metallic);
+    require(has_sample(roughness, 0, width / 2, 52, 52, 52) && has_sample(roughness, 0, width / 2, 202, 202, 202),
+            "Roughness must read the linear green channel.");
+    require(has_sample(metallic, 0, width / 2, 35, 35, 35) && has_sample(metallic, 0, width / 2, 183, 183, 183),
+            "Metallic must read the linear blue channel.");
+
+    const auto masked_depth = capture(renderer::Output::Depth);
+    document.objects[0].material.alpha_cutoff = 0.0f;
+    require(viewer.set_scene(document, true).ray_bvh_rebuilt, "Changing cutout coverage should update this ray scene.");
+    require(!half_matches(masked_depth, capture(renderer::Output::Depth), false),
+            "Opening the cutout should change camera coverage.");
+    document.objects[0].material.alpha_cutoff = document.objects[0].mesh->material.alpha_cutoff;
+
+    // Angle the light so the left panel's hole projects onto a visible area of the receiver,
+    // outside both panels' camera footprints. The receiver stays visible in both cases.
+    const auto original_direction = document.direction_to_light;
+    document.direction_to_light = {-0.8f, 0, -1};
+    scene::SceneObject receiver;
+    receiver.id = scene::allocate_entity_id(document);
+    receiver.position = {0, 0, 2};
+    receiver.size = {8, 4, 0.2f};
+    document.objects.push_back(receiver);
+    viewer.set_scene(document, true);
+    constexpr unsigned sample_x = 186;
+    constexpr unsigned sample_y = 120;
+    frame.technique = renderer::Technique::RayTraced;
+    const auto ray_hole = capture(renderer::Output::Visibility);
+    frame.technique = renderer::Technique::Hard;
+    const auto raster_hole = capture(renderer::Output::Visibility);
+
+    document.objects[0].material.alpha_cutoff = 0.0f;
+    viewer.set_scene(document, true);
+    const auto raster_blocked = capture(renderer::Output::Visibility);
+    frame.technique = renderer::Technique::RayTraced;
+    const auto ray_blocked = capture(renderer::Output::Visibility);
+    require(pixel(ray_hole, sample_x, sample_y)[0] > 240 && pixel(ray_blocked, sample_x, sample_y)[0] < 15,
+            "Software shadows must pass through masked texels and stop at opaque texels.");
+    require(pixel(raster_hole, sample_x, sample_y)[0] > 240 && pixel(raster_blocked, sample_x, sample_y)[0] < 15,
+            "The raster shadow map must preserve the same hole as software rays.");
+    frame.technique = renderer::Technique::Hard;
+    document.objects.pop_back();
+    document.direction_to_light = original_direction;
+    document.objects[0].material.alpha_cutoff = document.objects[0].mesh->material.alpha_cutoff;
+    document.objects[0].material.roughness = 0.25f;
+    viewer.set_scene(document, true);
+    const auto after = capture(renderer::Output::Roughness);
+    require(!half_matches(roughness, after, false) && half_matches(roughness, after, true),
+            "An authored roughness override must only change its own instance.");
+    const auto unchanged = viewer.set_scene(document, true);
+    require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 &&
+                !unchanged.ray_bvh_rebuilt, "Unchanged material instances should reuse their GPU resources.");
+
+    const auto saved = assets.parent_path() / "textured-test-save.scene";
+    {
+        std::ofstream out(saved);
+        scene::write_scene(out, document, saved);
+        require(static_cast<bool>(out), "Could not save the imported scene.");
+    }
+    auto reopened = scene::read_scene(saved);
+    std::filesystem::remove(saved);
+    require(reopened.objects.size() == 2 && reopened.objects[0].id == document.objects[0].id &&
+                reopened.objects[0].mesh == reopened.objects[1].mesh &&
+                reopened.objects[0].material.base_color_texture.image &&
+                reopened.objects[0].material.roughness == 0.25f,
+            "Saving must preserve imported asset sharing, stable IDs, and material overrides.");
+    viewer.set_scene(reopened, true);
+    require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
+}
+} // namespace
+
+int wmain(int argc, wchar_t **argv) {
+    try {
+        if (argc < 2) {
+            throw std::invalid_argument("Provide the staged asset directory.");
+        }
+        bool warp = true;
+        bool validate = false;
+        for (int i = 2; i < argc; ++i) {
+            const std::wstring_view option = argv[i];
+            if (option == L"--hardware") {
+                warp = false;
+            } else if (option == L"--validate") {
+                validate = true;
+            }
+        }
+        run(argv[1], warp, validate);
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

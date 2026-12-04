@@ -71,7 +71,7 @@ float limit_reflection_segment(float4 start, float4 end) {
 }
 
 float4 ScreenReflections(float4 position : SV_Position) : SV_Target {
-    const float reflection_range = reflection_controls.x;
+    const float reflection_range = reflection_distance;
     uint width;
     uint height;
     pass_input.GetDimensions(width, height);

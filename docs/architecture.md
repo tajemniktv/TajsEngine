@@ -30,7 +30,7 @@ The scene document is the authoritative representation of the camera, light, obj
 | `shaders/` | Shader bytecode loading and shared graphics shader code |
 | `diagnostics/` | GPU debug markers, timings, and backend diagnostics |
 
-The graphics device coordinates the native direct command queue, fence, and optional swap chain. A frame retires after presentation before allocator reuse or swap-chain resize. Resources use committed heaps. Primitive vertex and index buffers live in default heaps for the lifetime of the renderer. Boxes and columns each share a local-space mesh. Per-instance streams carry transforms and material parameters. At a fixed instance count, edits copy only changed instance ranges. The software ray shadow path builds a world-space triangle BVH when needed and reuses it across material and settings edits. Descriptor heaps check slot bounds and shader visibility. The renderer chooses formats, pass resource lifetimes, and bindings.
+The graphics device coordinates the native direct command queue, fence, and optional swap chain. A frame retires after presentation before allocator reuse or swap-chain resize. Resources use committed heaps. Primitive vertex and index buffers live in default heaps for the lifetime of the renderer. Boxes and columns each share a local-space mesh. Imported instances share the source primitive's vertex and index buffers. Per-instance streams carry affine transforms, material parameters, and texture bindings. Texture views preserve sRGB color and linear data roles. Shadow depth, camera depth and software shadow queries share the explicit level-zero alpha coverage rule. At a fixed instance count, edits copy only changed instance ranges. The software ray shadow path builds a world-space triangle BVH when needed and reuses it across material and settings edits. Descriptor heaps check slot bounds and shader visibility. The renderer chooses formats, pass resource lifetimes, and bindings.
 
 ## Renderer
 
@@ -68,6 +68,8 @@ The editor previews these same outputs in its native D3D12 viewport. Picking and
 The graphics layer publishes GPU timestamp intervals after the frame fence completes. The final viewport shows the total of the render and display pass intervals. Selecting an intermediate output shows that pass's interval. Capture runs use a fixed view with GPU completion and readback on each saved frame.
 
 ## Scene files
+
+The editor and capture mode share the glTF/GLB importer. Saving an imported scene writes mesh source references and per-instance material overrides to `.scene`. Keep the source glTF and its external resources available when reopening. Source transforms, textures, and unedited material fields are inherited from the glTF.
 
 The bundled scenes in `editor/scenes/` use meters and a Y-up coordinate system. Each file has one camera, one directional light, and any number of boxes or columns up to the renderer's vertex limit. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. Geometry lines give linear RGB components between 0 and 1, followed by an optional quoted name and optional `surface ROUGHNESS METALLIC` values. Both surface values are in the range 0 to 1 and default to 0.62 and 0.
 

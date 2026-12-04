@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/renderer/geometry/scene.h"
+#include <DirectXMath.h>
 
 #include <cstddef>
 #include <cstdint>
@@ -19,16 +19,22 @@ struct RayBvhNode {
 };
 
 struct RayTriangle {
-    DirectX::XMFLOAT4 a;
-    DirectX::XMFLOAT4 b;
-    DirectX::XMFLOAT4 c;
+    DirectX::XMFLOAT3 a;
+    float alpha_threshold;
+    DirectX::XMFLOAT3 b;
+    std::uint32_t alpha_texture;
+    DirectX::XMFLOAT3 c;
+    std::int32_t front_sign;
+    DirectX::XMFLOAT2 uv_a, uv_b, uv_c;
+    DirectX::XMFLOAT2 padding;
 };
 
 static_assert(sizeof(RayBvhNode) == 32);
 static_assert(offsetof(RayBvhNode, left_or_first) == 12);
 static_assert(offsetof(RayBvhNode, maximum) == 16);
 static_assert(offsetof(RayBvhNode, right_or_count) == 28);
-static_assert(sizeof(RayTriangle) == 48);
+static_assert(sizeof(RayTriangle) == 80);
+static_assert(offsetof(RayTriangle, uv_a) == 48);
 
 struct RayBvh {
     std::vector<RayBvhNode> nodes;
@@ -36,6 +42,6 @@ struct RayBvh {
 };
 
 // Root is node zero. A leaf's high bit marks a range into triangles.
-RayBvh build_ray_bvh(std::span<const Vertex> corners);
+RayBvh build_ray_bvh(std::span<const RayTriangle> triangles);
 
 } // namespace tajs::renderer

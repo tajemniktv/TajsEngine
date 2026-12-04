@@ -25,7 +25,7 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device &device, co
 
 Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device &device, std::uint64_t size,
                                                     D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
-                                                    const wchar_t *name) {
+                                                    const wchar_t *name, D3D12_RESOURCE_FLAGS flags) {
     if (!size) {
         throw std::invalid_argument("A GPU buffer must contain at least one byte.");
     }
@@ -45,7 +45,8 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device &device, std::
         .DepthOrArraySize = 1,
         .MipLevels = 1,
         .SampleDesc = {1, 0},
-        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR
+        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+        .Flags = flags
     };
     return create_committed(device, desc, heap, state, nullptr, name, "Create GPU buffer");
 }
@@ -53,16 +54,17 @@ Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device &device, std::
 Microsoft::WRL::ComPtr<ID3D12Resource> create_texture_2d(ID3D12Device &device, unsigned width, unsigned height,
                                                         DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
                                                         D3D12_RESOURCE_STATES state,
-                                                        const D3D12_CLEAR_VALUE *clear, const wchar_t *name) {
-    if (!width || !height) {
-        throw std::invalid_argument("Texture dimensions must be nonzero.");
+                                                        const D3D12_CLEAR_VALUE *clear, const wchar_t *name,
+                                                        unsigned mip_levels) {
+    if (!width || !height || !mip_levels || mip_levels > D3D12_REQ_MIP_LEVELS) {
+        throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
     }
     const D3D12_RESOURCE_DESC desc{
         .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
         .Width = width,
         .Height = height,
         .DepthOrArraySize = 1,
-        .MipLevels = 1,
+        .MipLevels = static_cast<UINT16>(mip_levels),
         .Format = format,
         .SampleDesc = {1, 0},
         .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,

@@ -64,6 +64,8 @@ constexpr std::array render_settings{
 static_assert(render_settings.size() == static_cast<unsigned>(RenderParameter::Count));
 
 constexpr std::array category_labels{L"Lighting", L"Indirect lighting", L"Display"};
+constexpr std::array shape_labels{L"Box", L"Column", L"Mesh"};
+constexpr std::array shape_glyphs{L"\u25A1", L"\u25CB", L"\u25C7"};
 
 unsigned number(Action action) {
     return static_cast<unsigned>(action);
@@ -433,13 +435,17 @@ void Workspace::paint() {
         label(dc, heading_, {side, position_y, client.right - 15, position_y + 25},
               selection_ == light_selection ? L"Direction toward the light" : L"Position (m)", text);
         if (selection_ >= 0) {
-            label(dc, heading_, {side, top + 213, client.right - 15, top + 236}, L"Dimensions (m)", text);
+            const auto shape = object_shapes_[selection_];
+            const bool column = shape == scene::Shape::Column;
+            const bool mesh = shape == scene::Shape::Mesh;
+            label(dc, heading_, {side, top + 213, client.right - 15, top + 236},
+                  mesh ? L"Scale" : L"Dimensions (m)", text);
             label(dc, heading_, {side, top + 293, client.right - 15, top + 317}, L"Material", text);
             label(dc, body_, {side, top + 359, side + 122, top + 380}, L"Roughness", muted);
             label(dc, body_, {side + 130, top + 359, client.right - 15, top + 380}, L"Metallic", muted);
-            const bool column = columns_[selection_];
+            const std::array dimensions = mesh ? std::array{L"X", L"Y", L"Z"}
+                                               : std::array{column ? L"Radius" : L"Width", L"Height", L"Depth"};
             for (int axis = 0; axis < (column ? 2 : 3); ++axis) {
-                const wchar_t *dimensions[] = {column ? L"Radius" : L"Width", L"Height", L"Depth"};
                 label(dc, body_, {side + axis * 86, top + 234, side + axis * 86 + 80, top + 254}, dimensions[axis], muted);
             }
         }
@@ -507,8 +513,8 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         SendMessageW(outliner_, LB_GETTEXT, item.itemID, reinterpret_cast<LPARAM>(value.data()));
         value.resize(static_cast<std::size_t>(length));
         const auto rect = item.rcItem;
-        const bool column = item.itemID > 0 && item.itemID - 1 < columns_.size() && columns_[item.itemID - 1];
-        const auto glyph = item.itemID == 0 ? L"\u2600" : column ? L"\u25CB" : L"\u25A1";
+        const auto glyph = item.itemID == 0 ? L"\u2600" : item.itemID - 1 < object_shapes_.size()
+                         ? shape_glyphs[static_cast<unsigned>(object_shapes_[item.itemID - 1])] : L"";
         label(dc, body_, {rect.left + 10, rect.top, rect.left + 30, rect.bottom}, glyph,
               (item.itemState & ODS_SELECTED) ? accent : muted);
         label(dc, body_, {rect.left + 32, rect.top, rect.right - 5, rect.bottom}, value, text);
@@ -565,14 +571,15 @@ void Workspace::set_scene(const scene::SceneDocument &document) {
     SendMessageW(outliner_, WM_SETREDRAW, FALSE, 0);
     SendMessageW(outliner_, LB_RESETCONTENT, 0, 0);
     SendMessageW(outliner_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(L"Directional light"));
-    columns_.clear();
+    object_shapes_.clear();
+    object_shapes_.reserve(document.objects.size());
     count_ = static_cast<unsigned>(document.objects.size());
     unsigned index = 0;
     for (const auto &object : document.objects) {
-        columns_.push_back(object.shape == scene::Shape::Column);
+        object_shapes_.push_back(object.shape);
         ++index;
-        const auto value = object.name.empty() ? (columns_.back() ? L"Column " : L"Box ") + std::to_wstring(index)
-                                               : wide(object.name);
+        const auto value = object.name.empty() ? std::wstring(shape_labels[static_cast<unsigned>(object.shape)]) + L" " +
+                                                   std::to_wstring(index) : wide(object.name);
         SendMessageW(outliner_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(value.c_str()));
     }
     SendMessageW(outliner_, LB_SETTOPINDEX, scroll, 0);
@@ -595,15 +602,15 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const auto *object = selection >= 0 ? &document.objects[selection] : nullptr;
     const auto position = object ? object->position : document.direction_to_light;
     const auto size = object ? object->size : DirectX::XMFLOAT3{};
-    const bool box = object && object->shape == scene::Shape::Box;
-    object_kind_ = selection == light_selection ? L"Directional light" : box ? L"Box" : L"Column";
+    object_kind_ = selection == light_selection ? L"Directional light" :
+                   object ? shape_labels[static_cast<unsigned>(object->shape)] : L"";
     set_field(Field::Name, object ? wide(object->name) : L"", object != nullptr);
     set_field(Field::X, display_number(position.x), selection != no_selection);
     set_field(Field::Y, display_number(position.y), selection != no_selection);
     set_field(Field::Z, display_number(position.z), selection != no_selection);
     set_field(Field::Width, display_number(size.x), object != nullptr);
     set_field(Field::Height, display_number(size.y), object != nullptr);
-    set_field(Field::Depth, display_number(size.z), box);
+    set_field(Field::Depth, display_number(size.z), object && object->shape != scene::Shape::Column);
     set_field(Field::Roughness, object ? display_number(object->material.roughness) : L"", object != nullptr);
     set_field(Field::Metallic, object ? display_number(object->material.metallic) : L"", object != nullptr);
     color_ = object ? swatch(object->material.base_color) : 0;
@@ -719,11 +726,12 @@ void Workspace::refresh_settings() {
 
 void Workspace::show_open_menu() {
     const HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open scene...");
+    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open scene or glTF...");
     AppendMenuW(menu, MF_STRING, number(Action::NewScene), L"New scene");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING, number(Action::Courtyard), L"Courtyard");
     AppendMenuW(menu, MF_STRING, number(Action::Fixture), L"Shadow fixture");
+    AppendMenuW(menu, MF_STRING, number(Action::TexturedSample), L"Textured sample");
     RECT source{};
     GetWindowRect(button_handle(Action::Open), &source);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, source.left, source.bottom,

@@ -88,10 +88,10 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
                 std::wcout << filename;
                 if (options.timings) {
-                    const auto &[shadow, surfaces, visibility, occlusion, lighting, reflections, preview] = renderer.timings().milliseconds;
+                    const auto &[shadow, surfaces, visibility, occlusion, lighting, reflections, materials, preview] = renderer.timings().milliseconds;
                     std::wcout << std::format(L" | GPU ms: shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
-                                              L"lighting {:.3f}, reflections {:.3f}, preview {:.3f}",
-                                              shadow, surfaces, visibility, occlusion, lighting, reflections, preview);
+                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, preview {:.3f}",
+                                              shadow, surfaces, visibility, occlusion, lighting, reflections, materials, preview);
                 }
                 std::wcout << L'\n';
             }
@@ -106,6 +106,7 @@ int wmain(int argc, wchar_t **argv) {
         const auto options = parse_options(argc, argv);
         if (options.help) {
             std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--reflections] [--timings]\n";
+            std::cout << "FILE may be a .scene, .gltf or .glb file.\n";
             return 0;
         }
         if (options.capture_directory.empty() && options.screen_reflections) {

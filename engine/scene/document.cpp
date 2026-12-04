@@ -1,8 +1,11 @@
 #include "engine/scene/document.h"
 
+#include "engine/assets/gltf.h"
+
 #include <algorithm>
 #include <charconv>
 #include <cmath>
+#include <cwctype>
 #include <format>
 #include <fstream>
 #include <iomanip>
@@ -12,6 +15,7 @@
 #include <sstream>
 #include <stdexcept>
 #include <string_view>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -58,6 +62,14 @@ Point read_color(std::istream &input) {
     return color;
 }
 
+Point read_size(std::istream &input) {
+    const auto size = read_point(input);
+    if (std::min({size.x, size.y, size.z}) <= 0) {
+        throw std::runtime_error("Dimensions and scale must be positive.");
+    }
+    return size;
+}
+
 std::uint64_t read_unsigned(std::istream &input, const char *message) {
     std::string token;
     std::uint64_t value = 0;
@@ -84,13 +96,12 @@ bool at_end(std::istream &input) {
     return next == '#' || next == std::char_traits<char>::eof();
 }
 
-void read_surface(std::istream &input, assets::SurfaceMaterial &material) {
-    if (!(input >> material.roughness >> material.metallic) ||
-        !std::isfinite(material.roughness) || !std::isfinite(material.metallic) ||
-        std::min(material.roughness, material.metallic) < 0 ||
-        std::max(material.roughness, material.metallic) > 1) {
+float read_surface_factor(std::istream &input) {
+    float factor;
+    if (!(input >> factor) || !std::isfinite(factor) || factor < 0 || factor > 1) {
         throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
     }
+    return factor;
 }
 
 void read_object_options(std::istream &input, SceneObject &object) {
@@ -98,22 +109,138 @@ void read_object_options(std::istream &input, SceneObject &object) {
     if (input.peek() == '"' && !(input >> std::quoted(object.name))) {
         throw std::runtime_error("Expected a closing quote for the object name.");
     }
-    bool has_surface = false;
+    bool has_color = false;
+    bool has_roughness = false;
+    bool has_metallic = false;
+    const bool is_mesh = object.shape == Shape::Mesh;
     while (!at_end(input)) {
         std::string option;
         input >> option;
-        if (option == "surface" && !has_surface) {
-            read_surface(input, object.material);
-            has_surface = true;
+        if (option == "surface" && !is_mesh && !has_roughness && !has_metallic) {
+            object.material.roughness = read_surface_factor(input);
+            object.material.metallic = read_surface_factor(input);
+            has_roughness = has_metallic = true;
+        } else if (option == "color" && is_mesh && !has_color) {
+            object.material.base_color = read_color(input);
+            has_color = true;
+        } else if (option == "roughness" && is_mesh && !has_roughness) {
+            object.material.roughness = read_surface_factor(input);
+            has_roughness = true;
+        } else if (option == "metallic" && is_mesh && !has_metallic) {
+            object.material.metallic = read_surface_factor(input);
+            has_metallic = true;
         } else if (option == "id" && object.id == 0) {
             object.id = read_id(input);
             if (object.id == exhausted_entity_id) {
                 throw std::runtime_error("Entity ID is reserved.");
             }
         } else {
-            throw std::runtime_error("Expected one surface and one ID at most.");
+            throw std::runtime_error(std::format("Unknown or repeated object option '{}'.", option));
         }
     }
+}
+
+using MeshSources = std::unordered_map<std::filesystem::path, assets::GltfAsset>;
+
+SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path &directory, MeshSources &sources) {
+    SceneObject object;
+    object.shape = Shape::Mesh;
+    input >> std::ws;
+    if (input.peek() != '"') {
+        throw std::runtime_error("Expected a quoted glTF source path.");
+    }
+    std::string source_utf8;
+    if (!(input >> std::quoted(source_utf8)) || source_utf8.empty() ||
+        source_utf8.find('\0') != std::string::npos) {
+        throw std::runtime_error("Expected a valid glTF source path.");
+    }
+    const std::filesystem::path relative(std::u8string_view(
+        reinterpret_cast<const char8_t *>(source_utf8.data()), source_utf8.size()));
+    if (!is_gltf(relative)) {
+        throw std::runtime_error("A mesh must reference a .gltf or .glb source.");
+    }
+    object.mesh_source = (directory / relative).lexically_normal();
+    const auto index = read_unsigned(input, "Expected a nonnegative source mesh index.");
+    object.position = read_point(input);
+    object.size = read_size(input);
+    for (unsigned row = 0; row < 3; ++row) {
+        const auto point = read_point(input);
+        object.mesh_basis(row, 0) = point.x;
+        object.mesh_basis(row, 1) = point.y;
+        object.mesh_basis(row, 2) = point.z;
+    }
+    const float determinant = XMVectorGetX(XMMatrixDeterminant(mesh_transform(object)));
+    if (!std::isfinite(determinant) || determinant == 0) {
+        throw std::runtime_error("The mesh transform must be invertible.");
+    }
+
+    auto source = sources.find(object.mesh_source);
+    if (source == sources.end()) {
+        auto imported = assets::load_gltf(object.mesh_source);
+        source = sources.emplace(object.mesh_source, std::move(imported)).first;
+    }
+    if (index >= source->second.meshes.size() || !source->second.meshes[static_cast<std::size_t>(index)]) {
+        throw std::runtime_error(std::format("Mesh {} is unavailable in its glTF source scene.", index));
+    }
+    object.mesh_index = static_cast<std::size_t>(index);
+    object.mesh = source->second.meshes[object.mesh_index];
+    object.material = object.mesh->material;
+    read_object_options(input, object);
+    return object;
+}
+
+void aim_camera(Camera &camera, XMVECTOR target) {
+    const auto direction = target - XMLoadFloat3(&camera.position);
+    if (XMVectorGetX(XMVector3LengthSq(direction)) < 0.000001f) {
+        throw std::runtime_error("Camera position and target must differ.");
+    }
+    Point unit{};
+    XMStoreFloat3(&unit, XMVector3Normalize(direction));
+    camera.turn(std::atan2(unit.x, unit.z), std::asin(std::clamp(unit.y, -1.0f, 1.0f)));
+}
+
+SceneDocument import_scene(const std::filesystem::path &path) {
+    const auto source = std::filesystem::weakly_canonical(std::filesystem::absolute(path));
+    const auto imported = assets::load_gltf(source);
+    SceneDocument document;
+    document.objects.reserve(imported.instances.size());
+    XMVECTOR minimum = XMVectorReplicate(std::numeric_limits<float>::infinity());
+    XMVECTOR maximum = XMVectorReplicate(-std::numeric_limits<float>::infinity());
+    for (const auto &instance : imported.instances) {
+        SceneObject object;
+        object.shape = Shape::Mesh;
+        object.mesh = imported.meshes.at(instance.mesh);
+        if (!object.mesh) {
+            throw std::runtime_error("The glTF scene refers to an unavailable mesh.");
+        }
+        object.mesh_source = source;
+        object.mesh_index = instance.mesh;
+        object.material = object.mesh->material;
+        object.name = instance.name;
+        for (auto &character : object.name) {
+            if (static_cast<unsigned char>(character) < 32) {
+                character = ' ';
+            }
+        }
+        object.id = allocate_entity_id(document);
+        object.position = {instance.transform._41, instance.transform._42, instance.transform._43};
+        object.mesh_basis = instance.transform;
+        object.mesh_basis._41 = object.mesh_basis._42 = object.mesh_basis._43 = 0;
+        const auto bounds = object_bounds(object);
+        minimum = XMVectorMin(minimum, XMLoadFloat3(&bounds.min));
+        maximum = XMVectorMax(maximum, XMLoadFloat3(&bounds.max));
+        document.objects.push_back(std::move(object));
+    }
+    if (document.objects.empty()) {
+        throw std::runtime_error("The selected glTF scene has no mesh instances.");
+    }
+    const auto center = minimum * 0.5f + maximum * 0.5f;
+    const float radius = XMVectorGetX(XMVector3Length(maximum * 0.5f - minimum * 0.5f));
+    const auto camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1, 0));
+    const float distance = std::clamp(radius * 2.65f, 0.25f, Camera::far_clip * 0.65f);
+    XMStoreFloat3(&document.camera.position, center + camera_offset * distance);
+    aim_camera(document.camera, center);
+    return document;
 }
 
 bool read_flag(std::istream &input) {
@@ -190,11 +317,51 @@ void write_point(std::ostream &target, Point value) {
     target << value.x << ' ' << value.y << ' ' << value.z;
 }
 
+void write_mesh_instance(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
+    auto source = std::filesystem::absolute(object.mesh_source).lexically_normal();
+    if (!directory.empty()) {
+        const auto relative = source.lexically_relative(directory);
+        if (!relative.empty()) {
+            source = relative;
+        }
+    }
+    const auto path = source.generic_u8string();
+    target << "mesh " << std::quoted(std::string_view(reinterpret_cast<const char *>(path.data()), path.size()))
+           << ' ' << object.mesh_index << "   ";
+    write_point(target, object.position);
+    target << "   ";
+    write_point(target, object.size);
+    for (unsigned row = 0; row < 3; ++row) {
+        target << "   ";
+        write_point(target, {object.mesh_basis(row, 0), object.mesh_basis(row, 1), object.mesh_basis(row, 2)});
+    }
+    if (!object.name.empty()) {
+        target << "   " << std::quoted(object.name);
+    }
+    const auto &inherited = object.mesh->material;
+    const auto &material = object.material;
+    if (material.base_color.x != inherited.base_color.x || material.base_color.y != inherited.base_color.y ||
+        material.base_color.z != inherited.base_color.z) {
+        target << "   color ";
+        write_point(target, material.base_color);
+    }
+    if (material.roughness != inherited.roughness) {
+        target << "   roughness " << material.roughness;
+    }
+    if (material.metallic != inherited.metallic) {
+        target << "   metallic " << material.metallic;
+    }
+    target << "   id " << object.id << '\n';
+}
+
 void validate_document_metadata(const SceneDocument &document) {
     std::unordered_set<EntityId> ids;
     for (const auto &object : document.objects) {
         if (object.id == 0 || object.id >= document.next_entity_id || !ids.insert(object.id).second) {
             throw std::runtime_error("Scene object IDs must be unique, positive, and less than the next entity ID.");
+        }
+        if (object.shape == Shape::Mesh && (!object.mesh || !is_gltf(object.mesh_source))) {
+            throw std::runtime_error("A mesh instance needs a glTF source reference.");
         }
     }
     if (document.next_entity_id == 0) {
@@ -241,7 +408,28 @@ EntityId allocate_entity_id(SceneDocument &document) {
     return document.next_entity_id++;
 }
 
+XMMATRIX mesh_transform(const SceneObject &object) {
+    return XMLoadFloat4x4(&object.mesh_basis) * XMMatrixScalingFromVector(XMLoadFloat3(&object.size)) *
+           XMMatrixTranslationFromVector(XMLoadFloat3(&object.position));
+}
+
 Bounds object_bounds(const SceneObject &object) {
+    if (object.shape == Shape::Mesh) {
+        const auto transform = mesh_transform(object);
+        const auto &min = object.mesh->min;
+        const auto &max = object.mesh->max;
+        const auto minimum = XMLoadFloat3(&min);
+        const auto maximum = XMLoadFloat3(&max);
+        const auto center = XMVector3TransformCoord(minimum * 0.5f + maximum * 0.5f, transform);
+        const auto half = maximum * 0.5f - minimum * 0.5f;
+        const auto extents = XMVectorAbs(transform.r[0]) * XMVectorGetX(half) +
+                             XMVectorAbs(transform.r[1]) * XMVectorGetY(half) +
+                             XMVectorAbs(transform.r[2]) * XMVectorGetZ(half);
+        Bounds bounds;
+        XMStoreFloat3(&bounds.min, center - extents);
+        XMStoreFloat3(&bounds.max, center + extents);
+        return bounds;
+    }
     const auto [x, y, z] = object.position;
     const auto [width, height, depth] = object.size;
     if (object.shape == Shape::Column) {
@@ -250,12 +438,24 @@ Bounds object_bounds(const SceneObject &object) {
     return {{x - width / 2, y - height / 2, z - depth / 2}, {x + width / 2, y + height / 2, z + depth / 2}};
 }
 
+bool is_gltf(const std::filesystem::path &path) {
+    auto extension = path.extension().wstring();
+    std::ranges::transform(extension, extension.begin(),
+                           [](wchar_t character) { return static_cast<wchar_t>(std::towlower(character)); });
+    return extension == L".gltf" || extension == L".glb";
+}
+
 SceneDocument read_scene(const std::filesystem::path &path) {
+    if (is_gltf(path)) {
+        return import_scene(path);
+    }
     std::ifstream source(path);
     if (!source) {
         throw std::runtime_error("Could not open the scene file.");
     }
     SceneDocument document;
+    const auto directory = std::filesystem::absolute(path).parent_path();
+    MeshSources mesh_sources;
     bool has_camera = false;
     bool has_light = false;
     bool has_render_settings = false;
@@ -280,13 +480,7 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                 }
                 document.camera.position = read_point(input);
                 const Point target = read_point(input);
-                const auto direction = XMLoadFloat3(&target) - XMLoadFloat3(&document.camera.position);
-                if (XMVectorGetX(XMVector3LengthSq(direction)) < 0.000001f) {
-                    throw std::runtime_error("Camera position and target must differ.");
-                }
-                Point unit{};
-                XMStoreFloat3(&unit, XMVector3Normalize(direction));
-                document.camera.turn(std::atan2(unit.x, unit.z), std::asin(std::clamp(unit.y, -1.0f, 1.0f)));
+                aim_camera(document.camera, XMLoadFloat3(&target));
                 has_camera = true;
             } else if (kind == "light") {
                 const Point direction = read_point(input);
@@ -301,26 +495,27 @@ SceneDocument read_scene(const std::filesystem::path &path) {
             } else if (kind == "next_id" && !has_next_id) {
                 document.next_entity_id = read_id(input);
                 has_next_id = true;
-            } else if (kind == "box" || kind == "column") {
+            } else if (kind == "box" || kind == "column" || kind == "mesh") {
                 SceneObject object;
-                object.position = read_point(input);
-                if (kind == "box") {
-                    object.size = read_point(input);
-                    if (std::min({object.size.x, object.size.y, object.size.z}) <= 0) {
-                        throw std::runtime_error("Box dimensions must be positive.");
-                    }
+                if (kind == "mesh") {
+                    object = read_mesh_instance(input, directory, mesh_sources);
                 } else {
-                    object.shape = Shape::Column;
-                    float radius = 0;
-                    float height = 0;
-                    if (!(input >> radius >> height) || !std::isfinite(radius) || !std::isfinite(height) ||
-                        radius <= 0 || height <= 0) {
-                        throw std::runtime_error("Column radius and height must be finite and positive.");
+                    object.position = read_point(input);
+                    if (kind == "box") {
+                        object.size = read_size(input);
+                    } else {
+                        object.shape = Shape::Column;
+                        float radius = 0;
+                        float height = 0;
+                        if (!(input >> radius >> height) || !std::isfinite(radius) || !std::isfinite(height) ||
+                            radius <= 0 || height <= 0) {
+                            throw std::runtime_error("Column radius and height must be finite and positive.");
+                        }
+                        object.size = {radius, height, radius};
                     }
-                    object.size = {radius, height, radius};
+                    object.material.base_color = read_color(input);
+                    read_object_options(input, object);
                 }
-                object.material.base_color = read_color(input);
-                read_object_options(input, object);
                 if (object.id != 0 && !explicit_ids.insert(object.id).second) {
                     throw std::runtime_error(std::format("Duplicate entity ID {}.", object.id));
                 }
@@ -345,7 +540,7 @@ SceneDocument read_scene(const std::filesystem::path &path) {
     return document;
 }
 
-void write_scene(std::ostream &target, const SceneDocument &document) {
+void write_scene(std::ostream &target, const SceneDocument &document, const std::filesystem::path &destination) {
     validate_document_metadata(document);
     target.imbue(std::locale::classic());
     target << std::setprecision(std::numeric_limits<float>::max_digits10) << "camera ";
@@ -366,7 +561,13 @@ void write_scene(std::ostream &target, const SceneDocument &document) {
     }
     target << "\nnext_id " << document.next_entity_id << "\n\n";
 
+    const auto directory = destination.empty() ? std::filesystem::path{} :
+                           std::filesystem::absolute(destination).parent_path().lexically_normal();
     for (const auto &object : document.objects) {
+        if (object.shape == Shape::Mesh) {
+            write_mesh_instance(target, object, directory);
+            continue;
+        }
         target << (object.shape == Shape::Box ? "box " : "column ");
         write_point(target, object.position);
         target << "   ";

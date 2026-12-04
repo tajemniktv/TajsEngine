@@ -4,15 +4,17 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/geometry/scene.h"
+#include "engine/renderer/materials/material_textures.h"
 
 #include <array>
+#include <unordered_map>
 
 namespace tajs::renderer {
 
 enum class FrameDestination { Offscreen, Window };
 enum class Technique { Hard, Filtered, Soft, RayTraced };
-enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections };
-enum class Stage : unsigned { Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Preview, Count };
+enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission };
+enum class Stage : unsigned { Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Materials, Preview, Count };
 
 struct FrameOptions {
     Technique technique = Technique::Hard;
@@ -31,6 +33,8 @@ FrameOptions frame_options(const scene::RenderSettings &settings);
 
 struct SceneUploadStats {
     unsigned meshes_in_use = 0;
+    unsigned mesh_uploads = 0;
+    unsigned texture_uploads = 0;
     std::size_t instance_bytes = 0;
     bool ray_bvh_rebuilt = false;
 };
@@ -68,12 +72,17 @@ inline constexpr std::array outputs{
     PassOutput{L"Ambient visibility", L"occlusion", L"Ambient occlusion", 1, Stage::Occlusion},
     PassOutput{L"Logarithmic camera depth", L"depth", L"Camera depth", 2, Stage::Surface},
     PassOutput{L"World-space surface normals", L"normals", L"Surface normals", 3, Stage::Surface},
-    PassOutput{L"Reflected radiance and hit confidence", L"reflections", L"Screen reflections", 4, Stage::Reflections}
+    PassOutput{L"Reflected radiance and hit confidence", L"reflections", L"Screen reflections", 4, Stage::Reflections},
+    PassOutput{L"Material base color", L"base-color", L"Base color", 5, Stage::Materials},
+    PassOutput{L"Material roughness", L"roughness", L"Roughness", 1, Stage::Materials},
+    PassOutput{L"Material metallic", L"metallic", L"Metallic", 1, Stage::Materials},
+    PassOutput{L"Material emission", L"emission", L"Emission", 0, Stage::Materials}
 };
 
 inline constexpr std::array viewport_outputs{
     Output::Lighting, Output::Depth, Output::Normals, Output::ShadowMap,
-    Output::Visibility, Output::Occlusion, Output::Reflections
+    Output::Visibility, Output::Occlusion, Output::Reflections,
+    Output::BaseColor, Output::Roughness, Output::Metallic, Output::Emission
 };
 
 class Renderer {
@@ -98,31 +107,36 @@ private:
     void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection, FrameOptions options);
     void draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion);
     void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection);
+    void draw_material_preview(ID3D12GraphicsCommandList &list, Output output);
     void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection);
 
     graphics::Device &graphics_;
     PassTimings timings_;
     graphics::GpuTimestamps timestamps_;
-    graphics::DescriptorHeap rtvs_, dsvs_, srvs_;
+    graphics::DescriptorHeap rtvs_, dsvs_, srvs_, material_samplers_;
+    MaterialTextures material_textures_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
                                                 outline_pipeline_, occlusion_pipeline_, surface_pipeline_,
-                                                reflections_pipeline_;
+                                                reflections_pipeline_, material_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
     Microsoft::WRL::ComPtr<ID3D12Resource> shadow_, view_depth_, visibility_, lighting_,
-                                          occlusion_, preview_, normals_, reflections_, ray_nodes_, ray_triangles_;
+                                          occlusion_, preview_, normals_, reflections_, material_preview_, ray_nodes_, ray_triangles_;
     DirectX::XMFLOAT4X4 light_view_projection_{};
     DirectX::XMFLOAT4 direction_to_light_{};
-    struct PrimitiveMesh {
+    struct ResidentMesh {
         std::vector<Vertex> corners;
         Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
         D3D12_VERTEX_BUFFER_VIEW vertex_view{};
         D3D12_INDEX_BUFFER_VIEW index_view{};
     };
 
-    std::array<PrimitiveMesh, 2> meshes_;
+    ResidentMesh upload_mesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
+    std::array<ResidentMesh, 2> meshes_;
+    std::unordered_map<const assets::MeshAsset *, ResidentMesh> imported_meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
     std::vector<SceneInstance> instances_;
+    std::vector<InstanceData> instance_data_;
     bool ray_geometry_current_ = false;
     unsigned width_ = 0;
     unsigned height_ = 0;

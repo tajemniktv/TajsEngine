@@ -10,8 +10,10 @@ CommandQueue::CommandQueue(ID3D12Device &device) : fence_(device) {
     constexpr auto type = D3D12_COMMAND_LIST_TYPE_DIRECT;
     const D3D12_COMMAND_QUEUE_DESC queue_desc{.Type = type};
     check(device.CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
+    check(queue_->SetName(L"Direct graphics queue"), "Name graphics queue");
     check(device.CreateCommandAllocator(type, IID_PPV_ARGS(&allocator_)), "Create command allocator");
     check(device.CreateCommandList(0, type, allocator_.Get(), nullptr, IID_PPV_ARGS(&list_)), "Create command list");
+    check(list_->SetName(L"Direct graphics command list"), "Name graphics command list");
     check(list_->Close(), "Close initial command list");
 }
 

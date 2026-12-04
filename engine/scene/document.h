@@ -1,12 +1,13 @@
 #pragma once
 
-#include "engine/assets/surface_material.h"
+#include "engine/assets/mesh_asset.h"
 
 #include <DirectXMath.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <iosfwd>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -29,7 +30,7 @@ struct Camera {
     void turn(float yaw_delta, float pitch_delta);
 };
 
-enum class Shape { Box, Column };
+enum class Shape { Box, Column, Mesh };
 
 struct SceneObject {
     Shape shape = Shape::Box;
@@ -38,6 +39,10 @@ struct SceneObject {
     DirectX::XMFLOAT3 size{1, 1, 1};
     assets::SurfaceMaterial material;
     EntityId id = 0; // Unassigned until the object is added to a document.
+    std::shared_ptr<const assets::MeshAsset> mesh;
+    std::filesystem::path mesh_source;
+    std::size_t mesh_index = 0;
+    DirectX::XMFLOAT4X4 mesh_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
 struct RenderSettings {
@@ -82,8 +87,11 @@ struct Bounds {
 };
 
 EntityId allocate_entity_id(SceneDocument &document);
+DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
+bool is_gltf(const std::filesystem::path &path);
 SceneDocument read_scene(const std::filesystem::path &path);
-void write_scene(std::ostream &target, const SceneDocument &document);
+void write_scene(std::ostream &target, const SceneDocument &document,
+                 const std::filesystem::path &destination = {});
 
 } // namespace tajs::scene

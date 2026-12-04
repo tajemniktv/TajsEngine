@@ -42,6 +42,9 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target {
         const float3 normal_color = dot(value.xyz, value.xyz) > 0.25 ? 0.5 + 0.5 * value.xyz : float3(0.0);
         return float4(normal_color, 1);
     }
+    if (preview_mode == 5) {
+        return float4(linear_to_srgb(saturate(value.rgb)), 1);
+    }
     float3 light = value.rgb;
     if (preview_mode == 4) {
         light *= value.a;

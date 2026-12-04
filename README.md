@@ -22,7 +22,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 
 | Input | Action |
 | --- | --- |
-| Open | Open a saved `.scene`, start a new scene, or load the courtyard or shadow fixture |
+| Open | Open a saved `.scene`, import glTF/GLB, or open a bundled scene |
 | Left click, then V or G | Pick in Final lighting, then select or drag along the ground plane. Use the scene list to select in any pass preview |
 | Inspector | Rename objects, edit positions and dimensions, set base color, roughness, and metallic, or adjust the directional light. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
@@ -36,11 +36,13 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 
 Scene settings apply to the live viewport, participate in undo, and are written with Ctrl+S to the `.scene` file. Editor preferences such as GPU timing display are saved per user at `%LOCALAPPDATA%\TajemnikTV\TajsEngine\settings.ini`. Restore Defaults resets the current settings scope.
 
-For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera, and renders seven outputs for each shadow technique. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
+For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
 ```powershell
 .\cmake-build-debug\TajsEngine.exe --capture-dir .codex\temp\captures
 ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
-Use `--scene FILE` to open or capture a custom scene. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes and columns, opaque metallic-roughness materials, and one directional light. The software ray-traced shadow mode runs through D3D12 shader traversal of the scene's triangle BVH. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.
+Use `--scene FILE` to open or capture a native scene or glTF/GLB. **Open > Textured sample** shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
+
+The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material textures use up to 111 typed texture views per scene with trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, and imported mesh instances with one directional light. The software ray-traced shadow mode runs through D3D12 shader traversal of the scene's triangle BVH. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.

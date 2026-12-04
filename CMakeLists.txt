@@ -71,7 +71,10 @@ OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN
 THE SOFTWARE.
 ]=])
 
+configure_file(thirdparty/cgltf/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt" COPYONLY)
 set(viewer_assets
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/textured.gltf"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
     "${shader_notices}"
@@ -93,6 +96,7 @@ endfunction()
 
 set(shadow_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/shadow.slang")
 tajs_shader("${shadow_source}" ShadowVertex vertex)
+tajs_shader("${shadow_source}" ShadowCoverage fragment)
 tajs_shader("${shadow_source}" HardVisibility fragment)
 tajs_shader("${shadow_source}" FilteredVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/soft_shadow.slang" SoftVisibility fragment)
@@ -100,6 +104,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/ray_shadow.sl
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/screen_reflections.slang" ScreenReflections fragment)
 tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
+tajs_shader("${shader_frame_dir}/material_preview.slang" MaterialPreview fragment)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
 tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex)

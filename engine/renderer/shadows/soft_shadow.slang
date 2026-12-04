@@ -1,4 +1,4 @@
-#include "frame.slangh"
+#include "../materials/surface_eval.slangh"
 
 cbuffer ShadowFilter : register(b1) {
     float filter_scale;
@@ -15,8 +15,9 @@ float depth_gap(float3 receiver, float2 gradient, int2 size, int2 tap) {
     return comparison_depth - pass_input.Load(int3(tap, 0)).r;
 }
 
-float SoftVisibility(Surface input) : SV_Target {
-    const float3 normal = normalize(input.normal);
+float SoftVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
+    require_coverage(input, front_face);
+    const float3 normal = material_geometric_normal(input, front_face);
     const float facing = saturate(dot(normal, direction_to_light.xyz));
     if (facing == 0.0) {
         return 0.0;

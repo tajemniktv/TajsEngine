@@ -18,6 +18,13 @@ namespace tajs::graphics {
 
 void check(HRESULT result, const char *operation);
 
+struct VideoMemoryBudget {
+    std::uint64_t budget_bytes;
+    std::uint64_t usage_bytes;
+    std::uint64_t available_for_reservation_bytes;
+    std::uint64_t reserved_bytes;
+};
+
 class Device {
 public:
     static constexpr DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
@@ -29,6 +36,8 @@ public:
 
     ID3D12Device &native() const { return *device_.Get(); }
     std::uint64_t timestamp_frequency() const;
+    std::optional<VideoMemoryBudget> video_memory_budget(
+        DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList &begin();
     void submit(bool present_frame = false);
     void resize_swap_chain(unsigned width, unsigned height);
@@ -44,6 +53,7 @@ private:
     void validate() const;
 
     Microsoft::WRL::ComPtr<ID3D12Device> device_;
+    Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> info_;
     std::optional<CommandQueue> commands_;
     std::optional<SwapChain> swap_chain_;

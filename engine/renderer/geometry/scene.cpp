@@ -9,7 +9,6 @@ namespace tajs::renderer {
 namespace {
 using namespace DirectX;
 using Point = XMFLOAT3;
-constexpr std::size_t max_vertices = 1'000'000;
 constexpr std::size_t column_sides = 24;
 
 std::size_t object_vertex_count(scene::Shape shape) {
@@ -73,13 +72,6 @@ std::vector<Vertex> primitive_vertices(scene::Shape shape) {
 Scene build_scene(const scene::SceneDocument &document) {
     Scene scene;
     XMStoreFloat3(&scene.direction_to_light, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
-    std::size_t vertex_count = 0;
-    for (const auto &object : document.objects) {
-        vertex_count += object_vertex_count(object.shape);
-        if (vertex_count > max_vertices) {
-            throw std::runtime_error("The scene exceeds the renderer's vertex limit.");
-        }
-    }
     scene.instances.reserve(document.objects.size());
     if (document.objects.empty()) {
         scene.min = {-1, -1, -1};
@@ -90,11 +82,19 @@ Scene build_scene(const scene::SceneDocument &document) {
     scene.min = {infinity, infinity, infinity};
     scene.max = {-infinity, -infinity, -infinity};
     for (const auto &object : document.objects) {
-        auto scale = object.size;
-        if (object.shape == scene::Shape::Column) {
-            scale.z = scale.x;
+        XMFLOAT4X4 transform;
+        if (object.shape == scene::Shape::Mesh) {
+            if (!object.mesh || object.mesh->indices.empty()) {
+                throw std::invalid_argument("An imported instance requires triangle geometry.");
+            }
+            XMStoreFloat4x4(&transform, scene::mesh_transform(object));
+        } else {
+            const auto scale = object.size;
+            const auto depth = object.shape == scene::Shape::Column ? scale.x : scale.z;
+            XMStoreFloat4x4(&transform, XMMatrixScaling(scale.x, scale.y, depth) *
+                                         XMMatrixTranslation(object.position.x, object.position.y, object.position.z));
         }
-        scene.instances.push_back({object.shape, {object.position, scale, object.material}});
+        scene.instances.push_back({object.shape, object.mesh, transform, object.material});
         const auto bounds = scene::object_bounds(object);
         XMStoreFloat3(&scene.min, XMVectorMin(XMLoadFloat3(&scene.min), XMLoadFloat3(&bounds.min)));
         XMStoreFloat3(&scene.max, XMVectorMax(XMLoadFloat3(&scene.max), XMLoadFloat3(&bounds.max)));

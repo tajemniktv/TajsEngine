@@ -3,38 +3,66 @@ cbuffer Frame : register(b0) {
     row_major float4x4 light_view_projection;
     float4 direction_to_light;
     float4 camera_position;
-    float4 reflection_controls; // x: maximum screen-reflection ray distance
+    float reflection_distance;
 };
 
 struct Vertex {
     float3 position : POSITION;
-    float3 normal : NORMAL;
-    float3 origin : TEXCOORD0;
-    float3 scale : TEXCOORD1;
-    float3 color : COLOR;
-    float2 material : TEXCOORD2;
+    float3 normal : NORMAL0;
+    float2 uv : TEXCOORD0;
+    float4 tangent : TANGENT;
+    float2 uv1 : TEXCOORD1;
+    float3 axis_x : TRANSFORM0;
+    float3 axis_y : TRANSFORM1;
+    float3 axis_z : TRANSFORM2;
+    float3 normal_x : NORMAL1;
+    float3 normal_y : NORMAL2;
+    float3 normal_z : NORMAL3;
+    float4 origin_orientation : INSTANCE0;
+    float4 color_opacity : COLOR0;
+    float4 material_factors : MATERIAL0;
+    float4 emission_cutoff : MATERIAL1;
+    uint4 textures : MATERIAL2;
+    uint2 emissive_sided : MATERIAL3;
 };
 
 struct Surface {
     float4 position : SV_Position;
     float3 world : TEXCOORD0;
     float3 normal : TEXCOORD1;
-    float3 color : COLOR;
-    nointerpolation float2 material : TEXCOORD2;
+    float4 uv : TEXCOORD2;
+    float4 tangent : TEXCOORD3;
+    nointerpolation float orientation : TEXCOORD4;
+    nointerpolation float4 color_opacity : COLOR0;
+    nointerpolation float4 material_factors : MATERIAL0;
+    nointerpolation float4 emission_cutoff : MATERIAL1;
+    nointerpolation uint4 textures : MATERIAL2;
+    nointerpolation uint2 emissive_sided : MATERIAL3;
 };
 
-float3 instance_world(Vertex input) {
-    return input.position * input.scale + input.origin;
+float3 instance_direction(Vertex input, float3 vector) {
+    return vector.x * input.axis_x + vector.y * input.axis_y + vector.z * input.axis_z;
+}
+
+Surface instance_surface(Vertex input) {
+    Surface output;
+    output.world = instance_direction(input, input.position) + input.origin_orientation.xyz;
+    output.position = mul(float4(output.world, 1.0), view_projection);
+    output.normal = normalize(input.normal.x * input.normal_x + input.normal.y * input.normal_y +
+                              input.normal.z * input.normal_z);
+    output.uv = float4(input.uv, input.uv1);
+    output.tangent = float4(instance_direction(input, input.tangent.xyz), input.tangent.w * input.origin_orientation.w);
+    output.orientation = input.origin_orientation.w;
+    output.color_opacity = input.color_opacity;
+    output.material_factors = input.material_factors;
+    output.emission_cutoff = input.emission_cutoff;
+    output.textures = input.textures;
+    output.emissive_sided = input.emissive_sided;
+    return output;
 }
 
 Surface ViewVertex(Vertex input) {
-    Surface output;
-    output.world = instance_world(input);
-    output.position = mul(float4(output.world, 1.0), view_projection);
-    output.normal = normalize(input.normal / input.scale);
-    output.color = input.color;
-    output.material = input.material;
-    return output;
+    return instance_surface(input);
 }
 
 Texture2D<float4> pass_input : register(t0);

@@ -1,6 +1,7 @@
 #include "engine/renderer/transport/ray_bvh.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <limits>
 #include <stdexcept>
@@ -9,7 +10,6 @@ namespace tajs::renderer {
 namespace {
 
 using DirectX::XMFLOAT3;
-using DirectX::XMFLOAT4;
 
 constexpr unsigned max_leaf_triangles = 4;
 constexpr unsigned max_depth = 31;
@@ -45,11 +45,7 @@ float component(const XMFLOAT3 &point, unsigned axis) {
     }
 }
 
-XMFLOAT4 triangle_corner(const XMFLOAT3 &point) {
-    return {point.x, point.y, point.z, 0.0f};
-}
-
-std::uint32_t write_node(RayBvh &bvh, std::span<const Vertex> corners,
+std::uint32_t write_node(RayBvh &bvh, std::span<const RayTriangle> triangles,
                          std::span<TriangleBounds> primitives, unsigned depth) {
     BoundsAccumulator bounds;
     BoundsAccumulator centers;
@@ -66,10 +62,7 @@ std::uint32_t write_node(RayBvh &bvh, std::span<const Vertex> corners,
         bvh.nodes[node].left_or_first = static_cast<std::uint32_t>(bvh.triangles.size());
         bvh.nodes[node].right_or_count = ray_bvh_leaf_flag | count;
         for (const auto &triangle : primitives) {
-            const auto start = static_cast<std::size_t>(triangle.source) * 3;
-            bvh.triangles.push_back({triangle_corner(corners[start].position),
-                                     triangle_corner(corners[start + 1].position),
-                                     triangle_corner(corners[start + 2].position)});
+            bvh.triangles.push_back(triangles[triangle.source]);
         }
         return node;
     }
@@ -84,8 +77,8 @@ std::uint32_t write_node(RayBvh &bvh, std::span<const Vertex> corners,
         const float b_center = component(b.center, axis);
         return a_center < b_center || (a_center == b_center && a.source < b.source);
     });
-    const auto left = write_node(bvh, corners, primitives.first(middle), depth + 1);
-    const auto right = write_node(bvh, corners, primitives.subspan(middle), depth + 1);
+    const auto left = write_node(bvh, triangles, primitives.first(middle), depth + 1);
+    const auto right = write_node(bvh, triangles, primitives.subspan(middle), depth + 1);
     bvh.nodes[node].left_or_first = left;
     bvh.nodes[node].right_or_count = right;
     return node;
@@ -93,11 +86,8 @@ std::uint32_t write_node(RayBvh &bvh, std::span<const Vertex> corners,
 
 } // namespace
 
-RayBvh build_ray_bvh(std::span<const Vertex> corners) {
-    if (corners.size() % 3 != 0) {
-        throw std::invalid_argument("A ray BVH requires a complete triangle stream.");
-    }
-    const auto triangle_count = corners.size() / 3;
+RayBvh build_ray_bvh(std::span<const RayTriangle> triangles) {
+    const auto triangle_count = triangles.size();
     if (triangle_count > ray_bvh_leaf_flag / 2) {
         throw std::length_error("The triangle stream exceeds the ray BVH index range.");
     }
@@ -111,9 +101,8 @@ RayBvh build_ray_bvh(std::span<const Vertex> corners) {
     primitives.reserve(triangle_count);
     for (std::uint32_t index = 0; index < triangle_count; ++index) {
         BoundsAccumulator bounds;
-        const auto start = static_cast<std::size_t>(index) * 3;
-        for (const auto &corner : corners.subspan(start, 3)) {
-            const auto &point = corner.position;
+        const auto &triangle = triangles[index];
+        for (const auto &point : {triangle.a, triangle.b, triangle.c}) {
             if (!std::isfinite(point.x) || !std::isfinite(point.y) || !std::isfinite(point.z)) {
                 throw std::invalid_argument("Ray triangles require finite positions.");
             }
@@ -127,7 +116,7 @@ RayBvh build_ray_bvh(std::span<const Vertex> corners) {
 
     bvh.triangles.reserve(triangle_count);
     bvh.nodes.reserve(triangle_count / 2 + 1);
-    write_node(bvh, corners, primitives, 0);
+    write_node(bvh, triangles, primitives, 0);
     return bvh;
 }
 

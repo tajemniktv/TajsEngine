@@ -164,8 +164,9 @@ public:
 private:
     void open(const std::filesystem::path &path, bool editable) {
         auto document = scene::read_scene(path);
-        const auto name = editable ? path.stem().wstring() : path.stem() == L"fixture" ? L"Shadow fixture" : L"Courtyard";
-        establish(std::move(document), name, editable ? path : std::filesystem::path{});
+        const auto name = editable ? path.stem().wstring() : path.stem() == L"textured" ? L"Textured sample" :
+            path.stem() == L"fixture" ? L"Shadow fixture" : L"Courtyard";
+        establish(std::move(document), name, editable && !scene::is_gltf(path) ? path : std::filesystem::path{});
     }
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
@@ -387,7 +388,7 @@ private:
         }
         const float updated = number_from(value);
         if (dimension && updated <= 0) {
-            throw std::runtime_error("Dimensions must be greater than zero.");
+            throw std::runtime_error("Dimensions and scale must be greater than zero.");
         }
         if (material_field && (updated < 0 || updated > 1)) {
             throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
@@ -469,6 +470,11 @@ private:
             case Action::Fixture:
                 if (finish_before_leaving()) {
                     open(assets_ / (event.action == Action::Courtyard ? L"courtyard.scene" : L"fixture.scene"), false);
+                }
+                break;
+            case Action::TexturedSample:
+                if (finish_before_leaving()) {
+                    open(assets_ / L"textured.gltf", false);
                 }
                 break;
             case Action::Save: save(false); break;

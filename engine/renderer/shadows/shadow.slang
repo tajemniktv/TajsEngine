@@ -1,15 +1,21 @@
-#include "frame.slangh"
+#include "../materials/surface_eval.slangh"
 
 cbuffer ShadowFilter : register(b1) {
     float filter_scale;
 };
 
-float4 ShadowVertex(Vertex input) : SV_Position {
-    return mul(float4(instance_world(input), 1.0), light_view_projection);
+Surface ShadowVertex(Vertex input) {
+    Surface surface = instance_surface(input);
+    surface.position = mul(float4(surface.world, 1.0), light_view_projection);
+    return surface;
 }
 
-float3 shadow_location(Surface input) {
-    float3 receiver = input.world + normalize(input.normal) * 0.015;
+void ShadowCoverage(Surface input, bool front_face : SV_IsFrontFace) {
+    require_coverage(input, front_face);
+}
+
+float3 shadow_location(Surface input, float3 normal) {
+    float3 receiver = input.world + normal * 0.015;
     float4 clip = mul(float4(receiver, 1.0), light_view_projection);
     float3 projected = clip.xyz / clip.w;
     return float3(projected.xy * float2(0.5, -0.5) + 0.5, projected.z - 0.00008);
@@ -37,21 +43,25 @@ bool outside_map(float3 location) {
     return any(location < 0.0) || any(location > 1.0);
 }
 
-float HardVisibility(Surface input) : SV_Target {
-    const float3 location = shadow_location(input);
+float HardVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
+    require_coverage(input, front_face);
+    const float3 normal = material_geometric_normal(input, front_face);
+    const float3 location = shadow_location(input, normal);
     const float2 depth_gradient = receiver_depth_gradient(location);
     uint width, height;
     pass_input.GetDimensions(width, height);
-    if (dot(input.normal, direction_to_light.xyz) <= 0.0) {
+    if (dot(normal, direction_to_light.xyz) <= 0.0) {
         return 0.0;
     }
     return outside_map(location) ? 1.0 : shadow_compare(location, depth_gradient, int2(0, 0), int2(width, height));
 }
 
-float FilteredVisibility(Surface input) : SV_Target {
-    const float3 location = shadow_location(input);
+float FilteredVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
+    require_coverage(input, front_face);
+    const float3 normal = material_geometric_normal(input, front_face);
+    const float3 location = shadow_location(input, normal);
     const float2 depth_gradient = receiver_depth_gradient(location);
-    if (dot(input.normal, direction_to_light.xyz) <= 0.0) {
+    if (dot(normal, direction_to_light.xyz) <= 0.0) {
         return 0.0;
     }
     if (outside_map(location)) {
