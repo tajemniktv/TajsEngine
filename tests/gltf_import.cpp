@@ -29,7 +29,7 @@ constexpr std::string_view fixture = R"({
     "nodes": [
         {"name": "Parent", "translation": [5, 1, 3], "scale": [2, 3, 4], "children": [1]},
         {"name": "Caf\u00e9", "mesh": 0, "translation": [1, 0, 2]},
-        {"name": "Mirrored", "mesh": 0, "matrix": [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, -3, 1]},
+        {"name": "Mirrored \ud83c\udf03", "mesh": 0, "matrix": [-1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 2, 0, -3, 1]},
         {"name": "Inactive", "mesh": 1}
     ],
     "meshes": [
@@ -173,7 +173,8 @@ void check_asset(const GltfAsset &asset) {
     require(first.name == "Caf\xc3\xa9" && near(first.transform._11, 2) && near(first.transform._22, 3) &&
             near(first.transform._33, 4) && near(first.transform._41, 7) && near(first.transform._42, 1) &&
             near(first.transform._43, -11), "nested glTF transform or UTF-8 name is incorrect");
-    require(near(second.transform._11, -1) && near(second.transform._41, 2) && near(second.transform._43, 3),
+    require(second.name == "Mirrored \xf0\x9f\x8c\x83" &&
+            near(second.transform._11, -1) && near(second.transform._41, 2) && near(second.transform._43, 3),
             "mirrored explicit node matrix is incorrect");
 
     const auto &mesh = *asset.meshes[0];

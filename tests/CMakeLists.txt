@@ -29,3 +29,32 @@ add_dependencies(tajs_textured_scene_test TajsEngineAssets)
 add_test(NAME renderer.textured_scene
     COMMAND tajs_textured_scene_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
 )
+
+
+add_executable(tajs_ray_acceleration_test ray_acceleration.cpp)
+target_link_libraries(tajs_ray_acceleration_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_ray_acceleration_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME scene.ray_acceleration COMMAND tajs_ray_acceleration_test)
+
+add_executable(tajs_local_lighting_test local_lighting.cpp)
+target_link_libraries(tajs_local_lighting_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_local_lighting_test PRIVATE /W4 /permissive-)
+endif()
+add_dependencies(tajs_local_lighting_test TajsEngineAssets)
+add_test(NAME renderer.local_lighting
+    COMMAND tajs_local_lighting_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)
+
+
+add_executable(tajs_reference_path_test reference_path.cpp)
+target_link_libraries(tajs_reference_path_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_reference_path_test PRIVATE /W4 /permissive-)
+endif()
+add_dependencies(tajs_reference_path_test TajsEngineAssets)
+add_test(NAME renderer.reference_path
+    COMMAND tajs_reference_path_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)

@@ -112,6 +112,13 @@ float object_hit(const Ray &ray, const scene::SceneObject &object) {
         case scene::Shape::Box: return box_hit(ray, object);
         case scene::Shape::Column: return column_hit(ray, object);
         case scene::Shape::Mesh: return mesh_hit(ray, object);
+        case scene::Shape::PointLight:
+        case scene::Shape::SpotLight: {
+            const BoundingSphere marker{object.position, scene::local_light_marker_radius};
+            float distance;
+            return marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)
+                ? std::max(distance, 0.0f) : std::numeric_limits<float>::infinity();
+        }
     }
     return std::numeric_limits<float>::infinity();
 }

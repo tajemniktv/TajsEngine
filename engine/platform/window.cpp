@@ -17,6 +17,7 @@ constexpr wchar_t open_filter[] = L"Scenes and glTF (*.scene;*.gltf;*.glb)\0*.sc
                                   L"TajsEngine scene (*.scene)\0*.scene\0"
                                   L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
+constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
 }
 
 Window::Window(HMENU menu) {
@@ -135,28 +136,33 @@ void Window::title(const std::wstring &text) const {
 }
 
 std::filesystem::path Window::select_scene() const {
-    return file_dialog(false, false, {});
+    return file_dialog(false, open_filter, L"scene", {});
 }
 
 std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {
-    return file_dialog(true, false, filename);
+    return file_dialog(true, scene_filter, L"scene", filename);
+}
+
+std::filesystem::path Window::select_environment() const {
+    return file_dialog(false, environment_filter, L"hdr", {});
 }
 
 std::filesystem::path Window::select_capture(const std::wstring &filename) const {
-    return file_dialog(true, true, filename);
+    return file_dialog(true, capture_filter, L"png", filename);
 }
 
-std::filesystem::path Window::file_dialog(bool save, bool png, const std::wstring &filename) const {
+std::filesystem::path Window::file_dialog(bool save, const wchar_t *filter, const wchar_t *extension,
+                                         const std::wstring &filename) const {
     std::array<wchar_t, 32'768> buffer{};
     std::copy_n(filename.begin(), std::min(filename.size(), buffer.size() - 1), buffer.begin());
     OPENFILENAMEW options{};
     options.lStructSize = sizeof(options);
     options.hwndOwner = window_;
-    options.lpstrFilter = png ? capture_filter : save ? scene_filter : open_filter;
+    options.lpstrFilter = filter;
     options.nFilterIndex = 1;
     options.lpstrFile = buffer.data();
     options.nMaxFile = static_cast<DWORD>(buffer.size());
-    options.lpstrDefExt = png ? L"png" : L"scene";
+    options.lpstrDefExt = extension;
     options.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
                     (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options)) {

@@ -45,4 +45,16 @@ ctest --test-dir cmake-build-debug --output-on-failure
 
 Use `--scene FILE` to open or capture a native scene or glTF/GLB. **Open > Textured sample** shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
 
-The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material textures use up to 111 typed texture views per scene with trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, and imported mesh instances with one directional light. The software ray-traced shadow mode runs through D3D12 shader traversal of the scene's triangle BVH. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.
+### Rendering and capture
+
+The Cornell-style fixture ships with the editor. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render.
+
+```powershell
+./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/cornell.scene --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
+```
+
+The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.
+
+### Imported assets
+
+The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material textures use up to 111 typed texture views per scene with trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, imported mesh instances, one directional light, and multiple point and spot lights. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.

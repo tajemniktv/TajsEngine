@@ -42,6 +42,7 @@ public:
     void title(const std::wstring &text) const;
     std::filesystem::path select_scene() const;
     std::filesystem::path select_scene_destination(const std::wstring &filename) const;
+    std::filesystem::path select_environment() const;
     std::filesystem::path select_capture(const std::wstring &filename) const;
 
 private:
@@ -49,7 +50,8 @@ private:
     static LRESULT CALLBACK viewport_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam);
-    std::filesystem::path file_dialog(bool save, bool png, const std::wstring &filename) const;
+    std::filesystem::path file_dialog(bool save, const wchar_t *filter, const wchar_t *extension,
+                                      const std::wstring &filename) const;
 
     HWND window_ = nullptr;
     HWND viewport_ = nullptr;

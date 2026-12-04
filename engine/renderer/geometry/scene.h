@@ -26,6 +26,8 @@ struct SceneInstance {
     std::shared_ptr<const assets::MeshAsset> mesh;
     DirectX::XMFLOAT4X4 transform;
     assets::SurfaceMaterial material;
+    scene::Bounds bounds;
+    scene::EntityId id;
 };
 
 struct Scene {

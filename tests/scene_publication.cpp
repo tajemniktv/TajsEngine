@@ -79,7 +79,7 @@ void run(const std::filesystem::path &assets, bool validate) {
     const auto frame = renderer::frame_options(document.render_settings);
     const auto initial = renderer.set_scene(document, true);
     require(initial.meshes_in_use == 1 && initial.instance_bytes == 2 * sizeof(renderer::InstanceData) &&
-                initial.ray_bvh_rebuilt, "Two boxes should use one mesh, two instances, and an initial ray BVH.");
+                initial.ray_tlas_rebuilt && initial.ray_blas_uploaded, "Two boxes should use one mesh, two instances, and an initial ray BVH.");
 
     const auto capture = [&] {
         renderer.draw(document.camera, frame);
@@ -91,29 +91,30 @@ void run(const std::filesystem::path &assets, bool validate) {
     document.objects.front().material.roughness = 0.95f;
     const auto material_edit = renderer.set_scene(document, true);
     require(material_edit.meshes_in_use == 1 && material_edit.instance_bytes == sizeof(renderer::InstanceData) &&
-                !material_edit.ray_bvh_rebuilt, "A material edit must only upload the edited instance.");
+                !material_edit.ray_tlas_rebuilt, "A material edit must only upload the edited instance.");
     const auto rougher = capture();
     require(half_changed(original, rougher, width, false), "Roughness should change the edited box's lighting.");
     require(!half_changed(original, rougher, width, true), "The second box's lighting should stay identical.");
 
     document.objects.front().name = "Renamed";
     const auto rename = renderer.set_scene(document, true);
-    require(rename.instance_bytes == 0 && !rename.ray_bvh_rebuilt, "Renaming should leave GPU geometry alone.");
+    require(rename.instance_bytes == 0 && !rename.ray_tlas_rebuilt, "Renaming should leave GPU geometry alone.");
 
     document.objects.front().position.y += 0.75f;
     const auto moved = renderer.set_scene(document, true);
     require(moved.meshes_in_use == 1 && moved.instance_bytes == sizeof(renderer::InstanceData) &&
-                moved.ray_bvh_rebuilt, "A transform edit with ray shadows should update instances and rebuild the ray BVH.");
+                moved.ray_tlas_refitted && !moved.ray_blas_uploaded,
+            "A transform edit with ray shadows should refit instances and preserve the mesh BLAS.");
     require(half_changed(rougher, capture(), width, false), "Moving the box should change the viewport.");
 
     document.objects.front().size.y = 1.2f;
     const auto raster = renderer.set_scene(document, false);
-    require(raster.instance_bytes == sizeof(renderer::InstanceData) && !raster.ray_bvh_rebuilt,
+    require(raster.instance_bytes == sizeof(renderer::InstanceData) && !raster.ray_tlas_rebuilt,
             "A transform edit under raster shadows should defer ray BVH work.");
     const auto enable_ray = renderer.set_scene(document, true);
-    require(enable_ray.instance_bytes == 0 && enable_ray.ray_bvh_rebuilt,
-            "Enabling ray shadows should build the stale BVH without re-uploading instances.");
-    require(!renderer.set_scene(document, true).ray_bvh_rebuilt, "Republishing an unchanged scene should reuse the BVH.");
+    require(enable_ray.instance_bytes == 0 && enable_ray.ray_tlas_refitted && !enable_ray.ray_blas_uploaded,
+            "Enabling ray shadows should refit the stale TLAS without re-uploading meshes or instances.");
+    require(!renderer.set_scene(document, true).ray_tlas_rebuilt, "Republishing an unchanged scene should reuse the BVH.");
 }
 } // namespace
 

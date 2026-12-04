@@ -5,20 +5,25 @@ add_library(tajs_engine STATIC
     graphics/descriptors/descriptor_heap.cpp
     graphics/diagnostics/device_removed.cpp
     graphics/diagnostics/gpu_timestamps.cpp
+    graphics/memory/hdr_texture.cpp
     graphics/memory/static_upload.cpp
     graphics/memory/texture_upload.cpp
     graphics/presentation/swap_chain.cpp
     graphics/resources/resource.cpp
     graphics/shaders/bytecode.cpp
     graphics/synchronization/fence.cpp
+    platform/hdr_image.cpp
     platform/image.cpp
     platform/png.cpp
     platform/window.cpp
+    renderer/emitters/lights.cpp
     renderer/frame/renderer.cpp
     renderer/geometry/indexed_mesh.cpp
     renderer/geometry/scene.cpp
     renderer/materials/material_textures.cpp
-    renderer/transport/ray_bvh.cpp
+    renderer/shadows/local_shadow_maps.cpp
+    renderer/transport/ray_acceleration.cpp
+    renderer/visibility/frustum_culling.cpp
     scene/document.cpp
 )
 add_library(Tajs::Engine ALIAS tajs_engine)

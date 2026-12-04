@@ -16,12 +16,21 @@ enum class Action : unsigned {
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, TexturedSample,
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
+    AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
+    ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter
 };
 
-enum class Field : unsigned { Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic, Count };
-enum class RenderParameter : unsigned { AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, Count };
+enum class Field : unsigned {
+    Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
+    LightRed, LightGreen, LightBlue, LightIntensity, LightRange,
+    LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter, Count
+};
+enum class RenderParameter : unsigned {
+    AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
+    ReferenceSamples, ReferenceBounces, Count
+};
 
 struct Event {
     Action action;
@@ -40,15 +49,15 @@ public:
     void set_scene(const scene::SceneDocument &document);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
-                  renderer::FrameOptions frame, bool gpu_timings);
+                  renderer::FrameOptions frame, bool gpu_timings, const scene::Environment &environment);
     void set_status(std::wstring message);
-    void set_timings(const renderer::PassTimings &timings);
+    void set_timings(const renderer::PassTimings &timings, unsigned path_samples);
     void show_settings(bool show);
     void show_open_menu();
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
 private:
-    enum class SettingsCategory : unsigned { Lighting, Indirect, Display };
+    enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference };
 
     struct Button {
         Action action;
@@ -68,6 +77,7 @@ private:
     void set_field(Field field, const std::wstring &value, bool visible);
     void sync_panels();
     void refresh_settings();
+    float render_parameter_value(unsigned index) const;
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
                                          UINT_PTR id, DWORD_PTR context);
 
@@ -102,8 +112,10 @@ private:
     bool settings_panel_ = false;
     bool editor_settings_ = false;
     bool gpu_timings_ = true;
+    bool light_shadows_ = false;
     SettingsCategory category_ = SettingsCategory::Lighting;
     renderer::FrameOptions frame_;
+    scene::Environment environment_;
 };
 
 } // namespace tajs::editor

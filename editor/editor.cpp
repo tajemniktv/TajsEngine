@@ -12,6 +12,7 @@
 #include <cmath>
 #include <format>
 #include <deque>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -67,9 +68,13 @@ constexpr std::array render_numbers{
     RenderNumber{"Shadow filter scale", &RenderSettings::shadow_filter_scale,
                  RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale}
 };
-static_assert(render_numbers.size() == static_cast<unsigned>(RenderParameter::Count));
+static_assert(render_numbers.size() == static_cast<unsigned>(RenderParameter::EnvironmentStrength));
 
-float number_from(std::wstring_view text) {
+bool uses_ray_scene(const FrameOptions &frame) {
+    return frame.technique == Technique::RayTraced || frame.output == Output::PathReference || frame.ray_ambient_occlusion;
+}
+
+float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
     auto value = utf8(text);
     const auto start = value.find_first_not_of(" \t");
     const auto end = value.find_last_not_of(" \t");
@@ -83,8 +88,11 @@ float number_from(std::wstring_view text) {
     }
     float result;
     const auto [parsed, error] = std::from_chars(first, last, result);
-    if (error != std::errc{} || parsed != last || !std::isfinite(result) || std::abs(result) > 10'000) {
-        throw std::runtime_error("Enter a number between -10,000 and 10,000.");
+    if (error != std::errc{} || parsed != last || !std::isfinite(result)) {
+        throw std::runtime_error("Enter a finite number for this field.");
+    }
+    if (std::abs(result) > magnitude_limit) {
+        throw std::runtime_error(std::format("Enter a number between {} and {}.", -magnitude_limit, magnitude_limit));
     }
     return result;
 }
@@ -94,6 +102,36 @@ float &axis(XMFLOAT3 &vector, unsigned component) {
         case 0: return vector.x;
         case 1: return vector.y;
         default: return vector.z;
+    }
+}
+
+float *light_value(SceneDocument &document, SceneObject *object, unsigned field) {
+    const unsigned color_start = static_cast<unsigned>(Field::LightRed);
+    const unsigned color_end = static_cast<unsigned>(Field::LightBlue);
+    if (field >= color_start && field <= color_end) {
+        return &axis(object ? object->light.color : document.directional_color, field - color_start);
+    }
+    if (static_cast<Field>(field) == Field::LightIntensity) {
+        return object ? &object->light.intensity : &document.directional_intensity;
+    }
+    if (!object) {
+        return nullptr;
+    }
+    if (static_cast<Field>(field) == Field::LightRange) {
+        return &object->light.range;
+    }
+    if (object->shape != Shape::SpotLight) {
+        return nullptr;
+    }
+    const unsigned direction_start = static_cast<unsigned>(Field::LightDirectionX);
+    const unsigned direction_end = static_cast<unsigned>(Field::LightDirectionZ);
+    if (field >= direction_start && field <= direction_end) {
+        return &axis(object->light.direction, field - direction_start);
+    }
+    switch (static_cast<Field>(field)) {
+        case Field::SpotInner: return &object->light.inner_degrees;
+        case Field::SpotOuter: return &object->light.outer_degrees;
+        default: return nullptr;
     }
 }
 
@@ -156,8 +194,9 @@ public:
                 outline = object_bounds(current_.document.objects[index]);
             }
             renderer_.draw(camera_, frame_, FrameDestination::Window, outline ? &*outline : nullptr);
-            workspace_.set_timings(renderer_.timings());
-            redraw_ = false;
+            const auto path_samples = renderer_.path_samples();
+            workspace_.set_timings(renderer_.timings(), path_samples);
+            redraw_ = frame_.output == Output::PathReference && path_samples != 0 && path_samples < frame_.reference_samples;
         }
     }
 
@@ -171,7 +210,7 @@ private:
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
         const auto frame = effective_frame(document);
-        renderer_.set_scene(document, frame.technique == Technique::RayTraced);
+        renderer_.set_scene(document, uses_ray_scene(frame));
         frame_ = frame;
         current_ = {std::move(document), {}, next_revision_++};
         undo_.clear();
@@ -218,7 +257,8 @@ private:
     }
 
     void sync_view() {
-        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_.gpu_timings);
+        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_.gpu_timings,
+                            current_.document.environment);
         redraw_ = true;
     }
 
@@ -281,9 +321,10 @@ private:
 
     void change(SceneDocument document, Selection selection, bool update_geometry = true) {
         const auto frame = effective_frame(document);
-        const bool ray_shadows = frame.technique == Technique::RayTraced;
-        if (update_geometry || (ray_shadows && frame_.technique != Technique::RayTraced)) {
-            renderer_.set_scene(document, ray_shadows);
+        const bool ray_scene = uses_ray_scene(frame);
+        if (update_geometry || document.environment != current_.document.environment ||
+            (ray_scene && !uses_ray_scene(frame_))) {
+            renderer_.set_scene(document, ray_scene);
         }
         remember(std::move(current_));
         current_ = {std::move(document), selection, current_.revision};
@@ -302,7 +343,7 @@ private:
             return;
         }
         const auto frame = effective_frame(from.back().document);
-        renderer_.set_scene(from.back().document, frame.technique == Technique::RayTraced);
+        renderer_.set_scene(from.back().document, uses_ray_scene(frame));
         const auto next_entity_id = std::max(current_.document.next_entity_id, from.back().document.next_entity_id);
         to.push_back(std::move(current_));
         current_ = std::move(from.back());
@@ -348,14 +389,64 @@ private:
         change_render_settings(settings);
     }
 
+    void change_environment(scene::Environment environment) {
+        scene::validate_environment(environment);
+        if (environment == current_.document.environment) {
+            return;
+        }
+        auto document = current_.document;
+        document.environment = std::move(environment);
+        change(std::move(document), current_.selection, false);
+    }
+
+    void change_environment_number(RenderParameter field, const std::wstring &value) {
+        auto environment = current_.document.environment;
+        if (environment.source.empty()) {
+            return;
+        }
+        auto &component = field == RenderParameter::EnvironmentStrength ? environment.strength : environment.yaw_degrees;
+        if (displayed_value(component) == value) {
+            return;
+        }
+        try {
+            component = number_from(value, std::numeric_limits<float>::max());
+            change_environment(std::move(environment));
+        } catch (...) {
+            sync_view();
+            throw;
+        }
+    }
+
+    void change_reference_number(RenderParameter field, const std::wstring &value) {
+        auto settings = current_.document.render_settings;
+        const bool samples = field == RenderParameter::ReferenceSamples;
+        auto &count = samples ? settings.reference_samples : settings.reference_bounces;
+        const auto limit = samples ? RenderSettings::max_reference_samples : RenderSettings::max_reference_bounces;
+        if (displayed_value(static_cast<float>(count)) == value) {
+            return;
+        }
+        try {
+            const float parsed = number_from(value);
+            if (parsed < 1.0f || parsed > static_cast<float>(limit) || std::trunc(parsed) != parsed) {
+                throw std::runtime_error(std::format("Enter an integer between 1 and {}.", limit));
+            }
+            count = static_cast<unsigned>(parsed);
+            change_render_settings(settings);
+        } catch (...) {
+            sync_view();
+            throw;
+        }
+    }
+
     void change_field(unsigned field, const std::wstring &value) {
         const int selection = selection_index();
         if (selection == no_selection) {
             return;
         }
         auto document = current_.document;
-        if (field == static_cast<unsigned>(Field::Name) && selection >= 0) {
-            auto &name = document.objects[selection].name;
+        auto *object = selection >= 0 ? &document.objects[selection] : nullptr;
+        if (field == static_cast<unsigned>(Field::Name) && object) {
+            auto &name = object->name;
             const auto updated = utf8(value);
             if (name == updated) {
                 return;
@@ -367,26 +458,32 @@ private:
         const unsigned first_axis = static_cast<unsigned>(Field::X);
         const unsigned first_size = static_cast<unsigned>(Field::Width);
         const unsigned roughness = static_cast<unsigned>(Field::Roughness);
-        if (field < first_axis || field >= static_cast<unsigned>(Field::Count) ||
-            (selection == light_selection && field >= first_size)) {
+        const unsigned first_light_value = static_cast<unsigned>(Field::LightRed);
+        if (field < first_axis || field >= static_cast<unsigned>(Field::Count)) {
             return;
         }
-        const bool material_field = field >= roughness;
-        const bool dimension = field >= first_size && !material_field;
+        const bool local_light = object && scene::is_local_light(object->shape);
+        const bool light_field = field >= first_light_value;
+        const bool material_field = field >= roughness && !light_field;
+        const bool dimension = field >= first_size && field < roughness;
         float *component = nullptr;
-        if (material_field) {
-            auto &material = document.objects[selection].material;
+        if (light_field) {
+            if (local_light || selection == light_selection) {
+                component = light_value(document, object, field);
+            }
+        } else if (material_field && object && !local_light) {
+            auto &material = object->material;
             component = field == roughness ? &material.roughness : &material.metallic;
-        } else if (dimension) {
-            component = &axis(document.objects[selection].size, field - first_size);
-        } else {
-            auto &position = selection == light_selection ? document.direction_to_light : document.objects[selection].position;
+        } else if (dimension && object && !local_light) {
+            component = &axis(object->size, field - first_size);
+        } else if (field < first_size) {
+            auto &position = object ? object->position : document.direction_to_light;
             component = &axis(position, field - first_axis);
         }
-        if (displayed_value(*component) == value) {
+        if (!component || displayed_value(*component) == value) {
             return;
         }
-        const float updated = number_from(value);
+        const float updated = number_from(value, light_field ? std::numeric_limits<float>::max() : 10'000);
         if (dimension && updated <= 0) {
             throw std::runtime_error("Dimensions and scale must be greater than zero.");
         }
@@ -397,9 +494,10 @@ private:
             return;
         }
         *component = updated;
-        if (selection == light_selection &&
-            XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&document.direction_to_light))) < 0.000001f) {
-            throw std::runtime_error("The light needs a nonzero direction.");
+        if (selection == light_selection) {
+            scene::validate_directional_light(document);
+        } else if (local_light) {
+            scene::validate_local_light(object->shape, object->light);
         }
         change(std::move(document), current_.selection);
     }
@@ -413,11 +511,13 @@ private:
         SceneObject object;
         object.id = scene::allocate_entity_id(document);
         object.shape = shape;
-        object.size = shape == Shape::Box ? XMFLOAT3{1, 1, 1} : XMFLOAT3{0.5f, 1.8f, 0.5f};
-        XMFLOAT3 in_front;
-        XMStoreFloat3(&in_front, XMLoadFloat3(&camera_.position) + camera_.forward() * 5);
-        object.position = {in_front.x, std::max(shape == Shape::Box ? 0.5f : 0.0f, in_front.y),
-                           in_front.z};
+        if (shape == Shape::Column) {
+            object.size = {0.5f, 1.8f, 0.5f};
+        }
+        XMStoreFloat3(&object.position, XMLoadFloat3(&camera_.position) + camera_.forward() * 5);
+        if (!scene::is_local_light(shape)) {
+            object.position.y = std::max(shape == Shape::Box ? 0.5f : 0.0f, object.position.y);
+        }
         const Selection selection{object.id};
         document.objects.push_back(std::move(object));
         change(std::move(document), selection);
@@ -491,6 +591,8 @@ private:
                 break;
             case Action::AddBox: add(Shape::Box); break;
             case Action::AddColumn: add(Shape::Column); break;
+            case Action::AddPointLight: add(Shape::PointLight); break;
+            case Action::AddSpotLight: add(Shape::SpotLight); break;
             case Action::DeleteObject: remove_selection(); break;
             case Action::SelectObject:
                 if (event.index == light_selection) {
@@ -514,13 +616,23 @@ private:
                 break;
             case Action::CancelField: cancel_field_ = event.index; break;
             case Action::OpenColor:
-                if (const int index = selection_index(); index >= 0) {
+                if (const int index = selection_index(); index >= 0 &&
+                    !scene::is_local_light(current_.document.objects[index].shape)) {
                     auto document = current_.document;
                     auto &color = document.objects[index].material.base_color;
                     if (const auto chosen = workspace_.pick_color(color)) {
                         color = *chosen;
                         change(std::move(document), current_.selection);
                     }
+                }
+                break;
+            case Action::ToggleLightShadows:
+                if (const int index = selection_index(); index >= 0 &&
+                    scene::is_local_light(current_.document.objects[index].shape)) {
+                    auto document = current_.document;
+                    auto &light = document.objects[index].light;
+                    light.shadows = !light.shadows;
+                    change(std::move(document), current_.selection);
                 }
                 break;
             case Action::UseCamera: {
@@ -542,7 +654,12 @@ private:
                 break;
             case Action::SetOutput:
                 if (static_cast<unsigned>(event.index) < viewport_outputs.size()) {
-                    frame_.output = viewport_outputs[event.index];
+                    auto frame = frame_;
+                    frame.output = viewport_outputs[event.index];
+                    if (uses_ray_scene(frame) && !uses_ray_scene(frame_)) {
+                        renderer_.set_scene(current_.document, true);
+                    }
+                    frame_ = frame;
                     workspace_.set_status({});
                     sync_view();
                 }
@@ -554,19 +671,48 @@ private:
                 change_render_settings(settings);
                 break;
             }
+            case Action::ToggleRayOcclusion: {
+                auto settings = current_.document.render_settings;
+                settings.ray_ambient_occlusion = !settings.ray_ambient_occlusion;
+                change_render_settings(settings);
+                break;
+            }
             case Action::ToggleReflections: {
                 auto settings = current_.document.render_settings;
                 settings.screen_reflections = !settings.screen_reflections;
                 change_render_settings(settings);
                 break;
             }
+            case Action::ToggleGpuCulling: {
+                auto settings = current_.document.render_settings;
+                settings.gpu_frustum_culling = !settings.gpu_frustum_culling;
+                change_render_settings(settings);
+                break;
+            }
+            case Action::ChooseEnvironment:
+                if (auto source = window_.select_environment(); !source.empty()) {
+                    auto environment = current_.document.environment;
+                    environment.source = std::filesystem::absolute(source).lexically_normal();
+                    change_environment(std::move(environment));
+                }
+                break;
+            case Action::ClearEnvironment:
+                change_environment({});
+                break;
             case Action::ToggleTimings:
                 preferences_.gpu_timings = !preferences_.gpu_timings;
                 apply_editor_preferences();
                 break;
             case Action::ResetSettings:
                 no_ao_override_ = false;
-                change_render_settings({});
+                if (current_.document.environment == scene::Environment{}) {
+                    change_render_settings({});
+                } else {
+                    auto document = current_.document;
+                    document.render_settings = {};
+                    document.environment = {};
+                    change(std::move(document), current_.selection, false);
+                }
                 break;
             case Action::ResetEditorSettings:
                 preferences_ = {};
@@ -585,6 +731,12 @@ private:
             case Action::CommitRenderParameter:
                 if (static_cast<unsigned>(event.index) < render_numbers.size()) {
                     change_render_number(render_numbers[event.index], event.value);
+                } else if (event.index == static_cast<int>(RenderParameter::EnvironmentStrength) ||
+                           event.index == static_cast<int>(RenderParameter::EnvironmentYaw)) {
+                    change_environment_number(static_cast<RenderParameter>(event.index), event.value);
+                } else if (event.index == static_cast<int>(RenderParameter::ReferenceSamples) ||
+                           event.index == static_cast<int>(RenderParameter::ReferenceBounces)) {
+                    change_reference_number(static_cast<RenderParameter>(event.index), event.value);
                 }
                 break;
             case Action::Bookmark: bookmark_ = camera_; workspace_.set_status(L"Camera bookmarked."); break;
@@ -594,7 +746,7 @@ private:
     }
 
     void handle_keys() {
-        for (unsigned index = 0; index < viewport_outputs.size(); ++index) {
+        for (unsigned index = 0; index < std::min(viewport_outputs.size(), std::size_t{9}); ++index) {
             if (window_.take_key('1' + index)) {
                 dispatch({Action::SetOutput, static_cast<int>(index)});
             }
@@ -636,8 +788,8 @@ private:
         if (event.phase == PointerPhase::Cancel) {
             finish_move(true);
         } else if (event.phase == PointerPhase::Press) {
-            if (frame_.output != Output::Lighting) {
-                workspace_.set_status(L"Select objects in Final lighting or in the scene list.");
+            if (frame_.output != Output::Lighting && frame_.output != Output::PathReference) {
+                workspace_.set_status(L"Pick objects in a lit view or the scene list.");
                 return;
             }
             select({pick_object(current_.document, camera_, x, y, width, height)});
@@ -656,7 +808,7 @@ private:
                 if (std::abs(next.x - position.x) + std::abs(next.z - position.z) > 0.0001f) {
                     position = next;
                     move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                    renderer_.set_scene(current_.document, frame_.technique == Technique::RayTraced);
+                    renderer_.set_scene(current_.document, uses_ray_scene(frame_));
                     sync_inspector();
                     sync_view();
                 }
@@ -675,7 +827,7 @@ private:
         move_.reset();
         if (cancel) {
             current_ = std::move(move.before);
-            renderer_.set_scene(current_.document, frame_.technique == Technique::RayTraced);
+            renderer_.set_scene(current_.document, uses_ray_scene(frame_));
         } else if (move.changed) {
             remember(std::move(move.before));
         }

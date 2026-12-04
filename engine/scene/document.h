@@ -30,7 +30,21 @@ struct Camera {
     void turn(float yaw_delta, float pitch_delta);
 };
 
-enum class Shape { Box, Column, Mesh };
+enum class Shape { Box, Column, Mesh, PointLight, SpotLight };
+
+constexpr bool is_local_light(Shape shape) {
+    return shape == Shape::PointLight || shape == Shape::SpotLight;
+}
+
+struct LocalLight {
+    DirectX::XMFLOAT3 color{1, 1, 1};
+    float intensity = 120;
+    float range = 12;
+    DirectX::XMFLOAT3 direction{0, -1, 0};
+    float inner_degrees = 18;
+    float outer_degrees = 32;
+    bool shadows = true;
+};
 
 struct SceneObject {
     Shape shape = Shape::Box;
@@ -43,6 +57,7 @@ struct SceneObject {
     std::filesystem::path mesh_source;
     std::size_t mesh_index = 0;
     DirectX::XMFLOAT4X4 mesh_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    LocalLight light;
 };
 
 struct RenderSettings {
@@ -59,6 +74,10 @@ struct RenderSettings {
     static constexpr float max_reflection_strength = 1;
     static constexpr float min_shadow_filter_scale = 0.25f;
     static constexpr float max_shadow_filter_scale = 4;
+    static constexpr unsigned default_reference_samples = 32;
+    static constexpr unsigned default_reference_bounces = 3;
+    static constexpr unsigned max_reference_samples = 4096;
+    static constexpr unsigned max_reference_bounces = 8;
 
     unsigned shadow_technique = 0;
     bool ambient_occlusion = true;
@@ -69,8 +88,23 @@ struct RenderSettings {
     float reflection_range = 28;
     float reflection_strength = 0.35f;
     float shadow_filter_scale = 1;
+    bool gpu_frustum_culling = true;
+    unsigned reference_samples = default_reference_samples;
+    unsigned reference_bounces = default_reference_bounces;
+    bool ray_ambient_occlusion = false;
 
     bool operator==(const RenderSettings &) const = default;
+};
+
+inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73f, 2.36f, 1.82f};
+constexpr float local_light_marker_radius = 0.25f;
+
+struct Environment {
+    std::filesystem::path source;
+    float strength = 1;
+    float yaw_degrees = 0;
+
+    bool operator==(const Environment &) const = default;
 };
 
 struct SceneDocument {
@@ -79,6 +113,9 @@ struct SceneDocument {
     std::vector<SceneObject> objects;
     RenderSettings render_settings;
     EntityId next_entity_id = 1;
+    DirectX::XMFLOAT3 directional_color = default_directional_color;
+    float directional_intensity = 1;
+    Environment environment;
 };
 
 struct Bounds {
@@ -89,6 +126,9 @@ struct Bounds {
 EntityId allocate_entity_id(SceneDocument &document);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
+void validate_directional_light(const SceneDocument &document);
+void validate_local_light(Shape shape, const LocalLight &light);
+void validate_environment(const Environment &environment);
 bool is_gltf(const std::filesystem::path &path);
 SceneDocument read_scene(const std::filesystem::path &path);
 void write_scene(std::ostream &target, const SceneDocument &document,

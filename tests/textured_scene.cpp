@@ -60,7 +60,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     frame.ambient_occlusion = false;
     const auto initial = viewer.set_scene(document, true);
     require(initial.meshes_in_use == 1 && initial.mesh_uploads == 1 && initial.texture_uploads == 4 &&
-                initial.ray_bvh_rebuilt, "The imported instances must share mesh and typed texture GPU allocations.");
+                initial.ray_tlas_rebuilt, "The imported instances must share mesh and typed texture GPU allocations.");
     const auto capture = [&](renderer::Output output) {
         frame.output = output;
         viewer.draw(document.camera, frame);
@@ -68,6 +68,10 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     };
 
     const auto base_color = capture(renderer::Output::BaseColor);
+    frame.gpu_frustum_culling = false;
+    require(capture(renderer::Output::BaseColor) == base_color,
+            "GPU indirect draws should preserve the raster material output.");
+    frame.gpu_frustum_culling = true;
     require(base_color.size() == 4 * width * height, "Unexpected viewport image format.");
     for (unsigned from : {0U, width / 2}) {
         require(has_sample(base_color, from, from + width / 2, 224, 42, 33), "The sRGB red texture color changed.");
@@ -82,7 +86,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 
     const auto masked_depth = capture(renderer::Output::Depth);
     document.objects[0].material.alpha_cutoff = 0.0f;
-    require(viewer.set_scene(document, true).ray_bvh_rebuilt, "Changing cutout coverage should update this ray scene.");
+    const auto alpha_edit = viewer.set_scene(document, true);
+    require(!alpha_edit.ray_tlas_rebuilt && !alpha_edit.ray_blas_uploaded && !alpha_edit.ray_tlas_refitted,
+            "Material coverage should update without rebuilding ray geometry.");
     require(!half_matches(masked_depth, capture(renderer::Output::Depth), false),
             "Opening the cutout should change camera coverage.");
     document.objects[0].material.alpha_cutoff = document.objects[0].mesh->material.alpha_cutoff;
@@ -124,7 +130,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
             "An authored roughness override must only change its own instance.");
     const auto unchanged = viewer.set_scene(document, true);
     require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 &&
-                !unchanged.ray_bvh_rebuilt, "Unchanged material instances should reuse their GPU resources.");
+                !unchanged.ray_tlas_rebuilt, "Unchanged material instances should reuse their GPU resources.");
 
     const auto saved = assets.parent_path() / "textured-test-save.scene";
     {

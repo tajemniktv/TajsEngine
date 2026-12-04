@@ -1,5 +1,6 @@
 #include "engine/renderer/geometry/scene.h"
 
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <limits>
@@ -73,7 +74,7 @@ Scene build_scene(const scene::SceneDocument &document) {
     Scene scene;
     XMStoreFloat3(&scene.direction_to_light, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
     scene.instances.reserve(document.objects.size());
-    if (document.objects.empty()) {
+    if (std::ranges::all_of(document.objects, [](const auto &object) { return scene::is_local_light(object.shape); })) {
         scene.min = {-1, -1, -1};
         scene.max = {1, 1, 1};
         return scene;
@@ -82,6 +83,9 @@ Scene build_scene(const scene::SceneDocument &document) {
     scene.min = {infinity, infinity, infinity};
     scene.max = {-infinity, -infinity, -infinity};
     for (const auto &object : document.objects) {
+        if (scene::is_local_light(object.shape)) {
+            continue;
+        }
         XMFLOAT4X4 transform;
         if (object.shape == scene::Shape::Mesh) {
             if (!object.mesh || object.mesh->indices.empty()) {
@@ -94,8 +98,8 @@ Scene build_scene(const scene::SceneDocument &document) {
             XMStoreFloat4x4(&transform, XMMatrixScaling(scale.x, scale.y, depth) *
                                          XMMatrixTranslation(object.position.x, object.position.y, object.position.z));
         }
-        scene.instances.push_back({object.shape, object.mesh, transform, object.material});
         const auto bounds = scene::object_bounds(object);
+        scene.instances.push_back({object.shape, object.mesh, transform, object.material, bounds, object.id});
         XMStoreFloat3(&scene.min, XMVectorMin(XMLoadFloat3(&scene.min), XMLoadFloat3(&bounds.min)));
         XMStoreFloat3(&scene.max, XMVectorMax(XMLoadFloat3(&scene.max), XMLoadFloat3(&bounds.max)));
     }

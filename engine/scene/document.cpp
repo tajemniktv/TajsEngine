@@ -96,6 +96,18 @@ bool at_end(std::istream &input) {
     return next == '#' || next == std::char_traits<char>::eof();
 }
 
+void read_flag(std::istream &input, bool &value) {
+    std::string token;
+    input >> token;
+    if (token == "true" || token == "1") {
+        value = true;
+    } else if (token == "false" || token == "0") {
+        value = false;
+    } else {
+        throw std::runtime_error("Expected true or false.");
+    }
+}
+
 float read_surface_factor(std::istream &input) {
     float factor;
     if (!(input >> factor) || !std::isfinite(factor) || factor < 0 || factor > 1) {
@@ -112,11 +124,13 @@ void read_object_options(std::istream &input, SceneObject &object) {
     bool has_color = false;
     bool has_roughness = false;
     bool has_metallic = false;
+    bool has_shadow_flag = false;
     const bool is_mesh = object.shape == Shape::Mesh;
+    const bool local_light = is_local_light(object.shape);
     while (!at_end(input)) {
         std::string option;
         input >> option;
-        if (option == "surface" && !is_mesh && !has_roughness && !has_metallic) {
+        if (option == "surface" && !is_mesh && !local_light && !has_roughness && !has_metallic) {
             object.material.roughness = read_surface_factor(input);
             object.material.metallic = read_surface_factor(input);
             has_roughness = has_metallic = true;
@@ -129,6 +143,9 @@ void read_object_options(std::istream &input, SceneObject &object) {
         } else if (option == "metallic" && is_mesh && !has_metallic) {
             object.material.metallic = read_surface_factor(input);
             has_metallic = true;
+        } else if (option == "shadows" && local_light && !has_shadow_flag) {
+            read_flag(input, object.light.shadows);
+            has_shadow_flag = true;
         } else if (option == "id" && object.id == 0) {
             object.id = read_id(input);
             if (object.id == exhausted_entity_id) {
@@ -140,26 +157,68 @@ void read_object_options(std::istream &input, SceneObject &object) {
     }
 }
 
+void read_directional_light(std::istream &input, SceneDocument &document) {
+    document.direction_to_light = read_point(input);
+    bool has_color = false;
+    bool has_intensity = false;
+    while (!at_end(input)) {
+        std::string option;
+        input >> option;
+        if (option == "color" && !has_color) {
+            document.directional_color = read_point(input);
+            has_color = true;
+        } else if (option == "intensity" && !has_intensity && input >> document.directional_intensity) {
+            has_intensity = true;
+        } else {
+            throw std::runtime_error(std::format("Unexpected directional light option '{}'.", option));
+        }
+    }
+    validate_directional_light(document);
+}
+
+SceneObject read_local_light(std::istream &input, Shape shape) {
+    SceneObject object;
+    object.shape = shape;
+    object.position = read_point(input);
+    object.light.color = read_color(input);
+    if (!(input >> object.light.intensity >> object.light.range)) {
+        throw std::runtime_error("Expected a light intensity and range.");
+    }
+    if (shape == Shape::SpotLight) {
+        object.light.direction = read_point(input);
+        if (!(input >> object.light.inner_degrees >> object.light.outer_degrees)) {
+            throw std::runtime_error("Expected inner and outer spotlight cone angles in degrees.");
+        }
+    }
+    read_object_options(input, object);
+    validate_local_light(shape, object.light);
+    return object;
+}
+
 using MeshSources = std::unordered_map<std::filesystem::path, assets::GltfAsset>;
 
-SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path &directory, MeshSources &sources) {
-    SceneObject object;
-    object.shape = Shape::Mesh;
+std::filesystem::path read_asset_path(std::istream &input, const std::filesystem::path &directory) {
     input >> std::ws;
     if (input.peek() != '"') {
-        throw std::runtime_error("Expected a quoted glTF source path.");
+        throw std::runtime_error("Expected a quoted asset path.");
     }
     std::string source_utf8;
     if (!(input >> std::quoted(source_utf8)) || source_utf8.empty() ||
         source_utf8.find('\0') != std::string::npos) {
-        throw std::runtime_error("Expected a valid glTF source path.");
+        throw std::runtime_error("Expected a valid asset path.");
     }
     const std::filesystem::path relative(std::u8string_view(
         reinterpret_cast<const char8_t *>(source_utf8.data()), source_utf8.size()));
-    if (!is_gltf(relative)) {
+    return (directory / relative).lexically_normal();
+}
+
+SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path &directory, MeshSources &sources) {
+    SceneObject object;
+    object.shape = Shape::Mesh;
+    object.mesh_source = read_asset_path(input, directory);
+    if (!is_gltf(object.mesh_source)) {
         throw std::runtime_error("A mesh must reference a .gltf or .glb source.");
     }
-    object.mesh_source = (directory / relative).lexically_normal();
     const auto index = read_unsigned(input, "Expected a nonnegative source mesh index.");
     object.position = read_point(input);
     object.size = read_size(input);
@@ -187,6 +246,16 @@ SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path 
     object.material = object.mesh->material;
     read_object_options(input, object);
     return object;
+}
+
+Environment read_environment(std::istream &input, const std::filesystem::path &directory) {
+    Environment environment;
+    environment.source = read_asset_path(input, directory);
+    if (!(input >> environment.strength >> environment.yaw_degrees)) {
+        throw std::runtime_error("Expected environment strength and yaw in degrees.");
+    }
+    validate_environment(environment);
+    return environment;
 }
 
 void aim_camera(Camera &camera, XMVECTOR target) {
@@ -243,16 +312,9 @@ SceneDocument import_scene(const std::filesystem::path &path) {
     return document;
 }
 
-bool read_flag(std::istream &input) {
-    std::string token;
-    input >> token;
-    if (token == "true" || token == "1") {
-        return true;
-    }
-    if (token == "false" || token == "0") {
-        return false;
-    }
-    throw std::runtime_error("Expected true or false.");
+bool has_direction(Point direction) {
+    const auto length_sq = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction)));
+    return std::isfinite(length_sq) && length_sq >= 0.000001f;
 }
 
 void validate_render_number(const RenderNumber &number, float value) {
@@ -277,9 +339,21 @@ void read_render_settings(std::istream &input, RenderSettings &settings) {
             }
             settings.shadow_technique = static_cast<unsigned>(value);
         } else if (name == "ambient_occlusion") {
-            settings.ambient_occlusion = read_flag(input);
+            read_flag(input, settings.ambient_occlusion);
+        } else if (name == "ray_ambient_occlusion") {
+            read_flag(input, settings.ray_ambient_occlusion);
         } else if (name == "screen_reflections") {
-            settings.screen_reflections = read_flag(input);
+            read_flag(input, settings.screen_reflections);
+        } else if (name == "gpu_frustum_culling") {
+            read_flag(input, settings.gpu_frustum_culling);
+        } else if (name == "reference_samples" || name == "reference_bounces") {
+            const auto count = read_unsigned(input, "Expected a positive integer for the path reference.");
+            const bool samples = name == "reference_samples";
+            const auto limit = samples ? RenderSettings::max_reference_samples : RenderSettings::max_reference_bounces;
+            if (count == 0 || count > limit) {
+                throw std::runtime_error(std::format("{} must be between 1 and {}.", name, limit));
+            }
+            (samples ? settings.reference_samples : settings.reference_bounces) = static_cast<unsigned>(count);
         } else {
             const auto number = std::ranges::find(render_numbers, name, &RenderNumber::name);
             if (number == std::end(render_numbers)) {
@@ -317,8 +391,8 @@ void write_point(std::ostream &target, Point value) {
     target << value.x << ' ' << value.y << ' ' << value.z;
 }
 
-void write_mesh_instance(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
-    auto source = std::filesystem::absolute(object.mesh_source).lexically_normal();
+void write_asset_path(std::ostream &target, const std::filesystem::path &file, const std::filesystem::path &directory) {
+    auto source = std::filesystem::absolute(file).lexically_normal();
     if (!directory.empty()) {
         const auto relative = source.lexically_relative(directory);
         if (!relative.empty()) {
@@ -326,8 +400,13 @@ void write_mesh_instance(std::ostream &target, const SceneObject &object, const 
         }
     }
     const auto path = source.generic_u8string();
-    target << "mesh " << std::quoted(std::string_view(reinterpret_cast<const char *>(path.data()), path.size()))
-           << ' ' << object.mesh_index << "   ";
+    target << std::quoted(std::string_view(reinterpret_cast<const char *>(path.data()), path.size()));
+}
+
+void write_mesh_instance(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
+    target << "mesh ";
+    write_asset_path(target, object.mesh_source, directory);
+    target << ' ' << object.mesh_index << "   ";
     write_point(target, object.position);
     target << "   ";
     write_point(target, object.size);
@@ -354,7 +433,29 @@ void write_mesh_instance(std::ostream &target, const SceneObject &object, const 
     target << "   id " << object.id << '\n';
 }
 
+void write_local_light(std::ostream &target, const SceneObject &object) {
+    target << (object.shape == Shape::PointLight ? "point_light " : "spot_light ");
+    write_point(target, object.position);
+    target << "   ";
+    write_point(target, object.light.color);
+    target << "   " << object.light.intensity << ' ' << object.light.range;
+    if (object.shape == Shape::SpotLight) {
+        target << "   ";
+        write_point(target, object.light.direction);
+        target << "   " << object.light.inner_degrees << ' ' << object.light.outer_degrees;
+    }
+    if (!object.name.empty()) {
+        target << "   " << std::quoted(object.name);
+    }
+    if (!object.light.shadows) {
+        target << "   shadows false";
+    }
+    target << "   id " << object.id << '\n';
+}
+
 void validate_document_metadata(const SceneDocument &document) {
+    validate_directional_light(document);
+    validate_environment(document.environment);
     std::unordered_set<EntityId> ids;
     for (const auto &object : document.objects) {
         if (object.id == 0 || object.id >= document.next_entity_id || !ids.insert(object.id).second) {
@@ -363,6 +464,9 @@ void validate_document_metadata(const SceneDocument &document) {
         if (object.shape == Shape::Mesh && (!object.mesh || !is_gltf(object.mesh_source))) {
             throw std::runtime_error("A mesh instance needs a glTF source reference.");
         }
+        if (is_local_light(object.shape)) {
+            validate_local_light(object.shape, object.light);
+        }
     }
     if (document.next_entity_id == 0) {
         throw std::runtime_error("Expected a positive next entity ID.");
@@ -370,9 +474,22 @@ void validate_document_metadata(const SceneDocument &document) {
     if (document.render_settings.shadow_technique > RenderSettings::max_shadow_technique) {
         throw std::runtime_error("Shadow technique must be between 0 and 3.");
     }
+    if (document.render_settings.reference_samples == 0 ||
+        document.render_settings.reference_samples > RenderSettings::max_reference_samples ||
+        document.render_settings.reference_bounces == 0 ||
+        document.render_settings.reference_bounces > RenderSettings::max_reference_bounces) {
+        throw std::runtime_error("Path reference settings are outside their supported ranges.");
+    }
     for (const auto &number : render_numbers) {
         validate_render_number(number, document.render_settings.*number.member);
     }
+}
+
+std::wstring normalized_extension(const std::filesystem::path &path) {
+    auto extension = path.extension().wstring();
+    std::ranges::transform(extension, extension.begin(),
+                           [](wchar_t character) { return static_cast<wchar_t>(std::towlower(character)); });
+    return extension;
 }
 } // namespace
 
@@ -414,6 +531,14 @@ XMMATRIX mesh_transform(const SceneObject &object) {
 }
 
 Bounds object_bounds(const SceneObject &object) {
+    if (is_local_light(object.shape)) {
+        const auto center = XMLoadFloat3(&object.position);
+        const auto radius = XMVectorReplicate(local_light_marker_radius);
+        Bounds bounds;
+        XMStoreFloat3(&bounds.min, center - radius);
+        XMStoreFloat3(&bounds.max, center + radius);
+        return bounds;
+    }
     if (object.shape == Shape::Mesh) {
         const auto transform = mesh_transform(object);
         const auto &min = object.mesh->min;
@@ -438,10 +563,56 @@ Bounds object_bounds(const SceneObject &object) {
     return {{x - width / 2, y - height / 2, z - depth / 2}, {x + width / 2, y + height / 2, z + depth / 2}};
 }
 
+void validate_directional_light(const SceneDocument &document) {
+    if (!has_direction(document.direction_to_light)) {
+        throw std::runtime_error("The directional light needs a finite, nonzero direction.");
+    }
+    const auto &[red, green, blue] = document.directional_color;
+    const float intensity = document.directional_intensity;
+    if (!std::isfinite(intensity) || intensity < 0) {
+        throw std::runtime_error("Light intensity must be finite and nonnegative.");
+    }
+    for (const auto channel : {red, green, blue}) {
+        if (!std::isfinite(channel * intensity) || channel < 0) {
+            throw std::runtime_error("Directional light RGB must be finite and nonnegative.");
+        }
+    }
+}
+
+void validate_local_light(Shape shape, const LocalLight &light) {
+    const auto &[red, green, blue] = light.color;
+    for (const auto channel : {red, green, blue}) {
+        if (!std::isfinite(channel) || channel < 0 || channel > 1) {
+            throw std::runtime_error("Local light RGB must be between 0 and 1.");
+        }
+    }
+    if (!std::isfinite(light.intensity) || light.intensity < 0 || !std::isfinite(light.range) || light.range <= 0) {
+        throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
+    }
+    if (shape == Shape::SpotLight) {
+        if (!has_direction(light.direction)) {
+            throw std::runtime_error("The spotlight needs a finite, nonzero direction.");
+        }
+        if (!(light.inner_degrees >= 0 && light.inner_degrees < light.outer_degrees && light.outer_degrees < 90)) {
+            throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
+        }
+    }
+}
+
+void validate_environment(const Environment &environment) {
+    if (!environment.source.empty() && normalized_extension(environment.source) != L".hdr") {
+        throw std::runtime_error("Choose a Radiance .hdr environment.");
+    }
+    if (!std::isfinite(environment.strength) || environment.strength < 0) {
+        throw std::runtime_error("Environment strength must be finite and nonnegative.");
+    }
+    if (!std::isfinite(environment.yaw_degrees)) {
+        throw std::runtime_error("Environment yaw must be finite.");
+    }
+}
+
 bool is_gltf(const std::filesystem::path &path) {
-    auto extension = path.extension().wstring();
-    std::ranges::transform(extension, extension.begin(),
-                           [](wchar_t character) { return static_cast<wchar_t>(std::towlower(character)); });
+    const auto extension = normalized_extension(path);
     return extension == L".gltf" || extension == L".glb";
 }
 
@@ -458,6 +629,7 @@ SceneDocument read_scene(const std::filesystem::path &path) {
     MeshSources mesh_sources;
     bool has_camera = false;
     bool has_light = false;
+    bool has_environment = false;
     bool has_render_settings = false;
     bool has_next_id = false;
     std::unordered_set<EntityId> explicit_ids;
@@ -483,22 +655,26 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                 aim_camera(document.camera, XMLoadFloat3(&target));
                 has_camera = true;
             } else if (kind == "light") {
-                const Point direction = read_point(input);
-                if (has_light || XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction))) < 0.000001f) {
-                    throw std::runtime_error("Expected one nonzero light direction.");
+                if (has_light) {
+                    throw std::runtime_error("A scene has one directional light.");
                 }
-                document.direction_to_light = direction;
+                read_directional_light(input, document);
                 has_light = true;
+            } else if (kind == "environment" && !has_environment) {
+                document.environment = read_environment(input, directory);
+                has_environment = true;
             } else if (kind == "render" && !has_render_settings) {
                 read_render_settings(input, document.render_settings);
                 has_render_settings = true;
             } else if (kind == "next_id" && !has_next_id) {
                 document.next_entity_id = read_id(input);
                 has_next_id = true;
-            } else if (kind == "box" || kind == "column" || kind == "mesh") {
+            } else if (kind == "box" || kind == "column" || kind == "mesh" || kind == "point_light" || kind == "spot_light") {
                 SceneObject object;
                 if (kind == "mesh") {
                     object = read_mesh_instance(input, directory, mesh_sources);
+                } else if (kind == "point_light" || kind == "spot_light") {
+                    object = read_local_light(input, kind == "point_light" ? Shape::PointLight : Shape::SpotLight);
                 } else {
                     object.position = read_point(input);
                     if (kind == "box") {
@@ -542,6 +718,8 @@ SceneDocument read_scene(const std::filesystem::path &path) {
 
 void write_scene(std::ostream &target, const SceneDocument &document, const std::filesystem::path &destination) {
     validate_document_metadata(document);
+    const auto directory = destination.empty() ? std::filesystem::path{} :
+                           std::filesystem::absolute(destination).parent_path().lexically_normal();
     target.imbue(std::locale::classic());
     target << std::setprecision(std::numeric_limits<float>::max_digits10) << "camera ";
     write_point(target, document.camera.position);
@@ -551,6 +729,20 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     write_point(target, look_target);
     target << "\nlight ";
     write_point(target, document.direction_to_light);
+    if (document.directional_color.x != default_directional_color.x ||
+        document.directional_color.y != default_directional_color.y ||
+        document.directional_color.z != default_directional_color.z) {
+        target << " color ";
+        write_point(target, document.directional_color);
+    }
+    if (document.directional_intensity != 1) {
+        target << " intensity " << document.directional_intensity;
+    }
+    if (!document.environment.source.empty()) {
+        target << "\nenvironment ";
+        write_asset_path(target, document.environment.source, directory);
+        target << "   " << document.environment.strength << ' ' << document.environment.yaw_degrees;
+    }
 
     const auto &settings = document.render_settings;
     target << "\nrender shadow_technique " << settings.shadow_technique
@@ -559,13 +751,27 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     for (const auto &number : render_numbers) {
         target << ' ' << number.name << ' ' << settings.*number.member;
     }
+    if (!settings.gpu_frustum_culling) {
+        target << " gpu_frustum_culling false";
+    }
+    if (settings.ray_ambient_occlusion) {
+        target << " ray_ambient_occlusion true";
+    }
+    if (settings.reference_samples != RenderSettings::default_reference_samples) {
+        target << " reference_samples " << settings.reference_samples;
+    }
+    if (settings.reference_bounces != RenderSettings::default_reference_bounces) {
+        target << " reference_bounces " << settings.reference_bounces;
+    }
     target << "\nnext_id " << document.next_entity_id << "\n\n";
 
-    const auto directory = destination.empty() ? std::filesystem::path{} :
-                           std::filesystem::absolute(destination).parent_path().lexically_normal();
     for (const auto &object : document.objects) {
         if (object.shape == Shape::Mesh) {
             write_mesh_instance(target, object, directory);
+            continue;
+        }
+        if (is_local_light(object.shape)) {
+            write_local_light(target, object);
             continue;
         }
         target << (object.shape == Shape::Box ? "box " : "column ");

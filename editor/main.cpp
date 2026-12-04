@@ -7,6 +7,9 @@
 #include <stdexcept>
 #include <format>
 #include <string_view>
+#include <cwchar>
+#include <optional>
+#include <algorithm>
 
 namespace {
 using tajs::graphics::Device;
@@ -19,9 +22,28 @@ struct Options {
     bool validation = false;
     bool ambient_occlusion = true;
     bool screen_reflections = false;
+    bool gpu_frustum_culling = true;
     bool timings = false;
+    bool linear_capture = false;
+    unsigned path_samples = 0;
+    unsigned width = 1280;
+    unsigned height = 720;
+    std::optional<Output> output;
+    std::optional<Technique> technique;
     bool help = false;
 };
+
+unsigned positive_number(std::wstring_view value, unsigned maximum, const char *name) {
+    if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
+        throw std::runtime_error(std::format("{} must be a positive integer.", name));
+    }
+    const std::wstring number(value);
+    const auto result = std::wcstoul(number.c_str(), nullptr, 10);
+    if (result == 0 || result > maximum) {
+        throw std::runtime_error(std::format("{} must be between 1 and {}.", name, maximum));
+    }
+    return static_cast<unsigned>(result);
+}
 
 Options parse_options(int argc, wchar_t **argv) {
     Options options;
@@ -38,8 +60,42 @@ Options parse_options(int argc, wchar_t **argv) {
             options.validation = true;
         } else if (flag == L"--no-ao") {
             options.ambient_occlusion = false;
+        } else if (flag == L"--no-gpu-culling") {
+            options.gpu_frustum_culling = false;
         } else if (flag == L"--reflections") {
             options.screen_reflections = true;
+        } else if (flag == L"--linear") {
+            options.linear_capture = true;
+        } else if (flag == L"--path-samples" || flag == L"--size" ||
+                   flag == L"--output" || flag == L"--technique") {
+            if (++index == argc) {
+                throw std::runtime_error("Expected a value after a capture option.");
+            }
+            const std::wstring_view value(argv[index]);
+            if (flag == L"--path-samples") {
+                options.path_samples = positive_number(value, tajs::scene::RenderSettings::max_reference_samples,
+                                                       "Path sample count");
+            } else if (flag == L"--size") {
+                const auto separator = value.find(L'x');
+                if (separator == std::wstring_view::npos) {
+                    throw std::runtime_error("Capture size must use WIDTHxHEIGHT.");
+                }
+                const auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+                options.width = positive_number(value.substr(0, separator), limit, "Width");
+                options.height = positive_number(value.substr(separator + 1), limit, "Height");
+            } else if (flag == L"--output") {
+                const auto output = std::ranges::find_if(outputs, [&](const auto &item) { return value == item.file_stem; });
+                if (output == outputs.end() || output->stage == Stage::Reference) {
+                    throw std::runtime_error("Unknown raster output. Use --path-samples for the path reference.");
+                }
+                options.output = static_cast<Output>(output - outputs.begin());
+            } else {
+                const auto technique = std::ranges::find_if(techniques, [&](const auto &item) { return value == item.file_stem; });
+                if (technique == techniques.end()) {
+                    throw std::runtime_error("Expected hard, filtered, soft, or ray after --technique.");
+                }
+                options.technique = static_cast<Technique>(technique - techniques.begin());
+            }
         } else if (flag == L"--timings") {
             options.timings = true;
         } else if (flag == L"--help") {
@@ -62,8 +118,8 @@ std::filesystem::path assets_directory() {
 }
 
 void capture_batch(const Options &options, const std::filesystem::path &assets) {
-    constexpr unsigned width = 1280;
-    constexpr unsigned height = 720;
+    const auto width = options.width;
+    const auto height = options.height;
     Device graphics(nullptr, options.warp, options.validation);
     Renderer renderer(graphics, assets);
     renderer.resize(width, height);
@@ -74,24 +130,59 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
     }
     for (const auto &path : scenes) {
         const auto scene = tajs::scene::read_scene(path);
-        renderer.set_scene(scene, true);
+        const bool need_rays = options.path_samples != 0 || !options.technique ||
+                               options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion;
+        const auto uploads = renderer.set_scene(scene, need_rays);
+        if (options.timings) {
+            std::wcout << path.filename().wstring() << L" | " << uploads.meshes_in_use << L" resident meshes, "
+                       << scene.objects.size() << L" entities";
+            if (const auto budget = graphics.video_memory_budget()) {
+                constexpr double mib = 1024.0 * 1024.0;
+                std::wcout << std::format(L", local memory {:.1f}/{:.1f} MiB", static_cast<double>(budget->usage_bytes) / mib,
+                                          static_cast<double>(budget->budget_bytes) / mib);
+            }
+            std::wcout << L'\n';
+        }
         auto frame = frame_options(scene.render_settings);
         frame.ambient_occlusion &= options.ambient_occlusion;
         frame.screen_reflections |= options.screen_reflections;
+        frame.gpu_frustum_culling &= options.gpu_frustum_culling;
+        if (options.path_samples != 0) {
+            frame.output = Output::PathReference;
+            frame.reference_samples = options.path_samples;
+            for (unsigned sample = 0; sample < options.path_samples; ++sample) {
+                renderer.draw(scene.camera, frame);
+            }
+            const auto name = path.stem().wstring() + L"-path-reference";
+            tajs::platform::write_png(options.capture_directory / (name + L".png"), width, height, renderer.capture());
+            tajs::platform::write_pfm(options.capture_directory / (name + L".pfm"), renderer.capture_linear(frame.output));
+            std::wcout << name << L" | " << renderer.path_samples() << L" samples/pixel\n";
+            continue;
+        }
         for (unsigned technique = 0; technique < techniques.size(); ++technique) {
-            for (unsigned index = 0; index < outputs.size(); ++index) {
+            if (options.technique && *options.technique != static_cast<Technique>(technique)) {
+                continue;
+            }
+            for (unsigned index = 0; index < static_cast<unsigned>(Output::PathReference); ++index) {
+                if (options.output && *options.output != static_cast<Output>(index)) {
+                    continue;
+                }
                 frame.technique = static_cast<Technique>(technique);
                 frame.output = static_cast<Output>(index);
                 renderer.draw(scene.camera, frame);
                 const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
                                       outputs[index].file_stem + L".png";
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
+                if (options.linear_capture && frame.output == Output::Lighting) {
+                    auto linear_filename = std::filesystem::path(filename).replace_extension(L".pfm");
+                    tajs::platform::write_pfm(options.capture_directory / linear_filename, renderer.capture_linear());
+                }
                 std::wcout << filename;
                 if (options.timings) {
-                    const auto &[shadow, surfaces, visibility, occlusion, lighting, reflections, materials, preview] = renderer.timings().milliseconds;
-                    std::wcout << std::format(L" | GPU ms: shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
-                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, preview {:.3f}",
-                                              shadow, surfaces, visibility, occlusion, lighting, reflections, materials, preview);
+                    const auto &[culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, preview] = renderer.timings().milliseconds;
+                    std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
+                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, preview {:.3f}",
+                                              culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, preview);
                 }
                 std::wcout << L'\n';
             }
@@ -105,12 +196,22 @@ int wmain(int argc, wchar_t **argv) {
     try {
         const auto options = parse_options(argc, argv);
         if (options.help) {
-            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--reflections] [--timings]\n";
+            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
             std::cout << "FILE may be a .scene, .gltf or .glb file.\n";
             return 0;
         }
+        if (options.capture_directory.empty() && !options.gpu_frustum_culling) {
+            throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Scene settings in the editor.");
+        }
         if (options.capture_directory.empty() && options.screen_reflections) {
             throw std::runtime_error("--reflections is for offscreen captures. Use Render settings in the editor.");
+        }
+        if (options.path_samples != 0 && (options.technique || options.output)) {
+            throw std::runtime_error("--path-samples selects its own reference technique and output.");
+        }
+        if (options.capture_directory.empty() && (options.linear_capture || options.path_samples != 0 ||
+            options.technique || options.output || options.width != 1280 || options.height != 720)) {
+            throw std::runtime_error("Capture options require --capture-dir.");
         }
         const auto assets = assets_directory();
         interactive = options.capture_directory.empty();

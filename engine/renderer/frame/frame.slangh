@@ -4,6 +4,9 @@ cbuffer Frame : register(b0) {
     float4 direction_to_light;
     float4 camera_position;
     float reflection_distance;
+    float4 environment_controls;
+    uint4 path_options;
+    float4 ambient_controls;
 };
 
 struct Vertex {
