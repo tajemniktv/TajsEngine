@@ -1,27 +1,26 @@
-#ifndef TAJS_PBR_SLANGH
-#define TAJS_PBR_SLANGH
+module pbr;
 
-static const float pbr_pi = 3.14159265358979323846;
-static const float pbr_dielectric_f0 = 0.04;
-static const float pbr_min_roughness = 0.045;
+public static const float pbr_pi = 3.14159265358979323846;
+public static const float pbr_dielectric_f0 = 0.04;
+public static const float pbr_min_roughness = 0.045;
 
-float pbr_schlick_weight(float cosine) {
+public float pbr_schlick_weight(float cosine) {
     const float x = 1.0 - saturate(cosine);
     const float x_squared = x * x;
     return x_squared * x_squared * x;
 }
 
-float pbr_dielectric_transmittance(float cosine) {
+public float pbr_dielectric_transmittance(float cosine) {
     return (1.0 - pbr_dielectric_f0) * (1.0 - pbr_schlick_weight(cosine));
 }
 
-float3 pbr_normal_reflectance(float3 color, float metal) {
+public float3 pbr_normal_reflectance(float3 color, float metal) {
     return lerp(float3(pbr_dielectric_f0), color, metal);
 }
 
 // Returns the opaque base BRDF multiplied by NdotL. All directions are unit
 // vectors in the same coordinate space and point away from the surface.
-float3 pbr_direct_light(float3 base_color, float roughness, float metallic,
+public float3 pbr_direct_light(float3 base_color, float roughness, float metallic,
                         float3 normal, float3 view_direction, float3 light_direction) {
     const float nl = saturate(dot(normal, light_direction));
     const float nv = saturate(dot(normal, view_direction));
@@ -57,7 +56,7 @@ float3 pbr_direct_light(float3 base_color, float roughness, float metallic,
 
 // Approximate diffuse and reflected environment lighting with two authored
 // hemispherical colors. The output stays linear and carries no AO.
-float3 pbr_ambient_light(float3 base_color, float roughness, float metallic,
+public float3 pbr_ambient_light(float3 base_color, float roughness, float metallic,
                          float3 normal, float3 view_direction, float3 ground_color, float3 sky_color) {
     const float nv = saturate(dot(normal, view_direction));
     if (nv <= 0.0) {
@@ -86,5 +85,3 @@ float3 pbr_ambient_light(float3 base_color, float roughness, float metallic,
     const float filtered_sky = lerp(reflected_sky, 0.5, perceptual_roughness * perceptual_roughness);
     return diffuse + lerp(ground_color, sky_color, filtered_sky) * specular_weight;
 }
-
-#endif

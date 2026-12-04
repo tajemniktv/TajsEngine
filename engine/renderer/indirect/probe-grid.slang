@@ -1,13 +1,12 @@
-#ifndef TAJS_DIFFUSE_PROBES_SLANGH
-#define TAJS_DIFFUSE_PROBES_SLANGH
+module probe_grid;
 
-#include "frame.slangh"
+import frame.frame_data;
 
 Texture2D<float4> diffuse_probe_atlas : register(t126);
 
-static const uint probe_axis_count = 6u;
+public static const uint probe_axis_count = 6u;
 
-bool probe_grid_valid() {
+public bool probe_grid_valid() {
     return probe_dimensions.w != 0u &&
            all(probe_dimensions.xyz >= 1u) && all(probe_dimensions.xyz <= 256u) &&
            probe_dimensions.x * probe_dimensions.y <= 16384u &&
@@ -35,7 +34,7 @@ float4 probe_directional_lobes(uint3 cell, float3 direction) {
 }
 
 // Returns E / pi, including the authored probe strength but no surface albedo or AO.
-float3 probe_irradiance(float3 world, float3 geometric_normal) {
+public float3 probe_irradiance(float3 world, float3 geometric_normal) {
     const float normal_squared = dot(geometric_normal, geometric_normal);
     if (!probe_grid_valid() || !all(isfinite(world)) ||
         !isfinite(probe_controls.y) || probe_controls.y <= 0.0 ||
@@ -92,5 +91,3 @@ float3 probe_irradiance(float3 world, float3 geometric_normal) {
     const float3 result = weights > 1e-8 ? (sum / weights) * probe_controls.y : float3(0.0);
     return all(isfinite(result)) ? result : float3(0.0);
 }
-
-#endif

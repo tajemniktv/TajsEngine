@@ -1,6 +1,9 @@
-#include "diffuse_probes.slangh"
-#include "../transport/ray_surface.slangh"
-#include "../emitters/environment.slangh"
+import frame.frame_data;
+import indirect.probe_grid;
+import transport.ray_query;
+import transport.ray_surface;
+import emitters.environment;
+import materials.pbr;
 
 static const uint probe_samples_per_axis = 8u;
 static const float3 probe_axes[probe_axis_count] = {

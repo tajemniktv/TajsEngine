@@ -1,4 +1,6 @@
-#include "../materials/surface_eval.slangh"
+import frame.frame_data;
+import frame.raster_surface;
+import materials.surface_eval;
 
 cbuffer ShadowFilter : register(b1) {
     float filter_scale;

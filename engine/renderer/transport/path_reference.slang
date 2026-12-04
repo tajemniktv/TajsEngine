@@ -1,5 +1,8 @@
-#include "ray_surface.slangh"
-#include "../emitters/environment.slangh"
+import frame.frame_data;
+import transport.ray_query;
+import transport.ray_surface;
+import emitters.environment;
+import materials.pbr;
 
 cbuffer ReferenceCamera : register(b1) {
     row_major float4x4 inverse_view_projection;

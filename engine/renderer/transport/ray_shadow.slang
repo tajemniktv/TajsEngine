@@ -1,4 +1,5 @@
-#include "ray_query.slangh"
+import frame.frame_data;
+import transport.ray_query;
 
 cbuffer ShadowReceiverCamera : register(b1) {
     row_major float4x4 inverse_view_projection;

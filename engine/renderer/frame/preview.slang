@@ -1,5 +1,5 @@
-#include "frame.slangh"
-#include "../postprocess/display.slangh"
+import frame.frame_data;
+import postprocess.display;
 
 cbuffer Preview : register(b1) {
     uint preview_mode;

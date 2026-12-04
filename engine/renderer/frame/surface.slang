@@ -1,4 +1,6 @@
-#include "../materials/surface_eval.slangh"
+import frame.frame_data;
+import frame.raster_surface;
+import materials.surface_eval;
 
 struct SurfaceInstance {
     row_major float4x4 previous_transform;

@@ -1,4 +1,4 @@
-#include "../frame/frame.slangh"
+import frame.raster_surface;
 
 cbuffer LocalShadowView : register(b1) {
     row_major float4x4 local_shadow_view_projection;

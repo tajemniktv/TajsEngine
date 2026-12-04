@@ -1,4 +1,4 @@
-#include "frame.slangh"
+import frame.frame_data;
 
 Texture2D<float> current_depth : register(t1);
 Texture2D<float4> previous_color : register(t2);

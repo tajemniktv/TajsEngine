@@ -1,5 +1,5 @@
-#include "frame.slangh"
-#include "../emitters/environment.slangh"
+import frame.frame_data;
+import emitters.environment;
 
 cbuffer SkyCamera : register(b1) {
     row_major float4x4 inverse_view_projection;

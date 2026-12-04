@@ -1,34 +1,28 @@
-#ifndef TAJS_RAY_SURFACE_SLANGH
-#define TAJS_RAY_SURFACE_SLANGH
+module ray_surface;
 
-#include "ray_query.slangh"
-#include "../emitters/lights.slangh"
-#include "../materials/pbr.slangh"
+import frame.frame_data;
+import emitters.lights;
+import materials.material_sampling;
+import materials.pbr;
+import transport.ray_query;
 
-struct RaySurfaceMaterial {
-    float3 base_color;
-    float3 emission;
-    float3 geometric_normal;
-    float3 normal;
-    float roughness;
-    float metallic;
+public struct RaySurfaceMaterial {
+    public float3 base_color;
+    public float3 emission;
+    public float3 geometric_normal;
+    public float3 normal;
+    public float roughness;
+    public float metallic;
 };
 
-float3 ray_surface_normalize(float3 vector, float3 fallback) {
+public float3 ray_surface_normalize(float3 vector, float3 fallback) {
     const float length_squared = dot(vector, vector);
     return isfinite(length_squared) && length_squared > 1e-20 ? vector * rsqrt(length_squared) : fallback;
 }
 
 float4 ray_surface_texture(uint binding, RayHit hit) {
-    const uint texture = binding & 65535u;
-    if (texture == 0u) {
-        return 1.0;
-    }
-    const uint sampler = (binding >> 17u) & 15u;
-    const float2 uv = (binding & 65536u) == 0u ? hit.uv0 : hit.uv1;
-    // The ray has no propagated texture footprint. Use the base image consistently across hits.
-    return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
-        material_samplers[NonUniformResourceIndex(sampler)], uv, 0.0);
+    const float2 uv = texture_uv(binding, float4(hit.uv0, hit.uv1));
+    return sample_material_texture_base_level(binding, uv);
 }
 
 float3 unpack_normal(uint code, float3 fallback) {
@@ -94,7 +88,7 @@ float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial m
     return ray_surface_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + normal * mapped.z, normal);
 }
 
-RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
+public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
     material.base_color = saturate(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb);
@@ -110,11 +104,11 @@ RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
     return material;
 }
 
-float ray_surface_bias(float3 position) {
+public float ray_surface_bias(float3 position) {
     return world_ray_bias(position);
 }
 
-float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias) {
+public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias) {
     float3 result = 0.0;
     uint light_count, stride;
     scene_lights.GetDimensions(light_count, stride);
@@ -141,8 +135,6 @@ float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, 
     return result;
 }
 
-float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) {
+public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) {
     return ray_surface_direct(hit, material, view, ray_surface_bias(hit.position));
 }
-
-#endif

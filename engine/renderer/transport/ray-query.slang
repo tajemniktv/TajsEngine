@@ -1,7 +1,6 @@
-#ifndef TAJS_RAY_QUERY_SLANGH
-#define TAJS_RAY_QUERY_SLANGH
+module ray_query;
 
-#include "../materials/surface_eval.slangh"
+import materials.material_sampling;
 
 struct RayBvhNode {
     float3 minimum;
@@ -10,53 +9,53 @@ struct RayBvhNode {
     uint right_or_count;
 };
 
-struct RayGeometryTriangle {
-    float3 a;
-    uint source_triangle;
-    float3 b;
-    uint normal_a;
-    float3 c;
-    uint normal_b;
-    float2 uv0_a, uv0_b, uv0_c;
-    float2 uv1_a, uv1_b, uv1_c;
-    uint normal_c;
+public struct RayGeometryTriangle {
+    public float3 a;
+    public uint source_triangle;
+    public float3 b;
+    public uint normal_a;
+    public float3 c;
+    public uint normal_b;
+    public float2 uv0_a, uv0_b, uv0_c;
+    public float2 uv1_a, uv1_b, uv1_c;
+    public uint normal_c;
 };
 
-struct RayGpuInstance {
-    row_major float4x4 world_to_local;
-    uint blas_root;
-    int orientation_sign;
-    uint2 padding;
+public struct RayGpuInstance {
+    public row_major float4x4 world_to_local;
+    public uint blas_root;
+    public int orientation_sign;
+    public uint2 padding;
 };
 
-struct RayGpuMaterial {
-    float4 color_opacity;
-    float4 material_factors;
-    float4 emission_cutoff;
-    uint4 textures;
-    uint2 emissive_sided;
+public struct RayGpuMaterial {
+    public float4 color_opacity;
+    public float4 material_factors;
+    public float4 emission_cutoff;
+    public uint4 textures;
+    public uint2 emissive_sided;
 };
 
 StructuredBuffer<RayBvhNode> tlas_nodes : register(t2);
-StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
+public StructuredBuffer<RayGeometryTriangle> ray_triangles : register(t3);
 StructuredBuffer<RayBvhNode> blas_nodes : register(t117);
-StructuredBuffer<RayGpuInstance> ray_instances : register(t118);
-StructuredBuffer<RayGpuMaterial> ray_materials : register(t119);
+public StructuredBuffer<RayGpuInstance> ray_instances : register(t118);
+public StructuredBuffer<RayGpuMaterial> ray_materials : register(t119);
 
 static const uint ray_leaf_flag = 0x80000000u;
 static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
 
-struct RayHit {
-    float3 position;
-    float3 geometric_normal;
-    float2 uv0;
-    float2 uv1;
-    float2 barycentrics;
-    float distance;
-    uint instance;
-    uint triangle;
-    uint source_triangle;
-    bool front_face;
+public struct RayHit {
+    public float3 position;
+    public float3 geometric_normal;
+    public float2 uv0;
+    public float2 uv1;
+    public float2 barycentrics;
+    public float distance;
+    public uint instance;
+    public uint triangle;
+    public uint source_triangle;
+    public bool front_face;
 };
 
 struct RaySegment {
@@ -256,7 +255,7 @@ bool ray_walk_scene(RaySegment world, float maximum, out RayCandidate candidate)
 }
 
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
-bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, bool reverse_sidedness = false) {
+public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, bool reverse_sidedness = false) {
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
     if (count == 0u || !(minimum <= maximum)) {
@@ -316,7 +315,7 @@ bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum,
     return blocked;
 }
 
-bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum, out RayHit hit) {
+public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum, out RayHit hit) {
     hit = {};
     RayCandidate candidate;
     if (!ray_walk_scene(ray_segment(origin, direction, minimum), maximum, candidate)) {
@@ -339,5 +338,3 @@ bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum, 
     hit.front_face = candidate.front_face;
     return true;
 }
-
-#endif

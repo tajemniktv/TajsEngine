@@ -57,7 +57,8 @@ find_program(SLANG_COMPILER NAMES slangc REQUIRED
     DOC "Slang compiler with DXIL target support"
 )
 
-set(shader_frame_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame")
+set(shader_renderer_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer")
+set(shader_frame_dir "${shader_renderer_dir}/frame")
 set(shader_notices "${CMAKE_CURRENT_BINARY_DIR}/generated/third-party-notices.txt")
 file(GENERATE OUTPUT "${shader_notices}" CONTENT [=[
 Third-party shader notices
@@ -65,7 +66,7 @@ Third-party shader notices
 Intel ASSAO sampling pattern (ambient_occlusion.slang)
 Copyright (c) 2016, Intel Corporation
 
-Environment BRDF fit used by Godot's mobile renderer (pbr.slangh)
+Environment BRDF fit used by Godot's mobile renderer (pbr.slang)
 Copyright (c) 2014-present Godot Engine contributors
 Copyright (c) 2007-2014 Juan Linietsky, Ariel Manzur
 
@@ -109,7 +110,7 @@ function(tajs_shader source entry stage)
     set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")
     add_custom_command(OUTPUT "${output}"
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-        COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_frame_dir}"
+        COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_renderer_dir}"
             -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
             ${shader_defines} -matrix-layout-row-major -depfile "${output}.d" -o "${output}"
         DEPENDS "${source}" "${SLANG_COMPILER}"

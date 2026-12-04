@@ -1,3 +1,7 @@
+module local_shadow_maps;
+
+import emitters.lights;
+
 struct LocalShadowMatrix {
     row_major float4x4 view_projection;
 };
@@ -16,7 +20,7 @@ uint local_shadow_point_face(float3 separation) {
     return separation.z >= 0 ? 4u : 5u;
 }
 
-float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, uint filtered) {
+public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal, uint filtered) {
     if (light.shadow_slice == 0xffffffffu || (light.kind != 1u && light.kind != 2u)) {
         return 1.0;
     }

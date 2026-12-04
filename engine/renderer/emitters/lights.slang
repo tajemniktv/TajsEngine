@@ -1,19 +1,21 @@
-struct AnalyticLight {
-    float3 position;
-    float range;
-    float3 direction;
-    float outer_cosine;
-    float3 radiance;
-    float inner_cosine;
-    uint kind;
-    uint shadows;
-    uint shadow_slice;
-    uint padding;
+module lights;
+
+public struct AnalyticLight {
+    public float3 position;
+    public float range;
+    public float3 direction;
+    public float outer_cosine;
+    public float3 radiance;
+    public float inner_cosine;
+    public uint kind;
+    public uint shadows;
+    public uint shadow_slice;
+    public uint padding;
 };
 
-StructuredBuffer<AnalyticLight> scene_lights : register(t116);
+public StructuredBuffer<AnalyticLight> scene_lights : register(t116);
 
-bool local_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
+public bool local_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
                           out float3 incident, out float distance) {
     const float3 separation = light.position - world;
     const float distance_squared = dot(separation, separation);

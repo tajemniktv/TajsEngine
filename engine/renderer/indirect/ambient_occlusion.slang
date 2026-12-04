@@ -1,4 +1,4 @@
-#include "frame.slangh"
+import frame.frame_data;
 
 Texture2D<float4> camera_normal_roughness : register(t1);
 

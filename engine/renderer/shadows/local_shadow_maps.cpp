@@ -20,7 +20,7 @@ constexpr unsigned spot_light = 2;
 constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto writable = D3D12_RESOURCE_STATE_DEPTH_WRITE;
 
-// Face order is shared with local_shadow_maps.slangh.
+// Face order is shared with local-shadow-maps.slang.
 constexpr std::array<XMFLOAT3, 6> point_directions{{{1, 0, 0}, {-1, 0, 0}, {0, 1, 0}, {0, -1, 0}, {0, 0, 1}, {0, 0, -1}}};
 constexpr std::array<XMFLOAT3, 6> point_up{{{0, 1, 0}, {0, 1, 0}, {0, 0, -1}, {0, 0, 1}, {0, 1, 0}, {0, 1, 0}}};
 

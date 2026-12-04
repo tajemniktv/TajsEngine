@@ -1,38 +1,9 @@
-#include "frame.slangh"
+module surface_eval;
 
-#ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
-Texture2D<float4> material_textures[] : register(t0, space1);
-#else
-Texture2D<float4> material_textures[112] : register(t0, space1);
-#endif
-SamplerState material_samplers[9] : register(s1);
+import frame.raster_surface;
+import materials.material_sampling;
 
-float2 texture_uv(uint binding, float4 uv) {
-    return (binding & 65536u) == 0 ? uv.xy : uv.zw;
-}
-
-float4 sample_material_texture(uint binding, float2 uv) {
-    const uint texture = binding & 65535u;
-    if (texture == 0) {
-        return 1.0;
-    }
-    const uint sampler = (binding >> 17u) & 15u;
-    return material_textures[NonUniformResourceIndex(texture)].Sample(
-        material_samplers[NonUniformResourceIndex(sampler)], uv);
-}
-
-float sample_alpha(uint binding, float2 uv) {
-    const uint texture = binding & 65535u;
-    if (texture == 0) {
-        return 1.0;
-    }
-    const uint sampler = (binding >> 17u) & 15u;
-    // The explicit level gives raster and software rays the same cutout contract.
-    return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
-        material_samplers[NonUniformResourceIndex(sampler)], uv, 0).a;
-}
-
-void require_coverage(Surface input, bool front_face) {
+public void require_coverage(Surface input, bool front_face) {
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
     if (!front && input.emissive_sided.y == 0u) {
         discard;
@@ -44,22 +15,22 @@ void require_coverage(Surface input, bool front_face) {
     }
 }
 
-struct EvaluatedMaterial {
-    float3 base_color;
-    float roughness;
-    float metallic;
-    float ao;
-    float3 emission;
-    float3 normal;
+public struct EvaluatedMaterial {
+    public float3 base_color;
+    public float roughness;
+    public float metallic;
+    public float ao;
+    public float3 emission;
+    public float3 normal;
 };
 
-float3 material_geometric_normal(Surface input, bool front_face) {
+public float3 material_geometric_normal(Surface input, bool front_face) {
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
     // Procedural primitives have a legacy winding and always use their authored outward normals.
     return normalize(input.normal) * (front || input.emissive_sided.y == 2u ? 1.0 : -1.0);
 }
 
-float3 shading_normal(Surface input, bool front_face) {
+public float3 shading_normal(Surface input, bool front_face) {
     const float3 normal = material_geometric_normal(input, front_face);
     const uint binding = input.textures.z;
     if (binding == 0u) {
@@ -96,12 +67,12 @@ float3 shading_normal(Surface input, bool front_face) {
     return mapped_length > 1e-12 ? mapped * rsqrt(mapped_length) : normal;
 }
 
-float2 roughness_metallic(Surface input) {
+public float2 roughness_metallic(Surface input) {
     const float4 packed = sample_material_texture(input.textures.y, texture_uv(input.textures.y, input.uv));
     return saturate(input.material_factors.xy * packed.gb);
 }
 
-EvaluatedMaterial evaluate_material(Surface input, bool front_face) {
+public EvaluatedMaterial evaluate_material(Surface input, bool front_face) {
     EvaluatedMaterial material;
     material.base_color = input.color_opacity.rgb *
         sample_material_texture(input.textures.x, texture_uv(input.textures.x, input.uv)).rgb;

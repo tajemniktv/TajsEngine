@@ -1,9 +1,12 @@
-#include "../transport/ray_query.slangh"
-#include "../materials/pbr.slangh"
-#include "../emitters/lights.slangh"
-#include "../shadows/local_shadow_maps.slangh"
-#include "../emitters/environment.slangh"
-#include "../indirect/diffuse_probes.slangh"
+import frame.frame_data;
+import frame.raster_surface;
+import materials.surface_eval;
+import materials.pbr;
+import emitters.lights;
+import emitters.environment;
+import shadows.local_shadow_maps;
+import transport.ray_query;
+import indirect.probe_grid;
 
 Texture2D<float4> ambient_occlusion : register(t1);
 
@@ -14,6 +17,10 @@ cbuffer LightingOptions : register(b1) {
     uint raster_local_shadows;
     uint show_probe_diffuse;
 };
+
+Surface ViewVertex(Vertex input) {
+    return instance_surface(input);
+}
 
 float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     require_coverage(input, front_face);

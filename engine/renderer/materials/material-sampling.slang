@@ -1,0 +1,37 @@
+module material_sampling;
+
+#ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
+Texture2D<float4> material_textures[] : register(t0, space1);
+#else
+Texture2D<float4> material_textures[112] : register(t0, space1);
+#endif
+SamplerState material_samplers[9] : register(s1);
+
+public float2 texture_uv(uint binding, float4 uv) {
+    return (binding & 65536u) == 0 ? uv.xy : uv.zw;
+}
+
+public float4 sample_material_texture(uint binding, float2 uv) {
+    const uint texture = binding & 65535u;
+    if (texture == 0) {
+        return 1.0;
+    }
+    const uint sampler = (binding >> 17u) & 15u;
+    return material_textures[NonUniformResourceIndex(texture)].Sample(
+        material_samplers[NonUniformResourceIndex(sampler)], uv);
+}
+
+public float4 sample_material_texture_base_level(uint binding, float2 uv) {
+    const uint texture = binding & 65535u;
+    if (texture == 0) {
+        return 1.0;
+    }
+    const uint sampler = (binding >> 17u) & 15u;
+    // Base-level reads give raster cutouts and rays the same texture lookup.
+    return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
+        material_samplers[NonUniformResourceIndex(sampler)], uv, 0);
+}
+
+public float sample_alpha(uint binding, float2 uv) {
+    return sample_material_texture_base_level(binding, uv).a;
+}

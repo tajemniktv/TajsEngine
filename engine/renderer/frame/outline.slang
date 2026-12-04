@@ -1,4 +1,4 @@
-#include "frame.slangh"
+import frame.frame_data;
 
 cbuffer Selection : register(b1) {
     float4 box_min;

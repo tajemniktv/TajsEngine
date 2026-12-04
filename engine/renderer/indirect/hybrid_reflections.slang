@@ -1,9 +1,11 @@
-#define TAJS_REFLECTION_RADIANCE_REGISTER t125
-#include "screen_reflections.slang"
-#undef TAJS_REFLECTION_RADIANCE_REGISTER
-#include "../transport/ray_surface.slangh"
-#include "../emitters/environment.slangh"
+import frame.frame_data;
+import indirect.screen_reflection_trace;
+import transport.ray_query;
+import transport.ray_surface;
+import emitters.environment;
+import materials.pbr;
 
+Texture2D<float4> reflection_source : register(t125);
 Texture2D<float4> reflection_geometric_normal : register(t123);
 
 float3 reflected_surface_radiance(RayHit hit, float3 view) {
@@ -25,7 +27,7 @@ float3 reflected_surface_radiance(RayHit hit, float3 view) {
 }
 
 float4 HybridReflections(float4 position : SV_Position) : SV_Target0 {
-    const float4 traced_screen = ScreenReflections(position);
+    const float4 traced_screen = trace_screen_reflections(position, reflection_source);
     const float4 screen = all(isfinite(traced_screen)) ? traced_screen : 0.0;
     if (path_options.z == 0u) {
         return screen;

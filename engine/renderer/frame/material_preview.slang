@@ -1,4 +1,5 @@
-#include "../materials/surface_eval.slangh"
+import frame.raster_surface;
+import materials.surface_eval;
 
 cbuffer MaterialPreviewOptions : register(b1) {
     uint channel;
