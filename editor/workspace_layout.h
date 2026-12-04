@@ -9,6 +9,7 @@ namespace tajs::editor {
 struct WorkspaceLayout {
     static constexpr int toolbar_height = 52;
     static constexpr int viewport_bar_height = 40;
+    static constexpr int viewport_footer_height = 53;
     static constexpr int status_height = 27;
     static constexpr int gap = 7;
     static constexpr int minimum_outliner = 182;

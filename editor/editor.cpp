@@ -5,6 +5,7 @@
 #include "editor/scene_tools.h"
 #include "editor/workspace.h"
 #include "engine/assets/gltf.h"
+#include "engine/core/log.h"
 #include "engine/platform/png.h"
 #include "engine/scene/units.h"
 
@@ -169,6 +170,7 @@ public:
             preferences_path_ = editor_preferences_path();
             preferences_ = load_or_migrate_editor_preferences();
         } catch (const std::exception &error) {
+            core::log_format(core::LogLevel::Warning, "editor", "Could not read editor preferences: {}", error.what());
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
         workspace_.restore_layout(preferences_.workspace);
@@ -204,6 +206,8 @@ public:
                             break;
                         }
                     } catch (const std::exception &error) {
+                        core::log_format(core::LogLevel::Warning, "editor", "Editor action {} failed: {}",
+                                         static_cast<unsigned>(event.action), error.what());
                         workspace_.set_status(wide(error.what()));
                     }
                 }
@@ -503,6 +507,7 @@ private:
             }
             save_editor_preferences(preferences_path_, preferences_);
         } catch (const std::exception &error) {
+            core::log_format(core::LogLevel::Warning, "editor", "Could not save editor preferences: {}", error.what());
             workspace_.set_status(L"Applied for this session. " + wide(error.what()));
         }
     }
@@ -892,6 +897,7 @@ private:
             case Action::Open: workspace_.show_open_menu(); break;
             case Action::AddMenu: workspace_.show_add_menu(); break;
             case Action::LayoutMenu: workspace_.show_layout_menu(); break;
+            case Action::ViewModeMenu: workspace_.show_view_picker(); break;
             case Action::ToggleViewportFocus: workspace_.toggle_viewport_focus(); redraw_ = true; break;
             case Action::SearchOutliner: workspace_.search_outliner(); break;
             case Action::SaveWorkspaceLayout:
@@ -1030,11 +1036,14 @@ private:
                 }
                 break;
             case Action::SetOutput:
-                if (static_cast<unsigned>(event.index) < viewport_outputs.size()) {
+                if (static_cast<unsigned>(event.index) < outputs.size()) {
                     auto frame = frame_;
-                    frame.output = viewport_outputs[event.index];
+                    frame.output = static_cast<Output>(event.index);
                     if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
                         publish_scene(current_.document, true);
+                    }
+                    if (frame_.output != frame.output && core::log_enabled(core::LogLevel::Debug)) {
+                        core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}", utf8(outputs[event.index].name));
                     }
                     frame_ = frame;
                     workspace_.set_status({});
@@ -1146,7 +1155,7 @@ private:
     void handle_keys() {
         for (unsigned index = 0; index < std::min(viewport_outputs.size(), std::size_t{9}); ++index) {
             if (window_.take_key('1' + index)) {
-                dispatch({Action::SetOutput, static_cast<int>(index)});
+                dispatch({Action::SetOutput, static_cast<int>(viewport_outputs[index])});
             }
         }
         constexpr std::pair<unsigned, Action> bindings[] = {
@@ -1189,8 +1198,8 @@ private:
         if (event.phase == PointerPhase::Cancel) {
             finish_move(true);
         } else if (event.phase == PointerPhase::Press) {
-            if (frame_.output != Output::Lighting && frame_.output != Output::PathReference) {
-                workspace_.set_status(L"Pick objects in a lit view or the scene list.");
+            if (frame_.output == Output::ShadowMap) {
+                workspace_.set_status(L"The shadow map uses the light's view. Select objects in the Outliner.");
                 return;
             }
             select({pick_object(viewport_scene_.document(current_.document), camera_, x, y, width, height)});

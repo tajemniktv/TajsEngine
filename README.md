@@ -28,7 +28,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Content or Ctrl+Space | Open the searchable project mesh drawer to import, place, or reimport glTF/GLB |
 | Layout / F11 | Choose a workspace preset, swap or hide docks, or enter temporary viewport focus. Drag the gaps between panels to resize them |
 | Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
-| Left click, V, or G | Pick in Final lighting or Path Reference, then select or drag along the ground plane. Use the Outliner to select in other pass previews |
+| Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
@@ -38,7 +38,8 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
 | Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
 | Settings or Ctrl+, | Open the separate preferences window for viewport pacing, fly speed, GPU timings, and distance units |
-| Pass or number keys | Inspect the renderer’s outputs, including Final lighting and Path Reference |
+| View mode or F7 | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views |
+| 1–9 | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting |
 | Save PNG or F12 | Save the selected output as a PNG |
 
 The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
@@ -46,6 +47,10 @@ The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard,
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
 
 The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
+
+The strip below the viewport explains the selected view’s colors or values and reports the effective renderer provider and any fallback. GPU timing describes the last completed frame. In Path Reference, the viewport reports progress in samples per pixel.
+
+Editor and capture sessions write a UTF-8 log under `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\logs`. Logs include application, asset, scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entries.
 
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 

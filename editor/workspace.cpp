@@ -35,7 +35,6 @@ constexpr int status_height = WorkspaceLayout::status_height;
 constexpr int pane_padding = 14;
 constexpr int setting_value_width = 102;
 constexpr unsigned outliner_id = 450;
-constexpr unsigned output_id = 451;
 constexpr unsigned technique_id = 452;
 constexpr unsigned exposure_id = 453;
 constexpr unsigned settings_category_id = 454;
@@ -265,6 +264,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::Redo, L"Redo");
         button(Action::SelectTool, L"Select");
         button(Action::MoveTool, L"Move");
+        button(Action::ViewModeMenu, L"Final lighting");
         button(Action::Capture, L"Save PNG");
         button(Action::Inspector, L"Details");
         button(Action::Settings, L"Scene settings");
@@ -279,11 +279,6 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::OpenColor, L"Base color");
         button(Action::ToggleLightShadows, L"Cast shadows");
         button(Action::UseCamera, L"Set scene camera");
-        output_choice_ = combo(output_id);
-        for (const auto output : viewport_outputs) {
-            SendMessageW(output_choice_, CB_ADDSTRING, 0,
-                         reinterpret_cast<LPARAM>(outputs[static_cast<unsigned>(output)].name));
-        }
         indirect_effects_ = control(L"BUTTON", L"AO / Reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
         indirect_probes_ = control(L"BUTTON", L"Diffuse probes", indirect_probes_id, BS_OWNERDRAW | WS_TABSTOP);
         settings_category_ = combo(settings_category_id);
@@ -358,6 +353,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::EditorSettings))},
             {FVIRTKEY | FCONTROL, 'F', static_cast<WORD>(number(Action::SearchOutliner))},
             {FVIRTKEY | FCONTROL, VK_SPACE, static_cast<WORD>(number(Action::ShowAssets))},
+            {FVIRTKEY, VK_F7, static_cast<WORD>(number(Action::ViewModeMenu))},
             {FVIRTKEY, VK_F11, static_cast<WORD>(number(Action::ToggleViewportFocus))},
             {FVIRTKEY, VK_F12, static_cast<WORD>(number(Action::Capture))}
         };
@@ -377,6 +373,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
 }
 
 Workspace::~Workspace() {
+    view_picker_.close();
     window_.set_handler({});
     RemoveWindowSubclass(outliner_, outliner_message, 1);
     for (unsigned index = 0; index < fields_.size(); ++index) {
@@ -460,12 +457,11 @@ void Workspace::layout() {
     top_button(Action::EditorSettings, client.right - 93, 83);
 
     const int view_y = regions_.view_header.top + 6;
-    positions.place(button_handle(Action::SelectTool), view.left + 8, view_y, 61, 28);
-    positions.place(button_handle(Action::MoveTool), view.left + 71, view_y, 60, 28);
-    positions.place(button_handle(Action::FrameSelection), view.left + 139, view_y, 66, 28);
-    const int pass_y = regions_.view_footer.top + 6;
-    positions.place(output_choice_, view.left + 64, pass_y, 198, 330);
-    positions.place(button_handle(Action::Capture), view.right - 96, pass_y, 88, 28);
+    positions.place(button_handle(Action::ViewModeMenu), view.left + 8, view_y, 170, 28);
+    positions.place(button_handle(Action::SelectTool), view.left + 190, view_y, 56, 28);
+    positions.place(button_handle(Action::MoveTool), view.left + 249, view_y, 56, 28);
+    positions.place(button_handle(Action::FrameSelection), view.left + 309, view_y, 62, 28);
+    positions.place(button_handle(Action::Capture), view.right - 96, regions_.view_footer.top + 4, 88, 23);
 
     if (!IsRectEmpty(&regions_.outliner)) {
         layout_outliner(positions, regions_.outliner);
@@ -652,11 +648,11 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                     sync_panels();
                     InvalidateRect(window_.handle(), nullptr, FALSE);
                 }
-            } else if ((command == output_id || command == technique_id) && notice == CBN_SELCHANGE) {
+            } else if (command == technique_id && notice == CBN_SELCHANGE) {
                 const auto combo_handle = reinterpret_cast<HWND>(lparam);
                 const auto row = static_cast<int>(SendMessageW(combo_handle, CB_GETCURSEL, 0, 0));
                 if (row >= 0) {
-                    events_.push_back({command == output_id ? Action::SetOutput : Action::SetTechnique, row});
+                    events_.push_back({Action::SetTechnique, row});
                 }
             } else if (command == exposure_id && notice == EN_KILLFOCUS) {
                 wchar_t value[32]{};
@@ -794,11 +790,21 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     rounded(dc, regions_.view_footer, frame_color);
     const auto &view = regions_.viewport;
     fill(dc, {view.left, view.top - 1, view.right, view.top}, line);
-    label(dc, body_, {view.left + 216, top, view.right - 10, view.top}, timing_label_, theme::live, DT_RIGHT);
-    label(dc, heading_, {view.left + 10, view.bottom, view.left + 65, view.bottom + bar}, L"Pass", muted);
-    if (view.right - view.left > 530) {
-        label(dc, body_, {view.left + 271, view.bottom, view.right - 106, view.bottom + bar},
-              producer_label_, muted);
+    const bool wide_view = view.right - view.left >= 620;
+    if (wide_view) {
+        label(dc, body_, {view.left + 379, top, view.right - 12, view.top}, timing_label_, theme::live, DT_RIGHT);
+    }
+    const int footer_end = regions_.view_footer.bottom;
+    const int context_end = wide_view || timing_compact_.empty() ? view.right - 12 : view.right - 129;
+    const auto &active_view = view_info(frame_.output);
+    label(dc, body_, {view.left + 12, view.bottom + 3, view.right - 105, view.bottom + 29},
+          wide_view ? active_view.legend : active_view.summary, text);
+    const auto context = producer_status_.empty() ? producer_label_ : producer_status_ + L"  /  " + producer_label_;
+    label(dc, body_, {view.left + 12, view.bottom + 28, context_end, footer_end - 3}, context,
+          producer_status_.empty() ? muted : theme::warning);
+    if (!wide_view) {
+        label(dc, body_, {view.right - 128, view.bottom + 28, view.right - 12, footer_end - 3},
+              timing_compact_, theme::live, DT_RIGHT);
     }
     if (!IsRectEmpty(&regions_.details)) {
         paint_details(dc);
@@ -816,11 +822,12 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
         const int y = (drawer_splitter.top + drawer_splitter.bottom) / 2;
         rounded(dc, {x - 14, y - 1, x + 14, y + 2}, line, 4);
     }
-    const auto hint = move_tool_ ? L"Drag to move on XZ" : L"F to frame selection";
-    const auto info = !status_.empty() ? status_ : producer_status_.empty() ? std::wstring(hint) : producer_status_;
+    const auto hint = frame_.output == Output::ShadowMap ? L"Light-space view. Select objects in the Outliner." :
+                      move_tool_ ? L"Drag to move on XZ" : L"F to frame selection";
+    const auto info = status_.empty() ? std::wstring_view(hint) : std::wstring_view(status_);
     label(dc, body_, {14, client.bottom - status_height, client.right / 2 + 55, client.bottom}, info, muted);
     label(dc, body_, {client.right / 2 + 60, client.bottom - status_height, client.right - 14, client.bottom},
-          L"Right-drag to look  /  WASD to fly  /  F11 to focus", muted, DT_RIGHT);
+          L"Right-drag to look  /  F7 views  /  F11 focus", muted, DT_RIGHT);
     if (dragging_ != Splitter::None) {
         fill(dc, drag_guide_, theme::accent);
     }
@@ -837,7 +844,8 @@ void Workspace::paint_details(HDC dc) const {
         paint_settings(dc, side);
     } else if (selection_ == no_selection) {
         label(dc, heading_, {side, top + 52, end, top + 76}, L"No selection", text);
-        label(dc, body_, {side, top + 79, end, top + 103}, L"Pick an object in the viewport or scene.", muted);
+        label(dc, body_, {side, top + 79, end, top + 103}, frame_.output == Output::ShadowMap ?
+              L"Select an object in the Outliner." : L"Select in the viewport or Outliner.", muted);
     } else {
         label(dc, heading_, {side, top + 52, end, top + 80}, object_kind_, accent);
         const int position_y = top + (selection_ == light_selection ? 81 : 131);
@@ -979,7 +987,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         label(dc, body_, {rect.left + 10 + indent, rect.top, rect.left + 30 + indent, rect.bottom}, glyph,
               (item.itemState & ODS_SELECTED) ? accent : muted);
         label(dc, body_, {rect.left + 32 + indent, rect.top, end, rect.bottom}, value, hidden ? muted : text);
-    } else if (item.CtlID == output_id || item.CtlID == technique_id || item.CtlID == settings_category_id) {
+    } else if (item.CtlID == technique_id || item.CtlID == settings_category_id) {
         const auto combo_handle = item.hwndItem;
         const auto rect = item.rcItem;
         const auto chosen = item.itemState & ODS_SELECTED;
@@ -1029,7 +1037,16 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         }
         wchar_t value[64]{};
         GetWindowTextW(item.hwndItem, value, static_cast<int>(std::size(value)));
-        if (toggle != toggles.end()) {
+        if (action == Action::ViewModeMenu) {
+            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value, accent);
+            const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
+            SetDCPenColor(dc, accent);
+            const int x = rect.right - 13;
+            const int y = (rect.top + rect.bottom) / 2;
+            const POINT caret[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
+            Polyline(dc, caret, 3);
+            SelectObject(dc, pen);
+        } else if (toggle != toggles.end()) {
             label(dc, body_, {rect.left + 10, rect.top, rect.right - 51, rect.bottom}, value, text);
             label(dc, heading_, {rect.right - 45, rect.top, rect.right - 10, rect.bottom},
                   toggle->second ? L"On" : L"Off", toggle->second ? accent : muted, DT_RIGHT);
@@ -1195,6 +1212,12 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     dirty_ = dirty;
     project_name_ = std::move(project_name);
     move_tool_ = move_tool;
+    if (frame_.output != frame.output) {
+        producer_label_ = L"Preparing view";
+        producer_status_.clear();
+        timing_label_.clear();
+        timing_compact_.clear();
+    }
     frame_ = frame;
     gpu_timings_ = preferences.gpu_timings;
     always_meters_ = preferences.always_meters;
@@ -1206,12 +1229,12 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     }
     EnableWindow(button_handle(Action::Undo), can_undo);
     EnableWindow(button_handle(Action::Redo), can_redo);
-    const auto selected_output = std::ranges::find(viewport_outputs, frame_.output);
-    SendMessageW(output_choice_, CB_SETCURSEL, selected_output - viewport_outputs.begin(), 0);
+    SetWindowTextW(button_handle(Action::ViewModeMenu), outputs[static_cast<unsigned>(frame_.output)].name);
     SendMessageW(technique_choice_, CB_SETCURSEL, static_cast<unsigned>(frame_.technique), 0);
     refresh_settings();
     if (!gpu_timings_ && frame_.output != Output::PathReference) {
         timing_label_.clear();
+        timing_compact_.clear();
     }
     for (const auto &item : buttons_) {
         InvalidateRect(item.handle, nullptr, FALSE);
@@ -1223,7 +1246,7 @@ void Workspace::update_title() {
     window_.title(scene_name_ + (dirty_ ? L" * - TajsEngine" : L" - TajsEngine"));
 }
 
-void Workspace::invalidate_viewport_header() const {
+void Workspace::invalidate_viewport_readouts() const {
     InvalidateRect(window_.handle(), &regions_.view_header, FALSE);
     InvalidateRect(window_.handle(), &regions_.view_footer, FALSE);
 }
@@ -1244,20 +1267,30 @@ void Workspace::set_status(std::wstring value) {
 
 void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, unsigned path_samples, float fps) {
     std::wstring timing;
+    std::wstring compact;
     if (plan.available() && plan.requested.output == Output::PathReference) {
         timing = std::format(L"{}/{} spp", path_samples, plan.requested.reference_samples);
+        compact = timing;
     }
     if (plan.available() && gpu_timings_) {
-        if (!timing.empty()) {
-            timing += L" / ";
+        const double duration = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0);
+        if (duration > 0.0) {
+            if (!timing.empty()) {
+                timing += L"  /  ";
+            }
+            timing += std::format(L"Last GPU frame {:.2f} ms", duration);
+            if (compact.empty()) {
+                compact = std::format(L"GPU {:.2f} ms", duration);
+            }
         }
-        const auto &values = timings.milliseconds;
-        const auto stage = outputs[static_cast<unsigned>(plan.requested.output)].stage;
-        const bool full_view = plan.requested.output == Output::Lighting || plan.requested.output == Output::PathReference;
-        const double duration = full_view ? std::accumulate(values.begin(), values.end(), 0.0) : timings.stage(stage);
-        timing += std::format(L"GPU {:.2f} ms", duration);
         if (fps > 0.0f && plan.requested.output != Output::PathReference) {
-            timing += std::format(L" / {:.0f} FPS", fps);
+            if (!timing.empty()) {
+                timing += L"  /  ";
+            }
+            timing += std::format(L"{:.0f} FPS", fps);
+            if (compact.empty()) {
+                compact = std::format(L"{:.0f} FPS", fps);
+            }
         }
     }
 
@@ -1270,21 +1303,25 @@ void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, u
     const ProviderChoice choices[] = {plan.output_producer, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse};
     for (const auto &choice : choices) {
         if (choice.fallback != FrameFallback::None) {
-            fallback = std::format(L"{} · {}", provider_label(choice.requested), fallback_label(choice.fallback));
+            fallback = std::wstring(fallback_label(choice.fallback));
             break;
         }
     }
-    if (timing_label_ != timing || producer_label_ != producer) {
+    if (timing_label_ != timing || timing_compact_ != compact || producer_label_ != producer || producer_status_ != fallback) {
         timing_label_ = std::move(timing);
+        timing_compact_ = std::move(compact);
         producer_label_ = std::move(producer);
-        invalidate_viewport_header();
-    }
-    if (producer_status_ != fallback) {
         producer_status_ = std::move(fallback);
-        if (status_.empty()) {
-            invalidate_status();
-        }
+        invalidate_viewport_readouts();
     }
+}
+
+void Workspace::show_view_picker() {
+    view_picker_.show(window_.handle(), button_handle(Action::ViewModeMenu), body_, heading_, frame_.output,
+        [this](Output output) {
+            events_.push_back({Action::SetOutput, static_cast<int>(output)});
+            SetFocus(window_.viewport());
+        }, [this] { SetFocus(window_.viewport()); });
 }
 
 void Workspace::show_panel(Panel page) {

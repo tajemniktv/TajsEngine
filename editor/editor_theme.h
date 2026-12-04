@@ -18,6 +18,7 @@ inline constexpr COLORREF text = RGB(198, 208, 245);
 inline constexpr COLORREF muted = RGB(165, 173, 206);
 inline constexpr COLORREF accent = RGB(202, 158, 230);
 inline constexpr COLORREF live = RGB(129, 200, 190);
+inline constexpr COLORREF warning = RGB(239, 159, 118);
 inline constexpr wchar_t font[] = L"Segoe UI Variable";
 
 inline void title_bar(HWND window) {

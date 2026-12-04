@@ -2,6 +2,7 @@
 
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
+#include "editor/viewport_views.h"
 #include "editor/workspace_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/platform/window.h"
@@ -29,7 +30,7 @@ enum class Action : unsigned {
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter, OpenProjectScene,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
-    ToggleObjectVisibility, ShowAllObjects
+    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu
 };
 
 enum class Field : unsigned {
@@ -72,6 +73,7 @@ public:
     void toggle_asset_browser();
     void show_add_menu();
     void show_layout_menu();
+    void show_view_picker();
     void toggle_viewport_focus();
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
@@ -131,7 +133,7 @@ private:
     void sync_asset_browser();
     void refresh_settings();
     void update_title();
-    void invalidate_viewport_header() const;
+    void invalidate_viewport_readouts() const;
     void invalidate_status() const;
     float render_parameter_value(unsigned index) const;
     std::wstring render_parameter_text(unsigned index) const;
@@ -149,7 +151,6 @@ private:
     HWND asset_list_ = nullptr;
     HWND outliner_search_ = nullptr;
     HWND asset_search_ = nullptr;
-    HWND output_choice_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
     HWND settings_category_ = nullptr;
@@ -176,9 +177,11 @@ private:
     std::wstring object_kind_;
     std::wstring status_;
     std::wstring timing_label_;
+    std::wstring timing_compact_;
     std::wstring producer_label_;
     std::wstring producer_status_;
     COLORREF color_ = 0;
+    ViewPicker view_picker_;
     WorkspacePreferences layout_preferences_;
     WorkspaceLayout regions_;
     bool focus_viewport_ = false;

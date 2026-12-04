@@ -46,7 +46,7 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
 
     int view_end = bottom;
     if (!focus_viewport && preferences.assets_visible) {
-        const int maximum = std::max(Layout::minimum_assets, bottom - top - 2 * Layout::viewport_bar_height -
+        const int maximum = std::max(Layout::minimum_assets, bottom - top - Layout::viewport_bar_height - Layout::viewport_footer_height -
                                      Layout::minimum_viewport_height - Layout::gap);
         const int height = std::clamp(preferences.assets_height, Layout::minimum_assets, maximum);
         result.assets = {viewport_left, bottom - height, viewport_right, bottom};
@@ -54,7 +54,7 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
         result.assets_splitter = {viewport_left, view_end, viewport_right, result.assets.top};
     }
     result.view_header = {viewport_left, top, viewport_right, top + Layout::viewport_bar_height};
-    result.viewport = {viewport_left, result.view_header.bottom, viewport_right, view_end - Layout::viewport_bar_height};
+    result.viewport = {viewport_left, result.view_header.bottom, viewport_right, view_end - Layout::viewport_footer_height};
     result.view_footer = {viewport_left, result.viewport.bottom, viewport_right, view_end};
     return result;
 }
