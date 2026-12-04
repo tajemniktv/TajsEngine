@@ -2,12 +2,14 @@ cbuffer Frame : register(b0) {
     row_major float4x4 view_projection;
     row_major float4x4 light_view_projection;
     float4 direction_to_light;
+    float4 camera_position;
 };
 
 struct Vertex {
     float3 position : POSITION;
     float3 normal : NORMAL;
     float3 color : COLOR;
+    float2 material : TEXCOORD0;
 };
 
 struct Surface {
@@ -15,6 +17,7 @@ struct Surface {
     float3 world : TEXCOORD0;
     float3 normal : TEXCOORD1;
     float3 color : COLOR;
+    nointerpolation float2 material : TEXCOORD2;
 };
 
 Surface ViewVertex(Vertex input) {
@@ -23,6 +26,7 @@ Surface ViewVertex(Vertex input) {
     output.world = input.position;
     output.normal = input.normal;
     output.color = input.color;
+    output.material = input.material;
     return output;
 }
 

@@ -110,6 +110,7 @@ public:
                 outline = object_bounds(current_.document.objects[current_.selection]);
             }
             renderer_.draw(camera_, frame_, outline ? &*outline : nullptr);
+            workspace_.set_timings(renderer_.timings());
             redraw_ = false;
         }
     }
@@ -233,26 +234,39 @@ private:
         }
         const unsigned first_axis = static_cast<unsigned>(Field::X);
         const unsigned first_size = static_cast<unsigned>(Field::Width);
+        const unsigned roughness = static_cast<unsigned>(Field::Roughness);
         if (field < first_axis || field >= static_cast<unsigned>(Field::Count) ||
             (selection == light_selection && field >= first_size)) {
             return;
         }
-        const bool dimension = field >= first_size;
-        auto &position = selection == light_selection ? document.direction_to_light : document.objects[selection].position;
-        auto &vector = dimension ? document.objects[selection].size : position;
-        float &component = axis(vector, field - (dimension ? first_size : first_axis));
-        if (displayed_value(component) == value) {
+        const bool material_field = field >= roughness;
+        const bool dimension = field >= first_size && !material_field;
+        float *component = nullptr;
+        if (material_field) {
+            auto &material = document.objects[selection].material;
+            component = field == roughness ? &material.roughness : &material.metallic;
+        } else if (dimension) {
+            component = &axis(document.objects[selection].size, field - first_size);
+        } else {
+            auto &position = selection == light_selection ? document.direction_to_light : document.objects[selection].position;
+            component = &axis(position, field - first_axis);
+        }
+        if (displayed_value(*component) == value) {
             return;
         }
         const float updated = number_from(value);
         if (dimension && updated <= 0) {
             throw std::runtime_error("Dimensions must be greater than zero.");
         }
-        if (component == updated) {
+        if (material_field && (updated < 0 || updated > 1)) {
+            throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
+        }
+        if (*component == updated) {
             return;
         }
-        component = updated;
-        if (selection == light_selection && XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&vector))) < 0.000001f) {
+        *component = updated;
+        if (selection == light_selection &&
+            XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&document.direction_to_light))) < 0.000001f) {
             throw std::runtime_error("The light needs a nonzero direction.");
         }
         change(std::move(document), selection);
@@ -361,7 +375,7 @@ private:
             case Action::OpenColor:
                 if (current_.selection >= 0) {
                     auto document = current_.document;
-                    auto &color = document.objects[current_.selection].color;
+                    auto &color = document.objects[current_.selection].material.base_color;
                     if (const auto chosen = workspace_.pick_color(color)) {
                         color = *chosen;
                         change(std::move(document), current_.selection);

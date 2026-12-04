@@ -5,6 +5,7 @@
 #include "engine/renderer/frame/renderer.h"
 
 #include <stdexcept>
+#include <format>
 #include <string_view>
 
 namespace {
@@ -17,6 +18,7 @@ struct Options {
     bool warp = false;
     bool validation = false;
     bool ambient_occlusion = true;
+    bool timings = false;
     bool help = false;
 };
 
@@ -35,6 +37,8 @@ Options parse_options(int argc, wchar_t **argv) {
             options.validation = true;
         } else if (flag == L"--no-ao") {
             options.ambient_occlusion = false;
+        } else if (flag == L"--timings") {
+            options.timings = true;
         } else if (flag == L"--help") {
             options.help = true;
         } else {
@@ -75,7 +79,13 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                 const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
                                       outputs[index].file_stem + L".png";
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
-                std::wcout << filename << L'\n';
+                std::wcout << filename;
+                if (options.timings) {
+                    const auto &[shadow, visibility, occlusion, lighting, preview] = renderer.timings().milliseconds;
+                    std::wcout << std::format(L" | GPU ms: shadow {:.3f}, visibility {:.3f}, AO {:.3f}, lighting {:.3f}, preview {:.3f}",
+                                              shadow, visibility, occlusion, lighting, preview);
+                }
+                std::wcout << L'\n';
             }
         }
     }
@@ -87,7 +97,7 @@ int wmain(int argc, wchar_t **argv) {
     try {
         const auto options = parse_options(argc, argv);
         if (options.help) {
-            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao]\n";
+            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--timings]\n";
             return 0;
         }
         const auto assets = assets_directory();

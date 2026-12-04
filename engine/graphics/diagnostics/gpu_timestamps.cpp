@@ -1,0 +1,45 @@
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/resources/resource.h"
+
+#include <stdexcept>
+
+namespace tajs::graphics {
+
+GpuTimestamps::GpuTimestamps(Device &graphics, unsigned interval_count)
+    : frequency_(graphics.timestamp_frequency()), count_(interval_count + 1) {
+    const D3D12_QUERY_HEAP_DESC desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_};
+    check(graphics.native().CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
+    readback_ = create_buffer(graphics.native(), count_ * sizeof(std::uint64_t), D3D12_HEAP_TYPE_READBACK,
+                              D3D12_RESOURCE_STATE_COPY_DEST, L"GPU pass timestamps");
+}
+
+void GpuTimestamps::stamp(ID3D12GraphicsCommandList &list, unsigned slot) const {
+    if (slot >= count_) {
+        throw std::out_of_range("GPU timestamp index is out of range.");
+    }
+    list.EndQuery(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, slot);
+}
+
+void GpuTimestamps::resolve(ID3D12GraphicsCommandList &list) const {
+    list.ResolveQueryData(queries_.Get(), D3D12_QUERY_TYPE_TIMESTAMP, 0, count_, readback_.Get(), 0);
+}
+
+void GpuTimestamps::read(std::span<double> milliseconds) const {
+    if (milliseconds.size() != count_ - 1) {
+        throw std::invalid_argument("GPU timestamp output does not match the interval count.");
+    }
+    const D3D12_RANGE read_range{0, count_ * sizeof(std::uint64_t)};
+    void *data = nullptr;
+    check(readback_->Map(0, &read_range, &data), "Map completed GPU timestamps");
+    const auto *ticks = static_cast<const std::uint64_t *>(data);
+    for (unsigned index = 0; index < milliseconds.size(); ++index) {
+        milliseconds[index] = ticks[index + 1] >= ticks[index]
+            ? static_cast<double>(ticks[index + 1] - ticks[index]) * 1000.0 / static_cast<double>(frequency_) : 0.0;
+    }
+    const D3D12_RANGE no_writes{0, 0};
+    readback_->Unmap(0, &no_writes);
+}
+
+} // namespace tajs::graphics

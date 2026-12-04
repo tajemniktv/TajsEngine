@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/renderer/materials/surface_material.h"
+
 #include <DirectXMath.h>
 
 #include <filesystem>
@@ -12,7 +14,7 @@ namespace tajs::renderer {
 struct Vertex {
     DirectX::XMFLOAT3 position;
     DirectX::XMFLOAT3 normal;
-    DirectX::XMFLOAT3 color;
+    SurfaceMaterial material;
 };
 
 struct Camera {
@@ -34,7 +36,7 @@ struct SceneObject {
     std::string name;
     DirectX::XMFLOAT3 position{};
     DirectX::XMFLOAT3 size{1, 1, 1};
-    DirectX::XMFLOAT3 color{0.55f, 0.45f, 0.35f};
+    SurfaceMaterial material;
 };
 
 struct SceneDocument {

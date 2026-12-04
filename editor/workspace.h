@@ -19,7 +19,7 @@ enum class Action : unsigned {
     SelectObject = 400, CommitField, CancelField
 };
 
-enum class Field : unsigned { Name, X, Y, Z, Width, Height, Depth, Count };
+enum class Field : unsigned { Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic, Count };
 
 struct Event {
     Action action;
@@ -40,6 +40,7 @@ public:
     void set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame);
     void set_status(std::wstring message);
+    void set_timings(const renderer::PassTimings &timings);
     void show_open_menu();
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
@@ -74,6 +75,7 @@ private:
     std::wstring scene_name_;
     std::wstring object_kind_;
     std::wstring status_;
+    std::wstring timing_label_;
     COLORREF color_ = 0;
     RECT center_{};
     unsigned count_ = 0;

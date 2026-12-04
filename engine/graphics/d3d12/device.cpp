@@ -1,4 +1,5 @@
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/resources/resource.h"
 
 #include <d3d12sdklayers.h>
 
@@ -41,66 +42,28 @@ Device::Device(HWND window, bool warp, bool validation) {
         check(device_.As(&info_), "Get D3D12 debug messages");
     }
 
-    const D3D12_COMMAND_QUEUE_DESC queue_desc{.Type = D3D12_COMMAND_LIST_TYPE_DIRECT};
-    check(device_->CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
-    check(device_->CreateCommandAllocator(D3D12_COMMAND_LIST_TYPE_DIRECT, IID_PPV_ARGS(&allocator_)),
-          "Create command allocator");
-    check(device_->CreateCommandList(0, D3D12_COMMAND_LIST_TYPE_DIRECT, allocator_.Get(), nullptr,
-                                     IID_PPV_ARGS(&list_)), "Create command list");
-    check(list_->Close(), "Close initial command list");
-    check(device_->CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "Create graphics fence");
-
+    commands_.emplace(*device_.Get());
     if (window) {
-        RECT client{};
-        GetClientRect(window, &client);
-        const DXGI_SWAP_CHAIN_DESC1 desc{
-            .Width = static_cast<UINT>(client.right),
-            .Height = static_cast<UINT>(client.bottom),
-            .Format = color_format,
-            .SampleDesc = {1, 0},
-            .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-            .BufferCount = static_cast<UINT>(back_buffers_.size()),
-            .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD
-        };
-        ComPtr<IDXGISwapChain1> swap_chain;
-        check(factory->CreateSwapChainForHwnd(queue_.Get(), window, &desc, nullptr, nullptr, &swap_chain),
-              "Create viewer swap chain");
-        check(factory->MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Set window association");
-        check(swap_chain.As(&swap_chain_), "Get the swap chain interface");
-    }
-
-    fence_event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-    if (!fence_event_) {
-        check(HRESULT_FROM_WIN32(GetLastError()), "Create fence event");
+        swap_chain_.emplace(*factory.Get(), commands_->native(), window, color_format);
     }
 }
 
-Device::~Device() {
-    CloseHandle(fence_event_);
+Device::~Device() = default;
+
+std::uint64_t Device::timestamp_frequency() const {
+    return commands_->timestamp_frequency();
 }
 
 ID3D12GraphicsCommandList &Device::begin() {
-    check(allocator_->Reset(), "Reset command allocator");
-    check(list_->Reset(allocator_.Get(), nullptr), "Reset command list");
-    return *list_.Get();
+    return commands_->begin();
 }
 
 void Device::submit(bool present_frame) {
-    check(list_->Close(), "Close command list");
-    ID3D12CommandList *lists[] = {list_.Get()};
-    queue_->ExecuteCommandLists(1, lists);
-    if (present_frame && swap_chain_) {
-        check(swap_chain_->Present(1, 0), "Present viewer frame");
-    }
+    commands_->execute();
+    const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present() : S_OK;
     // Retire both the copy and queued presentation before releasing a resized back buffer.
-    check(queue_->Signal(fence_.Get(), ++fence_value_), "Signal graphics fence");
-    check(fence_->SetEventOnCompletion(fence_value_, fence_event_), "Set fence completion event");
-    const DWORD wait_result = WaitForSingleObject(fence_event_, 30'000);
-    if (wait_result != WAIT_OBJECT_0) {
-        check(device_->GetDeviceRemovedReason(), "Graphics device removed");
-        throw std::runtime_error("The GPU did not complete the submitted frame.");
-    }
-    check(device_->GetDeviceRemovedReason(), "Graphics device removed");
+    commands_->retire();
+    check(present_result, "Present viewer frame");
     validate();
 }
 
@@ -124,51 +87,26 @@ void Device::validate() const {
 }
 
 void Device::resize_swap_chain(unsigned width, unsigned height) {
-    if (!swap_chain_ || (width == swap_width_ && height == swap_height_)) {
-        return;
+    if (swap_chain_) {
+        commands_->require_idle();
+        swap_chain_->resize(width, height);
     }
-    for (auto &buffer : back_buffers_) {
-        buffer.Reset();
-    }
-    check(swap_chain_->ResizeBuffers(static_cast<UINT>(back_buffers_.size()), width, height,
-                                     color_format, 0), "Resize swap chain");
-    for (unsigned index = 0; index < back_buffers_.size(); ++index) {
-        check(swap_chain_->GetBuffer(index, IID_PPV_ARGS(&back_buffers_[index])), "Get swap chain buffer");
-    }
-    swap_width_ = width;
-    swap_height_ = height;
 }
 
 void Device::copy_to_back_buffer(ID3D12Resource &image) {
     if (!swap_chain_) {
         return;
     }
-    auto &back_buffer = *back_buffers_[swap_chain_->GetCurrentBackBufferIndex()].Get();
-    transition(*list_.Get(), back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    list_->CopyResource(&back_buffer, &image);
-    transition(*list_.Get(), back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-}
-
-ComPtr<ID3D12Resource> Device::buffer(std::uint64_t size, D3D12_HEAP_TYPE heap,
-                                     D3D12_RESOURCE_STATES state) const {
-    const D3D12_HEAP_PROPERTIES properties{.Type = heap, .CreationNodeMask = 1, .VisibleNodeMask = 1};
-    const D3D12_RESOURCE_DESC desc{
-        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-        .Width = size,
-        .Height = 1,
-        .DepthOrArraySize = 1,
-        .MipLevels = 1,
-        .SampleDesc = {1, 0},
-        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR
-    };
-    ComPtr<ID3D12Resource> resource;
-    check(device_->CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, nullptr,
-                                           IID_PPV_ARGS(&resource)), "Create GPU buffer");
-    return resource;
+    auto &list = commands_->recording_list();
+    auto &back_buffer = swap_chain_->back_buffer();
+    transition(list, back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+    list.CopyResource(&back_buffer, &image);
+    transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 }
 
 ComPtr<ID3D12Resource> Device::upload(std::span<const std::byte> bytes) const {
-    auto resource = buffer(bytes.size(), D3D12_HEAP_TYPE_UPLOAD, D3D12_RESOURCE_STATE_GENERIC_READ);
+    auto resource = create_buffer(native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD,
+                                  D3D12_RESOURCE_STATE_GENERIC_READ, L"CPU staging");
     const D3D12_RANGE no_read{0, 0};
     void *mapped = nullptr;
     check(resource->Map(0, &no_read, &mapped), "Map upload buffer");
@@ -183,7 +121,8 @@ std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image) {
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
     UINT64 bytes = 0;
     device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
-    auto readback = buffer(bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST);
+    auto readback = create_buffer(native(), bytes, D3D12_HEAP_TYPE_READBACK,
+                                  D3D12_RESOURCE_STATE_COPY_DEST, L"Preview readback");
     auto &list = begin();
     D3D12_TEXTURE_COPY_LOCATION source{.pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION target{.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};

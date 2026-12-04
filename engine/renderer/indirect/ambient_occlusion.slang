@@ -1,6 +1,3 @@
-// SPDX-License-Identifier: MIT
-// Adapted from the Intel ASSAO kernel used in TajsGodot. See ambient_occlusion.NOTICE.txt.
-
 Texture2D<float> camera_depth : register(t0);
 
 cbuffer OcclusionProjection : register(b1) {

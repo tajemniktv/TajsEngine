@@ -23,28 +23,28 @@ std::size_t object_vertex_count(Shape shape) {
     return shape == Shape::Box ? 36 : column_sides * 12;
 }
 
-void quad(Scene &scene, const std::array<Point, 4> &positions, Point normal, Point color) {
+void quad(Scene &scene, const std::array<Point, 4> &positions, Point normal, SurfaceMaterial material) {
     for (const int index : {0, 1, 2, 0, 2, 3}) {
-        scene.vertices.push_back({positions[index], normal, color});
+        scene.vertices.push_back({positions[index], normal, material});
     }
 }
 
-void add_box(Scene &scene, Point center, Point size, Point color) {
+void add_box(Scene &scene, Point center, Point size, SurfaceMaterial material) {
     const float left = center.x - size.x / 2;
     const float right = center.x + size.x / 2;
     const float bottom = center.y - size.y / 2;
     const float top = center.y + size.y / 2;
     const float near = center.z - size.z / 2;
     const float far = center.z + size.z / 2;
-    quad(scene, {Point{left, bottom, near}, {right, bottom, near}, {right, top, near}, {left, top, near}}, {0, 0, -1}, color);
-    quad(scene, {Point{right, bottom, far}, {left, bottom, far}, {left, top, far}, {right, top, far}}, {0, 0, 1}, color);
-    quad(scene, {Point{left, bottom, far}, {left, bottom, near}, {left, top, near}, {left, top, far}}, {-1, 0, 0}, color);
-    quad(scene, {Point{right, bottom, near}, {right, bottom, far}, {right, top, far}, {right, top, near}}, {1, 0, 0}, color);
-    quad(scene, {Point{left, top, near}, {right, top, near}, {right, top, far}, {left, top, far}}, {0, 1, 0}, color);
-    quad(scene, {Point{left, bottom, far}, {right, bottom, far}, {right, bottom, near}, {left, bottom, near}}, {0, -1, 0}, color);
+    quad(scene, {Point{left, bottom, near}, {right, bottom, near}, {right, top, near}, {left, top, near}}, {0, 0, -1}, material);
+    quad(scene, {Point{right, bottom, far}, {left, bottom, far}, {left, top, far}, {right, top, far}}, {0, 0, 1}, material);
+    quad(scene, {Point{left, bottom, far}, {left, bottom, near}, {left, top, near}, {left, top, far}}, {-1, 0, 0}, material);
+    quad(scene, {Point{right, bottom, near}, {right, bottom, far}, {right, top, far}, {right, top, near}}, {1, 0, 0}, material);
+    quad(scene, {Point{left, top, near}, {right, top, near}, {right, top, far}, {left, top, far}}, {0, 1, 0}, material);
+    quad(scene, {Point{left, bottom, far}, {right, bottom, far}, {right, bottom, near}, {left, bottom, near}}, {0, -1, 0}, material);
 }
 
-void add_column(Scene &scene, Point base, float radius, float height, Point color) {
+void add_column(Scene &scene, Point base, float radius, float height, SurfaceMaterial material) {
     for (std::size_t side = 0; side < column_sides; ++side) {
         const float a = XM_2PI * static_cast<float>(side) / column_sides;
         const float b = XM_2PI * static_cast<float>(side + 1) / column_sides;
@@ -55,11 +55,11 @@ void add_column(Scene &scene, Point base, float radius, float height, Point colo
         const Point upper_a{lower_a.x, base.y + height, lower_a.z};
         const Point upper_b{lower_b.x, base.y + height, lower_b.z};
         scene.vertices.insert(scene.vertices.end(), {
-            {lower_a, normal_a, color}, {lower_b, normal_b, color}, {upper_b, normal_b, color},
-            {lower_a, normal_a, color}, {upper_b, normal_b, color}, {upper_a, normal_a, color},
-            {base, {0, -1, 0}, color}, {lower_a, {0, -1, 0}, color}, {lower_b, {0, -1, 0}, color},
-            {{base.x, base.y + height, base.z}, {0, 1, 0}, color}, {upper_b, {0, 1, 0}, color},
-            {upper_a, {0, 1, 0}, color}
+            {lower_a, normal_a, material}, {lower_b, normal_b, material}, {upper_b, normal_b, material},
+            {lower_a, normal_a, material}, {upper_b, normal_b, material}, {upper_a, normal_a, material},
+            {base, {0, -1, 0}, material}, {lower_a, {0, -1, 0}, material}, {lower_b, {0, -1, 0}, material},
+            {{base.x, base.y + height, base.z}, {0, 1, 0}, material}, {upper_b, {0, 1, 0}, material},
+            {upper_a, {0, 1, 0}, material}
         });
     }
 }
@@ -83,6 +83,19 @@ Point read_color(std::istream &input) {
 
 void write_point(std::ostream &target, Point value) {
     target << value.x << ' ' << value.y << ' ' << value.z;
+}
+
+void read_surface(std::istream &input, SurfaceMaterial &material) {
+    std::string option;
+    if (!(input >> option) || option != "surface") {
+        throw std::runtime_error("Expected surface roughness and metallic.");
+    }
+    if (!(input >> material.roughness >> material.metallic) ||
+        !std::isfinite(material.roughness) || !std::isfinite(material.metallic) ||
+        std::min(material.roughness, material.metallic) < 0 ||
+        std::max(material.roughness, material.metallic) > 1) {
+        throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
+    }
 }
 } // namespace
 
@@ -158,7 +171,7 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                 if (std::min({size.x, size.y, size.z}) <= 0) {
                     throw std::runtime_error("Box dimensions must be positive.");
                 }
-                document.objects.push_back({Shape::Box, {}, center, size, read_color(input)});
+                document.objects.push_back({Shape::Box, {}, center, size, {read_color(input)}});
             } else if (kind == "column") {
                 const Point base = read_point(input);
                 float radius;
@@ -167,7 +180,7 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                     radius <= 0 || height <= 0) {
                     throw std::runtime_error("Column radius and height must be finite and positive.");
                 }
-                document.objects.push_back({Shape::Column, {}, base, {radius, height, radius}, read_color(input)});
+                document.objects.push_back({Shape::Column, {}, base, {radius, height, radius}, {read_color(input)}});
             } else {
                 throw std::runtime_error("Unknown scene statement.");
             }
@@ -181,6 +194,10 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                     if (!(input >> std::quoted(document.objects.back().name))) {
                         throw std::runtime_error("Expected a closing quote for the object name.");
                     }
+                    input >> std::ws;
+                }
+                if (input.peek() != '#' && input.peek() != std::char_traits<char>::eof()) {
+                    read_surface(input, document.objects.back().material);
                     input >> std::ws;
                 }
             }
@@ -221,9 +238,12 @@ void write_scene(std::ostream &target, const SceneDocument &document) {
             target << object.size.x << ' ' << object.size.y;
         }
         target << "   ";
-        write_point(target, object.color);
+        write_point(target, object.material.base_color);
         if (!object.name.empty()) {
             target << "   " << std::quoted(object.name);
+        }
+        if (object.material.roughness != SurfaceMaterial{}.roughness || object.material.metallic != 0) {
+            target << "   surface " << object.material.roughness << ' ' << object.material.metallic;
         }
         target << '\n';
     }
@@ -260,9 +280,9 @@ Scene build_scene(const SceneDocument &document) {
     scene.max = {-infinity, -infinity, -infinity};
     for (const auto &object : document.objects) {
         if (object.shape == Shape::Box) {
-            add_box(scene, object.position, object.size, object.color);
+            add_box(scene, object.position, object.size, object.material);
         } else {
-            add_column(scene, object.position, object.size.x, object.size.y, object.color);
+            add_column(scene, object.position, object.size.x, object.size.y, object.material);
         }
         const auto bounds = object_bounds(object);
         XMStoreFloat3(&scene.min, XMVectorMin(XMLoadFloat3(&scene.min), XMLoadFloat3(&bounds.min)));

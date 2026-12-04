@@ -9,6 +9,7 @@
 #include <algorithm>
 #include <cmath>
 #include <format>
+#include <numeric>
 #include <stdexcept>
 #include <utility>
 
@@ -207,6 +208,8 @@ void Workspace::layout() {
         place(fields_[4 + axis], side + axis * 86, top + 256, 80, 29);
     }
     place(button_handle(Action::OpenColor), side, top + 321, right - 30, 32);
+    place(fields_[static_cast<unsigned>(Field::Roughness)], side, top + 381, 122, 29);
+    place(fields_[static_cast<unsigned>(Field::Metallic)], side + 130, top + 381, 122, 29);
     place(button_handle(Action::UseCamera), side, client.bottom - status_height - 45, right - 30, 30);
 
     const int pass_y = center_.bottom + 6;
@@ -289,10 +292,11 @@ void Workspace::paint() {
     label(dc, heading_, {15, top, 84, top + bar}, L"Scene", text);
     label(dc, body_, {85, top, left - 14, top + bar}, std::to_wstring(count_) + L" objects", muted, DT_RIGHT);
 
-    label(dc, heading_, {left + 15, top, center_.right - 312, center_.top}, scene_name_, text);
-    label(dc, body_, {center_.right - 307, top, center_.right - 15, center_.top},
+    label(dc, heading_, {left + 15, top, center_.right - 328, center_.top}, scene_name_, text);
+    label(dc, body_, {center_.right - 323, top, center_.right - 111, center_.top},
           frame_.output == Output::Lighting ? L"Live viewport" : outputs[static_cast<unsigned>(frame_.output)].label,
           accent, DT_RIGHT);
+    label(dc, body_, {center_.right - 106, top, center_.right - 15, center_.top}, timing_label_, muted, DT_RIGHT);
     const int side = center_.right + 15;
     label(dc, heading_, {side, top, client.right - 15, top + bar}, L"Inspector", text);
     fill(dc, {side, top + bar, client.right - 15, top + bar + 1}, line);
@@ -307,6 +311,8 @@ void Workspace::paint() {
         if (selection_ >= 0) {
             label(dc, heading_, {side, top + 213, client.right - 15, top + 236}, L"Dimensions (m)", text);
             label(dc, heading_, {side, top + 293, client.right - 15, top + 317}, L"Material", text);
+            label(dc, body_, {side, top + 359, side + 122, top + 380}, L"Roughness", muted);
+            label(dc, body_, {side + 130, top + 359, client.right - 15, top + 380}, L"Metallic", muted);
             const bool column = columns_[selection_];
             for (int axis = 0; axis < (column ? 2 : 3); ++axis) {
                 const wchar_t *dimensions[] = {column ? L"Radius" : L"Width", L"Height", L"Depth"};
@@ -419,7 +425,9 @@ void Workspace::set_inspector(const SceneDocument &document, int selection) {
     set_field(Field::Width, display_number(size.x), object != nullptr);
     set_field(Field::Height, display_number(size.y), object != nullptr);
     set_field(Field::Depth, display_number(size.z), box);
-    color_ = object ? swatch(object->color) : 0;
+    set_field(Field::Roughness, object ? display_number(object->material.roughness) : L"", object != nullptr);
+    set_field(Field::Metallic, object ? display_number(object->material.metallic) : L"", object != nullptr);
+    color_ = object ? swatch(object->material.base_color) : 0;
     ShowWindow(button_handle(Action::OpenColor), object ? SW_SHOWNOACTIVATE : SW_HIDE);
     EnableWindow(button_handle(Action::DeleteObject), object != nullptr);
     layout();
@@ -445,6 +453,18 @@ void Workspace::set_view(std::wstring scene_name, bool dirty, bool move_tool, bo
 void Workspace::set_status(std::wstring value) {
     status_ = std::move(value);
     InvalidateRect(window_.handle(), nullptr, FALSE);
+}
+
+void Workspace::set_timings(const PassTimings &timings) {
+    const auto &values = timings.milliseconds;
+    const double duration = frame_.output == Output::Lighting ? std::accumulate(values.begin(), values.end(), 0.0)
+        : values[frame_.output == Output::Occlusion ? 2 : static_cast<unsigned>(frame_.output)];
+    const auto label = std::format(L"GPU {:.2f} ms", duration);
+    if (timing_label_ != label) {
+        timing_label_ = label;
+        const RECT region{center_.right - 106, top, center_.right, center_.top};
+        InvalidateRect(window_.handle(), &region, FALSE);
+    }
 }
 
 void Workspace::show_open_menu() {

@@ -6,8 +6,15 @@ add_executable(TajsEngine
     editor/editor.cpp
     editor/scene_tools.cpp
     editor/workspace.cpp
+    engine/graphics/commands/command_queue.cpp
     engine/graphics/d3d12/device.cpp
+    engine/graphics/descriptors/descriptor_heap.cpp
+    engine/graphics/diagnostics/gpu_timestamps.cpp
+    engine/graphics/memory/static_upload.cpp
+    engine/graphics/presentation/swap_chain.cpp
+    engine/graphics/resources/resource.cpp
     engine/graphics/shaders/bytecode.cpp
+    engine/graphics/synchronization/fence.cpp
     engine/platform/png.cpp
     engine/platform/window.cpp
     engine/renderer/frame/renderer.cpp
@@ -31,8 +38,7 @@ set(shader_common "${shader_frame_dir}/frame.slangh")
 set(viewer_assets
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.NOTICE.txt"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/TajsGodot-shadow-NOTICE.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/docs/third-party-notices.txt"
 )
 
 function(tajs_shader source entry stage)
@@ -42,7 +48,7 @@ function(tajs_shader source entry stage)
         COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_frame_dir}"
             -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
             -matrix-layout-row-major -o "${output}"
-        DEPENDS "${source}" "${shader_common}" "${SLANG_COMPILER}"
+        DEPENDS "${source}" "${shader_common}" "${SLANG_COMPILER}" ${ARGN}
         VERBATIM
     )
     set(viewer_assets ${viewer_assets} "${output}" PARENT_SCOPE)
@@ -54,10 +60,12 @@ tajs_shader("${shadow_source}" HardVisibility fragment)
 tajs_shader("${shadow_source}" FilteredVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/soft_shadow.slang" SoftVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
-tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
-tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
-tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex)
-tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment)
+set(pbr_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/materials/pbr.slangh")
+set(display_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/postprocess/display.slangh")
+tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex "${pbr_source}")
+tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment "${pbr_source}")
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex "${display_source}")
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment "${display_source}")
 tajs_shader("${shader_frame_dir}/outline.slang" OutlineVertex vertex)
 tajs_shader("${shader_frame_dir}/outline.slang" OutlinePixel fragment)
 

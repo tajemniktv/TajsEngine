@@ -1,4 +1,4 @@
-/.codex/temp/
+/.codex/
 /.idea/
 /cmake-build-*/
 /CMakeUserPresets.json

@@ -1,6 +1,8 @@
 #pragma once
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/renderer/geometry/scene.h"
 
 #include <array>
@@ -14,6 +16,11 @@ struct FrameOptions {
     Technique technique = Technique::Hard;
     Output output = Output::Lighting;
     bool ambient_occlusion = true;
+};
+
+struct PassTimings {
+    // Shadow depth, visibility, AO, lighting, and display preview in command-list order.
+    std::array<double, 5> milliseconds{};
 };
 
 struct ShadowTechnique {
@@ -49,6 +56,7 @@ public:
     void resize(unsigned width, unsigned height);
     void draw(const Camera &camera, FrameOptions options, const Bounds *selection = nullptr);
     std::vector<std::uint8_t> capture();
+    const PassTimings &timings() const { return timings_; }
 
 private:
     void make_pipelines(const std::filesystem::path &assets);
@@ -59,12 +67,10 @@ private:
     void draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion);
     void draw_preview(ID3D12GraphicsCommandList &list, Output output, const Bounds *selection);
 
-    D3D12_CPU_DESCRIPTOR_HANDLE rtv(unsigned slot) const;
-    D3D12_CPU_DESCRIPTOR_HANDLE dsv(unsigned slot) const;
-    D3D12_GPU_DESCRIPTOR_HANDLE srv(unsigned slot) const;
-
     graphics::Device &graphics_;
-    Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvs_, dsvs_, srvs_;
+    PassTimings timings_;
+    graphics::GpuTimestamps timestamps_;
+    graphics::DescriptorHeap rtvs_, dsvs_, srvs_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
                                                 outline_pipeline_, occlusion_pipeline_;

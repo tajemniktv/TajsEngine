@@ -1,0 +1,24 @@
+#pragma once
+
+#include <d3d12.h>
+#include <wrl/client.h>
+
+#include <cstddef>
+#include <span>
+#include <vector>
+
+namespace tajs::graphics {
+
+class Device;
+
+struct StaticBufferUpload {
+    std::span<const std::byte> bytes;
+    D3D12_RESOURCE_STATES final_state;
+    const wchar_t *name = nullptr;
+};
+
+// Returns the destination buffers in request order after the copy completes.
+std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(
+    Device &device, std::span<const StaticBufferUpload> requests);
+
+} // namespace tajs::graphics
