@@ -97,6 +97,9 @@ set(viewer_assets
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/lab.tajsproject"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/material-studio.scene"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/transmission-lab.scene"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/material-checks.scene"
     "${shader_notices}"
 )
 

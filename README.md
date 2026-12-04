@@ -44,7 +44,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | 1–9 | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting |
 | Save PNG or F12 | Save the selected output as a PNG |
 
-The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
+The editor opens **TajsEngine Lab** by default and starts in Cornell. The project includes Courtyard, the shadow and textured glTF fixtures, and [three scenes for comparing materials](docs/materials.md#lab-scenes). File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
 

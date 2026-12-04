@@ -375,6 +375,25 @@ void verify_indirect(renderer::Renderer &viewer, const std::filesystem::path &en
             "Replaying the same camera and scene must exactly reproduce the scene-linear mean on one backend.");
 }
 
+void verify_lab_material_check(renderer::Renderer &viewer, const std::filesystem::path &assets) {
+    const auto project = scene::read_project(assets / "lab.tajsproject");
+    const auto fixture = std::filesystem::absolute(assets / "material-checks.scene").lexically_normal();
+    require(std::ranges::find(project.scenes, fixture) != project.scenes.end(),
+            "The packaged Lab must offer the material checks scene.");
+    const auto document = scene::read_scene(fixture);
+    const auto frame = reference_options(document);
+    viewer.resize(width, height);
+    viewer.set_scene(document, true);
+    for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
+        viewer.draw(document.camera, frame);
+    }
+    const auto capture = viewer.capture_linear(frame.output);
+    check_shape(capture);
+    check_pixel(capture, 30, height / 2, {1.0f, 1.0f, 1.0f});
+    check_pixel(capture, width / 2, height / 2, {0.25f, 0.5f, 1.0f}, 0.001f);
+    check_pixel(capture, 66, height / 2, {1.0f, 1.0f, 1.0f});
+}
+
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
     graphics::Device device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets);
@@ -446,6 +465,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     verify_volume_attenuation(viewer);
     verify_diffuse_volume(viewer, environment.path());
     verify_indirect(viewer, environment.path());
+    verify_lab_material_check(viewer, assets);
 }
 
 } // namespace

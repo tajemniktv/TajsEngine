@@ -5,5 +5,8 @@ scene "cornell.scene"
 scene "courtyard.scene"
 scene "fixture.scene"
 scene "textured.gltf"
+scene "material-studio.scene"
+scene "transmission-lab.scene"
+scene "material-checks.scene"
 next_asset_id 2
 asset 1 "textured.gltf"

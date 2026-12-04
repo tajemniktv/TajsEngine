@@ -1,5 +1,5 @@
 add_test(NAME renderer.warp_capture
-    COMMAND TajsEngine --warp --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
+    COMMAND TajsEngine --warp --size 320x180 --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 
 add_executable(tajs_capture_report_test capture_report.cpp)
