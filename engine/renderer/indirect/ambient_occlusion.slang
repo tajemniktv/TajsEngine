@@ -1,4 +1,6 @@
-Texture2D<float> camera_depth : register(t0);
+#include "frame.slangh"
+
+Texture2D<float4> camera_normal_roughness : register(t1);
 
 cbuffer OcclusionProjection : register(b1) {
     float4 projection_coefficients; // Camera::projection _11, _22, _33, _43.
@@ -31,7 +33,7 @@ bool read_view_position(int2 pixel, int2 dimensions, out float3 position) {
     if (any(pixel < 0) || any(pixel >= dimensions)) {
         return false;
     }
-    const float depth = camera_depth.Load(int3(pixel, 0));
+    const float depth = pass_input.Load(int3(pixel, 0)).r;
     if (depth >= 1.0) {
         return false;
     }
@@ -39,15 +41,14 @@ bool read_view_position(int2 pixel, int2 dimensions, out float3 position) {
     return true;
 }
 
-float3 surface_tangent(int2 pixel, int2 axis, int2 dimensions, float3 center) {
-    float3 previous;
-    float3 next;
-    const bool has_previous = read_view_position(pixel - axis, dimensions, previous);
-    const bool has_next = read_view_position(pixel + axis, dimensions, next);
-    if (has_previous && (!has_next || abs(center.z - previous.z) < abs(next.z - center.z))) {
-        return center - previous;
-    }
-    return has_next ? next - center : float3(0.0);
+float3 view_normal(float3 world_normal) {
+    // For this perspective projection, clip x/y and w are scaled view axes.
+    const float3 right = float3(view_projection[0][0], view_projection[1][0], view_projection[2][0]) /
+                         projection_coefficients.x;
+    const float3 up = float3(view_projection[0][1], view_projection[1][1], view_projection[2][1]) /
+                      projection_coefficients.y;
+    const float3 forward = float3(view_projection[0][3], view_projection[1][3], view_projection[2][3]);
+    return float3(dot(world_normal, right), dot(world_normal, up), dot(world_normal, forward));
 }
 
 float obscurance(float3 hit_delta, float3 normal) {
@@ -63,7 +64,7 @@ float obscurance(float3 hit_delta, float3 normal) {
 float AmbientOcclusion(float4 position : SV_Position) : SV_Target {
     uint width;
     uint height;
-    camera_depth.GetDimensions(width, height);
+    pass_input.GetDimensions(width, height);
     const int2 dimensions = int2(width, height);
     const int2 pixel = int2(position.xy);
     float3 center;
@@ -71,16 +72,12 @@ float AmbientOcclusion(float4 position : SV_Position) : SV_Target {
         return 1.0;
     }
 
-    // Choose the closer neighbor on each axis so foreground/background edges
-    // do not normally contribute to the reconstructed surface normal.
-    const float3 tangent_x = surface_tangent(pixel, int2(1, 0), dimensions, center);
-    const float3 tangent_y = surface_tangent(pixel, int2(0, 1), dimensions, center);
-    const float3 normal_cross = cross(tangent_x, tangent_y);
-    const float normal_length_squared = dot(normal_cross, normal_cross);
-    if (normal_length_squared <= 1.0e-20) {
+    const float3 normal_sample = view_normal(camera_normal_roughness.Load(int3(pixel, 0)).xyz);
+    const float normal_length_squared = dot(normal_sample, normal_sample);
+    if (normal_length_squared <= 1.0e-5) {
         return 1.0;
     }
-    const float3 normal = normal_cross * rsqrt(normal_length_squared);
+    const float3 normal = normal_sample * rsqrt(normal_length_squared);
     const float2 disk_in_pixels = projection_coefficients.xy * float2(dimensions) * (0.425 * radius / center.z);
     float total = 0.0;
     float total_weight = 0.0;

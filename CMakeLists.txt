@@ -4,6 +4,7 @@ project(TajsEngine LANGUAGES CXX)
 add_executable(TajsEngine
     editor/main.cpp
     editor/editor.cpp
+    editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/workspace.cpp
     engine/graphics/commands/command_queue.cpp
@@ -20,6 +21,7 @@ add_executable(TajsEngine
     engine/renderer/frame/renderer.cpp
     engine/renderer/geometry/indexed_mesh.cpp
     engine/renderer/geometry/scene.cpp
+    engine/renderer/transport/ray_bvh.cpp
 )
 target_compile_features(TajsEngine PRIVATE cxx_std_23)
 target_include_directories(TajsEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
@@ -89,7 +91,10 @@ tajs_shader("${shadow_source}" ShadowVertex vertex)
 tajs_shader("${shadow_source}" HardVisibility fragment)
 tajs_shader("${shadow_source}" FilteredVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/soft_shadow.slang" SoftVisibility fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/ray_shadow.slang" RayVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/screen_reflections.slang" ScreenReflections fragment)
+tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
 set(pbr_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/materials/pbr.slangh")
 set(display_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/postprocess/display.slangh")
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex "${pbr_source}")

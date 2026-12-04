@@ -10,7 +10,7 @@
 | `tests/` | Tests and their fixtures |
 | `docs/` | Architecture and other project documentation |
 
-The editor owns the editable scene document, selection, undo history, and camera controls. The same renderer builds and draws scenes for both the live viewport and offscreen captures. Graphics owns GPU allocation, binding, submission, synchronization, and presentation.
+The editor owns the editable scene document, selection, undo history, camera controls, and per-user render settings. The same renderer builds and draws scenes for both the live viewport and offscreen captures. Graphics owns GPU allocation, binding, submission, synchronization, and presentation.
 
 ## Graphics
 
@@ -50,12 +50,14 @@ Keep a technique's shaders with the renderer subsystem that owns the technique.
 | Pass | Inputs | Output |
 | --- | --- | --- |
 | Shadow depth | Static geometry and light camera | 2048 × 2048 directional shadow map |
-| Light visibility | Shadow map, scene, and viewer camera | Screen-space visibility mask and camera depth |
-| Ambient occlusion | Camera depth and projection | Screen-space ambient visibility |
+| Camera surfaces | Static geometry and viewer camera | Camera depth and world-space normals with roughness |
+| Light visibility | Camera depth, scene, and a shadow map or triangle BVH | Screen-space direct visibility |
+| Ambient occlusion | Camera depth, surface normals, and projection | Screen-space ambient visibility |
 | Final lighting | Direct and ambient visibility masks, camera depth, geometry, and opaque material values | Scene-linear RGBA16F lighting |
+| Screen reflections | Camera depth, surface normals and roughness, and scene-linear lighting | Reflected radiance and hit confidence |
 | Display | Chosen pass output | RGBA8 viewport and PNG preview |
 
-The renderer records these passes in order. All three shadow techniques read the same depth map. Hard and filtered visibility live in `engine/renderer/shadows/shadow.slang`. The soft mode lives in `soft_shadow.slang`. Register new shader entries in CMake and the frame's technique table. CMake compiles Slang to DXIL and the graphics layer loads the resulting bytecode.
+The renderer records these passes in order. Hard, filtered, and contact-hardening shadows read a shared depth map. Software ray-traced shadows traverse a scene-level GPU triangle BVH and can skip the shadow map pass. The editor builds the BVH when ray shadows are selected and refreshes it with geometry edits in that mode. Screen reflections march against camera depth, refine visible hits, and sample scene-linear color. Their confidence falls off with roughness, distance, and screen edges. The editor can inspect this pass independently of final compositing.
 
 The editor previews these same outputs in its native D3D12 viewport. Picking and XZ dragging use the same camera projection as the renderer. Final lighting uses GGX direct lighting and a sky/ground ambient approximation. The display pass tone maps linear lighting and encodes it as sRGB. Intermediate masks keep their direct grayscale values. The selection outline draws over the final preview. PNG export reads back the render preview without the outline.
 
@@ -75,7 +77,7 @@ column 0 0 0    0.35 1.5    0.7 0.4 0.2    "Test column" surface 0.35 0.8
 
 | Area | Standalone inputs needed for the next port |
 | --- | --- |
-| Frame products and culling | Stable instance and material IDs, surface normals, GPU scene residency, and a D3D12 indirect submission format |
+| GPU scene and culling | Stable instance and material IDs, GPU scene residency, and a D3D12 indirect submission format |
 | Cascaded and cached shadows | Depth-array cascades, stable split selection, and later dirty caster bounds plus fence-aware page residency |
-| Screen-space reflections and reconstruction | Shared depth, normals, IDs and HDR, then motion vectors, previous transforms, and history invalidation |
-| Software ray transport and probes | Native BLAS and TLAS storage, build and refit scheduling, and shared geometry, material, and emitter buffers |
+| Temporal reconstruction | Motion vectors, previous transforms, object identity, and history invalidation |
+| General ray transport and probes | Per-mesh BLAS and instance TLAS storage, refits, surface evaluation at ray hits, and shared emitter buffers |

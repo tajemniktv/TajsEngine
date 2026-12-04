@@ -9,18 +9,21 @@
 
 namespace tajs::renderer {
 
-enum class Technique { Hard, Filtered, Soft };
-enum class Output { ShadowMap, Visibility, Lighting, Occlusion };
+enum class Technique { Hard, Filtered, Soft, RayTraced };
+enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections };
+enum class Stage : unsigned { Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Preview, Count };
 
 struct FrameOptions {
     Technique technique = Technique::Hard;
     Output output = Output::Lighting;
     bool ambient_occlusion = true;
+    bool screen_reflections = false;
+    float exposure_ev = 0;
 };
 
 struct PassTimings {
-    // Shadow depth, visibility, AO, lighting, and display preview in command-list order.
-    std::array<double, 5> milliseconds{};
+    std::array<double, static_cast<unsigned>(Stage::Count)> milliseconds{};
+    double stage(Stage stage) const { return milliseconds[static_cast<unsigned>(stage)]; }
 };
 
 struct ShadowTechnique {
@@ -32,27 +35,38 @@ struct ShadowTechnique {
 inline constexpr std::array techniques{
     ShadowTechnique{L"Hard shadows", L"hard", "HardVisibility.dxil"},
     ShadowTechnique{L"Filtered shadows", L"filtered", "FilteredVisibility.dxil"},
-    ShadowTechnique{L"Contact-hardening shadows", L"soft", "SoftVisibility.dxil"}
+    ShadowTechnique{L"Contact-hardening shadows", L"soft", "SoftVisibility.dxil"},
+    ShadowTechnique{L"Software ray-traced shadows", L"ray", "RayVisibility.dxil"}
 };
 
 struct PassOutput {
     const wchar_t *label;
     const wchar_t *file_stem;
+    const wchar_t *name;
     unsigned preview_mode;
+    Stage stage;
 };
 
 inline constexpr std::array outputs{
-    PassOutput{L"Light depth \u2192 Shadow map", L"shadow-map", 1},
-    PassOutput{L"Shadow map \u2192 Visibility mask", L"visibility", 1},
-    PassOutput{L"Visibility and occlusion \u2192 Final lighting", L"lighting", 0},
-    PassOutput{L"Camera depth \u2192 Ambient occlusion", L"occlusion", 1}
+    PassOutput{L"Light depth", L"shadow-map", L"Shadow map", 1, Stage::Shadow},
+    PassOutput{L"Direct-light visibility", L"visibility", L"Visibility mask", 1, Stage::Visibility},
+    PassOutput{L"Composited scene", L"lighting", L"Final lighting", 0, Stage::Lighting},
+    PassOutput{L"Ambient visibility", L"occlusion", L"Ambient occlusion", 1, Stage::Occlusion},
+    PassOutput{L"Logarithmic camera depth", L"depth", L"Camera depth", 2, Stage::Surface},
+    PassOutput{L"World-space surface normals", L"normals", L"Surface normals", 3, Stage::Surface},
+    PassOutput{L"Reflected radiance and hit confidence", L"reflections", L"Screen reflections", 4, Stage::Reflections}
+};
+
+inline constexpr std::array viewport_outputs{
+    Output::Lighting, Output::Depth, Output::Normals, Output::ShadowMap,
+    Output::Visibility, Output::Occlusion, Output::Reflections
 };
 
 class Renderer {
 public:
     Renderer(graphics::Device &graphics, const std::filesystem::path &assets);
 
-    void set_scene(const Scene &scene);
+    void set_scene(const Scene &scene, bool ray_shadows);
     void resize(unsigned width, unsigned height);
     void draw(const Camera &camera, FrameOptions options, const Bounds *selection = nullptr);
     std::vector<std::uint8_t> capture();
@@ -62,10 +76,12 @@ private:
     void make_pipelines(const std::filesystem::path &assets);
     void make_shadow_map();
     void draw_shadow_map(ID3D12GraphicsCommandList &list);
+    void draw_surfaces(ID3D12GraphicsCommandList &list);
     void draw_visibility(ID3D12GraphicsCommandList &list, Technique technique);
     void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection);
     void draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion);
-    void draw_preview(ID3D12GraphicsCommandList &list, Output output, const Bounds *selection);
+    void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection);
+    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const Bounds *selection);
 
     graphics::Device &graphics_;
     PassTimings timings_;
@@ -73,10 +89,11 @@ private:
     graphics::DescriptorHeap rtvs_, dsvs_, srvs_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
-                                                outline_pipeline_, occlusion_pipeline_;
+                                                outline_pipeline_, occlusion_pipeline_, surface_pipeline_,
+                                                reflections_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
     Microsoft::WRL::ComPtr<ID3D12Resource> vertices_, indices_, shadow_, view_depth_, visibility_, lighting_,
-                                          occlusion_, preview_;
+                                          occlusion_, preview_, normals_, reflections_, ray_nodes_, ray_triangles_;
     DirectX::XMFLOAT4X4 light_view_projection_{};
     DirectX::XMFLOAT4 direction_to_light_{};
     unsigned vertex_count_ = 0;

@@ -109,7 +109,7 @@ DirectX::XMMATRIX Camera::view() const {
 }
 
 DirectX::XMMATRIX Camera::projection(float aspect) {
-    return XMMatrixPerspectiveFovLH(XM_PIDIV4 * 1.25f, aspect, 0.05f, 250.0f);
+    return XMMatrixPerspectiveFovLH(XM_PIDIV4 * 1.25f, aspect, near_clip, far_clip);
 }
 
 void Camera::move(float forward_distance, float right_distance, float up_distance) {

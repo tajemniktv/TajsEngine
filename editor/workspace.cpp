@@ -32,7 +32,11 @@ constexpr int status_height = 29;
 constexpr int left = 216;
 constexpr int right = 282;
 constexpr unsigned outliner_id = 450;
+constexpr unsigned output_id = 451;
+constexpr unsigned technique_id = 452;
+constexpr unsigned exposure_id = 453;
 constexpr unsigned field_base = 500;
+constexpr UINT_PTR exposure_subclass = 100;
 
 unsigned number(Action action) {
     return static_cast<unsigned>(action);
@@ -90,20 +94,32 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::Redo, L"Redo");
         button(Action::SelectTool, L"Select");
         button(Action::MoveTool, L"Move");
-        button(Action::Hard, L"Hard");
-        button(Action::Filtered, L"Filtered");
-        button(Action::Soft, L"Soft");
         button(Action::Capture, L"Save PNG");
+        button(Action::Inspector, L"Inspector");
+        button(Action::Settings, L"Render settings");
         button(Action::AddBox, L"+ Box");
         button(Action::AddColumn, L"+ Column");
         button(Action::DeleteObject, L"Delete object");
         button(Action::OpenColor, L"Base color");
         button(Action::UseCamera, L"Set scene camera");
-        button(Action::ShadowMap, L"Shadow map");
-        button(Action::Visibility, L"Visibility mask");
-        button(Action::Occlusion, L"Occlusion");
-        button(Action::Lighting, L"Final lighting");
-        button(Action::ToggleOcclusion, L"AO on");
+        button(Action::ToggleOcclusion, L"Ambient occlusion");
+        button(Action::ToggleReflections, L"Screen-space reflections");
+        button(Action::ToggleTimings, L"Show GPU timings");
+        button(Action::ResetSettings, L"Restore defaults");
+
+        output_choice_ = combo(output_id);
+        for (const auto output : viewport_outputs) {
+            SendMessageW(output_choice_, CB_ADDSTRING, 0,
+                         reinterpret_cast<LPARAM>(outputs[static_cast<unsigned>(output)].name));
+        }
+        technique_choice_ = combo(technique_id);
+        for (const auto &technique : techniques) {
+            SendMessageW(technique_choice_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(technique.label));
+        }
+        exposure_field_ = control(L"EDIT", L"0", exposure_id, ES_AUTOHSCROLL | ES_RIGHT | WS_TABSTOP);
+        SendMessageW(exposure_field_, EM_SETLIMITTEXT, 12, 0);
+        SendMessageW(exposure_field_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 7));
+        SetWindowSubclass(exposure_field_, edit_message, exposure_subclass, reinterpret_cast<DWORD_PTR>(this));
 
         outliner_ = control(L"LISTBOX", L"", outliner_id, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
                            LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
@@ -121,9 +137,11 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             {FVIRTKEY | FCONTROL | FSHIFT, 'S', static_cast<WORD>(number(Action::SaveAs))},
             {FVIRTKEY | FCONTROL, 'Z', static_cast<WORD>(number(Action::Undo))},
             {FVIRTKEY | FCONTROL, 'Y', static_cast<WORD>(number(Action::Redo))},
+            {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::Settings))},
             {FVIRTKEY, VK_F12, static_cast<WORD>(number(Action::Capture))}
         };
         window_.set_shortcuts(shortcuts);
+        sync_panels();
         layout();
     } catch (...) {
         window_.set_handler({});
@@ -141,6 +159,7 @@ Workspace::~Workspace() {
     for (unsigned index = 0; index < fields_.size(); ++index) {
         RemoveWindowSubclass(fields_[index], edit_message, index);
     }
+    RemoveWindowSubclass(exposure_field_, edit_message, exposure_subclass);
     DeleteObject(body_);
     DeleteObject(heading_);
     DeleteObject(title_);
@@ -163,6 +182,14 @@ HWND Workspace::control(const wchar_t *type, const wchar_t *value, unsigned id, 
 HWND Workspace::button(Action action, const wchar_t *value) {
     const auto handle = control(L"BUTTON", value, number(action), BS_OWNERDRAW | WS_TABSTOP);
     buttons_.push_back({action, handle});
+    return handle;
+}
+
+HWND Workspace::combo(unsigned id) {
+    const auto handle = control(L"COMBOBOX", L"", id, CBS_DROPDOWNLIST | CBS_OWNERDRAWFIXED | CBS_HASSTRINGS |
+                                WS_VSCROLL | WS_TABSTOP);
+    SendMessageW(handle, CB_SETITEMHEIGHT, 0, 28);
+    SendMessageW(handle, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 26);
     return handle;
 }
 
@@ -191,17 +218,14 @@ void Workspace::layout() {
     const int tools_x = std::max(510, static_cast<int>(client.right / 2) - 68);
     top_button(Action::SelectTool, tools_x, 63);
     top_button(Action::MoveTool, tools_x + 68, 63);
-    top_button(Action::Hard, client.right - 305, 54);
-    top_button(Action::Filtered, client.right - 246, 68);
-    top_button(Action::Soft, client.right - 173, 55);
-    top_button(Action::Capture, client.right - 108, 93);
-
     place(button_handle(Action::AddBox), 14, top + 43, 83, 29);
     place(button_handle(Action::AddColumn), 103, top + 43, 99, 29);
     place(outliner_, 8, top + 82, left - 16, client.bottom - status_height - top - 118);
     place(button_handle(Action::DeleteObject), 14, client.bottom - status_height - 34, left - 28, 26);
 
     const int side = center_.right + 15;
+    place(button_handle(Action::Inspector), side, top + 7, 102, 28);
+    place(button_handle(Action::Settings), side + 108, top + 7, 144, 28);
     place(fields_[0], side, top + 92, right - 30, 29);
     for (int axis = 0; axis < 3; ++axis) {
         place(fields_[1 + axis], side + axis * 86, top + (selection_ == light_selection ? 126 : 176), 80, 29);
@@ -213,11 +237,14 @@ void Workspace::layout() {
     place(button_handle(Action::UseCamera), side, client.bottom - status_height - 45, right - 30, 30);
 
     const int pass_y = center_.bottom + 6;
-    place(button_handle(Action::ShadowMap), left + 12, pass_y, 99, 30);
-    place(button_handle(Action::Visibility), left + 116, pass_y, 111, 30);
-    place(button_handle(Action::Occlusion), left + 232, pass_y, 85, 30);
-    place(button_handle(Action::Lighting), left + 322, pass_y, 103, 30);
-    place(button_handle(Action::ToggleOcclusion), center_.right - 72, pass_y, 61, 30);
+    place(output_choice_, left + 68, pass_y, 186, 240);
+    place(button_handle(Action::Capture), center_.right - 108, pass_y, 93, 30);
+    place(technique_choice_, side, top + 106, right - 30, 160);
+    place(button_handle(Action::ToggleOcclusion), side, top + 153, right - 30, 32);
+    place(button_handle(Action::ToggleReflections), side, top + 191, right - 30, 32);
+    place(exposure_field_, side + 164, top + 284, 88, 29);
+    place(button_handle(Action::ToggleTimings), side, top + 327, right - 30, 32);
+    place(button_handle(Action::ResetSettings), side, client.bottom - status_height - 45, right - 30, 30);
     InvalidateRect(window_.handle(), nullptr, FALSE);
 }
 
@@ -250,6 +277,16 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
             if (command == outliner_id && notice == LBN_SELCHANGE) {
                 const auto row = static_cast<int>(SendMessageW(outliner_, LB_GETCURSEL, 0, 0));
                 events_.push_back({Action::SelectObject, row == 0 ? light_selection : row - 1});
+            } else if ((command == output_id || command == technique_id) && notice == CBN_SELCHANGE) {
+                const auto combo_handle = reinterpret_cast<HWND>(lparam);
+                const auto row = static_cast<int>(SendMessageW(combo_handle, CB_GETCURSEL, 0, 0));
+                if (row >= 0) {
+                    events_.push_back({command == output_id ? Action::SetOutput : Action::SetTechnique, row});
+                }
+            } else if (command == exposure_id && notice == EN_KILLFOCUS) {
+                wchar_t value[32]{};
+                GetWindowTextW(exposure_field_, value, static_cast<int>(std::size(value)));
+                events_.push_back({Action::CommitExposure, 0, value});
             } else if (command >= field_base && command < field_base + fields_.size()) {
                 if (notice == EN_KILLFOCUS) {
                     const auto field = reinterpret_cast<HWND>(lparam);
@@ -259,7 +296,7 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                 }
             } else if (notice <= 1) {
                 const HWND focused = GetFocus();
-                if (notice == 1 && std::ranges::find(fields_, focused) != fields_.end()) {
+                if (notice == 1 && (focused == exposure_field_ || std::ranges::find(fields_, focused) != fields_.end())) {
                     if (command == number(Action::Undo)) {
                         SendMessageW(focused, EM_UNDO, 0, 0);
                         return 0;
@@ -298,9 +335,15 @@ void Workspace::paint() {
           accent, DT_RIGHT);
     label(dc, body_, {center_.right - 106, top, center_.right - 15, center_.top}, timing_label_, muted, DT_RIGHT);
     const int side = center_.right + 15;
-    label(dc, heading_, {side, top, client.right - 15, top + bar}, L"Inspector", text);
+    label(dc, heading_, {left + 15, center_.bottom, left + 64, center_.bottom + bar}, L"Output", muted);
     fill(dc, {side, top + bar, client.right - 15, top + bar + 1}, line);
-    if (selection_ == no_selection) {
+    if (settings_panel_) {
+        label(dc, heading_, {side, top + 54, client.right - 15, top + 82}, L"Lighting", text);
+        label(dc, body_, {side, top + 81, client.right - 15, top + 105}, L"Shadow technique", muted);
+        fill(dc, {side, top + 239, client.right - 15, top + 240}, line);
+        label(dc, heading_, {side, top + 248, client.right - 15, top + 276}, L"Display", text);
+        label(dc, body_, {side, top + 284, side + 160, top + 313}, L"Exposure (EV)", muted);
+    } else if (selection_ == no_selection) {
         label(dc, heading_, {side, top + 52, client.right - 15, top + 76}, L"No selection", text);
         label(dc, body_, {side, top + 79, client.right - 15, top + 103}, L"Pick an object in the viewport or scene.", muted);
     } else {
@@ -353,12 +396,24 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         label(dc, body_, {rect.left + 10, rect.top, rect.left + 30, rect.bottom}, glyph,
               (item.itemState & ODS_SELECTED) ? accent : muted);
         label(dc, body_, {rect.left + 32, rect.top, rect.right - 5, rect.bottom}, value, text);
+    } else if (item.CtlID == output_id || item.CtlID == technique_id) {
+        const auto combo_handle = item.hwndItem;
+        const auto rect = item.rcItem;
+        const auto chosen = item.itemState & ODS_SELECTED;
+        fill(dc, rect, chosen ? selected_fill : control_fill);
+        if (item.itemID != static_cast<UINT>(-1)) {
+            wchar_t value[128]{};
+            SendMessageW(combo_handle, CB_GETLBTEXT, item.itemID, reinterpret_cast<LPARAM>(value));
+            label(dc, body_, {rect.left + 8, rect.top, rect.right - 5, rect.bottom}, value, text);
+        }
     } else {
         const auto action = static_cast<Action>(item.CtlID);
+        const bool toggle = action == Action::ToggleOcclusion || action == Action::ToggleReflections ||
+                            action == Action::ToggleTimings;
+        const bool toggled = action == Action::ToggleOcclusion ? frame_.ambient_occlusion
+                           : action == Action::ToggleReflections ? frame_.screen_reflections : gpu_timings_;
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
-                            item.CtlID == number(Action::Hard) + static_cast<unsigned>(frame_.technique) ||
-                            item.CtlID == number(Action::ShadowMap) + static_cast<unsigned>(frame_.output) ||
-                            (action == Action::ToggleOcclusion && frame_.ambient_occlusion);
+                            action == (settings_panel_ ? Action::Settings : Action::Inspector);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
         fill(dc, rect, active ? accent : line);
@@ -369,7 +424,13 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         }
         wchar_t value[64]{};
         GetWindowTextW(item.hwndItem, value, static_cast<int>(std::size(value)));
-        label(dc, heading_, rect, value, active ? accent : enabled ? text : muted, DT_CENTER);
+        if (toggle) {
+            label(dc, body_, {rect.left + 10, rect.top, rect.right - 51, rect.bottom}, value, text);
+            label(dc, heading_, {rect.right - 45, rect.top, rect.right - 10, rect.bottom},
+                  toggled ? L"On" : L"Off", toggled ? accent : muted, DT_RIGHT);
+        } else {
+            label(dc, heading_, rect, value, active ? accent : enabled ? text : muted, DT_CENTER);
+        }
     }
     if (item.itemState & ODS_FOCUS) {
         RECT focus = item.rcItem;
@@ -407,7 +468,8 @@ void Workspace::set_field(Field id, const std::wstring &value, bool visible) {
     if (GetFocus() != field) {
         SetWindowTextW(field, value.c_str());
     }
-    ShowWindow(field, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
+    field_visible_[static_cast<unsigned>(id)] = visible;
+    ShowWindow(field, visible && !settings_panel_ ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
 void Workspace::set_inspector(const SceneDocument &document, int selection) {
@@ -428,22 +490,31 @@ void Workspace::set_inspector(const SceneDocument &document, int selection) {
     set_field(Field::Roughness, object ? display_number(object->material.roughness) : L"", object != nullptr);
     set_field(Field::Metallic, object ? display_number(object->material.metallic) : L"", object != nullptr);
     color_ = object ? swatch(object->material.base_color) : 0;
-    ShowWindow(button_handle(Action::OpenColor), object ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(button_handle(Action::OpenColor), object && !settings_panel_ ? SW_SHOWNOACTIVATE : SW_HIDE);
     EnableWindow(button_handle(Action::DeleteObject), object != nullptr);
     layout();
     InvalidateRect(button_handle(Action::OpenColor), nullptr, FALSE);
 }
 
 void Workspace::set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
-                         FrameOptions frame) {
+                         FrameOptions frame, bool gpu_timings) {
     scene_name_ = std::move(scene_name);
     move_tool_ = move_tool;
     frame_ = frame;
+    gpu_timings_ = gpu_timings;
     const std::wstring caption = scene_name_ + (dirty ? L" *" : L"");
     window_.title(caption + L" - TajsEngine");
     EnableWindow(button_handle(Action::Undo), can_undo);
     EnableWindow(button_handle(Action::Redo), can_redo);
-    SetWindowTextW(button_handle(Action::ToggleOcclusion), frame_.ambient_occlusion ? L"AO on" : L"AO off");
+    const auto selected_output = std::ranges::find(viewport_outputs, frame_.output);
+    SendMessageW(output_choice_, CB_SETCURSEL, selected_output - viewport_outputs.begin(), 0);
+    SendMessageW(technique_choice_, CB_SETCURSEL, static_cast<unsigned>(frame_.technique), 0);
+    if (GetFocus() != exposure_field_) {
+        SetWindowTextW(exposure_field_, display_number(frame_.exposure_ev).c_str());
+    }
+    if (!gpu_timings_) {
+        timing_label_.clear();
+    }
     for (const auto &item : buttons_) {
         InvalidateRect(item.handle, nullptr, FALSE);
     }
@@ -456,14 +527,43 @@ void Workspace::set_status(std::wstring value) {
 }
 
 void Workspace::set_timings(const PassTimings &timings) {
+    if (!gpu_timings_) {
+        return;
+    }
     const auto &values = timings.milliseconds;
     const double duration = frame_.output == Output::Lighting ? std::accumulate(values.begin(), values.end(), 0.0)
-        : values[frame_.output == Output::Occlusion ? 2 : static_cast<unsigned>(frame_.output)];
+        : timings.stage(outputs[static_cast<unsigned>(frame_.output)].stage);
     const auto label = std::format(L"GPU {:.2f} ms", duration);
     if (timing_label_ != label) {
         timing_label_ = label;
         const RECT region{center_.right - 106, top, center_.right, center_.top};
         InvalidateRect(window_.handle(), &region, FALSE);
+    }
+}
+
+void Workspace::show_settings(bool show) {
+    if (settings_panel_ == show) {
+        return;
+    }
+    settings_panel_ = show;
+    sync_panels();
+    InvalidateRect(button_handle(Action::Inspector), nullptr, FALSE);
+    InvalidateRect(button_handle(Action::Settings), nullptr, FALSE);
+    InvalidateRect(window_.handle(), nullptr, FALSE);
+}
+
+void Workspace::sync_panels() {
+    for (unsigned index = 0; index < fields_.size(); ++index) {
+        ShowWindow(fields_[index], !settings_panel_ && field_visible_[index] ? SW_SHOWNOACTIVATE : SW_HIDE);
+    }
+    ShowWindow(button_handle(Action::UseCamera), settings_panel_ ? SW_HIDE : SW_SHOWNOACTIVATE);
+    ShowWindow(button_handle(Action::OpenColor), !settings_panel_ && selection_ >= 0 ? SW_SHOWNOACTIVATE : SW_HIDE);
+    const int settings_visibility = settings_panel_ ? SW_SHOWNOACTIVATE : SW_HIDE;
+    ShowWindow(technique_choice_, settings_visibility);
+    ShowWindow(exposure_field_, settings_visibility);
+    for (const auto action : {Action::ToggleOcclusion, Action::ToggleReflections, Action::ToggleTimings,
+                              Action::ResetSettings}) {
+        ShowWindow(button_handle(action), settings_visibility);
     }
 }
 
@@ -508,7 +608,8 @@ LRESULT CALLBACK Workspace::edit_message(HWND field, UINT type, WPARAM wparam, L
     auto &workspace = *reinterpret_cast<Workspace *>(context);
     if (type == WM_KEYDOWN && (wparam == VK_RETURN || wparam == VK_ESCAPE)) {
         if (wparam == VK_ESCAPE) {
-            workspace.events_.push_back({Action::CancelField, static_cast<int>(id)});
+            workspace.events_.push_back({id == exposure_subclass ? Action::CancelExposure : Action::CancelField,
+                                         static_cast<int>(id)});
         }
         SetFocus(workspace.window_.viewport());
         return 0;

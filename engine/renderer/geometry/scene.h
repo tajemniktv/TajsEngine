@@ -18,6 +18,9 @@ struct Vertex {
 };
 
 struct Camera {
+    static constexpr float near_clip = 0.05f;
+    static constexpr float far_clip = 250.0f;
+
     DirectX::XMFLOAT3 position{};
     float yaw = 0;
     float pitch = 0;

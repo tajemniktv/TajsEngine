@@ -1,5 +1,6 @@
 #include "editor/editor.h"
 
+#include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "editor/workspace.h"
 #include "engine/platform/png.h"
@@ -65,9 +66,19 @@ public:
     Editor(const std::filesystem::path &assets, const std::filesystem::path &scene, bool warp, bool validation,
            bool ambient_occlusion)
         : assets_(assets), window_(nullptr), workspace_(window_), graphics_(window_.viewport(), warp, validation),
-          renderer_(graphics_, assets_) {
-        frame_.ambient_occlusion = ambient_occlusion;
+          renderer_(graphics_, assets_), no_ao_override_(!ambient_occlusion) {
+        std::wstring preference_issue;
+        try {
+            preferences_path_ = render_preferences_path();
+            preferences_ = load_render_preferences(preferences_path_);
+        } catch (const std::exception &error) {
+            preference_issue = L"Using default render settings. " + wide(error.what());
+        }
+        copy_preferences_to_frame();
         open(scene.empty() ? assets_ / L"courtyard.scene" : scene, !scene.empty());
+        if (!preference_issue.empty()) {
+            workspace_.set_status(std::move(preference_issue));
+        }
     }
 
     void run() {
@@ -123,7 +134,7 @@ private:
     }
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
-        renderer_.set_scene(build_scene(document));
+        renderer_.set_scene(build_scene(document), frame_.technique == Technique::RayTraced);
         current_ = {std::move(document), no_selection, next_revision_++};
         undo_.clear();
         redo_.clear();
@@ -169,8 +180,39 @@ private:
     }
 
     void sync_view() {
-        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_);
+        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_.gpu_timings);
         redraw_ = true;
+    }
+
+    void copy_preferences_to_frame() {
+        frame_.technique = static_cast<Technique>(preferences_.shadow_technique);
+        frame_.ambient_occlusion = preferences_.ambient_occlusion && !no_ao_override_;
+        frame_.screen_reflections = preferences_.screen_reflections;
+        frame_.exposure_ev = preferences_.exposure_ev;
+    }
+
+    void apply_preferences() {
+        if (frame_.technique != Technique::RayTraced &&
+            preferences_.shadow_technique == static_cast<unsigned>(Technique::RayTraced)) {
+            try {
+                renderer_.set_scene(build_scene(current_.document), true);
+            } catch (...) {
+                preferences_.shadow_technique = static_cast<unsigned>(frame_.technique);
+                sync_view();
+                throw;
+            }
+        }
+        copy_preferences_to_frame();
+        sync_view();
+        workspace_.set_status({});
+        try {
+            if (preferences_path_.empty()) {
+                preferences_path_ = render_preferences_path();
+            }
+            save_render_preferences(preferences_path_, preferences_);
+        } catch (const std::exception &error) {
+            workspace_.set_status(L"Applied for this session. " + wide(error.what()));
+        }
     }
 
     void sync_document() {
@@ -196,7 +238,7 @@ private:
 
     void change(SceneDocument document, int selection) {
         auto scene = build_scene(document);
-        renderer_.set_scene(scene);
+        renderer_.set_scene(scene, frame_.technique == Technique::RayTraced);
         remember(std::move(current_));
         current_ = {std::move(document), selection, current_.revision};
         workspace_.set_status({});
@@ -208,7 +250,7 @@ private:
         if (from.empty()) {
             return;
         }
-        renderer_.set_scene(build_scene(from.back().document));
+        renderer_.set_scene(build_scene(from.back().document), frame_.technique == Technique::RayTraced);
         to.push_back(std::move(current_));
         current_ = std::move(from.back());
         from.pop_back();
@@ -301,7 +343,8 @@ private:
 
     void capture() {
         const auto index = static_cast<unsigned>(frame_.output);
-        const auto path = window_.select_capture(name_ + L"-" + outputs[index].file_stem + L".png");
+        const auto shadow_name = techniques[static_cast<unsigned>(frame_.technique)].file_stem;
+        const auto path = window_.select_capture(name_ + L"-" + shadow_name + L"-" + outputs[index].file_stem + L".png");
         const SIZE size = window_.viewport_size();
         if (path.empty() || size.cx <= 0 || size.cy <= 0) {
             return;
@@ -390,24 +433,60 @@ private:
                 break;
             }
             case Action::Capture: capture(); break;
-            case Action::Hard:
-            case Action::Filtered:
-            case Action::Soft:
-                frame_.technique = static_cast<Technique>(static_cast<unsigned>(event.action) - static_cast<unsigned>(Action::Hard));
-                workspace_.set_status(techniques[static_cast<unsigned>(frame_.technique)].label);
-                sync_view();
+            case Action::Inspector: workspace_.show_settings(false); break;
+            case Action::Settings: workspace_.show_settings(true); break;
+            case Action::SetTechnique:
+                if (static_cast<unsigned>(event.index) < techniques.size()) {
+                    preferences_.shadow_technique = static_cast<unsigned>(event.index);
+                    apply_preferences();
+                }
                 break;
-            case Action::ShadowMap:
-            case Action::Visibility:
-            case Action::Lighting:
-            case Action::Occlusion:
-                frame_.output = static_cast<Output>(static_cast<unsigned>(event.action) - static_cast<unsigned>(Action::ShadowMap));
-                sync_view();
+            case Action::SetOutput:
+                if (static_cast<unsigned>(event.index) < viewport_outputs.size()) {
+                    frame_.output = viewport_outputs[event.index];
+                    workspace_.set_status({});
+                    sync_view();
+                }
                 break;
             case Action::ToggleOcclusion:
-                frame_.ambient_occlusion = !frame_.ambient_occlusion;
-                workspace_.set_status({});
-                sync_view();
+                preferences_.ambient_occlusion = !frame_.ambient_occlusion;
+                no_ao_override_ = false;
+                apply_preferences();
+                break;
+            case Action::ToggleReflections:
+                preferences_.screen_reflections = !preferences_.screen_reflections;
+                apply_preferences();
+                break;
+            case Action::ToggleTimings:
+                preferences_.gpu_timings = !preferences_.gpu_timings;
+                apply_preferences();
+                break;
+            case Action::ResetSettings:
+                preferences_ = {};
+                no_ao_override_ = false;
+                apply_preferences();
+                break;
+            case Action::CancelExposure:
+                cancel_exposure_ = true;
+                break;
+            case Action::CommitExposure:
+                if (std::exchange(cancel_exposure_, false)) {
+                    sync_view();
+                    break;
+                }
+                if (displayed_value(preferences_.exposure_ev) != event.value) {
+                    try {
+                        const float exposure = number_from(event.value);
+                        if (exposure < -4 || exposure > 4) {
+                            throw std::runtime_error("Exposure must be between -4 and +4 EV.");
+                        }
+                        preferences_.exposure_ev = exposure;
+                        apply_preferences();
+                    } catch (...) {
+                        sync_view();
+                        throw;
+                    }
+                }
                 break;
             case Action::Bookmark: bookmark_ = camera_; workspace_.set_status(L"Camera bookmarked."); break;
             case Action::RestoreCamera: camera_ = bookmark_; redraw_ = true; break;
@@ -416,9 +495,12 @@ private:
     }
 
     void handle_keys() {
+        for (unsigned index = 0; index < viewport_outputs.size(); ++index) {
+            if (window_.take_key('1' + index)) {
+                dispatch({Action::SetOutput, static_cast<int>(index)});
+            }
+        }
         constexpr std::pair<unsigned, Action> bindings[] = {
-            {'1', Action::Hard}, {'2', Action::Filtered}, {'3', Action::ShadowMap}, {'4', Action::Visibility},
-            {'5', Action::Lighting}, {'6', Action::Occlusion}, {'7', Action::Soft},
             {'V', Action::SelectTool}, {'G', Action::MoveTool},
             {VK_DELETE, Action::DeleteObject}, {VK_F5, Action::Bookmark},
             {VK_HOME, Action::RestoreCamera}, {VK_END, Action::ResetCamera}
@@ -475,7 +557,7 @@ private:
                 if (std::abs(next.x - position.x) + std::abs(next.z - position.z) > 0.0001f) {
                     position = next;
                     move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                    renderer_.set_scene(build_scene(current_.document));
+                    renderer_.set_scene(build_scene(current_.document), frame_.technique == Technique::RayTraced);
                     workspace_.set_inspector(current_.document, current_.selection);
                     sync_view();
                 }
@@ -494,7 +576,7 @@ private:
         move_.reset();
         if (cancel) {
             current_ = std::move(move.before);
-            renderer_.set_scene(build_scene(current_.document));
+            renderer_.set_scene(build_scene(current_.document), frame_.technique == Technique::RayTraced);
         } else if (move.changed) {
             remember(std::move(move.before));
         }
@@ -515,10 +597,14 @@ private:
     std::uint64_t next_revision_ = 1;
     std::uint64_t saved_revision_ = 0;
     FrameOptions frame_;
+    RenderPreferences preferences_;
+    std::filesystem::path preferences_path_;
     int cancel_field_ = -1;
     bool move_tool_ = false;
     bool redraw_ = true;
     bool closed_ = false;
+    bool no_ao_override_ = false;
+    bool cancel_exposure_ = false;
 };
 
 } // namespace

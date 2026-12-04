@@ -18,6 +18,7 @@ struct Options {
     bool warp = false;
     bool validation = false;
     bool ambient_occlusion = true;
+    bool screen_reflections = false;
     bool timings = false;
     bool help = false;
 };
@@ -37,6 +38,8 @@ Options parse_options(int argc, wchar_t **argv) {
             options.validation = true;
         } else if (flag == L"--no-ao") {
             options.ambient_occlusion = false;
+        } else if (flag == L"--reflections") {
+            options.screen_reflections = true;
         } else if (flag == L"--timings") {
             options.timings = true;
         } else if (flag == L"--help") {
@@ -71,19 +74,20 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
     }
     for (const auto &path : scenes) {
         const auto scene = load_scene(path);
-        renderer.set_scene(scene);
+        renderer.set_scene(scene, true);
         for (unsigned technique = 0; technique < techniques.size(); ++technique) {
             for (unsigned index = 0; index < outputs.size(); ++index) {
                 renderer.draw(scene.camera, {static_cast<Technique>(technique), static_cast<Output>(index),
-                                             options.ambient_occlusion});
+                                             options.ambient_occlusion, options.screen_reflections});
                 const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
                                       outputs[index].file_stem + L".png";
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
                 std::wcout << filename;
                 if (options.timings) {
-                    const auto &[shadow, visibility, occlusion, lighting, preview] = renderer.timings().milliseconds;
-                    std::wcout << std::format(L" | GPU ms: shadow {:.3f}, visibility {:.3f}, AO {:.3f}, lighting {:.3f}, preview {:.3f}",
-                                              shadow, visibility, occlusion, lighting, preview);
+                    const auto &[shadow, surfaces, visibility, occlusion, lighting, reflections, preview] = renderer.timings().milliseconds;
+                    std::wcout << std::format(L" | GPU ms: shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
+                                              L"lighting {:.3f}, reflections {:.3f}, preview {:.3f}",
+                                              shadow, surfaces, visibility, occlusion, lighting, reflections, preview);
                 }
                 std::wcout << L'\n';
             }
@@ -97,8 +101,11 @@ int wmain(int argc, wchar_t **argv) {
     try {
         const auto options = parse_options(argc, argv);
         if (options.help) {
-            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--timings]\n";
+            std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--reflections] [--timings]\n";
             return 0;
+        }
+        if (options.capture_directory.empty() && options.screen_reflections) {
+            throw std::runtime_error("--reflections is for offscreen captures. Use Render settings in the editor.");
         }
         const auto assets = assets_directory();
         interactive = options.capture_directory.empty();
