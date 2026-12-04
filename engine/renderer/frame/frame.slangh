@@ -3,13 +3,16 @@ cbuffer Frame : register(b0) {
     row_major float4x4 light_view_projection;
     float4 direction_to_light;
     float4 camera_position;
+    float4 reflection_controls; // x: maximum screen-reflection ray distance
 };
 
 struct Vertex {
     float3 position : POSITION;
     float3 normal : NORMAL;
+    float3 origin : TEXCOORD0;
+    float3 scale : TEXCOORD1;
     float3 color : COLOR;
-    float2 material : TEXCOORD0;
+    float2 material : TEXCOORD2;
 };
 
 struct Surface {
@@ -20,11 +23,15 @@ struct Surface {
     nointerpolation float2 material : TEXCOORD2;
 };
 
+float3 instance_world(Vertex input) {
+    return input.position * input.scale + input.origin;
+}
+
 Surface ViewVertex(Vertex input) {
     Surface output;
-    output.position = mul(float4(input.position, 1.0), view_projection);
-    output.world = input.position;
-    output.normal = input.normal;
+    output.world = instance_world(input);
+    output.position = mul(float4(output.world, 1.0), view_projection);
+    output.normal = normalize(input.normal / input.scale);
     output.color = input.color;
     output.material = input.material;
     return output;

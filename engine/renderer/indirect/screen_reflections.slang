@@ -7,7 +7,6 @@ cbuffer ReflectionCamera : register(b1) {
     row_major float4x4 inverse_view_projection;
 };
 
-static const float reflection_range = 28.0;
 static const int reflection_steps = 112;
 static const float origin_offset = 0.025;
 static const float incidence_threshold = 0.03;
@@ -72,6 +71,7 @@ float limit_reflection_segment(float4 start, float4 end) {
 }
 
 float4 ScreenReflections(float4 position : SV_Position) : SV_Target {
+    const float reflection_range = reflection_controls.x;
     uint width;
     uint height;
     pass_input.GetDimensions(width, height);

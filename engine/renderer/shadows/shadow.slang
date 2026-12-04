@@ -1,7 +1,11 @@
 #include "frame.slangh"
 
+cbuffer ShadowFilter : register(b1) {
+    float filter_scale;
+};
+
 float4 ShadowVertex(Vertex input) : SV_Position {
-    return mul(float4(input.position, 1.0), light_view_projection);
+    return mul(float4(instance_world(input), 1.0), light_view_projection);
 }
 
 float3 shadow_location(Surface input) {
@@ -59,7 +63,7 @@ float FilteredVisibility(Surface input) : SV_Target {
     float visibility = 0.0;
     [unroll] for (int y = -2; y <= 2; ++y) {
         [unroll] for (int x = -2; x <= 2; ++x) {
-            visibility += shadow_compare(location, depth_gradient, int2(x, y), size);
+            visibility += shadow_compare(location, depth_gradient, int2(round(float2(x, y) * filter_scale)), size);
         }
     }
     return visibility / 25.0;

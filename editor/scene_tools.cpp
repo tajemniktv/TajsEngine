@@ -13,23 +13,22 @@
 namespace tajs::editor {
 namespace {
 using namespace DirectX;
-using namespace renderer;
 
 struct Ray {
     XMFLOAT3 origin;
     XMFLOAT3 direction;
 };
 
-Ray viewport_ray(const Camera &camera, float x, float y, float width, float height) {
+Ray viewport_ray(const scene::Camera &camera, float x, float y, float width, float height) {
     const auto camera_position = XMLoadFloat3(&camera.position);
     const auto point = XMVector3Unproject(XMVectorSet(x + 0.5f, y + 0.5f, 0, 0), 0, 0, width, height,
-                                          0, 1, Camera::projection(width / height), camera.view(), XMMatrixIdentity());
+                                          0, 1, scene::Camera::projection(width / height), camera.view(), XMMatrixIdentity());
     Ray ray{camera.position, {}};
     XMStoreFloat3(&ray.direction, XMVector3Normalize(point - camera_position));
     return ray;
 }
 
-float column_hit(const Ray &ray, const SceneObject &object) {
+float column_hit(const Ray &ray, const scene::SceneObject &object) {
     const auto [x, y, z] = ray.direction;
     const auto [base_x, base_y, base_z] = object.position;
     const float ox = ray.origin.x - base_x;
@@ -64,7 +63,7 @@ float column_hit(const Ray &ray, const SceneObject &object) {
     return nearest;
 }
 
-float box_hit(const Ray &ray, const SceneObject &object) {
+float box_hit(const Ray &ray, const scene::SceneObject &object) {
     const BoundingBox box{object.position, {object.size.x / 2, object.size.y / 2, object.size.z / 2}};
     float distance;
     if (box.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
@@ -74,25 +73,25 @@ float box_hit(const Ray &ray, const SceneObject &object) {
 }
 } // namespace
 
-int pick_object(const SceneDocument &document, const Camera &camera, float x, float y, float width, float height) {
+scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
+                            float x, float y, float width, float height) {
     if (width <= 0 || height <= 0) {
-        return -1;
+        return 0;
     }
     const Ray ray = viewport_ray(camera, x, y, width, height);
-    int selected = -1;
-    float nearest = 250.0f;
-    for (std::size_t index = 0; index < document.objects.size(); ++index) {
-        const auto &object = document.objects[index];
-        const float distance = object.shape == Shape::Box ? box_hit(ray, object) : column_hit(ray, object);
+    scene::EntityId selected = 0;
+    float nearest = scene::Camera::far_clip;
+    for (const auto &object : document.objects) {
+        const float distance = object.shape == scene::Shape::Box ? box_hit(ray, object) : column_hit(ray, object);
         if (distance < nearest) {
             nearest = distance;
-            selected = static_cast<int>(index);
+            selected = object.id;
         }
     }
     return selected;
 }
 
-std::optional<XMFLOAT3> ground_point(const Camera &camera, float x, float y, float width, float height,
+std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y, float width, float height,
                                     float elevation) {
     if (width <= 0 || height <= 0) {
         return std::nullopt;
@@ -102,13 +101,13 @@ std::optional<XMFLOAT3> ground_point(const Camera &camera, float x, float y, flo
         return std::nullopt;
     }
     const float distance = (elevation - camera.position.y) / ray.direction.y;
-    if (distance <= 0 || distance >= 250) {
+    if (distance <= 0 || distance >= scene::Camera::far_clip) {
         return std::nullopt;
     }
     return XMFLOAT3{ray.origin.x + ray.direction.x * distance, elevation, ray.origin.z + ray.direction.z * distance};
 }
 
-void save_scene_file(const std::filesystem::path &path, const SceneDocument &document) {
+void save_scene_file(const std::filesystem::path &path, const scene::SceneDocument &document) {
     auto temporary = path;
     temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
     try {
@@ -116,7 +115,7 @@ void save_scene_file(const std::filesystem::path &path, const SceneDocument &doc
         if (!target) {
             throw std::runtime_error("Could not create a temporary scene file in the selected directory.");
         }
-        write_scene(target, document);
+        scene::write_scene(target, document);
         target.close();
         if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
             throw std::runtime_error("Could not save the scene to the selected file.");

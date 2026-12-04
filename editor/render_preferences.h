@@ -4,16 +4,12 @@
 
 namespace tajs::editor {
 
-struct RenderPreferences {
-    unsigned shadow_technique = 0;
-    bool ambient_occlusion = true;
-    bool screen_reflections = false;
-    float exposure_ev = 0;
+struct EditorPreferences {
     bool gpu_timings = true;
 };
 
-std::filesystem::path render_preferences_path();
-RenderPreferences load_render_preferences(const std::filesystem::path &path);
-void save_render_preferences(const std::filesystem::path &path, const RenderPreferences &preferences);
+std::filesystem::path editor_preferences_path();
+EditorPreferences load_editor_preferences(const std::filesystem::path &path);
+void save_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences);
 
 } // namespace tajs::editor

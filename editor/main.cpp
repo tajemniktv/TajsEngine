@@ -73,12 +73,16 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
         scenes = {options.scene};
     }
     for (const auto &path : scenes) {
-        const auto scene = load_scene(path);
+        const auto scene = tajs::scene::read_scene(path);
         renderer.set_scene(scene, true);
+        auto frame = frame_options(scene.render_settings);
+        frame.ambient_occlusion &= options.ambient_occlusion;
+        frame.screen_reflections |= options.screen_reflections;
         for (unsigned technique = 0; technique < techniques.size(); ++technique) {
             for (unsigned index = 0; index < outputs.size(); ++index) {
-                renderer.draw(scene.camera, {static_cast<Technique>(technique), static_cast<Output>(index),
-                                             options.ambient_occlusion, options.screen_reflections});
+                frame.technique = static_cast<Technique>(technique);
+                frame.output = static_cast<Output>(index);
+                renderer.draw(scene.camera, frame);
                 const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
                                       outputs[index].file_stem + L".png";
                 tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());

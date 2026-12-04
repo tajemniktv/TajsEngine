@@ -2,6 +2,7 @@
 
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/scene/document.h"
 
 #include <array>
 
@@ -14,11 +15,13 @@ enum class Action : unsigned {
     Open = 100, Save, SaveAs, NewScene, Courtyard, Fixture, Capture, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings,
-    ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings,
-    SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure
+    ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
+    SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
+    CommitRenderParameter
 };
 
 enum class Field : unsigned { Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic, Count };
+enum class RenderParameter : unsigned { AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, Count };
 
 struct Event {
     Action action;
@@ -34,8 +37,8 @@ public:
     Workspace &operator=(const Workspace &) = delete;
 
     std::vector<Event> take_events();
-    void set_scene(const renderer::SceneDocument &document);
-    void set_inspector(const renderer::SceneDocument &document, int selection);
+    void set_scene(const scene::SceneDocument &document);
+    void set_inspector(const scene::SceneDocument &document, int selection);
     void set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, bool gpu_timings);
     void set_status(std::wstring message);
@@ -45,6 +48,8 @@ public:
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
 private:
+    enum class SettingsCategory : unsigned { Lighting, Indirect, Display };
+
     struct Button {
         Action action;
         HWND handle;
@@ -53,13 +58,16 @@ private:
     HWND button(Action action, const wchar_t *label);
     HWND control(const wchar_t *type, const wchar_t *text, unsigned id, DWORD style);
     HWND combo(unsigned id);
+    HWND number_field(unsigned id, UINT_PTR subclass);
     HWND button_handle(Action action) const;
     std::optional<LRESULT> message(UINT type, WPARAM wparam, LPARAM lparam);
     void layout();
     void paint();
+    void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
     void sync_panels();
+    void refresh_settings();
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
                                          UINT_PTR id, DWORD_PTR context);
 
@@ -67,10 +75,14 @@ private:
     std::vector<Button> buttons_;
     std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
     std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
+    std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
     HWND output_choice_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
+    HWND settings_category_ = nullptr;
+    HWND scene_scope_ = nullptr;
+    HWND editor_scope_ = nullptr;
     HFONT body_ = nullptr;
     HFONT heading_ = nullptr;
     HFONT title_ = nullptr;
@@ -88,7 +100,9 @@ private:
     int selection_ = no_selection;
     bool move_tool_ = false;
     bool settings_panel_ = false;
+    bool editor_settings_ = false;
     bool gpu_timings_ = true;
+    SettingsCategory category_ = SettingsCategory::Lighting;
     renderer::FrameOptions frame_;
 };
 

@@ -2,7 +2,7 @@
 
 #include <DirectXMath.h>
 
-namespace tajs::renderer {
+namespace tajs::assets {
 
 struct SurfaceMaterial {
     DirectX::XMFLOAT3 base_color{0.55f, 0.45f, 0.35f};
@@ -10,4 +10,4 @@ struct SurfaceMaterial {
     float metallic = 0;
 };
 
-} // namespace tajs::renderer
+} // namespace tajs::assets

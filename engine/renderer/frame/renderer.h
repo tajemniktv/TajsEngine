@@ -9,6 +9,7 @@
 
 namespace tajs::renderer {
 
+enum class FrameDestination { Offscreen, Window };
 enum class Technique { Hard, Filtered, Soft, RayTraced };
 enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections };
 enum class Stage : unsigned { Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Preview, Count };
@@ -19,6 +20,19 @@ struct FrameOptions {
     bool ambient_occlusion = true;
     bool screen_reflections = false;
     float exposure_ev = 0;
+    float ao_radius = 1.15f;
+    float ao_intensity = 2.4f;
+    float reflection_range = 28;
+    float reflection_strength = 0.35f;
+    float shadow_filter_scale = 1;
+};
+
+FrameOptions frame_options(const scene::RenderSettings &settings);
+
+struct SceneUploadStats {
+    unsigned meshes_in_use = 0;
+    std::size_t instance_bytes = 0;
+    bool ray_bvh_rebuilt = false;
 };
 
 struct PassTimings {
@@ -66,22 +80,25 @@ class Renderer {
 public:
     Renderer(graphics::Device &graphics, const std::filesystem::path &assets);
 
-    void set_scene(const Scene &scene, bool ray_shadows);
+    SceneUploadStats set_scene(const scene::SceneDocument &document, bool ray_shadows);
     void resize(unsigned width, unsigned height);
-    void draw(const Camera &camera, FrameOptions options, const Bounds *selection = nullptr);
+    void draw(const scene::Camera &camera, FrameOptions options, FrameDestination destination = FrameDestination::Offscreen,
+              const scene::Bounds *selection = nullptr);
     std::vector<std::uint8_t> capture();
     const PassTimings &timings() const { return timings_; }
 
 private:
     void make_pipelines(const std::filesystem::path &assets);
     void make_shadow_map();
+    void make_primitive_meshes();
+    void draw_geometry(ID3D12GraphicsCommandList &list) const;
     void draw_shadow_map(ID3D12GraphicsCommandList &list);
     void draw_surfaces(ID3D12GraphicsCommandList &list);
-    void draw_visibility(ID3D12GraphicsCommandList &list, Technique technique);
-    void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection);
+    void draw_visibility(ID3D12GraphicsCommandList &list, FrameOptions options);
+    void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection, FrameOptions options);
     void draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion);
     void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection);
-    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const Bounds *selection);
+    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection);
 
     graphics::Device &graphics_;
     PassTimings timings_;
@@ -92,12 +109,21 @@ private:
                                                 outline_pipeline_, occlusion_pipeline_, surface_pipeline_,
                                                 reflections_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> vertices_, indices_, shadow_, view_depth_, visibility_, lighting_,
+    Microsoft::WRL::ComPtr<ID3D12Resource> shadow_, view_depth_, visibility_, lighting_,
                                           occlusion_, preview_, normals_, reflections_, ray_nodes_, ray_triangles_;
     DirectX::XMFLOAT4X4 light_view_projection_{};
     DirectX::XMFLOAT4 direction_to_light_{};
-    unsigned vertex_count_ = 0;
-    unsigned index_count_ = 0;
+    struct PrimitiveMesh {
+        std::vector<Vertex> corners;
+        Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
+        D3D12_VERTEX_BUFFER_VIEW vertex_view{};
+        D3D12_INDEX_BUFFER_VIEW index_view{};
+    };
+
+    std::array<PrimitiveMesh, 2> meshes_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
+    std::vector<SceneInstance> instances_;
+    bool ray_geometry_current_ = false;
     unsigned width_ = 0;
     unsigned height_ = 0;
 };

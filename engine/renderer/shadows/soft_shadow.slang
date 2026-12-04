@@ -1,5 +1,9 @@
 #include "frame.slangh"
 
+cbuffer ShadowFilter : register(b1) {
+    float filter_scale;
+};
+
 float depth_gap(float3 receiver, float2 gradient, int2 size, int2 tap) {
     // A single map has no fallback cascade. Untouched coverage is lit.
     if (any(tap < 0) || any(tap >= size)) {
@@ -50,7 +54,7 @@ float SoftVisibility(Surface input) : SV_Target {
 
     // Adapt the PCSS blocker search to a directional emitter. A small angular
     // radius gives a world-space penumbra proportional to blocker separation.
-    const float emitter_tan_half_angle = 0.0262; // Approximately 1.5 degrees.
+    const float emitter_tan_half_angle = 0.0262 * filter_scale; // Approximately 1.5 degrees at the default scale.
     const float max_radius_texels = 8.0;
     const float radius_per_depth = emitter_tan_half_angle * length(world_per_depth) / world_texel;
     const float search_step = clamp(receiver.z * radius_per_depth, 2.0, max_radius_texels) * 0.5;

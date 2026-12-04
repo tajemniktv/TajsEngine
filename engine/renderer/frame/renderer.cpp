@@ -19,6 +19,24 @@ using graphics::check;
 using graphics::create_texture_2d;
 using graphics::load_shader;
 using graphics::Device;
+using scene::Bounds;
+using scene::Camera;
+
+bool same_point(const XMFLOAT3 &left, const XMFLOAT3 &right) {
+    return left.x == right.x && left.y == right.y && left.z == right.z;
+}
+
+bool same_transform(const SceneInstance &left, const SceneInstance &right) {
+    return left.shape == right.shape && same_point(left.data.position, right.data.position) &&
+           same_point(left.data.scale, right.data.scale);
+}
+
+bool same_instance(const SceneInstance &left, const SceneInstance &right) {
+    const auto &a = left.data.material;
+    const auto &b = right.data.material;
+    return same_point(left.data.position, right.data.position) && same_point(left.data.scale, right.data.scale) &&
+           same_point(a.base_color, b.base_color) && a.roughness == b.roughness && a.metallic == b.metallic;
+}
 
 constexpr unsigned shadow_size = 2048;
 constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
@@ -40,10 +58,11 @@ struct FrameConstants {
     XMFLOAT4X4 light_view_projection;
     XMFLOAT4 direction_to_light;
     XMFLOAT4 camera_position;
+    XMFLOAT4 reflection_controls;
 };
 
 constexpr unsigned frame_constant_count = sizeof(FrameConstants) / sizeof(std::uint32_t);
-static_assert(frame_constant_count == 40);
+static_assert(frame_constant_count == 44);
 
 struct PreviewConstants {
     std::uint32_t mode;
@@ -51,17 +70,24 @@ struct PreviewConstants {
     std::uint32_t reflections;
     float camera_near;
     float camera_far;
-    std::array<std::uint32_t, 11> padding{};
+    float reflection_strength;
+    std::array<std::uint32_t, 10> padding{};
 };
 static_assert(sizeof(PreviewConstants) == pass_constant_count * sizeof(std::uint32_t));
 
 constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
     {"POSITION", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, position), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
     {"NORMAL", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, normal), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-    {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, material) + offsetof(SurfaceMaterial, base_color),
-     D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, material) + offsetof(SurfaceMaterial, roughness),
-     D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+    {"TEXCOORD", 0, DXGI_FORMAT_R32G32B32_FLOAT, 1, offsetof(InstanceData, position),
+     D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+    {"TEXCOORD", 1, DXGI_FORMAT_R32G32B32_FLOAT, 1, offsetof(InstanceData, scale),
+     D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+    {"COLOR", 0, DXGI_FORMAT_R32G32B32_FLOAT, 1,
+     offsetof(InstanceData, material) + offsetof(assets::SurfaceMaterial, base_color),
+     D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1},
+    {"TEXCOORD", 2, DXGI_FORMAT_R32G32_FLOAT, 1,
+     offsetof(InstanceData, material) + offsetof(assets::SurfaceMaterial, roughness),
+     D3D12_INPUT_CLASSIFICATION_PER_INSTANCE_DATA, 1}
 };
 
 D3D12_SHADER_BYTECODE bytecode(const std::vector<std::byte> &shader) {
@@ -116,6 +142,7 @@ Renderer::Renderer(Device &graphics, const std::filesystem::path &assets)
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, ray_triangles_srv + 1,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) {
     make_shadow_map();
+    make_primitive_meshes();
     make_pipelines(assets);
 }
 
@@ -243,39 +270,139 @@ void Renderer::make_shadow_map() {
     shader_view(device, *shadow_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(static_cast<unsigned>(Output::ShadowMap)));
 }
 
-void Renderer::set_scene(const Scene &scene, bool ray_shadows) {
-    const auto mesh = index_mesh(scene.vertices);
-    if (mesh.vertices.empty()) {
-        vertices_.Reset();
-        indices_.Reset();
-        ray_nodes_.Reset();
-        ray_triangles_.Reset();
-    } else {
-        const auto ray_scene = ray_shadows ? build_ray_bvh(scene.vertices) : RayBvh{};
-        std::vector<graphics::StaticBufferUpload> uploads{
-            {std::as_bytes(std::span(mesh.vertices)), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene vertices"},
-            {std::as_bytes(std::span(mesh.indices)), D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Scene indices"}
+FrameOptions frame_options(const scene::RenderSettings &settings) {
+    return {.technique = static_cast<Technique>(settings.shadow_technique),
+            .ambient_occlusion = settings.ambient_occlusion,
+            .screen_reflections = settings.screen_reflections,
+            .exposure_ev = settings.exposure_ev,
+            .ao_radius = settings.ao_radius,
+            .ao_intensity = settings.ao_intensity,
+            .reflection_range = settings.reflection_range,
+            .reflection_strength = settings.reflection_strength,
+            .shadow_filter_scale = settings.shadow_filter_scale};
+}
+
+void Renderer::make_primitive_meshes() {
+    for (const auto shape : {scene::Shape::Box, scene::Shape::Column}) {
+        auto &primitive = meshes_[static_cast<unsigned>(shape)];
+        primitive.corners = primitive_vertices(shape);
+        const auto mesh = index_mesh(primitive.corners);
+        const graphics::StaticBufferUpload uploads[] = {
+            {std::as_bytes(std::span(mesh.vertices)), D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Primitive vertices"},
+            {std::as_bytes(std::span(mesh.indices)), D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Primitive indices"}
         };
-        if (!ray_scene.nodes.empty()) {
-            uploads.push_back({std::as_bytes(std::span(ray_scene.nodes)), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Ray BVH nodes"});
-            uploads.push_back({std::as_bytes(std::span(ray_scene.triangles)), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Ray BVH triangles"});
-        }
         auto buffers = graphics::upload_static_buffers(graphics_, uploads);
-        vertices_ = std::move(buffers[0]);
-        indices_ = std::move(buffers[1]);
+        primitive.vertices = std::move(buffers[0]);
+        primitive.indices = std::move(buffers[1]);
+        primitive.vertex_view = {primitive.vertices->GetGPUVirtualAddress(),
+                                 static_cast<UINT>(uploads[0].bytes.size()), sizeof(Vertex)};
+        primitive.index_view = {primitive.indices->GetGPUVirtualAddress(),
+                                static_cast<UINT>(uploads[1].bytes.size()), DXGI_FORMAT_R32_UINT};
+    }
+}
+
+SceneUploadStats Renderer::set_scene(const scene::SceneDocument &document, bool ray_shadows) {
+    auto scene = build_scene(document);
+    SceneUploadStats stats;
+    std::array<bool, 2> mesh_used{};
+    for (const auto &instance : scene.instances) {
+        mesh_used[static_cast<unsigned>(instance.shape)] = true;
+    }
+    stats.meshes_in_use = static_cast<unsigned>(std::ranges::count(mesh_used, true));
+    const bool instance_count_changed = instances_.size() != scene.instances.size();
+    const bool transforms_changed = instance_count_changed ||
+                                    !std::ranges::equal(instances_, scene.instances, same_transform);
+    const bool rebuild_bvh = ray_shadows && (transforms_changed || !ray_geometry_current_);
+    RayBvh ray_scene;
+    if (rebuild_bvh) {
+        std::size_t corner_count = 0;
+        for (const auto &instance : scene.instances) {
+            corner_count += meshes_[static_cast<unsigned>(instance.shape)].corners.size();
+        }
+        std::vector<Vertex> corners;
+        corners.reserve(corner_count);
+        for (const auto &instance : scene.instances) {
+            const auto origin = XMLoadFloat3(&instance.data.position);
+            const auto scale = XMLoadFloat3(&instance.data.scale);
+            for (auto vertex : meshes_[static_cast<unsigned>(instance.shape)].corners) {
+                XMStoreFloat3(&vertex.position, XMLoadFloat3(&vertex.position) * scale + origin);
+                corners.push_back(vertex);
+            }
+        }
+        ray_scene = build_ray_bvh(corners);
+        stats.ray_bvh_rebuilt = true;
+    }
+
+    struct InstanceUpdate {
+        std::size_t first;
+        std::size_t count;
+    };
+
+    std::vector<InstanceUpdate> updates;
+    std::vector<InstanceData> instance_data;
+    if (instance_count_changed) {
+        instance_data.reserve(scene.instances.size());
+        for (const auto &instance : scene.instances) {
+            instance_data.push_back(instance.data);
+        }
+    } else {
+        for (std::size_t first = 0; first < instances_.size();) {
+            if (same_instance(instances_[first], scene.instances[first])) {
+                ++first;
+                continue;
+            }
+            std::size_t end = first;
+            do {
+                instance_data.push_back(scene.instances[end++].data);
+            } while (end < instances_.size() && !same_instance(instances_[end], scene.instances[end]));
+            updates.push_back({first, end - first});
+            first = end;
+        }
+    }
+    const auto instance_bytes = std::as_bytes(std::span(instance_data));
+    std::vector<graphics::StaticBufferUpload> uploads;
+    if (instance_count_changed && !instance_bytes.empty()) {
+        uploads.push_back({instance_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene instances"});
+    }
+    if (!ray_scene.nodes.empty()) {
+        uploads.push_back({std::as_bytes(std::span(ray_scene.nodes)), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Ray BVH nodes"});
+        uploads.push_back({std::as_bytes(std::span(ray_scene.triangles)), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Ray BVH triangles"});
+    }
+    auto buffers = graphics::upload_static_buffers(graphics_, uploads);
+    if (instance_count_changed) {
+        instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
+        stats.instance_bytes = instance_bytes.size();
+    } else if (!updates.empty()) {
+        auto staging = graphics_.upload(instance_bytes);
+        auto &list = graphics_.begin();
+        constexpr auto vertex_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        constexpr auto copy_state = D3D12_RESOURCE_STATE_COPY_DEST;
+        Device::transition(list, *instance_buffer_.Get(), vertex_state, copy_state);
+        std::size_t source_offset = 0;
+        for (const auto [first, count] : updates) {
+            const auto length = count * sizeof(InstanceData);
+            list.CopyBufferRegion(instance_buffer_.Get(), first * sizeof(InstanceData), staging.Get(), source_offset, length);
+            source_offset += length;
+        }
+        stats.instance_bytes = instance_bytes.size();
+        Device::transition(list, *instance_buffer_.Get(), copy_state, vertex_state);
+        graphics_.submit();
+    }
+
+    instances_ = std::move(scene.instances);
+    if (transforms_changed || rebuild_bvh) {
         ray_nodes_.Reset();
         ray_triangles_.Reset();
-        if (buffers.size() == 4) {
-            ray_nodes_ = std::move(buffers[2]);
-            ray_triangles_ = std::move(buffers[3]);
+        ray_geometry_current_ = rebuild_bvh;
+        if (!ray_scene.nodes.empty()) {
+            ray_nodes_ = std::move(buffers[buffers.size() - 2]);
+            ray_triangles_ = std::move(buffers.back());
             structured_view(graphics_.native(), *ray_nodes_.Get(), static_cast<unsigned>(ray_scene.nodes.size()),
                             sizeof(RayBvhNode), srvs_.cpu(ray_nodes_srv));
             structured_view(graphics_.native(), *ray_triangles_.Get(), static_cast<unsigned>(ray_scene.triangles.size()),
                             sizeof(RayTriangle), srvs_.cpu(ray_triangles_srv));
         }
     }
-    vertex_count_ = static_cast<unsigned>(mesh.vertices.size());
-    index_count_ = static_cast<unsigned>(mesh.indices.size());
 
     const auto minimum = XMLoadFloat3(&scene.min);
     const auto maximum = XMLoadFloat3(&scene.max);
@@ -288,6 +415,31 @@ void Renderer::set_scene(const Scene &scene, bool ray_shadows) {
     const auto projection = XMMatrixOrthographicLH(2 * radius, 2 * radius, radius * 0.9f, radius * 3.1f);
     XMStoreFloat4x4(&light_view_projection_, view * projection);
     XMStoreFloat4(&direction_to_light_, light);
+    return stats;
+}
+
+void Renderer::draw_geometry(ID3D12GraphicsCommandList &list) const {
+    if (instances_.empty()) {
+        return;
+    }
+    const D3D12_VERTEX_BUFFER_VIEW instance_view{instance_buffer_->GetGPUVirtualAddress(),
+        static_cast<UINT>(instances_.size() * sizeof(InstanceData)), sizeof(InstanceData)};
+    list.IASetVertexBuffers(1, 1, &instance_view);
+
+    // Keep scene order when two primitives cover the same depth.
+    for (std::size_t first = 0; first < instances_.size();) {
+        const auto shape = instances_[first].shape;
+        std::size_t end = first + 1;
+        while (end < instances_.size() && instances_[end].shape == shape) {
+            ++end;
+        }
+        const auto &mesh = meshes_[static_cast<unsigned>(shape)];
+        list.IASetVertexBuffers(0, 1, &mesh.vertex_view);
+        list.IASetIndexBuffer(&mesh.index_view);
+        const auto index_count = static_cast<UINT>(mesh.index_view.SizeInBytes / sizeof(std::uint32_t));
+        list.DrawIndexedInstanced(index_count, static_cast<UINT>(end - first), 0, 0, static_cast<UINT>(first));
+        first = end;
+    }
 }
 
 void Renderer::resize(unsigned width, unsigned height) {
@@ -345,7 +497,7 @@ void Renderer::resize(unsigned width, unsigned height) {
     height_ = height;
 }
 
-void Renderer::draw(const Camera &camera, FrameOptions options, const Bounds *selection) {
+void Renderer::draw(const Camera &camera, FrameOptions options, FrameDestination destination, const Bounds *selection) {
     auto &list = graphics_.begin();
     const auto projection = Camera::projection(static_cast<float>(width_) / height_);
     const auto view_projection = camera.view() * projection;
@@ -354,22 +506,13 @@ void Renderer::draw(const Camera &camera, FrameOptions options, const Bounds *se
     frame.light_view_projection = light_view_projection_;
     frame.direction_to_light = direction_to_light_;
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1};
+    frame.reflection_controls.x = options.reflection_range;
 
     ID3D12DescriptorHeap *heaps[] = {srvs_.native()};
     list.SetDescriptorHeaps(1, heaps);
     list.SetGraphicsRootSignature(root_.Get());
     list.SetGraphicsRoot32BitConstants(0, frame_constant_count, &frame, 0);
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    if (vertices_) {
-        const D3D12_VERTEX_BUFFER_VIEW vertex_view{vertices_->GetGPUVirtualAddress(),
-                                                  vertex_count_ * static_cast<UINT>(sizeof(Vertex)), sizeof(Vertex)};
-        list.IASetVertexBuffers(0, 1, &vertex_view);
-        const D3D12_INDEX_BUFFER_VIEW index_view{indices_->GetGPUVirtualAddress(),
-                                               index_count_ * static_cast<UINT>(sizeof(std::uint32_t)),
-                                               DXGI_FORMAT_R32_UINT};
-        list.IASetIndexBuffer(&index_view);
-    }
-
     const bool use_shadow_map = options.technique != Technique::RayTraced || options.output == Output::ShadowMap;
     const bool use_occlusion = options.ambient_occlusion || options.output == Output::Occlusion;
     const bool use_reflections = options.output == Output::Reflections ||
@@ -381,10 +524,10 @@ void Renderer::draw(const Camera &camera, FrameOptions options, const Bounds *se
     timestamps_.stamp(list, static_cast<unsigned>(Stage::Surface));
     draw_surfaces(list);
     timestamps_.stamp(list, static_cast<unsigned>(Stage::Visibility));
-    draw_visibility(list, options.technique);
+    draw_visibility(list, options);
     timestamps_.stamp(list, static_cast<unsigned>(Stage::Occlusion));
     if (use_occlusion) {
-        draw_occlusion(list, projection);
+        draw_occlusion(list, projection, options);
     }
     timestamps_.stamp(list, static_cast<unsigned>(Stage::Lighting));
     draw_lighting(list, options.ambient_occlusion);
@@ -396,9 +539,12 @@ void Renderer::draw(const Camera &camera, FrameOptions options, const Bounds *se
     draw_preview(list, options, selection);
     timestamps_.stamp(list, static_cast<unsigned>(Stage::Count));
     Device::transition(list, *view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    graphics_.copy_to_back_buffer(*preview_.Get());
+    const bool present = destination == FrameDestination::Window;
+    if (present) {
+        graphics_.copy_to_back_buffer(*preview_.Get());
+    }
     timestamps_.resolve(list);
-    graphics_.submit(true);
+    graphics_.submit(present);
     timestamps_.read(timings_.milliseconds);
     if (!use_shadow_map) {
         timings_.milliseconds[static_cast<unsigned>(Stage::Shadow)] = 0.0;
@@ -419,9 +565,7 @@ void Renderer::draw_shadow_map(ID3D12GraphicsCommandList &list) {
     list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
     list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
     list.SetPipelineState(shadow_pipeline_.Get());
-    if (index_count_) {
-        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
-    }
+    draw_geometry(list);
     Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -436,15 +580,14 @@ void Renderer::draw_surfaces(ID3D12GraphicsCommandList &list) {
     list.ClearRenderTargetView(target, empty_background, 0, nullptr);
     list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
     list.SetPipelineState(surface_pipeline_.Get());
-    if (index_count_) {
-        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
-    }
+    draw_geometry(list);
     Device::transition(list, *normals_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
     Device::transition(list, *view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
 }
 
-void Renderer::draw_visibility(ID3D12GraphicsCommandList &list, Technique technique) {
+void Renderer::draw_visibility(ID3D12GraphicsCommandList &list, FrameOptions options) {
+    const auto technique = options.technique;
     Device::transition(list, *visibility_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     viewport(list, width_, height_);
@@ -459,14 +602,18 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList &list, Technique techni
         list.SetGraphicsRootDescriptorTable(4, srvs_.gpu(ray_nodes_srv));
         list.SetGraphicsRootDescriptorTable(5, srvs_.gpu(ray_triangles_srv));
     }
-    if (index_count_ && (technique != Technique::RayTraced || ray_nodes_)) {
-        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
+    if (technique == Technique::Filtered || technique == Technique::Soft) {
+        const float parameters[pass_constant_count] = {options.shadow_filter_scale};
+        list.SetGraphicsRoot32BitConstants(2, pass_constant_count, parameters, 0);
+    }
+    if (technique != Technique::RayTraced || ray_nodes_) {
+        draw_geometry(list);
     }
     Device::transition(list, *visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_occlusion(ID3D12GraphicsCommandList &list, const XMMATRIX &projection) {
+void Renderer::draw_occlusion(ID3D12GraphicsCommandList &list, const XMMATRIX &projection, FrameOptions options) {
     Device::transition(list, *occlusion_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto target = rtvs_.cpu(3);
@@ -476,7 +623,8 @@ void Renderer::draw_occlusion(ID3D12GraphicsCommandList &list, const XMMATRIX &p
     list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Normals)));
     XMFLOAT4X4 matrix;
     XMStoreFloat4x4(&matrix, projection);
-    const float parameters[pass_constant_count] = {matrix._11, matrix._22, matrix._33, matrix._43};
+    const float parameters[pass_constant_count] = {matrix._11, matrix._22, matrix._33, matrix._43,
+                                                  options.ao_radius, options.ao_intensity};
     list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(parameters)), parameters, 0);
     list.SetPipelineState(occlusion_pipeline_.Get());
     list.DrawInstanced(3, 1, 0, 0);
@@ -496,9 +644,7 @@ void Renderer::draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlu
     const std::uint32_t options[pass_constant_count] = {ambient_occlusion ? 1U : 0U};
     list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(options)), options, 0);
     list.SetPipelineState(lighting_pipeline_.Get());
-    if (index_count_) {
-        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
-    }
+    draw_geometry(list);
     Device::transition(list, *lighting_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -536,7 +682,8 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions option
     list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(index));
     list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
     const PreviewConstants constants{outputs[index].preview_mode, options.exposure_ev,
-        output == Output::Lighting && options.screen_reflections ? 1U : 0U, Camera::near_clip, Camera::far_clip};
+        output == Output::Lighting && options.screen_reflections ? 1U : 0U, Camera::near_clip, Camera::far_clip,
+        options.reflection_strength};
     list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
     list.DrawInstanced(3, 1, 0, 0);
     if (selection && output == Output::Lighting) {

@@ -2,7 +2,7 @@
 
 TajsEngine is a standalone Direct3D 12 editor for real-time rendering experiments. Edit a scene in the live engine viewport, then inspect the passes that produce its image.
 
-## Build on Windows
+## Build on Windows x64
 
 Use CMake 4.4 or newer, Ninja, the Windows SDK, MSVC with C++23 support, and `slangc` with DXIL support. The Vulkan SDK ships the shader compiler used for local builds. Put it on `PATH` or configure with `-DSLANG_COMPILER=C:/path/to/slangc.exe`. Open a Visual Studio Developer PowerShell before running these commands.
 
@@ -30,13 +30,13 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
 | Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
-| Render settings or Ctrl+, | Choose the shadow technique, ambient occlusion, screen-space reflections, exposure, and GPU timing display |
+| Settings or Ctrl+, | Tune shadows, ambient occlusion, screen-space reflections, and exposure under Scene. Toggle GPU timing display under Editor |
 | Output or 1–7 | Inspect final lighting, camera depth, surface normals, the shadow map, visibility, ambient occlusion, or reflections |
 | Save PNG or F12 | Save the selected output as a PNG |
 
-Render settings are saved per user at `%LOCALAPPDATA%\TajemnikTV\TajsEngine\settings.ini`. Restore defaults resets these preferences and leaves the scene document intact.
+Scene settings apply to the live viewport, participate in undo, and are written with Ctrl+S to the `.scene` file. Editor preferences such as GPU timing display are saved per user at `%LOCALAPPDATA%\TajemnikTV\TajsEngine\settings.ini`. Restore Defaults resets the current settings scope.
 
-For repeatable captures, run the offscreen mode. It renders seven outputs for each shadow technique from the scene's default camera. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
+For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera, and renders seven outputs for each shadow technique. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
 ```powershell
 .\cmake-build-debug\TajsEngine.exe --capture-dir .codex\temp\captures

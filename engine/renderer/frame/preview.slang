@@ -7,6 +7,7 @@ cbuffer Preview : register(b1) {
     uint composite_reflections;
     float camera_near;
     float camera_far;
+    float reflection_strength;
 };
 
 Texture2D<float4> reflected_light : register(t1);
@@ -46,7 +47,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target {
         light *= value.a;
     } else if (composite_reflections != 0) {
         const float4 reflection = reflected_light.Load(int3(int2(input.position.xy), 0));
-        light += reflection.rgb * (reflection.a * 0.35);
+        light += reflection.rgb * (reflection.a * reflection_strength);
     }
     return float4(display_rgb(light * exp2(exposure_ev)), 1);
 }

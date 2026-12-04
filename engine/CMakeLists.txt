@@ -1,0 +1,40 @@
+add_library(tajs_engine STATIC
+    graphics/commands/command_queue.cpp
+    graphics/d3d12/device.cpp
+    graphics/descriptors/descriptor_heap.cpp
+    graphics/diagnostics/gpu_timestamps.cpp
+    graphics/memory/static_upload.cpp
+    graphics/presentation/swap_chain.cpp
+    graphics/resources/resource.cpp
+    graphics/shaders/bytecode.cpp
+    graphics/synchronization/fence.cpp
+    platform/png.cpp
+    platform/window.cpp
+    renderer/frame/renderer.cpp
+    renderer/geometry/indexed_mesh.cpp
+    renderer/geometry/scene.cpp
+    renderer/transport/ray_bvh.cpp
+    scene/document.cpp
+)
+add_library(Tajs::Engine ALIAS tajs_engine)
+
+target_compile_features(tajs_engine PUBLIC cxx_std_23)
+target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
+target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
+target_link_libraries(tajs_engine PRIVATE d3d12 dxgi comdlg32 dwmapi ole32 windowscodecs)
+if(MSVC)
+    target_compile_options(tajs_engine PRIVATE /W4 /permissive-)
+endif()
+
+set(boundary_check "${PROJECT_SOURCE_DIR}/cmake/CheckEngineBoundary.cmake")
+include("${boundary_check}")
+tajs_engine_sources(engine_sources "${CMAKE_CURRENT_SOURCE_DIR}" CONFIGURE_DEPENDS)
+set(boundary_stamp "${CMAKE_CURRENT_BINARY_DIR}/engine-boundary.stamp")
+add_custom_command(OUTPUT "${boundary_stamp}"
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE_ROOT=${CMAKE_CURRENT_SOURCE_DIR}" -P "${boundary_check}"
+    COMMAND "${CMAKE_COMMAND}" -E touch "${boundary_stamp}"
+    DEPENDS "${boundary_check}" ${engine_sources}
+    VERBATIM
+)
+add_custom_target(tajs_engine_boundary DEPENDS "${boundary_stamp}")
+add_dependencies(tajs_engine tajs_engine_boundary)

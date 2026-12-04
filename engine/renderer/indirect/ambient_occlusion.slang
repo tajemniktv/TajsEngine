@@ -4,12 +4,12 @@ Texture2D<float4> camera_normal_roughness : register(t1);
 
 cbuffer OcclusionProjection : register(b1) {
     float4 projection_coefficients; // Camera::projection _11, _22, _33, _43.
+    float radius;
+    float intensity;
 };
 
 static const uint pair_count = 12;
-static const float radius = 1.15;
 static const float horizon = 0.085;
-static const float intensity = 2.4;
 
 // ASSAO disk offsets and tap weights. Every offset is also sampled mirrored.
 static const float3 sample_pairs[pair_count] = {

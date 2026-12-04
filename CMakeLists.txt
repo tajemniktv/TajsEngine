@@ -1,32 +1,37 @@
 cmake_minimum_required(VERSION 4.4)
 project(TajsEngine LANGUAGES CXX)
 
+if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
+    message(FATAL_ERROR "TajsEngine requires a Windows x64 target.")
+endif()
+
+string(TOLOWER "${CMAKE_CXX_COMPILER_ARCHITECTURE_ID}" target_architecture)
+if(target_architecture STREQUAL "")
+    include(CheckCXXSourceCompiles)
+    check_cxx_source_compiles([=[
+        #if defined(_M_ARM64EC) || (!defined(_M_X64) && !defined(__x86_64__))
+        #error The compiler target does not use the x64 ABI
+        #endif
+        int main() { return 0; }
+    ]=] tajs_target_x64)
+    if(tajs_target_x64)
+        set(target_architecture x64)
+    endif()
+endif()
+if(NOT target_architecture MATCHES "^(x64|x86_64|amd64)$")
+    message(FATAL_ERROR "TajsEngine requires a Windows x64 target.")
+endif()
+
+add_subdirectory(engine)
+
 add_executable(TajsEngine
     editor/main.cpp
     editor/editor.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/workspace.cpp
-    engine/graphics/commands/command_queue.cpp
-    engine/graphics/d3d12/device.cpp
-    engine/graphics/descriptors/descriptor_heap.cpp
-    engine/graphics/diagnostics/gpu_timestamps.cpp
-    engine/graphics/memory/static_upload.cpp
-    engine/graphics/presentation/swap_chain.cpp
-    engine/graphics/resources/resource.cpp
-    engine/graphics/shaders/bytecode.cpp
-    engine/graphics/synchronization/fence.cpp
-    engine/platform/png.cpp
-    engine/platform/window.cpp
-    engine/renderer/frame/renderer.cpp
-    engine/renderer/geometry/indexed_mesh.cpp
-    engine/renderer/geometry/scene.cpp
-    engine/renderer/transport/ray_bvh.cpp
 )
-target_compile_features(TajsEngine PRIVATE cxx_std_23)
-target_include_directories(TajsEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
-target_compile_definitions(TajsEngine PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(TajsEngine PRIVATE d3d12 dxgi comctl32 comdlg32 dwmapi uxtheme ole32 windowscodecs)
+target_link_libraries(TajsEngine PRIVATE Tajs::Engine comctl32 comdlg32 uxtheme)
 if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()
@@ -36,7 +41,6 @@ find_program(SLANG_COMPILER NAMES slangc REQUIRED
 )
 
 set(shader_frame_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame")
-set(shader_common "${shader_frame_dir}/frame.slangh")
 set(shader_notices "${CMAKE_CURRENT_BINARY_DIR}/generated/third-party-notices.txt")
 file(GENERATE OUTPUT "${shader_notices}" CONTENT [=[
 Third-party shader notices
@@ -79,8 +83,9 @@ function(tajs_shader source entry stage)
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
         COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_frame_dir}"
             -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
-            -matrix-layout-row-major -o "${output}"
-        DEPENDS "${source}" "${shader_common}" "${SLANG_COMPILER}" ${ARGN}
+            -matrix-layout-row-major -depfile "${output}.d" -o "${output}"
+        DEPENDS "${source}" "${SLANG_COMPILER}"
+        DEPFILE "${output}.d"
         VERBATIM
     )
     set(viewer_assets ${viewer_assets} "${output}" PARENT_SCOPE)
@@ -95,12 +100,10 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/ray_shadow.sl
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/screen_reflections.slang" ScreenReflections fragment)
 tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
-set(pbr_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/materials/pbr.slangh")
-set(display_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/postprocess/display.slangh")
-tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex "${pbr_source}")
-tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment "${pbr_source}")
-tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex "${display_source}")
-tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment "${display_source}")
+tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
+tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex)
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment)
 tajs_shader("${shader_frame_dir}/outline.slang" OutlineVertex vertex)
 tajs_shader("${shader_frame_dir}/outline.slang" OutlinePixel fragment)
 

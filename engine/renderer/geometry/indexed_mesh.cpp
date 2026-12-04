@@ -9,15 +9,13 @@
 namespace tajs::renderer {
 namespace {
 
-using VertexKey = std::array<std::uint32_t, 11>;
+using VertexKey = std::array<std::uint32_t, 6>;
 
 VertexKey vertex_key(const Vertex &vertex) {
     const auto bits = [](float component) { return std::bit_cast<std::uint32_t>(component); };
     return {
         bits(vertex.position.x), bits(vertex.position.y), bits(vertex.position.z),
-        bits(vertex.normal.x), bits(vertex.normal.y), bits(vertex.normal.z),
-        bits(vertex.material.base_color.x), bits(vertex.material.base_color.y), bits(vertex.material.base_color.z),
-        bits(vertex.material.roughness), bits(vertex.material.metallic)
+        bits(vertex.normal.x), bits(vertex.normal.y), bits(vertex.normal.z)
     };
 }
 
