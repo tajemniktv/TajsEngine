@@ -53,6 +53,11 @@ private:
     static LRESULT CALLBACK viewport_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam);
+    void begin_mouse_look(POINT position);
+    void end_mouse_look();
+    void read_raw_mouse(HRAWINPUT input);
+    void add_mouse_delta(POINT delta);
+    void cancel_pointer_interaction();
     std::filesystem::path file_dialog(bool save, const wchar_t *filter, const wchar_t *extension,
                                       const std::wstring &filename) const;
 
@@ -63,6 +68,12 @@ private:
     std::array<bool, 256> pressed_{};
     std::vector<PointerEvent> pointer_events_;
     POINT mouse_{}, mouse_delta_{};
+    struct AbsoluteMouseSample {
+        HANDLE device;
+        POINT position;
+    };
+    std::optional<AbsoluteMouseSample> absolute_mouse_;
+    bool raw_mouse_registered_ = false;
     bool looking_ = false;
     bool dragging_ = false;
     bool redraw_ = true;

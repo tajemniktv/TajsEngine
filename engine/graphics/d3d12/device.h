@@ -53,6 +53,8 @@ public:
     void enqueue_wait(ID3D12Fence &fence, std::uint64_t value);
     unsigned command_slot() const { return commands_->slot(); }
     void resize_swap_chain(unsigned width, unsigned height);
+    // Borrowed from the swap chain. Window hosts wait before starting each presented frame.
+    HANDLE frame_ready_event() const;
     void set_vsync(bool enabled) { vsync_ = enabled; }
     void copy_to_back_buffer(ID3D12Resource &image);
 

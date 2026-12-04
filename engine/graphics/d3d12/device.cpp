@@ -153,6 +153,10 @@ void Device::resize_swap_chain(unsigned width, unsigned height) try {
     throw;
 }
 
+HANDLE Device::frame_ready_event() const {
+    return swap_chain_ ? swap_chain_->frame_ready_event() : nullptr;
+}
+
 void Device::copy_to_back_buffer(ID3D12Resource &image) {
     if (!swap_chain_) {
         return;

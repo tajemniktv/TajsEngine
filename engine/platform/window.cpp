@@ -4,9 +4,12 @@
 
 #include <commdlg.h>
 #include <dwmapi.h>
+#include <hidusage.h>
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cstddef>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -23,6 +26,16 @@ constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tajsproject;*.s
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
 constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
 constexpr wchar_t mesh_asset_filter[] = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
+
+POINT raw_mouse_position(const RAWMOUSE &mouse) {
+    const bool virtual_desktop = (mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+    const int width = GetSystemMetrics(virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
+    const int height = GetSystemMetrics(virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
+    const int x = virtual_desktop ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
+    const int y = virtual_desktop ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
+    return {x + MulDiv(mouse.lLastX, std::max(0, width - 1), 65535),
+            y + MulDiv(mouse.lLastY, std::max(0, height - 1), 65535)};
+}
 }
 
 Window::Window(HMENU menu) {
@@ -217,6 +230,14 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
     }
     switch (message) {
+        case WM_ACTIVATE:
+            if (LOWORD(wparam) == WA_INACTIVE) {
+                cancel_pointer_interaction();
+            }
+            return DefWindowProcW(window_, message, wparam, lparam);
+        case WM_CANCELMODE:
+            cancel_pointer_interaction();
+            return DefWindowProcW(window_, message, wparam, lparam);
         case WM_CLOSE:
             DestroyWindow(window_);
             return 0;
@@ -259,6 +280,81 @@ LRESULT CALLBACK Window::viewport_procedure(HWND hwnd, UINT message, WPARAM wpar
     return window ? window->on_viewport_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
 }
 
+void Window::begin_mouse_look(POINT position) {
+    INPUT_MESSAGE_SOURCE source{};
+    const bool hardware_mouse = GetCurrentInputMessageSource(&source) && source.originId == IMO_HARDWARE;
+    SetFocus(viewport_);
+    SetCapture(viewport_);
+    if (GetCapture() != viewport_) {
+        return;
+    }
+    looking_ = true;
+    mouse_ = position;
+    // Injected mouse input can move the system cursor without supplying raw motion.
+    if (!hardware_mouse) {
+        return;
+    }
+    const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0, viewport_};
+    raw_mouse_registered_ = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+    if (!raw_mouse_registered_) {
+        core::log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
+    }
+}
+
+void Window::end_mouse_look() {
+    looking_ = false;
+    absolute_mouse_.reset();
+    if (std::exchange(raw_mouse_registered_, false)) {
+        const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_REMOVE, nullptr};
+        RegisterRawInputDevices(&device, 1, sizeof(device));
+    }
+}
+
+void Window::read_raw_mouse(HRAWINPUT handle) {
+    RAWINPUT data{};
+    UINT size = sizeof(data);
+    const UINT copied = GetRawInputData(handle, RID_INPUT, &data, &size, sizeof(RAWINPUTHEADER));
+    if (copied == static_cast<UINT>(-1) || copied < offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) ||
+        data.header.dwType != RIM_TYPEMOUSE) {
+        return;
+    }
+    const auto &mouse = data.data.mouse;
+    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
+        add_mouse_delta({mouse.lLastX, mouse.lLastY});
+        absolute_mouse_.reset();
+        return;
+    }
+    const POINT position = raw_mouse_position(mouse);
+    if (absolute_mouse_ && absolute_mouse_->device == data.header.hDevice) {
+        const POINT previous = absolute_mouse_->position;
+        add_mouse_delta({position.x - previous.x, position.y - previous.y});
+    }
+    absolute_mouse_ = AbsoluteMouseSample{data.header.hDevice, position};
+}
+
+void Window::add_mouse_delta(POINT delta) {
+    const auto add = [](LONG current, LONG movement) {
+        constexpr auto low = static_cast<long long>(std::numeric_limits<LONG>::min());
+        constexpr auto high = static_cast<long long>(std::numeric_limits<LONG>::max());
+        return static_cast<LONG>(std::clamp(static_cast<long long>(current) + movement, low, high));
+    };
+    mouse_delta_.x = add(mouse_delta_.x, delta.x);
+    mouse_delta_.y = add(mouse_delta_.y, delta.y);
+}
+
+void Window::cancel_pointer_interaction() {
+    if (looking_) {
+        end_mouse_look();
+    }
+    mouse_delta_ = {};
+    if (std::exchange(dragging_, false)) {
+        pointer_events_.push_back({PointerPhase::Cancel, {}});
+    }
+    if (viewport_ && GetCapture() == viewport_) {
+        ReleaseCapture();
+    }
+}
+
 LRESULT Window::on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam) {
     const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
     switch (message) {
@@ -280,18 +376,19 @@ LRESULT Window::on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam) 
             }
             return 0;
         case WM_RBUTTONDOWN:
-            if (dragging_) {
-                return 0;
+            if (!dragging_ && !looking_) {
+                begin_mouse_look(point);
             }
-            SetFocus(viewport_);
-            looking_ = true;
-            mouse_ = point;
-            SetCapture(viewport_);
             return 0;
+        case WM_INPUT:
+            if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {
+                read_raw_mouse(reinterpret_cast<HRAWINPUT>(lparam));
+            }
+            // Foreground raw messages need the normal window-procedure cleanup.
+            return DefWindowProcW(viewport_, message, wparam, lparam);
         case WM_MOUSEMOVE:
-            if (looking_) {
-                mouse_delta_.x += point.x - mouse_.x;
-                mouse_delta_.y += point.y - mouse_.y;
+            if (looking_ && !raw_mouse_registered_) {
+                add_mouse_delta({point.x - mouse_.x, point.y - mouse_.y});
                 mouse_ = point;
             }
             if (dragging_) {
@@ -303,8 +400,11 @@ LRESULT Window::on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam) 
             }
             return 0;
         case WM_RBUTTONUP:
-            if (std::exchange(looking_, false)) {
-                ReleaseCapture();
+            if (looking_) {
+                end_mouse_look();
+                if (GetCapture() == viewport_) {
+                    ReleaseCapture();
+                }
             }
             return 0;
         case WM_LBUTTONDOWN:
@@ -323,11 +423,20 @@ LRESULT Window::on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam) 
             }
             return 0;
         case WM_CAPTURECHANGED:
-            looking_ = false;
-            if (std::exchange(dragging_, false)) {
-                pointer_events_.push_back({PointerPhase::Cancel, {}});
+            if (looking_ || dragging_) {
+                cancel_pointer_interaction();
             }
             return 0;
+        case WM_KILLFOCUS:
+        case WM_CANCELMODE:
+            cancel_pointer_interaction();
+            return DefWindowProcW(viewport_, message, wparam, lparam);
+        case WM_NCDESTROY: {
+            end_mouse_look();
+            const auto handle = std::exchange(viewport_, nullptr);
+            SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
+            return DefWindowProcW(handle, message, wparam, lparam);
+        }
         default:
             return DefWindowProcW(viewport_, message, wparam, lparam);
     }

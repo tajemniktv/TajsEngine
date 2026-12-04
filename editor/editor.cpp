@@ -6,6 +6,7 @@
 #include "editor/workspace.h"
 #include "engine/assets/gltf.h"
 #include "engine/core/log.h"
+#include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
 #include "engine/scene/units.h"
 
@@ -190,12 +191,16 @@ public:
 
     void run() {
         window_.show();
-        using Clock = std::chrono::steady_clock;
+        using Clock = platform::MessageTimer::Clock;
+        platform::MessageTimer frame_timer;
         auto previous_tick = Clock::now();
         Clock::time_point last_frame{};
-        float displayed_fps = 0;
+        Clock::time_point next_frame{};
+        HANDLE ready_frame_event = nullptr;
+        unsigned frame_limit = 0;
+        double displayed_frame_seconds = 0;
         while (!closed_ && window_.poll()) {
-            const auto tick = std::chrono::steady_clock::now();
+            const auto tick = Clock::now();
             const float elapsed = std::min(0.05f, std::chrono::duration<float>(tick - previous_tick).count());
             previous_tick = tick;
             for (auto events = workspace_.take_events(); !events.empty() && !closed_; events = workspace_.take_events()) {
@@ -226,33 +231,53 @@ public:
             redraw_ = redraw_ || moving_camera || window_redraw;
             if (size.cx <= 0 || size.cy <= 0 || (!redraw_ && !preferences_.realtime_viewport)) {
                 last_frame = {};
-                displayed_fps = 0;
+                next_frame = {};
+                displayed_frame_seconds = 0;
                 window_.wait_for_events(pending_asset_ ? 32 : INFINITE);
                 continue;
             }
+            if (frame_limit != preferences_.frame_limit) {
+                frame_limit = preferences_.frame_limit;
+                next_frame = {};
+            }
             const auto frame_start = Clock::now();
-            const auto since_last = std::chrono::duration<double>(frame_start - last_frame).count();
-            if (preferences_.frame_limit && last_frame != Clock::time_point{}) {
-                const auto remaining = 1.0 / preferences_.frame_limit - since_last;
-                if (remaining > 0.0) {
-                    auto wait = static_cast<DWORD>(std::ceil(remaining * 1000.0));
-                    if (moving_camera || pending_asset_) {
-                        wait = std::min<DWORD>(wait, 16);
+            if (frame_start < next_frame) {
+                const auto deadline = moving_camera || pending_asset_
+                                      ? std::min(next_frame, frame_start + std::chrono::milliseconds(16)) : next_frame;
+                frame_timer.wait_until(deadline);
+                continue;
+            }
+            if (const auto event = graphics_.frame_ready_event(); event && event != ready_frame_event) {
+                const auto result = platform::wait_for_messages_or_event(event, moving_camera || pending_asset_ ? 16 : INFINITE);
+                if (result != WAIT_FAILED) {
+                    if (result == WAIT_OBJECT_0) {
+                        ready_frame_event = event;
                     }
-                    window_.wait_for_events(wait);
+                    // Poll and apply input again after the presentation queue makes room.
                     continue;
                 }
             }
-            if (last_frame != Clock::time_point{} && since_last > 0.0) {
-                const auto fps = static_cast<float>(1.0 / since_last);
-                displayed_fps = displayed_fps > 0.0f ? std::lerp(displayed_fps, fps, 0.15f) : fps;
+            if (frame_limit != 0) {
+                const auto period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / frame_limit));
+                // Keep the cadence through small wake-up delays, but never catch up missed frames.
+                next_frame = next_frame != Clock::time_point{} && frame_start - next_frame < period
+                             ? next_frame + period : frame_start + period;
+            }
+            if (last_frame != Clock::time_point{}) {
+                const auto since_last = std::chrono::duration<double>(frame_start - last_frame).count();
+                if (since_last > 0.0) {
+                    displayed_frame_seconds = displayed_frame_seconds > 0.0
+                                              ? std::lerp(displayed_frame_seconds, since_last, 0.15) : since_last;
+                }
             }
             last_frame = frame_start;
             renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
             renderer_.draw(camera_, frame_, FrameDestination::Window, selection_bounds_ ? &*selection_bounds_ : nullptr);
+            ready_frame_event = nullptr;
             const auto path_samples = renderer_.path_samples();
-            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples,
-                                   preferences_.realtime_viewport ? displayed_fps : 0.0f);
+            const float displayed_fps = preferences_.realtime_viewport && displayed_frame_seconds > 0.0
+                                       ? static_cast<float>(1.0 / displayed_frame_seconds) : 0.0f;
+            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples, displayed_fps);
             const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
                                            path_samples < frame_.reference_samples;
             const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
