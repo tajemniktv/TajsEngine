@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/render_preferences.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/document.h"
@@ -18,7 +19,7 @@ enum class Action : unsigned {
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
     AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
-    ToggleHybridReflections, ToggleTemporalAntialiasing,
+    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter
 };
@@ -30,7 +31,7 @@ enum class Field : unsigned {
 };
 enum class RenderParameter : unsigned {
     AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
-    ReferenceSamples, ReferenceBounces, Count
+    ReferenceSamples, ReferenceBounces, CameraNear, CameraFar, ProbeSpacing, ProbeRadius, ProbeStrength, FlySpeed, Count
 };
 
 struct Event {
@@ -50,7 +51,7 @@ public:
     void set_scene(const scene::SceneDocument &document);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
-                  renderer::FrameOptions frame, bool gpu_timings, const scene::Environment &environment);
+                  renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
     void set_timings(const renderer::PassTimings &timings, unsigned path_samples);
     void show_settings(bool show);
@@ -58,7 +59,7 @@ public:
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
 private:
-    enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference };
+    enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
 
     struct Button {
         Action action;
@@ -79,6 +80,7 @@ private:
     void sync_panels();
     void refresh_settings();
     float render_parameter_value(unsigned index) const;
+    std::wstring render_parameter_text(unsigned index) const;
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
                                          UINT_PTR id, DWORD_PTR context);
 
@@ -94,6 +96,8 @@ private:
     HWND settings_category_ = nullptr;
     HWND scene_scope_ = nullptr;
     HWND editor_scope_ = nullptr;
+    HWND indirect_effects_ = nullptr;
+    HWND indirect_probes_ = nullptr;
     HFONT body_ = nullptr;
     HFONT heading_ = nullptr;
     HFONT title_ = nullptr;
@@ -112,11 +116,15 @@ private:
     bool move_tool_ = false;
     bool settings_panel_ = false;
     bool editor_settings_ = false;
+    bool probe_settings_ = false;
     bool gpu_timings_ = true;
     bool light_shadows_ = false;
     SettingsCategory category_ = SettingsCategory::Lighting;
     renderer::FrameOptions frame_;
     scene::Environment environment_;
+    float camera_near_m_ = scene::Camera::near_clip;
+    float camera_far_m_ = scene::Camera::far_clip;
+    float camera_speed_mps_ = EditorPreferences::default_camera_speed_mps;
 };
 
 } // namespace tajs::editor

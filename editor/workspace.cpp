@@ -1,6 +1,7 @@
 #include "editor/workspace.h"
 
 #include "editor/scene_tools.h"
+#include "engine/scene/units.h"
 
 #include <commctrl.h>
 #include <commdlg.h>
@@ -38,6 +39,8 @@ constexpr unsigned exposure_id = 453;
 constexpr unsigned settings_category_id = 454;
 constexpr unsigned scene_scope_id = 455;
 constexpr unsigned editor_scope_id = 456;
+constexpr unsigned indirect_effects_id = 457;
+constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned render_field_base = 470;
 constexpr unsigned field_base = 500;
 constexpr UINT_PTR exposure_subclass = 100;
@@ -45,8 +48,8 @@ constexpr UINT_PTR render_subclass_base = 200;
 
 constexpr int exposure_y = top + 203;
 constexpr int shadow_technique_y = top + 228;
-constexpr int ao_toggle_y = top + 179;
-constexpr int ray_ao_toggle_y = top + 219;
+constexpr int ao_toggle_y = top + 191;
+constexpr int ray_ao_toggle_y = top + 227;
 constexpr int reflection_toggle_y = top + 349;
 constexpr int hybrid_reflection_y = top + 389;
 constexpr int temporal_antialiasing_y = top + 248;
@@ -55,22 +58,29 @@ struct RenderSetting {
     const wchar_t *label;
     float FrameOptions::*value;
     int y;
+    bool distance = false;
 };
 
 constexpr std::array render_settings{
-    RenderSetting{L"Radius (m)", &FrameOptions::ao_radius, top + 260},
-    RenderSetting{L"Strength", &FrameOptions::ao_intensity, top + 298},
-    RenderSetting{L"Maximum distance (m)", &FrameOptions::reflection_range, top + 430},
+    RenderSetting{L"Radius", &FrameOptions::ao_radius, top + 264, true},
+    RenderSetting{L"Strength", &FrameOptions::ao_intensity, top + 300},
+    RenderSetting{L"Maximum distance", &FrameOptions::reflection_range, top + 430, true},
     RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 468},
     RenderSetting{L"Filter scale", &FrameOptions::shadow_filter_scale, top + 270},
-    RenderSetting{L"Strength", nullptr, top + 430},
+    RenderSetting{L"Scale (cd/m\u00B2)", nullptr, top + 430},
     RenderSetting{L"Yaw (\u00B0)", nullptr, top + 468},
     RenderSetting{L"Sample limit", nullptr, top + 173},
-    RenderSetting{L"Maximum bounces", nullptr, top + 212}
+    RenderSetting{L"Maximum bounces", nullptr, top + 212},
+    RenderSetting{L"Near clip", nullptr, top + 173, true},
+    RenderSetting{L"Far clip", nullptr, top + 212, true},
+    RenderSetting{L"Probe spacing", &FrameOptions::probe_spacing, top + 230, true},
+    RenderSetting{L"Trace radius", &FrameOptions::probe_radius, top + 268, true},
+    RenderSetting{L"Strength", &FrameOptions::probe_strength, top + 306},
+    RenderSetting{L"Fly speed (m/s)", nullptr, top + 198}
 };
 static_assert(render_settings.size() == static_cast<unsigned>(RenderParameter::Count));
 
-constexpr std::array category_labels{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference"};
+constexpr std::array category_labels{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference", L"Camera"};
 constexpr std::array shape_labels{L"Box", L"Column", L"Mesh", L"Point light", L"Spotlight"};
 constexpr std::array shape_glyphs{L"\u25A1", L"\u25CB", L"\u25C7", L"\u2609", L"\u25B3"};
 constexpr std::array light_color_fields{Field::LightRed, Field::LightGreen, Field::LightBlue};
@@ -154,6 +164,8 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         }
         scene_scope_ = control(L"BUTTON", L"Scene", scene_scope_id, BS_OWNERDRAW | WS_TABSTOP);
         editor_scope_ = control(L"BUTTON", L"Editor", editor_scope_id, BS_OWNERDRAW | WS_TABSTOP);
+        indirect_effects_ = control(L"BUTTON", L"AO and reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
+        indirect_probes_ = control(L"BUTTON", L"Diffuse probes", indirect_probes_id, BS_OWNERDRAW | WS_TABSTOP);
         settings_category_ = combo(settings_category_id);
         for (const auto *category : category_labels) {
             SendMessageW(settings_category_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(category));
@@ -180,6 +192,13 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         add_render_field(RenderParameter::EnvironmentYaw);
         add_render_field(RenderParameter::ReferenceSamples);
         add_render_field(RenderParameter::ReferenceBounces);
+        add_render_field(RenderParameter::CameraNear);
+        add_render_field(RenderParameter::CameraFar);
+        add_render_field(RenderParameter::ProbeSpacing);
+        add_render_field(RenderParameter::ProbeRadius);
+        add_render_field(RenderParameter::ProbeStrength);
+        add_render_field(RenderParameter::FlySpeed);
+        button(Action::ToggleDiffuseProbes, L"Diffuse probes");
         button(Action::ChooseEnvironment, L"Choose HDR...");
         button(Action::ClearEnvironment, L"Clear");
         exposure_field_ = number_field(exposure_id, exposure_subclass);
@@ -266,7 +285,7 @@ HWND Workspace::combo(unsigned id) {
 
 HWND Workspace::number_field(unsigned id, UINT_PTR subclass) {
     const auto field = control(L"EDIT", L"", id, ES_AUTOHSCROLL | ES_RIGHT | WS_TABSTOP);
-    SendMessageW(field, EM_SETLIMITTEXT, 12, 0);
+    SendMessageW(field, EM_SETLIMITTEXT, 24, 0);
     SendMessageW(field, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 7));
     SetWindowSubclass(field, edit_message, subclass, reinterpret_cast<DWORD_PTR>(this));
     return field;
@@ -333,7 +352,10 @@ void Workspace::layout() {
     place(button_handle(Action::Capture), center_.right - 108, pass_y, 93, 30);
     place(scene_scope_, side, top + 56, 122, 30);
     place(editor_scope_, side + 130, top + 56, 122, 30);
-    place(settings_category_, side, top + 128, right - 30, 174);
+    place(settings_category_, side, top + 128, right - 30, 202);
+    place(indirect_effects_, side, top + 158, 122, 27);
+    place(indirect_probes_, side + 130, top + 158, 122, 27);
+    place(button_handle(Action::ToggleDiffuseProbes), side, top + 191, right - 30, 32);
     place(technique_choice_, side, shadow_technique_y, right - 30, 160);
     place(button_handle(Action::ToggleOcclusion), side, ao_toggle_y, right - 30, 32);
     place(button_handle(Action::ToggleRayOcclusion), side, ray_ao_toggle_y, right - 30, 32);
@@ -391,6 +413,12 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                 InvalidateRect(scene_scope_, nullptr, FALSE);
                 InvalidateRect(editor_scope_, nullptr, FALSE);
                 InvalidateRect(window_.handle(), nullptr, FALSE);
+            } else if ((command == indirect_effects_id || command == indirect_probes_id) && notice == BN_CLICKED) {
+                probe_settings_ = command == indirect_probes_id;
+                sync_panels();
+                InvalidateRect(indirect_effects_, nullptr, FALSE);
+                InvalidateRect(indirect_probes_, nullptr, FALSE);
+                InvalidateRect(window_.handle(), nullptr, FALSE);
             } else if (command == settings_category_id && notice == CBN_SELCHANGE) {
                 const LRESULT row = SendMessageW(settings_category_, CB_GETCURSEL, 0, 0);
                 if (row >= 0 && static_cast<std::size_t>(row) < category_labels.size()) {
@@ -413,7 +441,7 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                     const auto index = command - render_field_base;
                     wchar_t value[32]{};
                     GetWindowTextW(render_fields_[index], value, static_cast<int>(std::size(value)));
-                    if (value != display_number(render_parameter_value(index))) {
+                    if (value != render_parameter_text(index)) {
                         events_.push_back({Action::CommitRenderParameter, static_cast<int>(index), value});
                     }
                 }
@@ -478,7 +506,7 @@ void Workspace::paint() {
         label(dc, heading_, {side, top + 52, client.right - 15, top + 80}, object_kind_, accent);
         const int position_y = top + (selection_ == light_selection ? 81 : 131);
         label(dc, heading_, {side, position_y, client.right - 15, position_y + 25},
-              selection_ == light_selection ? L"Direction toward the light" : L"Position (m)", text);
+              selection_ == light_selection ? L"Direction toward the light" : L"Position", text);
         const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
         if (selection_ == light_selection || local_light) {
             const int color_start = light_color_top(selection_);
@@ -487,9 +515,10 @@ void Workspace::paint() {
                 label(dc, body_, {side + axis * 86, color_start + 21, side + axis * 86 + 80, color_start + 40},
                       std::wstring_view(L"RGB" + axis, 1), muted);
             }
-            label(dc, body_, {side, color_start + 72, side + 122, color_start + 94}, L"Intensity", muted);
+            label(dc, body_, {side, color_start + 72, side + 122, color_start + 94},
+                  local_light ? L"Intensity (cd)" : L"Illuminance (lx)", muted);
             if (local_light) {
-                label(dc, body_, {side + 130, color_start + 72, client.right - 15, color_start + 94}, L"Range (m)", muted);
+                label(dc, body_, {side + 130, color_start + 72, client.right - 15, color_start + 94}, L"Range", muted);
             }
             if (local_light && object_shapes_[selection_] == scene::Shape::SpotLight) {
                 label(dc, heading_, {side, top + 340, client.right - 15, top + 365}, L"Spot direction", text);
@@ -505,7 +534,7 @@ void Workspace::paint() {
             const bool column = shape == scene::Shape::Column;
             const bool mesh = shape == scene::Shape::Mesh;
             label(dc, heading_, {side, top + 213, client.right - 15, top + 236},
-                  mesh ? L"Scale" : L"Dimensions (m)", text);
+                  mesh ? L"Scale" : L"Dimensions", text);
             label(dc, heading_, {side, top + 293, client.right - 15, top + 317}, L"Material", text);
             label(dc, body_, {side, top + 359, side + 122, top + 380}, L"Roughness", muted);
             label(dc, body_, {side + 130, top + 359, client.right - 15, top + 380}, L"Metallic", muted);
@@ -539,6 +568,7 @@ void Workspace::paint_settings(HDC dc, int side) const {
           editor_settings_ ? L"Applies to this editor on this PC" : L"Saved with this scene", muted);
     if (editor_settings_) {
         label(dc, heading_, {side, top + 126, end, top + 153}, L"Viewport", text);
+        parameter(RenderParameter::FlySpeed);
         return;
     }
     switch (category_) {
@@ -557,11 +587,17 @@ void Workspace::paint_settings(HDC dc, int side) const {
             parameter(RenderParameter::EnvironmentYaw);
             break;
         case SettingsCategory::Indirect:
-            parameter(RenderParameter::AoRadius);
-            parameter(RenderParameter::AoIntensity);
-            fill(dc, {side, top + 338, end, top + 339}, line);
-            parameter(RenderParameter::ReflectionRange);
-            parameter(RenderParameter::ReflectionStrength);
+            if (probe_settings_) {
+                parameter(RenderParameter::ProbeSpacing);
+                parameter(RenderParameter::ProbeRadius);
+                parameter(RenderParameter::ProbeStrength);
+            } else {
+                parameter(RenderParameter::AoRadius);
+                parameter(RenderParameter::AoIntensity);
+                fill(dc, {side, top + 338, end, top + 339}, line);
+                parameter(RenderParameter::ReflectionRange);
+                parameter(RenderParameter::ReflectionStrength);
+            }
             break;
         case SettingsCategory::Display:
             label(dc, heading_, {side, top + 171, end, top + 199}, L"Tone mapping", text);
@@ -572,6 +608,10 @@ void Workspace::paint_settings(HDC dc, int side) const {
         case SettingsCategory::Reference:
             parameter(RenderParameter::ReferenceSamples);
             parameter(RenderParameter::ReferenceBounces);
+            break;
+        case SettingsCategory::Camera:
+            parameter(RenderParameter::CameraNear);
+            parameter(RenderParameter::CameraFar);
             break;
     }
 }
@@ -614,6 +654,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleReflections, frame_.screen_reflections},
             std::pair{Action::ToggleHybridReflections, frame_.hybrid_reflections},
             std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
+            std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
             std::pair{Action::ToggleTimings, gpu_timings_},
             std::pair{Action::ToggleLightShadows, light_shadows_},
             std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
@@ -621,7 +662,8 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
                             action == (settings_panel_ ? Action::Settings : Action::Inspector) ||
-                            item.CtlID == (editor_settings_ ? editor_scope_id : scene_scope_id);
+                            item.CtlID == (editor_settings_ ? editor_scope_id : scene_scope_id) ||
+                            item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
         fill(dc, rect, active ? accent : line);
@@ -691,15 +733,21 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const bool show_light = local_light || selection == light_selection;
     const bool spotlight = local_light && object->shape == scene::Shape::SpotLight;
     const bool surface = object && !local_light;
+    const auto position_text = [&](float value) {
+        return object ? scene::format_distance_meters(value) : display_number(value);
+    };
+    const auto size_text = [&](float value) {
+        return object && object->shape == scene::Shape::Mesh ? display_number(value) : scene::format_distance_meters(value);
+    };
     object_kind_ = selection == light_selection ? L"Directional light" :
                    object ? shape_labels[static_cast<unsigned>(object->shape)] : L"";
     set_field(Field::Name, object ? wide(object->name) : L"", object != nullptr);
-    set_field(Field::X, display_number(position.x), selection != no_selection);
-    set_field(Field::Y, display_number(position.y), selection != no_selection);
-    set_field(Field::Z, display_number(position.z), selection != no_selection);
-    set_field(Field::Width, display_number(size.x), surface);
-    set_field(Field::Height, display_number(size.y), surface);
-    set_field(Field::Depth, display_number(size.z), surface && object->shape != scene::Shape::Column);
+    set_field(Field::X, position_text(position.x), selection != no_selection);
+    set_field(Field::Y, position_text(position.y), selection != no_selection);
+    set_field(Field::Z, position_text(position.z), selection != no_selection);
+    set_field(Field::Width, size_text(size.x), surface);
+    set_field(Field::Height, size_text(size.y), surface);
+    set_field(Field::Depth, size_text(size.z), surface && object->shape != scene::Shape::Column);
     set_field(Field::Roughness, surface ? display_number(object->material.roughness) : L"", surface);
     set_field(Field::Metallic, surface ? display_number(object->material.metallic) : L"", surface);
     color_ = surface ? swatch(object->material.base_color) : 0;
@@ -709,7 +757,7 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::LightBlue, display_number(light_color.z), show_light);
     set_field(Field::LightIntensity, display_number(local_light ? object->light.intensity : document.directional_intensity),
               show_light);
-    set_field(Field::LightRange, local_light ? display_number(object->light.range) : L"", local_light);
+    set_field(Field::LightRange, local_light ? scene::format_distance_meters(object->light.range) : L"", local_light);
     set_field(Field::LightDirectionX, spotlight ? display_number(object->light.direction.x) : L"", spotlight);
     set_field(Field::LightDirectionY, spotlight ? display_number(object->light.direction.y) : L"", spotlight);
     set_field(Field::LightDirectionZ, spotlight ? display_number(object->light.direction.z) : L"", spotlight);
@@ -724,12 +772,15 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
 }
 
 void Workspace::set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
-                         FrameOptions frame, bool gpu_timings, const scene::Environment &environment) {
+                         FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document) {
     scene_name_ = std::move(scene_name);
     move_tool_ = move_tool;
     frame_ = frame;
-    gpu_timings_ = gpu_timings;
-    environment_ = environment;
+    gpu_timings_ = preferences.gpu_timings;
+    environment_ = document.environment;
+    camera_near_m_ = document.camera.near_distance_m;
+    camera_far_m_ = document.camera.far_distance_m;
+    camera_speed_mps_ = preferences.camera_speed_mps;
     const std::wstring caption = scene_name_ + (dirty ? L" *" : L"");
     window_.title(caption + L" - TajsEngine");
     EnableWindow(button_handle(Action::Undo), can_undo);
@@ -795,32 +846,47 @@ void Workspace::sync_panels() {
     const bool editor_visible = settings_panel_ && editor_settings_;
     const bool lighting = scene_visible && category_ == SettingsCategory::Lighting;
     const bool indirect = scene_visible && category_ == SettingsCategory::Indirect;
+    const bool effects = indirect && !probe_settings_;
+    const bool probes = indirect && probe_settings_;
     const bool display = scene_visible && category_ == SettingsCategory::Display;
     const bool geometry = scene_visible && category_ == SettingsCategory::Geometry;
     const bool reference = scene_visible && category_ == SettingsCategory::Reference;
+    const bool camera = scene_visible && category_ == SettingsCategory::Camera;
     const auto show = [](HWND control, bool visible) {
         ShowWindow(control, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
     };
     show(scene_scope_, settings_panel_);
     show(editor_scope_, settings_panel_);
+    show(indirect_effects_, indirect);
+    show(indirect_probes_, indirect);
     show(settings_category_, scene_visible);
     show(technique_choice_, lighting);
     for (unsigned index = 0; index < render_fields_.size(); ++index) {
-        const auto parameter = static_cast<RenderParameter>(index);
-        const bool lighting_control = parameter == RenderParameter::ShadowFilterScale ||
-                                      parameter == RenderParameter::EnvironmentStrength ||
-                                      parameter == RenderParameter::EnvironmentYaw;
-        const bool reference_control = parameter == RenderParameter::ReferenceSamples ||
-                                       parameter == RenderParameter::ReferenceBounces;
-        show(render_fields_[index], lighting_control ? lighting : reference_control ? reference : indirect);
+        bool visible;
+        switch (static_cast<RenderParameter>(index)) {
+            case RenderParameter::ShadowFilterScale:
+            case RenderParameter::EnvironmentStrength:
+            case RenderParameter::EnvironmentYaw: visible = lighting; break;
+            case RenderParameter::ReferenceSamples:
+            case RenderParameter::ReferenceBounces: visible = reference; break;
+            case RenderParameter::CameraNear:
+            case RenderParameter::CameraFar: visible = camera; break;
+            case RenderParameter::ProbeSpacing:
+            case RenderParameter::ProbeRadius:
+            case RenderParameter::ProbeStrength: visible = probes; break;
+            case RenderParameter::FlySpeed: visible = editor_visible; break;
+            default: visible = effects; break;
+        }
+        show(render_fields_[index], visible);
     }
     show(button_handle(Action::ChooseEnvironment), lighting);
     show(button_handle(Action::ClearEnvironment), lighting);
     show(exposure_field_, display);
-    show(button_handle(Action::ToggleOcclusion), indirect);
-    show(button_handle(Action::ToggleRayOcclusion), indirect);
-    show(button_handle(Action::ToggleReflections), indirect);
-    show(button_handle(Action::ToggleHybridReflections), indirect);
+    show(button_handle(Action::ToggleOcclusion), effects);
+    show(button_handle(Action::ToggleRayOcclusion), effects);
+    show(button_handle(Action::ToggleReflections), effects);
+    show(button_handle(Action::ToggleHybridReflections), effects);
+    show(button_handle(Action::ToggleDiffuseProbes), probes);
     show(button_handle(Action::ToggleTemporalAntialiasing), display);
     show(button_handle(Action::ToggleGpuCulling), geometry);
     show(button_handle(Action::ToggleTimings), editor_visible);
@@ -836,7 +902,7 @@ void Workspace::refresh_settings() {
     for (unsigned index = 0; index < render_fields_.size(); ++index) {
         const auto field = render_fields_[index];
         if (focused != field) {
-            SetWindowTextW(field, display_number(render_parameter_value(index)).c_str());
+            SetWindowTextW(field, render_parameter_text(index).c_str());
         }
     }
     const auto enable = [&](RenderParameter parameter, bool enabled) {
@@ -849,6 +915,10 @@ void Workspace::refresh_settings() {
     enable(RenderParameter::ReflectionStrength, frame_.screen_reflections);
     EnableWindow(button_handle(Action::ToggleHybridReflections), frame_.screen_reflections || frame_.output == Output::Reflections);
     EnableWindow(button_handle(Action::ToggleTemporalAntialiasing), frame_.output != Output::PathReference);
+    const bool probe_controls = frame_.diffuse_probes || frame_.output == Output::ProbeDiffuse;
+    enable(RenderParameter::ProbeSpacing, probe_controls);
+    enable(RenderParameter::ProbeRadius, probe_controls);
+    enable(RenderParameter::ProbeStrength, probe_controls);
     enable(RenderParameter::ShadowFilterScale, frame_.technique == Technique::Filtered || frame_.technique == Technique::Soft);
     const bool loaded = !environment_.source.empty();
     enable(RenderParameter::EnvironmentStrength, loaded);
@@ -862,8 +932,16 @@ float Workspace::render_parameter_value(unsigned index) const {
         case RenderParameter::EnvironmentYaw: return environment_.yaw_degrees;
         case RenderParameter::ReferenceSamples: return static_cast<float>(frame_.reference_samples);
         case RenderParameter::ReferenceBounces: return static_cast<float>(frame_.reference_bounces);
+        case RenderParameter::CameraNear: return camera_near_m_;
+        case RenderParameter::CameraFar: return camera_far_m_;
+        case RenderParameter::FlySpeed: return camera_speed_mps_;
         default: return frame_.*render_settings[index].value;
     }
+}
+
+std::wstring Workspace::render_parameter_text(unsigned index) const {
+    const auto value = render_parameter_value(index);
+    return render_settings[index].distance ? scene::format_distance_meters(value) : display_number(value);
 }
 
 void Workspace::show_open_menu() {

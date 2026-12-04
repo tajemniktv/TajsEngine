@@ -57,7 +57,7 @@ Keep a technique's shaders with the renderer subsystem that owns the technique.
 | Camera surfaces | Static geometry and viewer camera | Camera depth and world-space normals with roughness |
 | Light visibility | Camera depth, scene, and a shadow map or triangle BVH | Screen-space direct visibility |
 | Ambient occlusion | Camera depth, surface normals, and projection | Screen-space ambient visibility |
-| Final lighting | Direct and ambient visibility masks, camera depth, geometry, and opaque material values | Scene-linear RGBA16F lighting |
+| Final lighting | Direct and ambient visibility masks, camera depth, geometry, and opaque material values | Scene-linear RGBA32F lighting |
 | Screen reflections | Camera depth, surface normals and roughness, and scene-linear lighting | Reflected radiance and hit confidence |
 | Display | Chosen pass output | RGBA8 viewport and PNG preview |
 
@@ -71,7 +71,11 @@ The graphics layer publishes GPU timestamp intervals after the frame fence compl
 
 Editor and capture hosts open the same `.tajsproject` startup scene. Project manifests use a version, a display name and a portable startup-scene reference. Saving scene edits targets the startup `.scene`. The editor and capture mode share the glTF/GLB importer. Saving an imported scene writes mesh source references and per-instance material overrides to `.scene`. Keep the source glTF and its external resources available when reopening. Source transforms, textures, and unedited material fields are inherited from the glTF.
 
-The bundled scenes in `editor/scenes/` use meters and a Y-up coordinate system. Every file has a camera and a directional light. It can also define point lights, spotlights, a Radiance HDR environment, and static geometry. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. Geometry lines give linear RGB components between 0 and 1, followed by an optional quoted name and optional `surface ROUGHNESS METALLIC` values. Both surface values are in the range 0 to 1 and default to 0.62 and 0.
+The bundled scenes in `editor/scenes/` and imported glTF geometry use meters and a Y-up coordinate system. Optional `clip NEAR FAR` values on the camera line are distances in meters. The editor converts explicit length suffixes to meters before publication. Camera speed is in meters per second and node scale is dimensionless.
+
+The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. Older directional `intensity` multipliers are converted using the authored color luminance. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
+
+Every file has a camera and a directional light. It can also define point lights, spotlights, a Radiance HDR environment, and static geometry. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. Geometry lines give linear RGB components between 0 and 1, followed by an optional quoted name and optional `surface ROUGHNESS METALLIC` values. Both surface values are in the range 0 to 1 and default to 0.62 and 0.
 
 Saved scenes include an `id` on each object, a `next_id` allocator value, and a `render` line of named settings. Older files receive deterministic IDs in file order and start with the default render settings.
 
@@ -90,4 +94,4 @@ render shadow_technique 1 ambient_occlusion true ao_radius 1.4
 | GPU scene and culling | LOD, Hi-Z and workload-driven improvements to instance compaction |
 | Cascaded and cached shadows | Depth-array cascades, stable split selection, and later dirty caster bounds plus fence-aware page residency |
 | Temporal reconstruction | Motion vectors, previous transforms, object identity, and history invalidation |
-| General ray transport and probes | Dedicated real-time indirect products, probe residency and material gradients at secondary hits |
+| General ray transport and probes | Incremental probe updates, stronger leak rejection, denoising, and material gradients at secondary hits |

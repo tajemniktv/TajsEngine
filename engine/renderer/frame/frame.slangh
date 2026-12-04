@@ -12,7 +12,17 @@ cbuffer Frame : register(b0) {
     float4 ambient_controls;
     row_major float4x4 previous_view_projection;
     float4 temporal_controls;
+    float4 probe_origin_spacing;
+    uint4 probe_dimensions;
+    float4 probe_controls;
+    float4 camera_clip_distances;
 };
+
+float world_ray_bias(float3 position) {
+    const float position_scale = max(max(abs(position.x), abs(position.y)), abs(position.z));
+    const float scene_bias = clamp(camera_clip_distances.x * 0.005, 0.000001, 0.00025);
+    return max(scene_bias, position_scale * 0.00000025);
+}
 
 struct Vertex {
     float3 position : POSITION;

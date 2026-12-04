@@ -106,6 +106,7 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/soft_shadow.sla
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/ray_shadow.slang" RayVisibility fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ray_ambient_occlusion.slang" RayAmbientOcclusion fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/diffuse_probes.slang" UpdateDiffuseProbes fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/screen_reflections.slang" ScreenReflections fragment)
 tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)

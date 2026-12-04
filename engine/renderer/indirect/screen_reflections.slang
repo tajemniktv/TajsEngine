@@ -11,7 +11,7 @@ cbuffer ReflectionCamera : register(b1) {
 };
 
 static const int reflection_steps = 112;
-static const float origin_offset = 0.025;
+
 static const float incidence_threshold = 0.03;
 
 bool reflection_pixel_in_bounds(int2 pixel, int2 dimensions) {
@@ -75,6 +75,7 @@ float limit_reflection_segment(float4 start, float4 end) {
 
 float4 ScreenReflections(float4 position : SV_Position) : SV_Target {
     const float reflection_range = reflection_distance;
+    const float origin_offset = min(0.025, 0.5 * camera_clip_distances.x);
     uint width;
     uint height;
     pass_input.GetDimensions(width, height);
@@ -155,7 +156,7 @@ float4 ScreenReflections(float4 position : SV_Position) : SV_Target {
             continue;
         }
         const float separation = abs(dot(visible_point - hit, visible_geometry.xyz));
-        const float thickness = 0.018 + 0.0015 * length(visible_point - camera_position.xyz);
+        const float thickness = min(0.018, 0.36 * camera_clip_distances.x) + 0.0015 * length(visible_point - camera_position.xyz);
         if (separation >= thickness) {
             continue;
         }

@@ -132,7 +132,8 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
         const auto scene = tajs::scene::read_scene(path);
         const bool need_rays = options.path_samples != 0 || !options.technique ||
                                options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion ||
-                               scene.render_settings.hybrid_reflections;
+                               scene.render_settings.hybrid_reflections || scene.render_settings.diffuse_probes ||
+                               options.output == Output::ProbeDiffuse;
         const auto uploads = renderer.set_scene(scene, need_rays);
         if (options.timings) {
             std::wcout << path.filename().wstring() << L" | " << uploads.meshes_in_use << L" resident meshes, "
@@ -183,10 +184,10 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                 }
                 std::wcout << filename;
                 if (options.timings) {
-                    const auto &[culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, reconstruction, preview] = renderer.timings().milliseconds;
-                    std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, "
+                    const auto &[culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview] = renderer.timings().milliseconds;
+                    std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, probes {:.3f}, "
                                               L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, temporal {:.3f}, preview {:.3f}",
-                                              culling, shadow, surfaces, visibility, occlusion, lighting, reflections, materials, reference, reconstruction, preview);
+                                              culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview);
                 }
                 std::wcout << L'\n';
             }

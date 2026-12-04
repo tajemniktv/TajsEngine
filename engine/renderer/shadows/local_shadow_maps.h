@@ -25,10 +25,12 @@ public:
     static constexpr unsigned extent = 512;
     static constexpr unsigned max_layers = 32;
 
-    explicit LocalShadowMaps(graphics::Device &device);
+    explicit LocalShadowMaps(graphics::Device &device, std::vector<DirectX::XMFLOAT4X4> matrices = {});
 
     // Refresh the SRV after committing a prepared atlas. Do this between completed frames.
     void publish(std::vector<DirectX::XMFLOAT4X4> matrices);
+    void swap_storage(LocalShadowMaps &other) noexcept;
+    unsigned layers() const { return layers_; }
     std::span<const DirectX::XMFLOAT4X4> matrices() const { return matrices_; }
     ID3D12Resource &resource() const { return *depth_.Get(); }
     D3D12_CPU_DESCRIPTOR_HANDLE dsv(unsigned slice) const;

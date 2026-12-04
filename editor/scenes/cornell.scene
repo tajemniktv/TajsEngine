@@ -1,7 +1,7 @@
 # Meter-scale Cornell-style room. Warm point light and a cool spot illuminate
 # diffuse red/green walls, a dielectric box and a rough conductor.
 camera 0 1.35 -5.9   0 1.35 0.55
-light -0.2 1 -0.4 intensity 0
+light -0.2 1 -0.4 illuminance 0
 
 box 0 -0.1 0.48   4.8 0.2 4.45   0.68 0.67 0.62 "Floor"
 box 0 2.9 0.48    4.8 0.2 4.45   0.63 0.63 0.59 "Ceiling"

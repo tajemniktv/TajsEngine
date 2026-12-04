@@ -17,14 +17,23 @@ using namespace DirectX;
 struct Ray {
     XMFLOAT3 origin;
     XMFLOAT3 direction;
+    float limit;
 };
 
 Ray viewport_ray(const scene::Camera &camera, float x, float y, float width, float height) {
-    const auto camera_position = XMLoadFloat3(&camera.position);
-    const auto point = XMVector3Unproject(XMVectorSet(x + 0.5f, y + 0.5f, 0, 0), 0, 0, width, height,
-                                          0, 1, scene::Camera::projection(width / height), camera.view(), XMMatrixIdentity());
-    Ray ray{camera.position, {}};
-    XMStoreFloat3(&ray.direction, XMVector3Normalize(point - camera_position));
+    const auto projection = camera.projection(width / height);
+    const float screen_x = ((x + 0.5f) / width) * 2 - 1;
+    const float screen_y = 1 - ((y + 0.5f) / height) * 2;
+    const auto forward = camera.forward();
+    const auto right = XMVector3Normalize(XMVector3Cross(XMVectorSet(0, 1, 0, 0), forward));
+    const auto up = XMVector3Cross(forward, right);
+    const auto direction = XMVector3Normalize(forward + right * (screen_x / XMVectorGetX(projection.r[0])) +
+                                              up * (screen_y / XMVectorGetY(projection.r[1])));
+    const float clip_scale = 1 / XMVectorGetX(XMVector3Dot(direction, forward));
+    Ray ray{};
+    XMStoreFloat3(&ray.origin, XMLoadFloat3(&camera.position) + direction * (camera.near_distance_m * clip_scale));
+    XMStoreFloat3(&ray.direction, direction);
+    ray.limit = (camera.far_distance_m - camera.near_distance_m) * clip_scale;
     return ray;
 }
 
@@ -152,7 +161,7 @@ scene::EntityId pick_object(const scene::SceneDocument &document, const scene::C
     }
     const Ray ray = viewport_ray(camera, x, y, width, height);
     scene::EntityId selected = 0;
-    float nearest = scene::Camera::far_clip;
+    float nearest = ray.limit;
     for (const auto &object : document.objects) {
         const float distance = object_hit(ray, object);
         if (distance < nearest) {
@@ -173,7 +182,7 @@ std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float
         return std::nullopt;
     }
     const float distance = (elevation - camera.position.y) / ray.direction.y;
-    if (distance <= 0 || distance >= scene::Camera::far_clip) {
+    if (distance <= 0 || distance >= ray.limit) {
         return std::nullopt;
     }
     return XMFLOAT3{ray.origin.x + ray.direction.x * distance, elevation, ray.origin.z + ray.direction.z * distance};

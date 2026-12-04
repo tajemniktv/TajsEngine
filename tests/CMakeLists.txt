@@ -68,3 +68,22 @@ add_dependencies(tajs_reconstruction_test TajsEngineAssets)
 add_test(NAME renderer.reconstruction
     COMMAND tajs_reconstruction_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
 )
+
+add_executable(tajs_metric_rendering_test metric_rendering.cpp)
+target_link_libraries(tajs_metric_rendering_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_metric_rendering_test PRIVATE /W4 /permissive-)
+endif()
+add_dependencies(tajs_metric_rendering_test TajsEngineAssets)
+add_test(NAME renderer.metric_rendering
+    COMMAND tajs_metric_rendering_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)
+
+add_executable(tajs_scene_units_test scene_units.cpp)
+target_link_libraries(tajs_scene_units_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_scene_units_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME scene.units
+    COMMAND tajs_scene_units_test "${CMAKE_CURRENT_BINARY_DIR}/scene-units"
+)

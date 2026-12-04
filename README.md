@@ -45,9 +45,15 @@ ctest --test-dir cmake-build-debug --output-on-failure
 
 Use `--scene FILE` to open or capture a native scene or glTF/GLB. **Open > Textured sample** shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
 
+### Units
+
+Geometry, camera clip planes, light ranges, and effect distances are stored in meters. The editor accepts `mm`, `cm`, `m`, and `km`, such as `12 mm` or `1.5 km`. Unadorned distances are meters. Imported mesh scale stays dimensionless. Set the fly camera speed in meters per second under Editor settings.
+
+Directional light illuminance is in lux (lx). Point and spot intensity is in candela (cd), with inverse-square falloff inside the authored range. Surface emission is linear RGB luminance in cd/m². Calibrate a Radiance environment with its luminance scale. Exposure compensation in EV changes the display mapping. Linear PFM capture records computed luminance before exposure compensation.
+
 ### Rendering and capture
 
-Open **Cornell lighting lab** for the bundled Cornell-style project. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render. The Reflections preview can use a world-space ray fallback for screen misses. Temporal antialiasing in the Lighting viewport uses camera reprojection and depth rejection, and restarts its history after scene changes.
+Open **Cornell lighting lab** for the bundled Cornell-style project. It has authored point and spot lights, local raster and ray shadows, and matte and metallic surfaces. Scene Settings can load a Radiance `.hdr` environment, switch the AO provider, and change reference sample and bounce limits. Select **Path reference** in the viewport to accumulate a scene-linear software render. The Reflections preview can use a world-space ray fallback for screen misses. Diffuse probes can replace the ambient diffuse approximation. The **Probe diffuse** output shows their contribution. Temporal antialiasing in the Lighting viewport uses camera reprojection and depth rejection, and restarts its history after scene changes.
 
 ```powershell
 ./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/lab.tajsproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360

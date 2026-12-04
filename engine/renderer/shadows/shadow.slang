@@ -15,7 +15,7 @@ void ShadowCoverage(Surface input, bool front_face : SV_IsFrontFace) {
 }
 
 float3 shadow_location(Surface input, float3 normal) {
-    float3 receiver = input.world + normal * 0.015;
+    float3 receiver = input.world + normal * min(0.015, 0.3 * camera_clip_distances.x);
     float4 clip = mul(float4(receiver, 1.0), light_view_projection);
     float3 projected = clip.xyz / clip.w;
     return float3(projected.xy * float2(0.5, -0.5) + 0.5, projected.z - 0.00008);

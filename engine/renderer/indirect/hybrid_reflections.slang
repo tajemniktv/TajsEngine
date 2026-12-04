@@ -82,6 +82,6 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0 {
     // Keep the screen contribution and spend only its remaining confidence budget on the world hit.
     // The preview multiplies scene-linear radiance by confidence, so return a weighted straight color.
     const float confidence = screen.a + world_weight;
-    const float3 radiance = (screen.rgb * screen.a + min(max(world, 0.0), 65504.0) * world_weight) / confidence;
+    const float3 radiance = (screen.rgb * screen.a + max(world, 0.0) * world_weight) / confidence;
     return float4(radiance, saturate(confidence));
 }

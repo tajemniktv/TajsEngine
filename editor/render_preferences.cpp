@@ -4,7 +4,10 @@
 
 #include <atomic>
 #include <cerrno>
+#include <charconv>
+#include <cmath>
 #include <cstdint>
+#include <format>
 #include <fstream>
 #include <stdexcept>
 #include <string>
@@ -28,6 +31,18 @@ void read_boolean(std::string_view value, bool &result) {
         result = true;
     } else if (value == "false" || value == "0") {
         result = false;
+    }
+}
+
+void read_camera_speed(std::string_view value, float &speed) {
+    if (value.empty()) {
+        return;
+    }
+    float number;
+    const auto end = value.data() + value.size();
+    const auto [position, error] = std::from_chars(value.data(), end, number);
+    if (error == std::errc{} && position == end && std::isfinite(number) && number > 0) {
+        speed = number;
     }
 }
 
@@ -83,8 +98,14 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
         first_line = false;
         entry = entry.substr(0, entry.find_first_of("#;"));
         const auto separator = entry.find('=');
-        if (separator != std::string_view::npos && trim(entry.substr(0, separator)) == "gpu_timings") {
-            read_boolean(trim(entry.substr(separator + 1)), preferences.gpu_timings);
+        if (separator != std::string_view::npos) {
+            const auto key = trim(entry.substr(0, separator));
+            const auto value = trim(entry.substr(separator + 1));
+            if (key == "gpu_timings") {
+                read_boolean(value, preferences.gpu_timings);
+            } else if (key == "camera_speed_mps") {
+                read_camera_speed(value, preferences.camera_speed_mps);
+            }
         }
     }
     if (source.bad() || !source.eof()) {
@@ -98,9 +119,10 @@ void save_editor_preferences(const std::filesystem::path &path, const EditorPref
     if (path.empty()) {
         throw std::invalid_argument("The editor preferences path is empty.");
     }
-    constexpr std::string_view enabled = "# TajsEngine editor preferences\ngpu_timings=true\n";
-    constexpr std::string_view disabled = "# TajsEngine editor preferences\ngpu_timings=false\n";
-    const auto contents = preferences.gpu_timings ? enabled : disabled;
+    auto contents = std::format("# TajsEngine editor preferences\ngpu_timings={}\n", preferences.gpu_timings);
+    if (preferences.camera_speed_mps != EditorPreferences::default_camera_speed_mps) {
+        contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
+    }
 
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path());

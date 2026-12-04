@@ -18,8 +18,7 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     }
     const float4 homogeneous = mul(float4(uv * float2(2, -2) + float2(-1, 1), depth, 1), inverse_view_projection);
     const float3 world = homogeneous.xyz / homogeneous.w;
-    const float position_scale = max(max(abs(world.x), abs(world.y)), abs(world.z));
-    const float bias = max(0.00025, position_scale * 0.00000025);
+    const float bias = world_ray_bias(world);
     const float3 origin = world + (normal + direction) * bias;
     return ray_occluded(origin, direction, 0.0, 3.402823e38, true) ? 0.0 : 1.0;
 }

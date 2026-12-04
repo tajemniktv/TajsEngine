@@ -91,7 +91,7 @@ RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
 }
 
 float ray_surface_bias(float3 position) {
-    return max(0.00025, max(max(abs(position.x), abs(position.y)), abs(position.z)) * 0.00000025);
+    return world_ray_bias(position);
 }
 
 float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view) {

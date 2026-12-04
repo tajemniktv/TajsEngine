@@ -71,10 +71,10 @@ void append_matrices(std::vector<XMFLOAT4X4> &matrices, const AnalyticLight &lig
 
 } // namespace
 
-LocalShadowMaps::LocalShadowMaps(Device &device)
+LocalShadowMaps::LocalShadowMaps(Device &device, std::vector<XMFLOAT4X4> matrices)
     : device_(device), slices_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, max_layers,
                                D3D12_DESCRIPTOR_HEAP_FLAG_NONE, L"Local shadow slices") {
-    resize(1);
+    publish(std::move(matrices));
 }
 
 std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights) {
@@ -97,6 +97,13 @@ void LocalShadowMaps::publish(std::vector<XMFLOAT4X4> matrices) {
     }
     resize(std::max(1u, static_cast<unsigned>(matrices.size())));
     matrices_ = std::move(matrices);
+}
+
+void LocalShadowMaps::swap_storage(LocalShadowMaps &other) noexcept {
+    std::swap(slices_, other.slices_);
+    depth_.Swap(other.depth_);
+    std::swap(layers_, other.layers_);
+    matrices_.swap(other.matrices_);
 }
 
 void LocalShadowMaps::resize(unsigned layers) {

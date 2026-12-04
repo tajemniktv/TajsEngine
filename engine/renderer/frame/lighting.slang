@@ -3,6 +3,7 @@
 #include "../emitters/lights.slangh"
 #include "../shadows/local_shadow_maps.slangh"
 #include "../emitters/environment.slangh"
+#include "../indirect/diffuse_probes.slangh"
 
 Texture2D<float4> ambient_occlusion : register(t1);
 
@@ -11,6 +12,7 @@ cbuffer LightingOptions : register(b1) {
     uint trace_local_shadows;
     uint filter_local_shadows;
     uint raster_local_shadows;
+    uint show_probe_diffuse;
 };
 
 float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
@@ -23,14 +25,26 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     float3 ambient = pbr_ambient_light(material.base_color, material.roughness, material.metallic,
                                             material.normal, view, float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36));
 
+    const float nv = saturate(dot(material.normal, view));
+    const float3 diffuse_tint = material.base_color * (1.0 - material.metallic) *
+                                pbr_dielectric_transmittance(nv);
+    const float3 approximate_sky = lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36),
+                                        saturate(0.5 + 0.5 * material.normal.y));
+    float3 ambient_diffuse = diffuse_tint * approximate_sky * ((1.0 - pbr_dielectric_f0) * (20.0 / 21.0));
     if (environment_controls.w != 0.0) {
-        const float nv = saturate(dot(material.normal, view));
-        const float3 diffuse = material.base_color * (1.0 - material.metallic) *
-                              filtered_environment(material.normal, 0.85) * pbr_dielectric_transmittance(nv);
+        ambient_diffuse = diffuse_tint * filtered_environment(material.normal, 0.85);
         const float3 reflectance = lerp(pbr_normal_reflectance(material.base_color, material.metallic),
                                         float3(1.0), pbr_schlick_weight(nv));
         const float3 specular = filtered_environment(reflect(-view, material.normal), material.roughness) * reflectance;
-        ambient = diffuse + specular;
+        ambient = ambient_diffuse + specular;
+    }
+
+    const float3 probe_diffuse = diffuse_tint * probe_irradiance(input.world, material_geometric_normal(input, front_face));
+    if (show_probe_diffuse != 0u) {
+        return float4(probe_diffuse, 1.0);
+    }
+    if (probe_dimensions.w != 0u) {
+        ambient = max(0.0, ambient - ambient_diffuse) + probe_diffuse;
     }
 
     uint count, stride;
@@ -39,8 +53,7 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     float3 direct = pbr_direct_light(material.base_color, material.roughness, material.metallic,
                                     material.normal, view, direction_to_light.xyz) * (sun_radiance * visibility);
     const float3 geometric_normal = material_geometric_normal(input, front_face);
-    const float position_scale = max(max(abs(input.world.x), abs(input.world.y)), abs(input.world.z));
-    const float bias = max(0.00025, position_scale * 0.00000025);
+    const float bias = world_ray_bias(input.world);
     [loop] for (uint index = 1; index < count; ++index) {
         const AnalyticLight light = scene_lights[index];
         float3 direction, incident;

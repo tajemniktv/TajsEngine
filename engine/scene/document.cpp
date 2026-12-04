@@ -31,6 +31,7 @@ struct RenderNumber {
     float RenderSettings::*member;
     float minimum;
     float maximum;
+    bool omit_default = false;
 };
 
 constexpr RenderNumber render_numbers[] = {
@@ -42,7 +43,10 @@ constexpr RenderNumber render_numbers[] = {
     {"reflection_strength", &RenderSettings::reflection_strength,
      RenderSettings::min_reflection_strength, RenderSettings::max_reflection_strength},
     {"shadow_filter_scale", &RenderSettings::shadow_filter_scale,
-     RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale}
+     RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale},
+    {"probe_spacing", &RenderSettings::probe_spacing, RenderSettings::min_probe_spacing, RenderSettings::max_probe_spacing, true},
+    {"probe_radius", &RenderSettings::probe_radius, RenderSettings::min_probe_radius, RenderSettings::max_probe_radius, true},
+    {"probe_strength", &RenderSettings::probe_strength, RenderSettings::min_probe_strength, RenderSettings::max_probe_strength, true}
 };
 
 Point read_point(std::istream &input) {
@@ -161,17 +165,28 @@ void read_directional_light(std::istream &input, SceneDocument &document) {
     document.direction_to_light = read_point(input);
     bool has_color = false;
     bool has_intensity = false;
+    bool canonical_lux = false;
+    float legacy_multiplier = 1;
     while (!at_end(input)) {
         std::string option;
         input >> option;
         if (option == "color" && !has_color) {
             document.directional_color = read_point(input);
             has_color = true;
-        } else if (option == "intensity" && !has_intensity && input >> document.directional_intensity) {
+        } else if ((option == "intensity" || option == "illuminance") && !has_intensity) {
+            float intensity;
+            if (!(input >> intensity) || !std::isfinite(intensity) || intensity < 0) {
+                throw std::runtime_error("Directional light illuminance must be finite and nonnegative.");
+            }
+            canonical_lux = option == "illuminance";
+            (canonical_lux ? document.directional_intensity : legacy_multiplier) = intensity;
             has_intensity = true;
         } else {
             throw std::runtime_error(std::format("Unexpected directional light option '{}'.", option));
         }
+    }
+    if (!canonical_lux) {
+        document.directional_intensity = legacy_multiplier * rec709_luminance(document.directional_color);
     }
     validate_directional_light(document);
 }
@@ -260,11 +275,14 @@ Environment read_environment(std::istream &input, const std::filesystem::path &d
 
 void aim_camera(Camera &camera, XMVECTOR target) {
     const auto direction = target - XMLoadFloat3(&camera.position);
-    if (XMVectorGetX(XMVector3LengthSq(direction)) < 0.000001f) {
-        throw std::runtime_error("Camera position and target must differ.");
+    Point difference{};
+    XMStoreFloat3(&difference, direction);
+    const float extent = std::max({std::abs(difference.x), std::abs(difference.y), std::abs(difference.z)});
+    if (!(extent > 0) || !std::isfinite(extent)) {
+        throw std::runtime_error("Camera position and target must differ by a finite distance.");
     }
     Point unit{};
-    XMStoreFloat3(&unit, XMVector3Normalize(direction));
+    XMStoreFloat3(&unit, XMVector3Normalize(direction / extent));
     camera.turn(std::atan2(unit.x, unit.z), std::asin(std::clamp(unit.y, -1.0f, 1.0f)));
 }
 
@@ -304,10 +322,23 @@ SceneDocument import_scene(const std::filesystem::path &path) {
         throw std::runtime_error("The selected glTF scene has no mesh instances.");
     }
     const auto center = minimum * 0.5f + maximum * 0.5f;
-    const float radius = XMVectorGetX(XMVector3Length(maximum * 0.5f - minimum * 0.5f));
+    Point half_extent{};
+    XMStoreFloat3(&half_extent, maximum * 0.5f - minimum * 0.5f);
+    const double radius = std::hypot(static_cast<double>(half_extent.x), static_cast<double>(half_extent.y),
+                                     static_cast<double>(half_extent.z));
+    const double distance = radius > 0 ? radius * 2.65 : 0.25;
+    const double far = distance + radius * 2;
+    if (!std::isfinite(far) || far > std::numeric_limits<float>::max()) {
+        throw std::runtime_error("The glTF scene is too large to frame.");
+    }
     const auto camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1, 0));
-    const float distance = std::clamp(radius * 2.65f, 0.25f, Camera::far_clip * 0.65f);
-    XMStoreFloat3(&document.camera.position, center + camera_offset * distance);
+    XMStoreFloat3(&document.camera.position, center + camera_offset * static_cast<float>(distance));
+    if (distance < 0.25 || far > Camera::far_clip) {
+        document.camera.near_distance_m = static_cast<float>(
+            std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
+        document.camera.far_distance_m = static_cast<float>(far);
+        validate_camera_clip(document.camera);
+    }
     aim_camera(document.camera, center);
     return document;
 }
@@ -348,6 +379,8 @@ void read_render_settings(std::istream &input, RenderSettings &settings) {
             read_flag(input, settings.hybrid_reflections);
         } else if (name == "temporal_antialiasing") {
             read_flag(input, settings.temporal_antialiasing);
+        } else if (name == "diffuse_probes") {
+            read_flag(input, settings.diffuse_probes);
         } else if (name == "gpu_frustum_culling") {
             read_flag(input, settings.gpu_frustum_culling);
         } else if (name == "reference_samples" || name == "reference_bounces") {
@@ -458,6 +491,7 @@ void write_local_light(std::ostream &target, const SceneObject &object) {
 }
 
 void validate_document_metadata(const SceneDocument &document) {
+    validate_camera_clip(document.camera);
     validate_directional_light(document);
     validate_environment(document.environment);
     std::unordered_set<EntityId> ids;
@@ -516,8 +550,15 @@ DirectX::XMMATRIX Camera::view() const {
     return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0, 1, 0, 0));
 }
 
-DirectX::XMMATRIX Camera::projection(float aspect) {
-    return XMMatrixPerspectiveFovLH(XM_PIDIV4 * 1.25f, aspect, near_clip, far_clip);
+DirectX::XMMATRIX Camera::projection(float aspect) const {
+    float sine, cosine;
+    XMScalarSinCos(&sine, &cosine, XM_PIDIV4 * 0.625f);
+    const float height = cosine / sine;
+    const float depth = far_distance_m / (far_distance_m - near_distance_m);
+    return XMMatrixSet(height / aspect, 0, 0, 0,
+                       0, height, 0, 0,
+                       0, 0, depth, 1,
+                       0, 0, -near_distance_m * depth, 0);
 }
 
 void Camera::move(float forward_distance, float right_distance, float up_distance) {
@@ -577,6 +618,17 @@ Bounds object_bounds(const SceneObject &object) {
     return {{x - width / 2, y - height / 2, z - depth / 2}, {x + width / 2, y + height / 2, z + depth / 2}};
 }
 
+void validate_camera_clip(const Camera &camera) {
+    if (!std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
+        camera.near_distance_m < std::numeric_limits<float>::min() || camera.far_distance_m <= camera.near_distance_m) {
+        throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
+    }
+    const auto depth = camera.far_distance_m / (camera.far_distance_m - camera.near_distance_m);
+    if (!std::isfinite(depth * camera.near_distance_m)) {
+        throw std::runtime_error("The camera clipping range is too large to project.");
+    }
+}
+
 void validate_directional_light(const SceneDocument &document) {
     if (!has_direction(document.direction_to_light)) {
         throw std::runtime_error("The directional light needs a finite, nonzero direction.");
@@ -584,12 +636,20 @@ void validate_directional_light(const SceneDocument &document) {
     const auto &[red, green, blue] = document.directional_color;
     const float intensity = document.directional_intensity;
     if (!std::isfinite(intensity) || intensity < 0) {
-        throw std::runtime_error("Light intensity must be finite and nonnegative.");
+        throw std::runtime_error("Directional light illuminance must be finite and nonnegative.");
     }
     for (const auto channel : {red, green, blue}) {
-        if (!std::isfinite(channel * intensity) || channel < 0) {
+        if (!std::isfinite(channel) || channel < 0) {
             throw std::runtime_error("Directional light RGB must be finite and nonnegative.");
         }
+    }
+    const float luminance = rec709_luminance(document.directional_color);
+    if (intensity > 0 && luminance == 0) {
+        throw std::runtime_error("A directional light needs a nonzero color at positive illuminance.");
+    }
+    if (luminance > 0 && static_cast<double>(std::max({red, green, blue})) / luminance * intensity >
+        std::numeric_limits<float>::max()) {
+        throw std::runtime_error("Directional light radiance exceeds the supported float range.");
     }
 }
 
@@ -742,6 +802,14 @@ SceneDocument read_scene(const std::filesystem::path &path) {
                 document.camera.position = read_point(input);
                 const Point target = read_point(input);
                 aim_camera(document.camera, XMLoadFloat3(&target));
+                if (!at_end(input)) {
+                    std::string option;
+                    if (!(input >> option >> document.camera.near_distance_m >> document.camera.far_distance_m) ||
+                        option != "clip") {
+                        throw std::runtime_error("Expected 'clip NEAR FAR' in meters after the camera target.");
+                    }
+                    validate_camera_clip(document.camera);
+                }
                 has_camera = true;
             } else if (kind == "light") {
                 if (has_light) {
@@ -816,6 +884,9 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     Point look_target;
     XMStoreFloat3(&look_target, XMLoadFloat3(&document.camera.position) + document.camera.forward());
     write_point(target, look_target);
+    if (document.camera.near_distance_m != Camera::near_clip || document.camera.far_distance_m != Camera::far_clip) {
+        target << "   clip " << document.camera.near_distance_m << ' ' << document.camera.far_distance_m;
+    }
     target << "\nlight ";
     write_point(target, document.direction_to_light);
     if (document.directional_color.x != default_directional_color.x ||
@@ -824,9 +895,7 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         target << " color ";
         write_point(target, document.directional_color);
     }
-    if (document.directional_intensity != 1) {
-        target << " intensity " << document.directional_intensity;
-    }
+    target << " illuminance " << document.directional_intensity;
     if (!document.environment.source.empty()) {
         target << "\nenvironment ";
         write_asset_path(target, document.environment.source, directory);
@@ -837,8 +906,11 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     target << "\nrender shadow_technique " << settings.shadow_technique
            << " ambient_occlusion " << (settings.ambient_occlusion ? "true" : "false")
            << " screen_reflections " << (settings.screen_reflections ? "true" : "false");
+    constexpr RenderSettings defaults{};
     for (const auto &number : render_numbers) {
-        target << ' ' << number.name << ' ' << settings.*number.member;
+        if (!number.omit_default || settings.*number.member != defaults.*number.member) {
+            target << ' ' << number.name << ' ' << settings.*number.member;
+        }
     }
     if (!settings.gpu_frustum_culling) {
         target << " gpu_frustum_culling false";
@@ -851,6 +923,9 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     }
     if (settings.temporal_antialiasing) {
         target << " temporal_antialiasing true";
+    }
+    if (settings.diffuse_probes) {
+        target << " diffuse_probes true";
     }
     if (settings.reference_samples != RenderSettings::default_reference_samples) {
         target << " reference_samples " << settings.reference_samples;

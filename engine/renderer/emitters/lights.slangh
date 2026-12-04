@@ -21,20 +21,19 @@ bool local_light_incident(AnalyticLight light, float3 world, out float3 directio
     direction_to_emitter = 0;
     incident = 0;
     distance = 0;
-    if (distance_squared <= 1e-8 || distance_squared >= range_squared) {
+    if (distance_squared <= 1e-12 || distance_squared >= range_squared) {
         return false;
     }
 
     distance = sqrt(distance_squared);
     direction_to_emitter = separation / distance;
-    const float range_ratio = distance_squared / range_squared;
-    const float falloff = 1.0 - range_ratio * range_ratio;
-    float profile = falloff * falloff;
+    float profile = 1.0;
     if (light.kind == 2u) {
         const float cosine = dot(-direction_to_emitter, light.direction);
         const float cone = saturate((cosine - light.outer_cosine) / max(1e-6, light.inner_cosine - light.outer_cosine));
         profile *= cone * cone * (3.0 - 2.0 * cone);
     }
-    incident = light.radiance * (profile / max(0.01, distance_squared));
+    // A candela at one meter delivers one lux to a perpendicular receiver.
+    incident = light.radiance * (profile / distance_squared);
     return profile > 0;
 }

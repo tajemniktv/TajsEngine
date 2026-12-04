@@ -18,8 +18,8 @@ namespace tajs::renderer {
 
 enum class FrameDestination { Offscreen, Window };
 enum class Technique { Hard, Filtered, Soft, RayTraced };
-enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, PathReference };
-enum class Stage : unsigned { Culling, Shadow, Surface, Visibility, Occlusion, Lighting, Reflections, Materials, Reference, Reconstruction, Preview, Count };
+enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, ProbeDiffuse, PathReference };
+enum class Stage : unsigned { Culling, Shadow, Surface, Visibility, Occlusion, Probes, Lighting, Reflections, Materials, Reference, Reconstruction, Preview, Count };
 
 struct FrameOptions {
     Technique technique = Technique::Hard;
@@ -38,6 +38,10 @@ struct FrameOptions {
     bool gpu_frustum_culling = true;
     unsigned reference_samples = 32;
     unsigned reference_bounces = 3;
+    bool diffuse_probes = false;
+    float probe_spacing = 1.25f;
+    float probe_radius = 12.0f;
+    float probe_strength = 1.0f;
 };
 
 FrameOptions frame_options(const scene::RenderSettings &settings);
@@ -90,13 +94,14 @@ inline constexpr std::array outputs{
     PassOutput{L"Material roughness", L"roughness", L"Roughness", 1, Stage::Materials},
     PassOutput{L"Material metallic", L"metallic", L"Metallic", 1, Stage::Materials},
     PassOutput{L"Material emission", L"emission", L"Emission", 0, Stage::Materials},
+    PassOutput{L"Diffuse lighting from world-space probes", L"probe-diffuse", L"Probe diffuse", 0, Stage::Probes},
     PassOutput{L"Progressive scene-linear software reference", L"path-reference", L"Path reference", 0, Stage::Reference}
 };
 
 inline constexpr std::array viewport_outputs{
     Output::Lighting, Output::Depth, Output::Normals, Output::ShadowMap,
     Output::Visibility, Output::Occlusion, Output::Reflections,
-    Output::BaseColor, Output::Roughness, Output::Metallic, Output::Emission, Output::PathReference
+    Output::BaseColor, Output::Roughness, Output::Metallic, Output::Emission, Output::ProbeDiffuse, Output::PathReference
 };
 
 class Renderer {
@@ -125,6 +130,8 @@ private:
     void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection,
                         const DirectX::XMMATRIX &inverse_view, FrameOptions options);
     void draw_lighting(ID3D12GraphicsCommandList &list, FrameOptions options, const DirectX::XMMATRIX &inverse_view);
+    void prepare_probes(FrameOptions options);
+    void draw_probes(ID3D12GraphicsCommandList &list);
     void draw_sky(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
     void ensure_path_history();
     void draw_reference(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
@@ -132,7 +139,8 @@ private:
     void ensure_temporal_history();
     void draw_temporal(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
     void draw_material_preview(ID3D12GraphicsCommandList &list, Output output);
-    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection, bool temporal);
+    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection, bool temporal,
+                      const scene::Camera &camera);
 
     graphics::Device &graphics_;
     PassTimings timings_;
@@ -145,11 +153,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
                                                 outline_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_,
                                                 reflections_pipeline_, material_pipeline_, sky_pipeline_,
-                                                path_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_;
+                                                path_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_, probe_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
     Microsoft::WRL::ComPtr<ID3D12Resource> shadow_, view_depth_, visibility_, lighting_,
                                           occlusion_, preview_, normals_, geometric_normals_, reflections_, material_preview_, ray_nodes_, ray_triangles_,
-                                          ray_blas_nodes_, ray_instances_, ray_materials_, light_buffer_, local_shadow_matrices_;
+                                          ray_blas_nodes_, ray_instances_, ray_materials_, light_buffer_, local_shadow_matrices_,
+                                          probe_atlas_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> path_history_;
 
     struct TemporalHistory {
@@ -186,10 +195,17 @@ private:
     std::vector<InstanceData> instance_data_;
     std::vector<CullingBatch> batches_;
     bool camera_culling_ = false;
+    scene::Bounds world_bounds_{};
+    DirectX::XMFLOAT4 probe_origin_spacing_{};
+    std::array<std::uint32_t, 3> probe_dimensions_{};
+    float probe_radius_ = 0;
+    bool probes_valid_ = false;
     std::vector<AnalyticLight> lights_;
     RayAcceleration acceleration_;
     std::vector<std::byte> ray_material_bytes_;
     bool ray_gpu_current_ = false;
+    bool directional_shadow_ready_ = false;
+    bool local_shadows_ready_ = false;
     unsigned width_ = 0;
     unsigned height_ = 0;
 };

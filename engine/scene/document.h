@@ -22,10 +22,12 @@ struct Camera {
     DirectX::XMFLOAT3 position{};
     float yaw = 0;
     float pitch = 0;
+    float near_distance_m = near_clip;
+    float far_distance_m = far_clip;
 
     DirectX::XMVECTOR forward() const;
     DirectX::XMMATRIX view() const;
-    static DirectX::XMMATRIX projection(float aspect);
+    DirectX::XMMATRIX projection(float aspect) const;
     void move(float forward_distance, float right_distance, float up_distance);
     void turn(float yaw_delta, float pitch_delta);
 };
@@ -38,8 +40,8 @@ constexpr bool is_local_light(Shape shape) {
 
 struct LocalLight {
     DirectX::XMFLOAT3 color{1, 1, 1};
-    float intensity = 120;
-    float range = 12;
+    float intensity = 120; // Candela.
+    float range = 12; // Meters.
     DirectX::XMFLOAT3 direction{0, -1, 0};
     float inner_degrees = 18;
     float outer_degrees = 32;
@@ -62,13 +64,13 @@ struct SceneObject {
 
 struct RenderSettings {
     static constexpr unsigned max_shadow_technique = 3;
-    static constexpr float min_exposure_ev = -4;
-    static constexpr float max_exposure_ev = 4;
-    static constexpr float min_ao_radius = 0.05f;
+    static constexpr float min_exposure_ev = -24;
+    static constexpr float max_exposure_ev = 24;
+    static constexpr float min_ao_radius = 0.0001f;
     static constexpr float max_ao_radius = 10;
     static constexpr float min_ao_intensity = 0;
     static constexpr float max_ao_intensity = 6;
-    static constexpr float min_reflection_range = 1;
+    static constexpr float min_reflection_range = 0.001f;
     static constexpr float max_reflection_range = 100;
     static constexpr float min_reflection_strength = 0;
     static constexpr float max_reflection_strength = 1;
@@ -78,6 +80,12 @@ struct RenderSettings {
     static constexpr unsigned default_reference_bounces = 3;
     static constexpr unsigned max_reference_samples = 4096;
     static constexpr unsigned max_reference_bounces = 8;
+    static constexpr float min_probe_spacing = 0.25f;
+    static constexpr float max_probe_spacing = 32;
+    static constexpr float min_probe_radius = 0.5f;
+    static constexpr float max_probe_radius = 128;
+    static constexpr float min_probe_strength = 0;
+    static constexpr float max_probe_strength = 4;
 
     unsigned shadow_technique = 0;
     bool ambient_occlusion = true;
@@ -94,16 +102,24 @@ struct RenderSettings {
     bool ray_ambient_occlusion = false;
     bool hybrid_reflections = false;
     bool temporal_antialiasing = false;
+    bool diffuse_probes = false;
+    float probe_spacing = 1.25f;
+    float probe_radius = 12;
+    float probe_strength = 1;
 
     bool operator==(const RenderSettings &) const = default;
 };
 
 inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73f, 2.36f, 1.82f};
+constexpr float rec709_luminance(DirectX::XMFLOAT3 color) {
+    return 0.2126f * color.x + 0.7152f * color.y + 0.0722f * color.z;
+}
+inline constexpr float default_directional_intensity = rec709_luminance(default_directional_color);
 constexpr float local_light_marker_radius = 0.25f;
 
 struct Environment {
     std::filesystem::path source;
-    float strength = 1;
+    float strength = 1; // cd/m² per source unit.
     float yaw_degrees = 0;
 
     bool operator==(const Environment &) const = default;
@@ -116,7 +132,7 @@ struct SceneDocument {
     RenderSettings render_settings;
     EntityId next_entity_id = 1;
     DirectX::XMFLOAT3 directional_color = default_directional_color;
-    float directional_intensity = 1;
+    float directional_intensity = default_directional_intensity; // Lux.
     Environment environment;
 };
 
@@ -133,6 +149,7 @@ struct Project {
 EntityId allocate_entity_id(SceneDocument &document);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
+void validate_camera_clip(const Camera &camera);
 void validate_directional_light(const SceneDocument &document);
 void validate_local_light(Shape shape, const LocalLight &light);
 void validate_environment(const Environment &environment);

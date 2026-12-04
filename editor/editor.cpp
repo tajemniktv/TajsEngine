@@ -4,6 +4,7 @@
 #include "editor/scene_tools.h"
 #include "editor/workspace.h"
 #include "engine/platform/png.h"
+#include "engine/scene/units.h"
 
 #include <algorithm>
 #include <array>
@@ -51,6 +52,8 @@ struct RenderNumber {
     float RenderSettings::*field;
     float minimum;
     float maximum;
+    RenderParameter parameter = RenderParameter::Count;
+    bool distance = false;
 };
 
 constexpr RenderNumber exposure{
@@ -58,22 +61,31 @@ constexpr RenderNumber exposure{
 };
 constexpr std::array render_numbers{
     RenderNumber{"AO radius", &RenderSettings::ao_radius,
-                 RenderSettings::min_ao_radius, RenderSettings::max_ao_radius},
+                 RenderSettings::min_ao_radius, RenderSettings::max_ao_radius, RenderParameter::AoRadius, true},
     RenderNumber{"AO strength", &RenderSettings::ao_intensity,
-                 RenderSettings::min_ao_intensity, RenderSettings::max_ao_intensity},
+                 RenderSettings::min_ao_intensity, RenderSettings::max_ao_intensity, RenderParameter::AoIntensity},
     RenderNumber{"Reflection distance", &RenderSettings::reflection_range,
-                 RenderSettings::min_reflection_range, RenderSettings::max_reflection_range},
+                 RenderSettings::min_reflection_range, RenderSettings::max_reflection_range,
+                 RenderParameter::ReflectionRange, true},
     RenderNumber{"Reflection strength", &RenderSettings::reflection_strength,
-                 RenderSettings::min_reflection_strength, RenderSettings::max_reflection_strength},
+                 RenderSettings::min_reflection_strength, RenderSettings::max_reflection_strength,
+                 RenderParameter::ReflectionStrength},
     RenderNumber{"Shadow filter scale", &RenderSettings::shadow_filter_scale,
-                 RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale}
+                 RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale,
+                 RenderParameter::ShadowFilterScale},
+    RenderNumber{"Probe spacing", &RenderSettings::probe_spacing, RenderSettings::min_probe_spacing,
+                 RenderSettings::max_probe_spacing, RenderParameter::ProbeSpacing, true},
+    RenderNumber{"Probe radius", &RenderSettings::probe_radius, RenderSettings::min_probe_radius,
+                 RenderSettings::max_probe_radius, RenderParameter::ProbeRadius, true},
+    RenderNumber{"Probe strength", &RenderSettings::probe_strength, RenderSettings::min_probe_strength,
+                 RenderSettings::max_probe_strength, RenderParameter::ProbeStrength}
 };
-static_assert(render_numbers.size() == static_cast<unsigned>(RenderParameter::EnvironmentStrength));
 
 bool uses_ray_scene(const FrameOptions &frame) {
     const bool reflections = frame.screen_reflections || frame.output == Output::Reflections;
     return frame.technique == Technique::RayTraced || frame.output == Output::PathReference ||
-           frame.ray_ambient_occlusion || (reflections && frame.hybrid_reflections);
+           frame.ray_ambient_occlusion || (reflections && frame.hybrid_reflections) ||
+           frame.diffuse_probes || frame.output == Output::ProbeDiffuse;
 }
 
 float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
@@ -288,9 +300,16 @@ private:
     }
 
     void sync_view() {
-        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_.gpu_timings,
-                            current_.document.environment);
+        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_, current_.document);
         redraw_ = true;
+    }
+
+    void sync_camera_clip() {
+        const auto &authored_camera = current_.document.camera;
+        for (auto *camera : {&camera_, &bookmark_}) {
+            camera->near_distance_m = authored_camera.near_distance_m;
+            camera->far_distance_m = authored_camera.far_distance_m;
+        }
     }
 
     FrameOptions effective_frame(const SceneDocument &document) const {
@@ -360,6 +379,7 @@ private:
         remember(std::move(current_));
         current_ = {std::move(document), selection, current_.revision};
         frame_ = frame;
+        sync_camera_clip();
         workspace_.set_status({});
         if (update_geometry) {
             sync_document();
@@ -381,6 +401,7 @@ private:
         from.pop_back();
         current_.document.next_entity_id = next_entity_id;
         frame_ = frame;
+        sync_camera_clip();
         workspace_.set_status({});
         sync_document();
     }
@@ -403,14 +424,15 @@ private:
 
     void change_render_number(const RenderNumber &number, const std::wstring &value) {
         auto settings = current_.document.render_settings;
-        if (displayed_value(settings.*number.field) == value) {
+        if (displayed_value(settings.*number.field, number.distance) == value) {
             return;
         }
         try {
-            const float parsed = number_from(value);
+            const float parsed = number.distance ? scene::parse_distance_meters(utf8(value)) : number_from(value);
             if (parsed < number.minimum || parsed > number.maximum) {
-                throw std::runtime_error(std::format("{} must be between {} and {}.",
-                                                     number.name, number.minimum, number.maximum));
+                throw std::runtime_error(std::format("{} must be between {} and {}{}.",
+                                                     number.name, number.minimum, number.maximum,
+                                                     number.distance ? " m" : ""));
             }
             settings.*number.field = parsed;
         } catch (...) {
@@ -418,6 +440,44 @@ private:
             throw;
         }
         change_render_settings(settings);
+    }
+
+    void change_camera_clip(RenderParameter field, const std::wstring &value) {
+        auto document = current_.document;
+        auto &distance = field == RenderParameter::CameraNear ? document.camera.near_distance_m : document.camera.far_distance_m;
+        if (scene::format_distance_meters(distance) == value) {
+            return;
+        }
+        try {
+            const auto meters = scene::parse_distance_meters(utf8(value));
+            if (distance == meters) {
+                sync_view();
+                return;
+            }
+            distance = meters;
+            scene::validate_camera_clip(document.camera);
+            change(std::move(document), current_.selection, false);
+        } catch (...) {
+            sync_view();
+            throw;
+        }
+    }
+
+    void change_camera_speed(const std::wstring &value) {
+        if (displayed_value(preferences_.camera_speed_mps) == value) {
+            return;
+        }
+        try {
+            const auto speed = number_from(value, std::numeric_limits<float>::max());
+            if (speed <= 0) {
+                throw std::runtime_error("Camera speed must be positive in meters per second.");
+            }
+            preferences_.camera_speed_mps = speed;
+            apply_editor_preferences();
+        } catch (...) {
+            sync_view();
+            throw;
+        }
     }
 
     void change_environment(scene::Environment environment) {
@@ -497,6 +557,8 @@ private:
         const bool light_field = field >= first_light_value;
         const bool material_field = field >= roughness && !light_field;
         const bool dimension = field >= first_size && field < roughness;
+        const bool distance = object && (field < first_size || field == static_cast<unsigned>(Field::LightRange) ||
+                                          (dimension && object->shape != Shape::Mesh));
         float *component = nullptr;
         if (light_field) {
             if (local_light || selection == light_selection) {
@@ -511,10 +573,11 @@ private:
             auto &position = object ? object->position : document.direction_to_light;
             component = &axis(position, field - first_axis);
         }
-        if (!component || displayed_value(*component) == value) {
+        if (!component || displayed_value(*component, distance) == value) {
             return;
         }
-        const float updated = number_from(value, light_field ? std::numeric_limits<float>::max() : 10'000);
+        const float updated = distance ? scene::parse_distance_meters(utf8(value)) :
+                              number_from(value, light_field ? std::numeric_limits<float>::max() : 10'000);
         if (dimension && updated <= 0) {
             throw std::runtime_error("Dimensions and scale must be greater than zero.");
         }
@@ -533,8 +596,8 @@ private:
         change(std::move(document), current_.selection);
     }
 
-    static std::wstring displayed_value(float value) {
-        return std::format(L"{:.6g}", value);
+    static std::wstring displayed_value(float value, bool distance = false) {
+        return distance ? scene::format_distance_meters(value) : std::format(L"{:.6g}", value);
     }
 
     void add(Shape shape) {
@@ -714,6 +777,12 @@ private:
                 change_render_settings(settings);
                 break;
             }
+            case Action::ToggleDiffuseProbes: {
+                auto settings = current_.document.render_settings;
+                settings.diffuse_probes = !settings.diffuse_probes;
+                change_render_settings(settings);
+                break;
+            }
             case Action::ToggleReflections: {
                 auto settings = current_.document.render_settings;
                 settings.screen_reflections = !settings.screen_reflections;
@@ -754,12 +823,16 @@ private:
                 break;
             case Action::ResetSettings:
                 no_ao_override_ = false;
-                if (current_.document.environment == scene::Environment{}) {
+                if (current_.document.environment == scene::Environment{} &&
+                    current_.document.camera.near_distance_m == Camera::near_clip &&
+                    current_.document.camera.far_distance_m == Camera::far_clip) {
                     change_render_settings({});
                 } else {
                     auto document = current_.document;
                     document.render_settings = {};
                     document.environment = {};
+                    document.camera.near_distance_m = Camera::near_clip;
+                    document.camera.far_distance_m = Camera::far_clip;
                     change(std::move(document), current_.selection, false);
                 }
                 break;
@@ -777,17 +850,22 @@ private:
                 }
                 change_render_number(exposure, event.value);
                 break;
-            case Action::CommitRenderParameter:
-                if (static_cast<unsigned>(event.index) < render_numbers.size()) {
-                    change_render_number(render_numbers[event.index], event.value);
-                } else if (event.index == static_cast<int>(RenderParameter::EnvironmentStrength) ||
-                           event.index == static_cast<int>(RenderParameter::EnvironmentYaw)) {
-                    change_environment_number(static_cast<RenderParameter>(event.index), event.value);
-                } else if (event.index == static_cast<int>(RenderParameter::ReferenceSamples) ||
-                           event.index == static_cast<int>(RenderParameter::ReferenceBounces)) {
-                    change_reference_number(static_cast<RenderParameter>(event.index), event.value);
+            case Action::CommitRenderParameter: {
+                const auto field = static_cast<RenderParameter>(event.index);
+                const auto number = std::ranges::find(render_numbers, field, &RenderNumber::parameter);
+                if (number != render_numbers.end()) {
+                    change_render_number(*number, event.value);
+                } else if (field == RenderParameter::EnvironmentStrength || field == RenderParameter::EnvironmentYaw) {
+                    change_environment_number(field, event.value);
+                } else if (field == RenderParameter::ReferenceSamples || field == RenderParameter::ReferenceBounces) {
+                    change_reference_number(field, event.value);
+                } else if (field == RenderParameter::CameraNear || field == RenderParameter::CameraFar) {
+                    change_camera_clip(field, event.value);
+                } else if (field == RenderParameter::FlySpeed) {
+                    change_camera_speed(event.value);
                 }
                 break;
+            }
             case Action::Bookmark: bookmark_ = camera_; workspace_.set_status(L"Camera bookmarked."); break;
             case Action::RestoreCamera: camera_ = bookmark_; redraw_ = true; break;
             case Action::ResetCamera: camera_ = current_.document.camera; redraw_ = true; break;
@@ -823,7 +901,7 @@ private:
         if (move_ || (mouse.x == 0 && mouse.y == 0 && forward == 0 && right == 0 && up == 0)) {
             return false;
         }
-        const float speed = (window_.down(VK_SHIFT) ? 12.0f : 4.0f) * seconds;
+        const float speed = preferences_.camera_speed_mps * (seconds * (window_.down(VK_SHIFT) ? 3.0f : 1.0f));
         camera_.turn(static_cast<float>(mouse.x) * 0.0035f, static_cast<float>(-mouse.y) * 0.0035f);
         camera_.move(forward * speed, right * speed, up * speed);
         return true;
