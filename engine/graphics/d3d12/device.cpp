@@ -90,7 +90,7 @@ void Device::submit(bool present_frame, bool wait) {
         check_device_removed(native(), "Submit graphics commands");
         throw;
     }
-    const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present() : S_OK;
+    const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present(vsync_) : S_OK;
     commands_->retire(wait);
     if (FAILED(present_result)) {
         check_device_removed(native(), "Present viewer frame");

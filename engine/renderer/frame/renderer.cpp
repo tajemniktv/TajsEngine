@@ -509,7 +509,7 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions option
         options.reflection_strength};
     list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
     list.DrawInstanced(3, 1, 0, 0);
-    if (selection && output == Output::Lighting) {
+    if (selection && output != Output::ShadowMap) {
         const float bounds[] = {selection->min.x, selection->min.y, selection->min.z, 0,
                                 selection->max.x, selection->max.y, selection->max.z, 0};
         list.SetPipelineState(pipelines_.outline_pipeline_.Get());

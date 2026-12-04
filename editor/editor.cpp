@@ -1,5 +1,6 @@
 #include "editor/editor.h"
 
+#include "editor/editor_settings_window.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "editor/workspace.h"
@@ -170,6 +171,7 @@ public:
         } catch (const std::exception &error) {
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
+        graphics_.set_vsync(preferences_.vsync);
         if (scene.empty() || scene::is_project(scene)) {
             open(scene.empty() ? lab_path() : scene);
         } else {
@@ -185,7 +187,10 @@ public:
 
     void run() {
         window_.show();
-        auto previous_tick = std::chrono::steady_clock::now();
+        using Clock = std::chrono::steady_clock;
+        auto previous_tick = Clock::now();
+        Clock::time_point last_frame{};
+        float displayed_fps = 0;
         while (!closed_ && window_.poll()) {
             const auto tick = std::chrono::steady_clock::now();
             const float elapsed = std::min(0.05f, std::chrono::duration<float>(tick - previous_tick).count());
@@ -214,14 +219,35 @@ public:
             const bool moving_camera = update_camera(elapsed);
             const bool window_redraw = window_.take_redraw();
             redraw_ = redraw_ || moving_camera || window_redraw;
-            if (size.cx <= 0 || size.cy <= 0 || !redraw_) {
+            if (size.cx <= 0 || size.cy <= 0 || (!redraw_ && !preferences_.realtime_viewport)) {
+                last_frame = {};
+                displayed_fps = 0;
                 window_.wait_for_events(pending_asset_ ? 32 : INFINITE);
                 continue;
             }
+            const auto frame_start = Clock::now();
+            const auto since_last = std::chrono::duration<double>(frame_start - last_frame).count();
+            if (preferences_.frame_limit && last_frame != Clock::time_point{}) {
+                const auto remaining = 1.0 / preferences_.frame_limit - since_last;
+                if (remaining > 0.0) {
+                    auto wait = static_cast<DWORD>(std::ceil(remaining * 1000.0));
+                    if (moving_camera || pending_asset_) {
+                        wait = std::min<DWORD>(wait, 16);
+                    }
+                    window_.wait_for_events(wait);
+                    continue;
+                }
+            }
+            if (last_frame != Clock::time_point{} && since_last > 0.0) {
+                const auto fps = static_cast<float>(1.0 / since_last);
+                displayed_fps = displayed_fps > 0.0f ? std::lerp(displayed_fps, fps, 0.15f) : fps;
+            }
+            last_frame = frame_start;
             renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
             renderer_.draw(camera_, frame_, FrameDestination::Window, selection_bounds_ ? &*selection_bounds_ : nullptr);
             const auto path_samples = renderer_.path_samples();
-            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples);
+            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples,
+                                   preferences_.realtime_viewport ? displayed_fps : 0.0f);
             const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
                                            path_samples < frame_.reference_samples;
             const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
@@ -460,6 +486,7 @@ private:
     }
 
     void apply_editor_preferences() {
+        graphics_.set_vsync(preferences_.vsync);
         sync_view();
         sync_inspector();
         workspace_.set_status({});
@@ -493,12 +520,16 @@ private:
 
     void sync_inspector() {
         const int index = selection_index();
+        sync_outline(index);
+        workspace_.set_inspector(current_.document, index);
+    }
+
+    void sync_outline(int index) {
         selection_bounds_.reset();
         if (index >= 0) {
             const scene::SceneTransforms transforms(current_.document);
             selection_bounds_ = scene::object_bounds(current_.document.objects[index], transforms.world(index));
         }
-        workspace_.set_inspector(current_.document, index);
     }
 
     void select(Selection selection) {
@@ -604,23 +635,6 @@ private:
             distance = meters;
             scene::validate_camera_clip(document.camera);
             change(std::move(document), current_.selection, false);
-        } catch (...) {
-            sync_view();
-            throw;
-        }
-    }
-
-    void change_camera_speed(const std::wstring &value) {
-        if (displayed_value(preferences_.camera_speed_mps) == value) {
-            return;
-        }
-        try {
-            const auto speed = number_from(value, std::numeric_limits<float>::max());
-            if (speed <= 0) {
-                throw std::runtime_error("Camera speed must be positive in meters per second.");
-            }
-            preferences_.camera_speed_mps = speed;
-            apply_editor_preferences();
         } catch (...) {
             sync_view();
             throw;
@@ -923,7 +937,12 @@ private:
             case Action::Capture: capture(); break;
             case Action::Inspector: workspace_.show_panel(Workspace::Panel::Inspector); break;
             case Action::Settings: workspace_.show_panel(Workspace::Panel::SceneSettings); break;
-            case Action::EditorSettings: workspace_.show_panel(Workspace::Panel::EditorSettings); break;
+            case Action::EditorSettings:
+                settings_window_.show(window_.handle(), preferences_, [this](EditorPreferences preferences) {
+                    preferences_ = preferences;
+                    apply_editor_preferences();
+                });
+                break;
             case Action::SetTechnique:
                 if (static_cast<unsigned>(event.index) < techniques.size()) {
                     auto settings = current_.document.render_settings;
@@ -996,14 +1015,6 @@ private:
             case Action::ClearEnvironment:
                 change_environment({});
                 break;
-            case Action::ToggleAlwaysMeters:
-                preferences_.always_meters = !preferences_.always_meters;
-                apply_editor_preferences();
-                break;
-            case Action::ToggleTimings:
-                preferences_.gpu_timings = !preferences_.gpu_timings;
-                apply_editor_preferences();
-                break;
             case Action::ResetSettings:
                 no_ao_override_ = false;
                 if (current_.document.environment == scene::Environment{} &&
@@ -1018,10 +1029,6 @@ private:
                     document.camera.far_distance_m = Camera::far_clip;
                     change(std::move(document), current_.selection, false);
                 }
-                break;
-            case Action::ResetEditorSettings:
-                preferences_ = {};
-                apply_editor_preferences();
                 break;
             case Action::CancelExposure:
                 cancel_exposure_ = true;
@@ -1044,8 +1051,6 @@ private:
                     change_reference_number(field, event.value);
                 } else if (field == RenderParameter::CameraNear || field == RenderParameter::CameraFar) {
                     change_camera_clip(field, event.value);
-                } else if (field == RenderParameter::FlySpeed) {
-                    change_camera_speed(event.value);
                 }
                 break;
             }
@@ -1128,8 +1133,10 @@ private:
                         current_.document = std::move(document);
                         move_->last_position = next;
                         move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                        sync_inspector();
-                        sync_view();
+                        const int index = selection_index();
+                        sync_outline(index);
+                        workspace_.update_drag(current_.document.objects[index].position, dirty());
+                        redraw_ = true;
                     } catch (const std::exception &error) {
                         workspace_.set_status(wide(error.what()));
                     }
@@ -1177,6 +1184,7 @@ private:
     std::uint64_t saved_revision_ = 0;
     FrameOptions frame_;
     EditorPreferences preferences_;
+    EditorSettingsWindow settings_window_;
     std::filesystem::path preferences_path_;
     int cancel_field_ = -1;
     bool move_tool_ = false;

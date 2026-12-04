@@ -20,10 +20,10 @@ enum class Action : unsigned {
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
     ShowOutliner, ShowAssets, ImportAsset, PlaceAsset, ReimportAsset,
-    ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
-    AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
+    ToggleOcclusion = 304, ToggleReflections, ResetSettings = 307,
+    AddPointLight = 309, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
-    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes, ToggleAlwaysMeters,
+    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter, OpenProjectScene
 };
@@ -35,7 +35,7 @@ enum class Field : unsigned {
 };
 enum class RenderParameter : unsigned {
     AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
-    ReferenceSamples, ReferenceBounces, CameraNear, CameraFar, ProbeSpacing, ProbeRadius, ProbeStrength, FlySpeed, Count
+    ReferenceSamples, ReferenceBounces, CameraNear, CameraFar, ProbeSpacing, ProbeRadius, ProbeStrength, Count
 };
 
 struct Event {
@@ -54,11 +54,12 @@ public:
     std::vector<Event> take_events();
     void set_scene(const scene::SceneDocument &document);
     void set_inspector(const scene::SceneDocument &document, int selection);
+    void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
-    void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples);
-    enum class Panel { Inspector, SceneSettings, EditorSettings };
+    void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
+    enum class Panel { Inspector, SceneSettings };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
     void show_asset_browser(bool visible);
@@ -85,12 +86,17 @@ private:
     std::optional<LRESULT> message(UINT type, WPARAM wparam, LPARAM lparam);
     void layout();
     void paint();
+    HDC paint_buffer(HDC destination, const RECT &client);
+    void paint_content(HDC dc, const RECT &client) const;
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
     void sync_panels();
     void sync_asset_browser();
     void refresh_settings();
+    void update_title();
+    void invalidate_viewport_header() const;
+    void invalidate_status() const;
     float render_parameter_value(unsigned index) const;
     std::wstring render_parameter_text(unsigned index) const;
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
@@ -114,6 +120,9 @@ private:
     HFONT title_ = nullptr;
     HBRUSH field_background_ = nullptr;
     HBRUSH panel_background_ = nullptr;
+    HDC paint_dc_ = nullptr;
+    HBITMAP paint_bitmap_ = nullptr;
+    SIZE paint_size_{};
     std::vector<Event> events_;
     std::vector<scene::Shape> object_shapes_;
     std::vector<OutlinerEntry> hierarchy_;
@@ -132,6 +141,7 @@ private:
     RECT center_{};
     unsigned count_ = 0;
     int selection_ = no_selection;
+    bool dirty_ = false;
     bool move_tool_ = false;
     Panel panel_ = Panel::Inspector;
     bool probe_settings_ = false;
@@ -143,7 +153,6 @@ private:
     scene::Environment environment_;
     float camera_near_m_ = scene::Camera::near_clip;
     float camera_far_m_ = scene::Camera::far_clip;
-    float camera_speed_mps_ = EditorPreferences::default_camera_speed_mps;
 };
 
 } // namespace tajs::editor

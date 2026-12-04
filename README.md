@@ -34,11 +34,13 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
 | Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
-| Editor Settings or Ctrl+, | Set fly speed, GPU timing display, and distance units for the editor |
+| Editor Settings or Ctrl+, | Open the separate preferences window for viewport pacing, fly speed, GPU timings, and distance units |
 | Output or 1–7 | Inspect final lighting, camera depth, surface normals, the shadow map, visibility, ambient occlusion, or reflections |
 | Save PNG or F12 | Save the selected output as a PNG |
 
 The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file. Editor Settings are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch.
+
+The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
 
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 

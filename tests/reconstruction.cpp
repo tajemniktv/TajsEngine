@@ -130,6 +130,32 @@ void verify_provider_fallback(renderer::Renderer &renderer) {
     require(renderer.frame_plan().available() && renderer.path_samples() == 1 && renderer.capture() != cleared,
             "Publishing the requested ray scene must make the reference preview available.");
 }
+
+void verify_selection_overlay(renderer::Renderer &renderer) {
+    using namespace renderer;
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -5};
+    auto &box = document.objects.emplace_back();
+    box.id = scene::allocate_entity_id(document);
+    box.size = {2, 2, 2};
+    const auto selection = scene::object_bounds(box);
+    renderer.set_scene(document, true);
+    FrameOptions frame;
+    frame.reference_samples = 1;
+    for (const auto output : {Output::PathReference, Output::Depth, Output::Normals, Output::ShadowMap}) {
+        frame.output = output;
+        renderer.draw(document.camera, frame);
+        const auto previous = renderer.capture();
+        const auto reference = output == Output::PathReference ? renderer.capture_linear(output).pixels : std::vector<float>{};
+        renderer.draw(document.camera, frame, FrameDestination::Offscreen, &selection);
+        require((renderer.capture() != previous) == (output != Output::ShadowMap),
+                "Selection outlines belong on camera outputs and stay clear of the shadow map view.");
+        if (output == Output::PathReference) {
+            require(renderer.path_samples() == 1 && renderer.capture_linear(output).pixels == reference,
+                    "The selection outline must not alter scene-linear path samples.");
+        }
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -150,6 +176,7 @@ int wmain(int argc, wchar_t **argv) {
         verify_reflections(renderer);
         verify_temporal(renderer, argv[1]);
         verify_provider_fallback(renderer);
+        verify_selection_overlay(renderer);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

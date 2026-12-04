@@ -53,6 +53,7 @@ public:
     void enqueue_wait(ID3D12Fence &fence, std::uint64_t value);
     unsigned command_slot() const { return commands_->slot(); }
     void resize_swap_chain(unsigned width, unsigned height);
+    void set_vsync(bool enabled) { vsync_ = enabled; }
     void copy_to_back_buffer(ID3D12Resource &image);
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<const std::byte> bytes) const;
@@ -74,6 +75,7 @@ private:
     Microsoft::WRL::ComPtr<IDXGIAdapter3> adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> info_;
     UINT64 validation_cursor_ = 0;
+    bool vsync_ = true;
     std::optional<CommandQueue> commands_;
     std::optional<SwapChain> swap_chain_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;

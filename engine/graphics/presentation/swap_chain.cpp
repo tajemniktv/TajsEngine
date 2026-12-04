@@ -9,12 +9,19 @@ namespace tajs::graphics {
 
 SwapChain::SwapChain(IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND window, DXGI_FORMAT format)
     : format_(format) {
+    Microsoft::WRL::ComPtr<IDXGIFactory5> presentation;
+    BOOL tearing = FALSE;
+    if (SUCCEEDED(factory.QueryInterface(IID_PPV_ARGS(&presentation))) &&
+        SUCCEEDED(presentation->CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) && tearing) {
+        flags_ = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
+    }
     DXGI_SWAP_CHAIN_DESC1 desc{
         .Format = format_,
         .SampleDesc = {1, 0},
         .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
         .BufferCount = static_cast<UINT>(buffers_.size()),
-        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD
+        .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+        .Flags = flags_
     };
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
     check(factory.CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, &swap_chain), "Create viewer swap chain");
@@ -31,12 +38,13 @@ void SwapChain::resize(unsigned width, unsigned height) {
     // The Device only permits resize after command and present retirement.
     buffers_ = {};
     width_ = height_ = 0;
-    check(swap_chain_->ResizeBuffers(static_cast<UINT>(buffers_.size()), width, height, format_, 0), "Resize swap chain");
+    check(swap_chain_->ResizeBuffers(static_cast<UINT>(buffers_.size()), width, height, format_, flags_), "Resize swap chain");
     acquire_buffers(width, height);
 }
 
-HRESULT SwapChain::present() const {
-    return swap_chain_->Present(1, 0);
+HRESULT SwapChain::present(bool vsync) const {
+    const UINT flags = !vsync && flags_ ? DXGI_PRESENT_ALLOW_TEARING : 0;
+    return swap_chain_->Present(vsync ? 1U : 0U, flags);
 }
 
 ID3D12Resource &SwapChain::back_buffer() const {

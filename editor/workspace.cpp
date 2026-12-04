@@ -79,7 +79,6 @@ constexpr std::array render_settings{
     RenderSetting{L"Probe spacing", &FrameOptions::probe_spacing, top + 230, true},
     RenderSetting{L"Trace radius", &FrameOptions::probe_radius, top + 268, true},
     RenderSetting{L"Strength", &FrameOptions::probe_strength, top + 306},
-    RenderSetting{L"Fly speed (m/s)", nullptr, top + 198}
 };
 static_assert(render_settings.size() == static_cast<unsigned>(RenderParameter::Count));
 
@@ -207,17 +206,13 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         add_render_field(RenderParameter::ProbeSpacing);
         add_render_field(RenderParameter::ProbeRadius);
         add_render_field(RenderParameter::ProbeStrength);
-        add_render_field(RenderParameter::FlySpeed);
         button(Action::ToggleDiffuseProbes, L"Diffuse probes");
         button(Action::ChooseEnvironment, L"Choose HDR...");
         button(Action::ClearEnvironment, L"Clear");
         exposure_field_ = number_field(exposure_id, exposure_subclass);
         button(Action::ToggleTemporalAntialiasing, L"Temporal antialiasing");
         button(Action::ToggleGpuCulling, L"GPU frustum culling");
-        button(Action::ToggleTimings, L"Show GPU timings");
-        button(Action::ToggleAlwaysMeters, L"Always show meters");
         button(Action::ResetSettings, L"Restore scene defaults");
-        button(Action::ResetEditorSettings, L"Restore editor defaults");
 
         outliner_ = control(L"LISTBOX", L"", outliner_id, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
                            LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
@@ -265,6 +260,8 @@ Workspace::~Workspace() {
         RemoveWindowSubclass(render_fields_[index], edit_message, render_subclass_base + index);
     }
     RemoveWindowSubclass(exposure_field_, edit_message, exposure_subclass);
+    DeleteDC(paint_dc_);
+    DeleteObject(paint_bitmap_);
     DeleteObject(body_);
     DeleteObject(heading_);
     DeleteObject(title_);
@@ -395,11 +392,7 @@ void Workspace::layout() {
     place(button_handle(Action::ChooseEnvironment), side, top + 391, 164, 30);
     place(button_handle(Action::ClearEnvironment), side + 172, top + 391, 80, 30);
     place(button_handle(Action::ToggleGpuCulling), side, top + 169, right - 30, 32);
-    place(button_handle(Action::ToggleTimings), side, top + 156, right - 30, 32);
-    place(button_handle(Action::ToggleAlwaysMeters), side, top + 269, right - 30, 32);
-    for (const auto action : {Action::ResetSettings, Action::ResetEditorSettings}) {
-        place(button_handle(action), side, client.bottom - status_height - 45, right - 30, 30);
-    }
+    place(button_handle(Action::ResetSettings), side, client.bottom - status_height - 45, right - 30, 30);
     InvalidateRect(window_.handle(), nullptr, FALSE);
 }
 
@@ -504,9 +497,54 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
 
 void Workspace::paint() {
     PAINTSTRUCT paint_info{};
-    const HDC dc = BeginPaint(window_.handle(), &paint_info);
+    const HDC destination = BeginPaint(window_.handle(), &paint_info);
     RECT client{};
     GetClientRect(window_.handle(), &client);
+    const auto &damage = paint_info.rcPaint;
+    if (!IsRectEmpty(&damage)) {
+        const auto dc = paint_buffer(destination, client);
+        const int saved = dc ? SaveDC(dc) : 0;
+        if (saved) {
+            // Keep intermediate background fills off-screen while the chrome is redrawn.
+            IntersectClipRect(dc, damage.left, damage.top, damage.right, damage.bottom);
+            paint_content(dc, client);
+            RestoreDC(dc, saved);
+            BitBlt(destination, damage.left, damage.top, damage.right - damage.left, damage.bottom - damage.top,
+                   dc, damage.left, damage.top, SRCCOPY);
+        } else {
+            paint_content(destination, client);
+        }
+    }
+    EndPaint(window_.handle(), &paint_info);
+}
+
+HDC Workspace::paint_buffer(HDC destination, const RECT &client) {
+    const SIZE size{client.right - client.left, client.bottom - client.top};
+    if (size.cx <= 0 || size.cy <= 0) {
+        return nullptr;
+    }
+    if (!paint_dc_) {
+        paint_dc_ = CreateCompatibleDC(destination);
+    }
+    if (!paint_dc_ || (paint_bitmap_ && paint_size_.cx == size.cx && paint_size_.cy == size.cy)) {
+        return paint_dc_;
+    }
+    const HBITMAP bitmap = CreateCompatibleBitmap(destination, size.cx, size.cy);
+    if (!bitmap) {
+        return nullptr;
+    }
+    const auto previous = SelectObject(paint_dc_, bitmap);
+    if (!previous || previous == HGDI_ERROR) {
+        DeleteObject(bitmap);
+        return nullptr;
+    }
+    DeleteObject(paint_bitmap_);
+    paint_bitmap_ = bitmap;
+    paint_size_ = size;
+    return paint_dc_;
+}
+
+void Workspace::paint_content(HDC dc, const RECT &client) const {
     fill(dc, client, frame_color);
     fill(dc, {0, top, left, client.bottom - status_height}, panel);
     fill(dc, {center_.right, top, client.right, client.bottom - status_height}, panel);
@@ -520,8 +558,11 @@ void Workspace::paint() {
         label(dc, body_, {18, top + 125, left - 14, top + 151}, L"Import a glTF mesh asset.", muted);
     }
 
-    const int timing_width = timing_label_.empty() ? 0 : 130;
-    const auto view_title = project_name_.empty() ? scene_name_ : project_name_ + L" / " + scene_name_;
+    const int timing_width = timing_label_.empty() ? 0 : 178;
+    auto view_title = project_name_.empty() ? scene_name_ : project_name_ + L" / " + scene_name_;
+    if (dirty_) {
+        view_title += L" *";
+    }
     const int producer_end = center_.right - timing_width - 15;
     const int title_end = producer_label_.empty() ? producer_end : left + (producer_end - left) / 2;
     label(dc, heading_, {left + 15, top, title_end, center_.top}, view_title, text);
@@ -589,24 +630,16 @@ void Workspace::paint() {
     label(dc, body_, {14, client.bottom - status_height, client.right / 2 + 70, client.bottom}, info, muted);
     label(dc, body_, {client.right / 2 + 75, client.bottom - status_height, client.right - 15, client.bottom},
           L"Right-drag to look   /   WASD to fly   /   Q E for height", muted, DT_RIGHT);
-    EndPaint(window_.handle(), &paint_info);
 }
 
 void Workspace::paint_settings(HDC dc, int side) const {
     const int end = side + side_content_width;
-    const bool editor = panel_ == Panel::EditorSettings;
     const auto parameter = [&](RenderParameter parameter) {
         const auto &setting = render_settings[static_cast<unsigned>(parameter)];
         label(dc, body_, {side, setting.y, end - setting_value_width - 8, setting.y + 29}, setting.label, muted);
     };
-    label(dc, heading_, {side, top + 52, end, top + 80}, editor ? L"Editor settings" : L"Render settings", text);
-    label(dc, body_, {side, top + 82, end, top + 107}, editor ? L"Saved on this PC" : L"Saved with this scene", muted);
-    if (editor) {
-        label(dc, heading_, {side, top + 126, end, top + 153}, L"Viewport", text);
-        parameter(RenderParameter::FlySpeed);
-        label(dc, heading_, {side, top + 235, end, top + 262}, L"Units", text);
-        return;
-    }
+    label(dc, heading_, {side, top + 52, end, top + 80}, L"Render settings", text);
+    label(dc, body_, {side, top + 82, end, top + 107}, L"Saved with this scene", muted);
     switch (category_) {
         case SettingsCategory::Lighting:
             label(dc, heading_, {side, top + 171, end, top + 199}, L"Shadows", text);
@@ -702,8 +735,6 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleHybridReflections, frame_.hybrid_reflections},
             std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
             std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
-            std::pair{Action::ToggleTimings, gpu_timings_},
-            std::pair{Action::ToggleAlwaysMeters, always_meters_},
             std::pair{Action::ToggleLightShadows, light_shadows_},
             std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
         };
@@ -712,7 +743,6 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
                             action == (asset_browser_ ? Action::ShowAssets : Action::ShowOutliner) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
                             (action == Action::Settings && panel_ == Panel::SceneSettings) ||
-                            (action == Action::EditorSettings && panel_ == Panel::EditorSettings) ||
                             item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
@@ -832,9 +862,34 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     InvalidateRect(button_handle(Action::ToggleLightShadows), nullptr, FALSE);
 }
 
+void Workspace::update_drag(DirectX::XMFLOAT3 local_position, bool dirty) {
+    const auto focused = GetFocus();
+    const float coordinates[] = {local_position.x, local_position.y, local_position.z};
+    const auto first = static_cast<unsigned>(Field::X);
+    for (unsigned axis = 0; axis < std::size(coordinates); ++axis) {
+        const auto field = fields_[first + axis];
+        if (field == focused) {
+            continue;
+        }
+        wchar_t current[64]{};
+        GetWindowTextW(field, current, static_cast<int>(std::size(current)));
+        const auto formatted = scene::format_distance_meters(coordinates[axis], always_meters_);
+        if (formatted != current) {
+            SetWindowTextW(field, formatted.c_str());
+        }
+    }
+    if (dirty_ != dirty) {
+        dirty_ = dirty;
+        update_title();
+        invalidate_viewport_header();
+    }
+}
+
 void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                          FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document) {
-    scene_name_ = std::move(scene_name) + (dirty ? L" *" : L"");
+    const bool title_changed = scene_name_ != scene_name || dirty_ != dirty;
+    scene_name_ = std::move(scene_name);
+    dirty_ = dirty;
     project_name_ = std::move(project_name);
     move_tool_ = move_tool;
     frame_ = frame;
@@ -843,8 +898,9 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     environment_ = document.environment;
     camera_near_m_ = document.camera.near_distance_m;
     camera_far_m_ = document.camera.far_distance_m;
-    camera_speed_mps_ = preferences.camera_speed_mps;
-    window_.title(scene_name_ + L" - TajsEngine");
+    if (title_changed) {
+        update_title();
+    }
     EnableWindow(button_handle(Action::Undo), can_undo);
     EnableWindow(button_handle(Action::Redo), can_redo);
     const auto selected_output = std::ranges::find(viewport_outputs, frame_.output);
@@ -860,21 +916,46 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     InvalidateRect(window_.handle(), nullptr, FALSE);
 }
 
-void Workspace::set_status(std::wstring value) {
-    status_ = std::move(value);
-    InvalidateRect(window_.handle(), nullptr, FALSE);
+void Workspace::update_title() {
+    window_.title(scene_name_ + (dirty_ ? L" * - TajsEngine" : L" - TajsEngine"));
 }
 
-void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, unsigned path_samples) {
+void Workspace::invalidate_viewport_header() const {
+    const RECT header{center_.left, top, center_.right, center_.top};
+    InvalidateRect(window_.handle(), &header, FALSE);
+}
+
+void Workspace::invalidate_status() const {
+    RECT status{};
+    GetClientRect(window_.handle(), &status);
+    status.top = std::max(0L, status.bottom - status_height);
+    InvalidateRect(window_.handle(), &status, FALSE);
+}
+
+void Workspace::set_status(std::wstring value) {
+    if (status_ != value) {
+        status_ = std::move(value);
+        invalidate_status();
+    }
+}
+
+void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, unsigned path_samples, float fps) {
     std::wstring timing;
     if (plan.available() && plan.requested.output == Output::PathReference) {
         timing = std::format(L"{}/{} spp", path_samples, plan.requested.reference_samples);
-    } else if (plan.available() && gpu_timings_) {
+    }
+    if (plan.available() && gpu_timings_) {
+        if (!timing.empty()) {
+            timing += L" / ";
+        }
         const auto &values = timings.milliseconds;
         const auto stage = outputs[static_cast<unsigned>(plan.requested.output)].stage;
-        const double duration = plan.requested.output == Output::Lighting ? std::accumulate(values.begin(), values.end(), 0.0)
-                                                                          : timings.stage(stage);
-        timing = std::format(L"GPU {:.2f} ms", duration);
+        const bool full_view = plan.requested.output == Output::Lighting || plan.requested.output == Output::PathReference;
+        const double duration = full_view ? std::accumulate(values.begin(), values.end(), 0.0) : timings.stage(stage);
+        timing += std::format(L"GPU {:.2f} ms", duration);
+        if (fps > 0.0f && plan.requested.output != Output::PathReference) {
+            timing += std::format(L" / {:.0f} FPS", fps);
+        }
     }
 
     std::wstring producer(provider_label(plan.output_producer.effective));
@@ -890,11 +971,16 @@ void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, u
             break;
         }
     }
-    if (timing_label_ != timing || producer_label_ != producer || producer_status_ != fallback) {
+    if (timing_label_ != timing || producer_label_ != producer) {
         timing_label_ = std::move(timing);
         producer_label_ = std::move(producer);
+        invalidate_viewport_header();
+    }
+    if (producer_status_ != fallback) {
         producer_status_ = std::move(fallback);
-        InvalidateRect(window_.handle(), nullptr, FALSE);
+        if (status_.empty()) {
+            invalidate_status();
+        }
     }
 }
 
@@ -920,7 +1006,6 @@ void Workspace::sync_panels() {
     ShowWindow(button_handle(Action::OpenColor), inspect && selection_ >= 0 && scene::has_geometry(object_shapes_[selection_]) ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(button_handle(Action::ToggleLightShadows), inspect && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool scene_visible = panel_ == Panel::SceneSettings;
-    const bool editor_visible = panel_ == Panel::EditorSettings;
     const bool lighting = scene_visible && category_ == SettingsCategory::Lighting;
     const bool indirect = scene_visible && category_ == SettingsCategory::Indirect;
     const bool effects = indirect && !probe_settings_;
@@ -949,7 +1034,6 @@ void Workspace::sync_panels() {
             case RenderParameter::ProbeSpacing:
             case RenderParameter::ProbeRadius:
             case RenderParameter::ProbeStrength: visible = probes; break;
-            case RenderParameter::FlySpeed: visible = editor_visible; break;
             default: visible = effects; break;
         }
         show(render_fields_[index], visible);
@@ -964,10 +1048,7 @@ void Workspace::sync_panels() {
     show(button_handle(Action::ToggleDiffuseProbes), probes);
     show(button_handle(Action::ToggleTemporalAntialiasing), display);
     show(button_handle(Action::ToggleGpuCulling), geometry);
-    show(button_handle(Action::ToggleTimings), editor_visible);
-    show(button_handle(Action::ToggleAlwaysMeters), editor_visible);
     show(button_handle(Action::ResetSettings), scene_visible);
-    show(button_handle(Action::ResetEditorSettings), editor_visible);
 }
 
 void Workspace::refresh_settings() {
@@ -1010,7 +1091,6 @@ float Workspace::render_parameter_value(unsigned index) const {
         case RenderParameter::ReferenceBounces: return static_cast<float>(frame_.reference_bounces);
         case RenderParameter::CameraNear: return camera_near_m_;
         case RenderParameter::CameraFar: return camera_far_m_;
-        case RenderParameter::FlySpeed: return camera_speed_mps_;
         default: return frame_.*render_settings[index].value;
     }
 }

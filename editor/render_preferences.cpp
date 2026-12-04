@@ -125,6 +125,17 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
                 read_boolean(value, preferences.always_meters);
             } else if (key == "camera_speed_mps") {
                 read_camera_speed(value, preferences.camera_speed_mps);
+            } else if (key == "realtime_viewport") {
+                read_boolean(value, preferences.realtime_viewport);
+            } else if (key == "vsync") {
+                read_boolean(value, preferences.vsync);
+            } else if (key == "frame_limit" && !value.empty()) {
+                unsigned limit = 0;
+                const auto end = value.data() + value.size();
+                const auto [position, error] = std::from_chars(value.data(), end, limit);
+                if (error == std::errc{} && position == end && limit <= EditorPreferences::max_frame_limit) {
+                    preferences.frame_limit = limit;
+                }
             }
         }
     }
@@ -143,6 +154,8 @@ bool store_editor_preferences(const std::filesystem::path &path, const EditorPre
     }
     auto contents = std::format("# TajsEngine editor preferences\ngpu_timings={}\nalways_meters={}\n",
                                 preferences.gpu_timings, preferences.always_meters);
+    contents += std::format("realtime_viewport={}\nvsync={}\nframe_limit={}\n",
+                            preferences.realtime_viewport, preferences.vsync, preferences.frame_limit);
     if (preferences.camera_speed_mps != EditorPreferences::default_camera_speed_mps) {
         contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
     }

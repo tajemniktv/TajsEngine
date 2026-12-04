@@ -27,6 +27,7 @@ add_subdirectory(engine)
 add_executable(TajsEngine
     editor/main.cpp
     editor/editor.cpp
+    editor/editor_settings_window.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/workspace.cpp

@@ -1,4 +1,5 @@
 #include "engine/platform/window.h"
+#include "engine/platform/window_appearance.h"
 
 #include <commdlg.h>
 #include <dwmapi.h>
@@ -97,7 +98,12 @@ bool Window::poll() const {
         if (shortcuts_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
             continue;
         }
-        if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsDialogMessageW(window_, &message)) {
+        const auto root = message.hwnd ? GetAncestor(message.hwnd, GA_ROOT) : nullptr;
+        if (root && root != window_ && GetWindow(root, GW_OWNER) == window_) {
+            if (IsDialogMessageW(root, &message)) {
+                continue;
+            }
+        } else if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsDialogMessageW(window_, &message)) {
             continue;
         }
         TranslateMessage(&message);
@@ -193,6 +199,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
     if (message == WM_NCCREATE) {
         auto *window = static_cast<Window *>(reinterpret_cast<CREATESTRUCTW *>(lparam)->lpCreateParams);
         window->window_ = hwnd;
+        SetPropW(hwnd, native_appearance_property, reinterpret_cast<HANDLE>(1));
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
     }
     auto *window = reinterpret_cast<Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
@@ -214,6 +221,7 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             return 0;
         case WM_NCDESTROY: {
             const auto handle = std::exchange(window_, nullptr);
+            RemovePropW(handle, native_appearance_property);
             SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
             return DefWindowProcW(handle, message, wparam, lparam);
         }

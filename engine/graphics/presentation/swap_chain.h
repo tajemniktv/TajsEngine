@@ -15,13 +15,14 @@ public:
     SwapChain &operator=(const SwapChain &) = delete;
 
     void resize(unsigned width, unsigned height);
-    HRESULT present() const;
+    HRESULT present(bool vsync) const;
     ID3D12Resource &back_buffer() const;
 
 private:
     void acquire_buffers(unsigned width, unsigned height);
 
     DXGI_FORMAT format_;
+    UINT flags_ = 0;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> buffers_;
     unsigned width_ = 0;
