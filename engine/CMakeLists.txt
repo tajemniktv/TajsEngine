@@ -1,5 +1,6 @@
 add_library(tajs_engine STATIC
     assets/gltf.cpp
+    core/log.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
     graphics/descriptors/descriptor_heap.cpp

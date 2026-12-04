@@ -1,4 +1,5 @@
 #include "engine/assets/gltf.h"
+#include "engine/core/log.h"
 
 #pragma warning(push, 0)
 #define CGLTF_IMPLEMENTATION
@@ -773,7 +774,7 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
 }
 } // namespace
 
-GltfAsset load_gltf(const std::filesystem::path &path) {
+GltfAsset load_gltf(const std::filesystem::path &path) try {
     const auto bytes = read_bytes(path, max_payload_bytes);
     const cgltf_options options{};
     cgltf_data *parsed = nullptr;
@@ -798,7 +799,12 @@ GltfAsset load_gltf(const std::filesystem::path &path) {
         throw std::runtime_error(parse_error(result));
     }
     MaterialReader materials(*data, payload);
-    return read_scene(*data, materials);
+    auto asset = read_scene(*data, materials);
+    core::log_path(core::LogLevel::Info, "assets", "Loaded glTF asset", path);
+    return asset;
+} catch (const std::exception &error) {
+    core::log_path(core::LogLevel::Error, "assets", "Could not load glTF asset", path, error.what());
+    throw;
 }
 
 } // namespace tajs::assets

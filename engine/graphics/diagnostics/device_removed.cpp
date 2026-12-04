@@ -1,4 +1,5 @@
 #include "engine/graphics/diagnostics/device_removed.h"
+#include "engine/core/log.h"
 
 #include <wrl/client.h>
 
@@ -136,6 +137,7 @@ void check_device_removed(ID3D12Device &device, const char *operation) {
             report += "\nDevice Removed Extended Data is unavailable.";
         }
     }
+    core::log(core::LogLevel::Error, "gpu", report);
     throw std::runtime_error(report);
 }
 

@@ -1,4 +1,5 @@
 #include "engine/platform/hdr_image.h"
+#include "engine/core/log.h"
 
 #include <algorithm>
 #include <array>
@@ -212,7 +213,7 @@ LinearImage decode_radiance_hdr(std::span<const std::uint8_t> encoded) {
     return image;
 }
 
-LinearImage read_radiance_hdr(const std::filesystem::path &path) {
+LinearImage read_radiance_hdr(const std::filesystem::path &path) try {
     std::ifstream input(path, std::ios::binary | std::ios::ate);
     if (!input) {
         throw std::runtime_error("Could not open the Radiance HDR image.");
@@ -226,7 +227,12 @@ LinearImage read_radiance_hdr(const std::filesystem::path &path) {
     if (!input.read(reinterpret_cast<char *>(encoded.data()), static_cast<std::streamsize>(encoded.size()))) {
         throw std::runtime_error("Could not read the Radiance HDR image.");
     }
-    return decode_radiance_hdr(encoded);
+    auto image = decode_radiance_hdr(encoded);
+    core::log_path(core::LogLevel::Info, "assets", "Loaded Radiance HDR image", path);
+    return image;
+} catch (const std::exception &error) {
+    core::log_path(core::LogLevel::Error, "assets", "Could not load Radiance HDR image", path, error.what());
+    throw;
 }
 
 void write_pfm(const std::filesystem::path &path, const LinearImage &image) {

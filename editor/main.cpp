@@ -1,9 +1,12 @@
 #include <iostream>
 
-#include "engine/platform/png.h"
 #include "editor/editor.h"
+#include "editor/render_preferences.h"
+#include "engine/core/log.h"
+#include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
 
+#include <chrono>
 #include <stdexcept>
 #include <format>
 #include <string_view>
@@ -13,8 +16,20 @@
 #include <vector>
 
 namespace {
+namespace core = tajs::core;
 using tajs::graphics::Device;
 using namespace tajs::renderer;
+
+void open_application_log(bool validation) noexcept {
+    try {
+        const auto time = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
+        const auto name = std::format(L"TajsEngine-{:%Y%m%dT%H%M%S}Z-{}.log", time, GetCurrentProcessId());
+        const auto destination = tajs::editor::editor_preferences_path().parent_path() / L"logs" / name;
+        core::open_log(destination, validation ? core::LogLevel::Debug : core::LogLevel::Info);
+    } catch (...) {
+        // The editor and command line remain usable without a writable log.
+    }
+}
 
 struct Options {
     std::filesystem::path scene;
@@ -220,6 +235,7 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
 
 int wmain(int argc, wchar_t **argv) {
     bool interactive = false;
+    bool logging_attempted = false;
     try {
         const auto options = parse_options(argc, argv);
         if (options.help) {
@@ -227,6 +243,8 @@ int wmain(int argc, wchar_t **argv) {
             std::cout << "FILE may be a .tajsproject, .scene, .gltf or .glb file.\n";
             return 0;
         }
+        open_application_log(options.validation);
+        logging_attempted = true;
         if (options.capture_directory.empty() && !options.gpu_frustum_culling) {
             throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Scene settings in the editor.");
         }
@@ -242,6 +260,8 @@ int wmain(int argc, wchar_t **argv) {
         }
         const auto assets = assets_directory();
         interactive = options.capture_directory.empty();
+        core::log(core::LogLevel::Info, "host", interactive ? "Starting native editor" : "Starting offscreen capture");
+        core::log_path(core::LogLevel::Debug, "host", "Runtime asset directory", assets);
         if (interactive) {
             DWORD console_processes[2]{};
             if (GetConsoleProcessList(console_processes, 2) == 1) {
@@ -250,9 +270,15 @@ int wmain(int argc, wchar_t **argv) {
             tajs::editor::run(assets, options.scene, options.warp, options.validation, options.ambient_occlusion);
         } else {
             capture_batch(options, assets);
+            core::log_path(core::LogLevel::Info, "host", "Capture batch finished", options.capture_directory);
         }
+        core::log(core::LogLevel::Info, "host", "Session finished");
         return 0;
     } catch (const std::exception &error) {
+        if (!logging_attempted) {
+            open_application_log(false);
+        }
+        core::log(core::LogLevel::Error, "host", error.what());
         std::cerr << "TajsEngine: " << error.what() << '\n';
         if (interactive) {
             MessageBoxA(nullptr, error.what(), "TajsEngine", MB_OK | MB_ICONERROR);

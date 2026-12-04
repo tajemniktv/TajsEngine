@@ -1,4 +1,5 @@
 #include "engine/scene/document.h"
+#include "engine/core/log.h"
 
 #include "engine/assets/gltf.h"
 
@@ -723,7 +724,7 @@ bool is_project(const std::filesystem::path &path) {
     return normalized_extension(path) == L".tajsproject";
 }
 
-Project read_project(const std::filesystem::path &path) {
+Project read_project(const std::filesystem::path &path) try {
     std::ifstream source(path);
     if (!source) {
         throw std::runtime_error("Could not open the TajsEngine project.");
@@ -792,7 +793,11 @@ Project read_project(const std::filesystem::path &path) {
     if (std::ranges::find(project.scenes, project.startup_scene) == project.scenes.end()) {
         project.scenes.insert(project.scenes.begin(), project.startup_scene);
     }
+    core::log_path(core::LogLevel::Info, "scene", "Opened project", path);
     return project;
+} catch (const std::exception &error) {
+    core::log_path(core::LogLevel::Error, "scene", "Could not open project", path, error.what());
+    throw;
 }
 
 void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination) {
@@ -821,12 +826,14 @@ void write_project(std::ostream &target, const Project &project, const std::file
     }
 }
 
-SceneDocument read_scene(const std::filesystem::path &path) {
+SceneDocument read_scene(const std::filesystem::path &path) try {
     if (is_project(path)) {
         return read_scene(read_project(path).startup_scene);
     }
     if (is_gltf(path)) {
-        return import_scene(path);
+        auto document = import_scene(path);
+        core::log_path(core::LogLevel::Info, "scene", "Opened glTF scene", path);
+        return document;
     }
     std::ifstream source(path);
     if (!source) {
@@ -944,7 +951,11 @@ SceneDocument read_scene(const std::filesystem::path &path) {
     } catch (const std::invalid_argument &error) {
         throw std::runtime_error(error.what());
     }
+    core::log_path(core::LogLevel::Info, "scene", "Opened scene", path);
     return document;
+} catch (const std::exception &error) {
+    core::log_path(core::LogLevel::Error, "scene", "Could not open scene", path, error.what());
+    throw;
 }
 
 void write_scene(std::ostream &target, const SceneDocument &document, const std::filesystem::path &destination) {

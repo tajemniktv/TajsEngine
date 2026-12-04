@@ -1,4 +1,5 @@
 #include "engine/renderer/geometry/render_scene.h"
+#include "engine/core/log.h"
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/static_upload.h"
@@ -116,6 +117,7 @@ RenderScene::RenderScene(Device &graphics, const std::filesystem::path &assets, 
     structured_view(device, nullptr, 1, sizeof(AnalyticLight), srvs_.cpu(lights_srv));
     structured_view(device, nullptr, 1, sizeof(XMFLOAT4X4), srvs_.cpu(local_matrices_srv));
     make_primitive_meshes();
+    core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
 
 void RenderScene::cull(ID3D12GraphicsCommandList &list, const XMFLOAT4X4 &view_projection) {

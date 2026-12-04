@@ -1,4 +1,5 @@
 #include "engine/platform/window.h"
+#include "engine/core/log.h"
 #include "engine/platform/window_appearance.h"
 
 #include <commdlg.h>
@@ -191,7 +192,8 @@ std::filesystem::path Window::file_dialog(bool save, const wchar_t *filter, cons
     if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options)) {
         return buffer.data();
     }
-    if (CommDlgExtendedError()) {
+    if (const auto error = CommDlgExtendedError(); error != 0) {
+        core::log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
         throw std::runtime_error("Could not open the file picker.");
     }
     return {};

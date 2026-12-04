@@ -1,4 +1,5 @@
 #include "engine/graphics/d3d12/device.h"
+#include "engine/core/log.h"
 #include "engine/graphics/diagnostics/device_removed.h"
 #include "engine/graphics/resources/resource.h"
 
@@ -17,8 +18,9 @@ using Microsoft::WRL::ComPtr;
 
 void check(HRESULT result, const char *operation) {
     if (FAILED(result)) {
-        throw std::runtime_error(std::format("{} failed (HRESULT 0x{:08X}).",
-                                             operation, static_cast<unsigned>(result)));
+        auto message = std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast<unsigned>(result));
+        core::log(core::LogLevel::Error, "d3d12", message);
+        throw std::runtime_error(message);
     }
 }
 
@@ -51,6 +53,14 @@ Device::Device(HWND window, bool warp, bool validation) {
     commands_.emplace(*device_.Get());
     if (window) {
         swap_chain_.emplace(*factory.Get(), commands_->native(), window, color_format);
+    }
+    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | GPU validation {}",
+                     warp ? "WARP" : "Hardware", window ? "windowed" : "offscreen", validation ? "on" : "off");
+    DXGI_ADAPTER_DESC description{};
+    if (adapter_ && SUCCEEDED(adapter_->GetDesc(&description))) {
+        constexpr unsigned mib = 1024 * 1024;
+        core::log_format(core::LogLevel::Info, "d3d12", "Adapter vendor 0x{:04X}, device 0x{:04X}, {} MiB dedicated video memory",
+                         description.VendorId, description.DeviceId, description.DedicatedVideoMemory / mib);
     }
 }
 
@@ -120,8 +130,10 @@ void Device::validate(bool clear) {
         auto *message = reinterpret_cast<D3D12_MESSAGE *>(storage.data());
         check(info_->GetMessage(index, message, &size), "Read D3D12 debug message");
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
-            throw std::runtime_error(std::format("D3D12 validation #{}: {}", static_cast<int>(message->ID),
-                                                 message->pDescription));
+            auto report = std::format("D3D12 validation #{}: {}", static_cast<int>(message->ID), message->pDescription);
+            const auto level = message->Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
+            core::log(level, "d3d12", report);
+            throw std::runtime_error(report);
         }
     }
     validation_cursor_ = count;
