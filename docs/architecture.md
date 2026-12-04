@@ -45,6 +45,30 @@ Keep D3D12-specific implementations under `d3d12/` and shared concepts in their 
 
 Keep a technique's shaders with the renderer subsystem that owns the technique.
 
+## The viewer frame
+
+| Pass | Inputs | Output |
+| --- | --- | --- |
+| Shadow depth | Static geometry and light camera | 2048 × 2048 directional shadow map |
+| Light visibility | Shadow map, scene, and viewer camera | Screen-space visibility mask and camera depth |
+| Final lighting | Visibility mask, camera depth, geometry, and colors | Diffuse lighting and sky color |
+
+The renderer records these passes in order. The viewer can preview the shadow map, visibility mask, or final color. Both shadow techniques read the same depth map. The shader entries in `engine/renderer/shadows/shadow.hlsl` implement the hard and filtered visibility passes. The renderer compiles the entries declared in `engine/renderer/frame/renderer.h`.
+
+The current graphics layer submits one frame at a time. Capture runs are for inspecting output at a fixed view, with GPU completion and readback on each saved frame.
+
+## Scene files
+
+The bundled scenes in `editor/scenes/` use meters and a Y-up coordinate system. Each file has one camera, one directional light, and one or more boxes or columns. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. The last three numbers on a geometry line are linear RGB components between 0 and 1.
+
+```text
+# Camera position and look target
+camera 4 3 -6   0 0.5 0
+light -0.6 0.9 -0.4
+box 0 -0.1 0    10 0.2 10   0.5 0.5 0.5
+column 0 0 0    0.35 1.5    0.7 0.4 0.2
+```
+
 ## TajsGodot porting references
 
 TajsRenderer's C++ implementation lives under `servers/rendering/renderer_rd/tajs/` and its shader sources under `servers/rendering/renderer_rd/shaders/tajs/`. Use them as references and build each port against TajsEngine's own interfaces.
