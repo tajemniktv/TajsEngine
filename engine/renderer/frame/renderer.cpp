@@ -1,6 +1,7 @@
 #include "engine/renderer/frame/renderer.h"
 
-#include "engine/graphics/shaders/compile.h"
+#include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/geometry/indexed_mesh.h"
 
 #include <algorithm>
 #include <cmath>
@@ -12,15 +13,18 @@ namespace {
 using namespace DirectX;
 using Microsoft::WRL::ComPtr;
 using graphics::check;
-using graphics::compile_shader;
+using graphics::load_shader;
 using graphics::Device;
 
 constexpr unsigned shadow_size = 2048;
 constexpr DXGI_FORMAT depth_format = DXGI_FORMAT_D32_FLOAT;
 constexpr DXGI_FORMAT visibility_format = DXGI_FORMAT_R8_UNORM;
+constexpr unsigned camera_depth_srv = 4;
+constexpr auto sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 constexpr float light_background[] = {0.37f, 0.49f, 0.60f, 1};
 constexpr float visibility_background[] = {0.12f, 0, 0, 1};
+constexpr float occlusion_background[] = {1, 0, 0, 1};
 constexpr float preview_background[] = {0.06f, 0.07f, 0.08f, 1};
 
 struct FrameConstants {
@@ -46,9 +50,8 @@ ComPtr<ID3D12DescriptorHeap> descriptor_heap(ID3D12Device &device, D3D12_DESCRIP
     return heap;
 }
 
-D3D12_SHADER_BYTECODE bytecode(ID3DBlob *shader) {
-    return shader ? D3D12_SHADER_BYTECODE{shader->GetBufferPointer(), shader->GetBufferSize()}
-                  : D3D12_SHADER_BYTECODE{};
+D3D12_SHADER_BYTECODE bytecode(const std::vector<std::byte> &shader) {
+    return {shader.data(), shader.size()};
 }
 
 ComPtr<ID3D12Resource> texture(ID3D12Device &device, unsigned width, unsigned height, DXGI_FORMAT format,
@@ -98,9 +101,9 @@ void viewport(ID3D12GraphicsCommandList &list, unsigned width, unsigned height, 
 
 Renderer::Renderer(Device &graphics, const std::filesystem::path &assets) : graphics_(graphics) {
     auto &device = graphics_.native();
-    rtvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
-    dsvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 2, D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
-    srvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 3,
+    rtvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, 4, D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
+    dsvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3, D3D12_DESCRIPTOR_HEAP_FLAG_NONE);
+    srvs_ = descriptor_heap(device, D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 5,
                             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE);
     make_shadow_map();
     make_pipelines(assets);
@@ -109,15 +112,18 @@ Renderer::Renderer(Device &graphics, const std::filesystem::path &assets) : grap
 void Renderer::make_pipelines(const std::filesystem::path &assets) {
     auto &device = graphics_.native();
     const D3D12_DESCRIPTOR_RANGE input{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-    D3D12_ROOT_PARAMETER parameters[3]{};
+    const D3D12_DESCRIPTOR_RANGE occlusion_input{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 1, 0, 0};
+    D3D12_ROOT_PARAMETER parameters[4]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
     parameters[0].Constants = {0, 0, frame_constant_count};
     parameters[1].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[1].DescriptorTable = {1, &input};
     parameters[1].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-    parameters[2].Constants = {1, 0, 1};
-    parameters[2].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[2].Constants = {1, 0, 8};
+    parameters[3].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+    parameters[3].DescriptorTable = {1, &occlusion_input};
+    parameters[3].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     const D3D12_STATIC_SAMPLER_DESC sampler{
         .Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
         .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -128,7 +134,7 @@ void Renderer::make_pipelines(const std::filesystem::path &assets) {
         .MaxLOD = D3D12_FLOAT32_MAX,
         .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL
     };
-    const D3D12_ROOT_SIGNATURE_DESC signature{3, parameters, 1, &sampler,
+    const D3D12_ROOT_SIGNATURE_DESC signature{4, parameters, 1, &sampler,
                                               D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
     ComPtr<ID3DBlob> serialized, errors;
     const HRESULT signature_result = D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1,
@@ -140,11 +146,14 @@ void Renderer::make_pipelines(const std::filesystem::path &assets) {
     check(device.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(),
                                      IID_PPV_ARGS(&root_)), "Create frame root signature");
 
-    const auto shadow_vs = compile_shader(assets / "shadow.hlsl", "ShadowVertex", "vs_5_1");
-    const auto view_vs = compile_shader(assets / "lighting.hlsl", "ViewVertex", "vs_5_1");
-    const auto lighting_ps = compile_shader(assets / "lighting.hlsl", "Shade", "ps_5_1");
-    const auto preview_vs = compile_shader(assets / "preview.hlsl", "PreviewVertex", "vs_5_1");
-    const auto preview_ps = compile_shader(assets / "preview.hlsl", "PreviewPixel", "ps_5_1");
+    const auto shadow_vs = load_shader(assets / "ShadowVertex.dxil");
+    const auto view_vs = load_shader(assets / "ViewVertex.dxil");
+    const auto lighting_ps = load_shader(assets / "Shade.dxil");
+    const auto preview_vs = load_shader(assets / "PreviewVertex.dxil");
+    const auto preview_ps = load_shader(assets / "PreviewPixel.dxil");
+    const auto outline_vs = load_shader(assets / "OutlineVertex.dxil");
+    const auto outline_ps = load_shader(assets / "OutlinePixel.dxil");
+    const auto occlusion_ps = load_shader(assets / "AmbientOcclusion.dxil");
 
     D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
     desc.pRootSignature = root_.Get();
@@ -166,31 +175,39 @@ void Renderer::make_pipelines(const std::filesystem::path &assets) {
     desc.DSVFormat = depth_format;
     desc.SampleDesc = {1, 0};
 
-    desc.VS = bytecode(shadow_vs.Get());
+    desc.VS = bytecode(shadow_vs);
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&shadow_pipeline_)), "Create shadow depth pipeline");
 
-    desc.VS = bytecode(view_vs.Get());
+    desc.VS = bytecode(view_vs);
     desc.NumRenderTargets = 1;
     desc.RTVFormats[0] = visibility_format;
     for (unsigned index = 0; index < techniques.size(); ++index) {
-        const auto shader = compile_shader(assets / "shadow.hlsl", techniques[index].shader_entry, "ps_5_1");
-        desc.PS = bytecode(shader.Get());
+        const auto shader = load_shader(assets / techniques[index].shader_file);
+        desc.PS = bytecode(shader);
         check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&visibility_pipelines_[index])),
               "Create visibility pipeline");
     }
 
-    desc.PS = bytecode(lighting_ps.Get());
+    desc.PS = bytecode(lighting_ps);
     desc.RTVFormats[0] = Device::color_format;
     desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&lighting_pipeline_)), "Create lighting pipeline");
 
-    desc.VS = bytecode(preview_vs.Get());
-    desc.PS = bytecode(preview_ps.Get());
+    desc.VS = bytecode(preview_vs);
+    desc.PS = bytecode(preview_ps);
     desc.InputLayout = {};
     desc.DepthStencilState.DepthEnable = FALSE;
     desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&preview_pipeline_)), "Create preview pipeline");
+    desc.PS = bytecode(occlusion_ps);
+    desc.RTVFormats[0] = visibility_format;
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&occlusion_pipeline_)), "Create ambient occlusion pipeline");
+    desc.VS = bytecode(outline_vs);
+    desc.PS = bytecode(outline_ps);
+    desc.RTVFormats[0] = Device::color_format;
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&outline_pipeline_)), "Create selection outline pipeline");
 }
 
 void Renderer::make_shadow_map() {
@@ -206,9 +223,16 @@ void Renderer::make_shadow_map() {
 }
 
 void Renderer::set_scene(const Scene &scene) {
-    auto vertex_buffer = graphics_.upload(std::as_bytes(std::span(scene.vertices)));
-    vertices_ = std::move(vertex_buffer);
-    vertex_count_ = static_cast<unsigned>(scene.vertices.size());
+    const auto mesh = index_mesh(scene.vertices);
+    if (mesh.vertices.empty()) {
+        vertices_.Reset();
+        indices_.Reset();
+    } else {
+        vertices_ = graphics_.upload(std::as_bytes(std::span(mesh.vertices)));
+        indices_ = graphics_.upload(std::as_bytes(std::span(mesh.indices)));
+    }
+    vertex_count_ = static_cast<unsigned>(mesh.vertices.size());
+    index_count_ = static_cast<unsigned>(mesh.indices.size());
 
     const auto minimum = XMLoadFloat3(&scene.min);
     const auto maximum = XMLoadFloat3(&scene.max);
@@ -231,7 +255,7 @@ void Renderer::resize(unsigned width, unsigned height) {
     auto &device = graphics_.native();
     D3D12_CLEAR_VALUE depth_clear{.Format = depth_format};
     depth_clear.DepthStencil = {1, 0};
-    view_depth_ = texture(device, width, height, depth_format, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+    view_depth_ = texture(device, width, height, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                           D3D12_RESOURCE_STATE_DEPTH_WRITE, depth_clear, L"Camera depth");
     visibility_ = texture(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                           D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
@@ -242,28 +266,36 @@ void Renderer::resize(unsigned width, unsigned height) {
     preview_ = texture(device, width, height, Device::color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_COPY_SOURCE,
                        color_clear(Device::color_format, preview_background), L"Pass preview");
-    device.CreateDepthStencilView(view_depth_.Get(), nullptr, dsv(1));
+    occlusion_ = texture(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                         color_clear(visibility_format, occlusion_background), L"Ambient occlusion / Visibility");
+    D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D};
+    device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsv(1));
+    depth_view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
+    device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsv(2));
     device.CreateRenderTargetView(visibility_.Get(), nullptr, rtv(0));
     device.CreateRenderTargetView(lighting_.Get(), nullptr, rtv(1));
     device.CreateRenderTargetView(preview_.Get(), nullptr, rtv(2));
+    device.CreateRenderTargetView(occlusion_.Get(), nullptr, rtv(3));
     auto shader_handle = srvs_->GetCPUDescriptorHandleForHeapStart();
     const auto increment = device.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
     shader_handle.ptr += increment;
     shader_view(device, *visibility_.Get(), visibility_format, shader_handle);
     shader_handle.ptr += increment;
     shader_view(device, *lighting_.Get(), Device::color_format, shader_handle);
+    shader_handle.ptr += increment;
+    shader_view(device, *occlusion_.Get(), visibility_format, shader_handle);
+    shader_handle.ptr += increment;
+    shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, shader_handle);
     width_ = width;
     height_ = height;
 }
 
-void Renderer::draw(const Camera &camera, Technique technique, Output output) {
+void Renderer::draw(const Camera &camera, FrameOptions options, const Bounds *selection) {
     auto &list = graphics_.begin();
-    const auto position = XMLoadFloat3(&camera.position);
-    const auto view = XMMatrixLookToLH(position, camera.forward(), XMVectorSet(0, 1, 0, 0));
-    const auto projection = XMMatrixPerspectiveFovLH(XM_PIDIV4 * 1.25f, static_cast<float>(width_) / height_,
-                                                    0.05f, 250.0f);
+    const auto projection = Camera::projection(static_cast<float>(width_) / height_);
     FrameConstants frame{};
-    XMStoreFloat4x4(&frame.view_projection, view * projection);
+    XMStoreFloat4x4(&frame.view_projection, camera.view() * projection);
     frame.light_view_projection = light_view_projection_;
     frame.direction_to_light = direction_to_light_;
 
@@ -272,14 +304,23 @@ void Renderer::draw(const Camera &camera, Technique technique, Output output) {
     list.SetGraphicsRootSignature(root_.Get());
     list.SetGraphicsRoot32BitConstants(0, frame_constant_count, &frame, 0);
     list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    const D3D12_VERTEX_BUFFER_VIEW vertex_view{vertices_->GetGPUVirtualAddress(),
-                                              vertex_count_ * static_cast<UINT>(sizeof(Vertex)), sizeof(Vertex)};
-    list.IASetVertexBuffers(0, 1, &vertex_view);
+    if (vertices_) {
+        const D3D12_VERTEX_BUFFER_VIEW vertex_view{vertices_->GetGPUVirtualAddress(),
+                                                  vertex_count_ * static_cast<UINT>(sizeof(Vertex)), sizeof(Vertex)};
+        list.IASetVertexBuffers(0, 1, &vertex_view);
+        const D3D12_INDEX_BUFFER_VIEW index_view{indices_->GetGPUVirtualAddress(),
+                                               index_count_ * static_cast<UINT>(sizeof(std::uint32_t)),
+                                               DXGI_FORMAT_R32_UINT};
+        list.IASetIndexBuffer(&index_view);
+    }
 
     draw_shadow_map(list);
-    draw_visibility(list, technique);
-    draw_lighting(list);
-    draw_preview(list, output);
+    draw_visibility(list, options.technique);
+    if (options.ambient_occlusion || options.output == Output::Occlusion) {
+        draw_occlusion(list, projection);
+    }
+    draw_lighting(list, options.ambient_occlusion);
+    draw_preview(list, options.output, selection);
     graphics_.copy_to_back_buffer(*preview_.Get());
     graphics_.submit(true);
 }
@@ -292,7 +333,9 @@ void Renderer::draw_shadow_map(ID3D12GraphicsCommandList &list) {
     list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
     list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
     list.SetPipelineState(shadow_pipeline_.Get());
-    list.DrawInstanced(vertex_count_, 1, 0, 0);
+    if (index_count_) {
+        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
+    }
     Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -308,26 +351,52 @@ void Renderer::draw_visibility(ID3D12GraphicsCommandList &list, Technique techni
     list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
     list.SetGraphicsRootDescriptorTable(1, srv(static_cast<unsigned>(Output::ShadowMap)));
     list.SetPipelineState(visibility_pipelines_[static_cast<unsigned>(technique)].Get());
-    list.DrawInstanced(vertex_count_, 1, 0, 0);
+    if (index_count_) {
+        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
+    }
     Device::transition(list, *visibility_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Device::transition(list, *view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
+}
+
+void Renderer::draw_occlusion(ID3D12GraphicsCommandList &list, const XMMATRIX &projection) {
+    Device::transition(list, *occlusion_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                       D3D12_RESOURCE_STATE_RENDER_TARGET);
+    const auto target = rtv(3);
+    list.OMSetRenderTargets(1, &target, FALSE, nullptr);
+    list.ClearRenderTargetView(target, occlusion_background, 0, nullptr);
+    list.SetGraphicsRootDescriptorTable(1, srv(camera_depth_srv));
+    XMFLOAT4X4 matrix;
+    XMStoreFloat4x4(&matrix, projection);
+    const float parameters[8] = {matrix._11, matrix._22, matrix._33, matrix._43};
+    list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(parameters)), parameters, 0);
+    list.SetPipelineState(occlusion_pipeline_.Get());
+    list.DrawInstanced(3, 1, 0, 0);
+    Device::transition(list, *occlusion_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_lighting(ID3D12GraphicsCommandList &list) {
+void Renderer::draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion) {
     Device::transition(list, *lighting_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                        D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto target = rtv(1);
-    const auto depth = dsv(1);
+    const auto depth = dsv(2);
     list.OMSetRenderTargets(1, &target, FALSE, &depth);
     list.ClearRenderTargetView(target, light_background, 0, nullptr);
     list.SetGraphicsRootDescriptorTable(1, srv(static_cast<unsigned>(Output::Visibility)));
+    list.SetGraphicsRootDescriptorTable(3, srv(static_cast<unsigned>(Output::Occlusion)));
+    const std::uint32_t options[8] = {ambient_occlusion ? 1U : 0U};
+    list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(options)), options, 0);
     list.SetPipelineState(lighting_pipeline_.Get());
-    list.DrawInstanced(vertex_count_, 1, 0, 0);
+    if (index_count_) {
+        list.DrawIndexedInstanced(index_count_, 1, 0, 0, 0);
+    }
     Device::transition(list, *lighting_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    Device::transition(list, *view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
 }
 
-void Renderer::draw_preview(ID3D12GraphicsCommandList &list, Output output) {
+void Renderer::draw_preview(ID3D12GraphicsCommandList &list, Output output, const Bounds *selection) {
     Device::transition(list, *preview_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto target = rtv(2);
     list.OMSetRenderTargets(1, &target, FALSE, nullptr);
@@ -339,8 +408,17 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList &list, Output output) {
     const auto index = static_cast<unsigned>(output);
     list.SetPipelineState(preview_pipeline_.Get());
     list.SetGraphicsRootDescriptorTable(1, srv(index));
-    list.SetGraphicsRoot32BitConstant(2, outputs[index].preview_mode, 0);
+    const std::uint32_t preview_constants[8] = {outputs[index].preview_mode};
+    list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(preview_constants)), preview_constants, 0);
     list.DrawInstanced(3, 1, 0, 0);
+    if (selection && output == Output::Lighting) {
+        const float bounds[] = {selection->min.x, selection->min.y, selection->min.z, 0,
+                                selection->max.x, selection->max.y, selection->max.z, 0};
+        list.SetPipelineState(outline_pipeline_.Get());
+        list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(bounds)), bounds, 0);
+        list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
+        list.DrawInstanced(24, 1, 0, 0);
+    }
     Device::transition(list, *preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
 }
 

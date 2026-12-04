@@ -6,11 +6,11 @@
 | `engine/platform/` | Windowing, input, and native OS interfaces |
 | `engine/graphics/` | GPU resources, submission, and presentation |
 | `engine/renderer/` | Scene rendering, frame passes, and rendering techniques |
-| `editor/` | The viewer executable and interactive inspection tools |
+| `editor/` | The editing session, scene tools, and integrated native workspace |
 | `tests/` | Tests and their fixtures |
 | `docs/` | Architecture and other project documentation |
 
-The viewer drives the engine. The renderer decides what to render and publishes named pass outputs for the viewer to inspect. Graphics owns how to allocate, bind, submit, synchronize, and present GPU work.
+The editor owns the editable scene document, selection, undo history, and camera controls. The same renderer builds and draws scenes for both the live viewport and offscreen captures. Graphics owns GPU allocation, binding, submission, synchronization, and presentation.
 
 ## Graphics
 
@@ -23,7 +23,7 @@ The viewer drives the engine. The renderer decides what to render and publishes 
 | `commands/` | Command recording and submission |
 | `synchronization/` | Resource transitions, fences, and queue coordination |
 | `presentation/` | Swap chains and delivery of frames to a window |
-| `shaders/` | Shader compilation, loading, and shared graphics shader code |
+| `shaders/` | Shader bytecode loading and shared graphics shader code |
 | `diagnostics/` | GPU debug markers, timings, and backend diagnostics |
 
 Keep D3D12-specific implementations under `d3d12/` and shared concepts in their owning directories as they emerge.
@@ -45,32 +45,42 @@ Keep D3D12-specific implementations under `d3d12/` and shared concepts in their 
 
 Keep a technique's shaders with the renderer subsystem that owns the technique.
 
-## The viewer frame
+## The editor frame
 
 | Pass | Inputs | Output |
 | --- | --- | --- |
 | Shadow depth | Static geometry and light camera | 2048 × 2048 directional shadow map |
 | Light visibility | Shadow map, scene, and viewer camera | Screen-space visibility mask and camera depth |
-| Final lighting | Visibility mask, camera depth, geometry, and colors | Diffuse lighting and sky color |
+| Ambient occlusion | Camera depth and projection | Screen-space ambient visibility |
+| Final lighting | Direct and ambient visibility masks, camera depth, geometry, and colors | Diffuse lighting and sky color |
 
-The renderer records these passes in order. The viewer can preview the shadow map, visibility mask, or final color. Both shadow techniques read the same depth map. The shader entries in `engine/renderer/shadows/shadow.hlsl` implement the hard and filtered visibility passes. The renderer compiles the entries declared in `engine/renderer/frame/renderer.h`.
+The renderer records these passes in order. All three shadow techniques read the same depth map. Hard and filtered visibility live in `engine/renderer/shadows/shadow.slang`. The soft mode lives in `soft_shadow.slang`. Register new shader entries in CMake and the frame's technique table. CMake compiles Slang to DXIL and the graphics layer loads the resulting bytecode.
+
+The editor previews these same outputs in its native D3D12 viewport. Picking and XZ dragging use the same camera projection as the renderer. The selection outline draws over the final preview. PNG export reads back the render preview without the outline.
 
 The current graphics layer submits one frame at a time. Capture runs are for inspecting output at a fixed view, with GPU completion and readback on each saved frame.
 
 ## Scene files
 
-The bundled scenes in `editor/scenes/` use meters and a Y-up coordinate system. Each file has one camera, one directional light, and one or more boxes or columns. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. The last three numbers on a geometry line are linear RGB components between 0 and 1.
+The bundled scenes in `editor/scenes/` use meters and a Y-up coordinate system. Each file has one camera, one directional light, and any number of boxes or columns up to the renderer's vertex limit. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. Geometry lines end with linear RGB components between 0 and 1 and can have an optional quoted name.
 
 ```text
 # Camera position and look target
 camera 4 3 -6   0 0.5 0
 light -0.6 0.9 -0.4
 box 0 -0.1 0    10 0.2 10   0.5 0.5 0.5
-column 0 0 0    0.35 1.5    0.7 0.4 0.2
+column 0 0 0    0.35 1.5    0.7 0.4 0.2    "Test column"
 ```
 
 ## TajsGodot porting references
 
 TajsRenderer's C++ implementation lives under `servers/rendering/renderer_rd/tajs/` and its shader sources under `servers/rendering/renderer_rd/shaders/tajs/`. Use them as references and build each port against TajsEngine's own interfaces.
 
-Start with a complete pass and the intermediate images needed to inspect it. For example, `tajs_frame_plan.h` can inform frame planning, and `tajs_raster_shadow.glsl` and its includes can inform a shadow-map pass. Translate Godot scene and viewport inputs into TajsEngine frame inputs, and adapt rendering-device calls and shader bindings to the new graphics layer.
+The standalone renderer adapts exact vertex identity and indexed raster submission from the old geometry path. Its soft mode adapts TajsGodot's texel-scaled bias and receiver-plane depth correction and adds a directional blocker search. The ambient-occlusion pass uses the Intel ASSAO disk samples and falloff from TajsGodot with depth-derived normals. Applicable notices ship alongside the compiled shaders.
+
+| Area | Standalone inputs needed for the next port |
+| --- | --- |
+| Frame products and culling | Stable instance and material IDs, surface normals, linear HDR color, GPU scene residency, and a D3D12 indirect submission format |
+| Cascaded and cached shadows | Depth-array cascades, stable split selection, and later dirty caster bounds plus fence-aware page residency |
+| Screen-space reflections and reconstruction | Shared depth, normals, IDs and HDR, then motion vectors, previous transforms, and history invalidation |
+| Software ray transport and probes | Native BLAS and TLAS storage, build and refit scheduling, and shared geometry, material, and emitter buffers |

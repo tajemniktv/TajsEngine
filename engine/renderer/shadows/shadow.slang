@@ -1,4 +1,4 @@
-#include "frame.hlsli"
+#include "frame.slangh"
 
 float4 ShadowVertex(Vertex input) : SV_Position {
     return mul(float4(input.position, 1.0), light_view_projection);

@@ -7,18 +7,25 @@
 
 namespace tajs::renderer {
 
-enum class Technique { Hard, Filtered };
-enum class Output { ShadowMap, Visibility, Lighting };
+enum class Technique { Hard, Filtered, Soft };
+enum class Output { ShadowMap, Visibility, Lighting, Occlusion };
+
+struct FrameOptions {
+    Technique technique = Technique::Hard;
+    Output output = Output::Lighting;
+    bool ambient_occlusion = true;
+};
 
 struct ShadowTechnique {
     const wchar_t *label;
     const wchar_t *file_stem;
-    const char *shader_entry;
+    const char *shader_file;
 };
 
 inline constexpr std::array techniques{
-    ShadowTechnique{L"Hard shadows", L"hard", "HardVisibility"},
-    ShadowTechnique{L"Filtered shadows", L"filtered", "FilteredVisibility"}
+    ShadowTechnique{L"Hard shadows", L"hard", "HardVisibility.dxil"},
+    ShadowTechnique{L"Filtered shadows", L"filtered", "FilteredVisibility.dxil"},
+    ShadowTechnique{L"Contact-hardening shadows", L"soft", "SoftVisibility.dxil"}
 };
 
 struct PassOutput {
@@ -28,9 +35,10 @@ struct PassOutput {
 };
 
 inline constexpr std::array outputs{
-    PassOutput{L"Shadow depth > Shadow map", L"shadow-map", 1},
-    PassOutput{L"Light visibility (Shadow map) > Visibility mask", L"visibility", 1},
-    PassOutput{L"Final lighting (Visibility mask) > Color", L"lighting", 0}
+    PassOutput{L"Light depth \u2192 Shadow map", L"shadow-map", 1},
+    PassOutput{L"Shadow map \u2192 Visibility mask", L"visibility", 1},
+    PassOutput{L"Visibility and occlusion \u2192 Final lighting", L"lighting", 0},
+    PassOutput{L"Camera depth \u2192 Ambient occlusion", L"occlusion", 1}
 };
 
 class Renderer {
@@ -39,7 +47,7 @@ public:
 
     void set_scene(const Scene &scene);
     void resize(unsigned width, unsigned height);
-    void draw(const Camera &camera, Technique technique, Output output);
+    void draw(const Camera &camera, FrameOptions options, const Bounds *selection = nullptr);
     std::vector<std::uint8_t> capture();
 
 private:
@@ -47,8 +55,9 @@ private:
     void make_shadow_map();
     void draw_shadow_map(ID3D12GraphicsCommandList &list);
     void draw_visibility(ID3D12GraphicsCommandList &list, Technique technique);
-    void draw_lighting(ID3D12GraphicsCommandList &list);
-    void draw_preview(ID3D12GraphicsCommandList &list, Output output);
+    void draw_occlusion(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &projection);
+    void draw_lighting(ID3D12GraphicsCommandList &list, bool ambient_occlusion);
+    void draw_preview(ID3D12GraphicsCommandList &list, Output output, const Bounds *selection);
 
     D3D12_CPU_DESCRIPTOR_HANDLE rtv(unsigned slot) const;
     D3D12_CPU_DESCRIPTOR_HANDLE dsv(unsigned slot) const;
@@ -57,12 +66,15 @@ private:
     graphics::Device &graphics_;
     Microsoft::WRL::ComPtr<ID3D12DescriptorHeap> rtvs_, dsvs_, srvs_;
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
-    Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, lighting_pipeline_, preview_pipeline_;
+    Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
+                                                outline_pipeline_, occlusion_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> vertices_, shadow_, view_depth_, visibility_, lighting_, preview_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> vertices_, indices_, shadow_, view_depth_, visibility_, lighting_,
+                                          occlusion_, preview_;
     DirectX::XMFLOAT4X4 light_view_projection_{};
     DirectX::XMFLOAT4 direction_to_light_{};
     unsigned vertex_count_ = 0;
+    unsigned index_count_ = 0;
     unsigned width_ = 0;
     unsigned height_ = 0;
 };

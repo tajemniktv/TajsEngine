@@ -3,32 +3,68 @@ project(TajsEngine LANGUAGES CXX)
 
 add_executable(TajsEngine
     editor/main.cpp
+    editor/editor.cpp
+    editor/scene_tools.cpp
+    editor/workspace.cpp
     engine/graphics/d3d12/device.cpp
-    engine/graphics/shaders/compile.cpp
+    engine/graphics/shaders/bytecode.cpp
     engine/platform/png.cpp
     engine/platform/window.cpp
     engine/renderer/frame/renderer.cpp
+    engine/renderer/geometry/indexed_mesh.cpp
     engine/renderer/geometry/scene.cpp
 )
 target_compile_features(TajsEngine PRIVATE cxx_std_23)
 target_include_directories(TajsEngine PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}")
 target_compile_definitions(TajsEngine PRIVATE UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(TajsEngine PRIVATE d3d12 dxgi d3dcompiler comdlg32 ole32 windowscodecs)
+target_link_libraries(TajsEngine PRIVATE d3d12 dxgi comctl32 comdlg32 dwmapi uxtheme ole32 windowscodecs)
 if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()
 
+find_program(SLANG_COMPILER NAMES slangc REQUIRED
+    DOC "Slang compiler with DXIL target support"
+)
+
+set(shader_frame_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame")
+set(shader_common "${shader_frame_dir}/frame.slangh")
 set(viewer_assets
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/fixture.scene"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame/frame.hlsli"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame/lighting.hlsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/frame/preview.hlsl"
-    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/shadow.hlsl"
+    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.NOTICE.txt"
+    "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/TajsGodot-shadow-NOTICE.txt"
 )
+
+function(tajs_shader source entry stage)
+    set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}.dxil")
+    add_custom_command(OUTPUT "${output}"
+        COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
+        COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_frame_dir}"
+            -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
+            -matrix-layout-row-major -o "${output}"
+        DEPENDS "${source}" "${shader_common}" "${SLANG_COMPILER}"
+        VERBATIM
+    )
+    set(viewer_assets ${viewer_assets} "${output}" PARENT_SCOPE)
+endfunction()
+
+set(shadow_source "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/shadow.slang")
+tajs_shader("${shadow_source}" ShadowVertex vertex)
+tajs_shader("${shadow_source}" HardVisibility fragment)
+tajs_shader("${shadow_source}" FilteredVisibility fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/shadows/soft_shadow.slang" SoftVisibility fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
+tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
+tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex)
+tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment)
+tajs_shader("${shader_frame_dir}/outline.slang" OutlineVertex vertex)
+tajs_shader("${shader_frame_dir}/outline.slang" OutlinePixel fragment)
+
 add_custom_target(TajsEngineAssets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/assets"
     COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${viewer_assets} "$<TARGET_FILE_DIR:TajsEngine>/assets"
+    DEPENDS ${viewer_assets}
     VERBATIM
 )
 add_dependencies(TajsEngine TajsEngineAssets)

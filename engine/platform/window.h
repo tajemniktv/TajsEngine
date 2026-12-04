@@ -4,9 +4,20 @@
 
 #include <array>
 #include <filesystem>
+#include <functional>
+#include <optional>
+#include <span>
 #include <string>
+#include <vector>
 
 namespace tajs::platform {
+
+enum class PointerPhase { Press, Drag, Release, Cancel };
+
+struct PointerEvent {
+    PointerPhase phase;
+    POINT point;
+};
 
 class Window {
 public:
@@ -16,27 +27,39 @@ public:
     Window &operator=(const Window &) = delete;
 
     HWND handle() const { return window_; }
+    HWND viewport() const { return viewport_; }
+    void show() const;
+    using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
+    void set_handler(Handler handler);
+    void set_shortcuts(std::span<ACCEL> shortcuts);
     bool poll() const;
-    unsigned take_command();
     bool take_key(unsigned key);
     bool take_redraw();
     bool down(int key) const;
     POINT take_mouse_delta();
-    SIZE client_size() const;
+    std::vector<PointerEvent> take_pointer_events();
+    SIZE viewport_size() const;
     void title(const std::wstring &text) const;
     std::filesystem::path select_scene() const;
+    std::filesystem::path select_scene_destination(const std::wstring &filename) const;
     std::filesystem::path select_capture(const std::wstring &filename) const;
 
 private:
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+    static LRESULT CALLBACK viewport_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
-    std::filesystem::path file_dialog(bool save, const std::wstring &filename) const;
+    LRESULT on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam);
+    std::filesystem::path file_dialog(bool save, bool png, const std::wstring &filename) const;
 
     HWND window_ = nullptr;
+    HWND viewport_ = nullptr;
+    Handler handler_;
+    HACCEL shortcuts_ = nullptr;
     std::array<bool, 256> pressed_{};
-    unsigned command_ = 0;
+    std::vector<PointerEvent> pointer_events_;
     POINT mouse_{}, mouse_delta_{};
     bool looking_ = false;
+    bool dragging_ = false;
     bool redraw_ = true;
 };
 

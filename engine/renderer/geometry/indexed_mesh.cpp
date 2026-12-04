@@ -1,0 +1,56 @@
+#include "engine/renderer/geometry/indexed_mesh.h"
+
+#include <array>
+#include <bit>
+#include <limits>
+#include <stdexcept>
+#include <unordered_map>
+
+namespace tajs::renderer {
+namespace {
+
+using VertexKey = std::array<std::uint32_t, 9>;
+
+VertexKey vertex_key(const Vertex &vertex) {
+    const auto bits = [](float component) { return std::bit_cast<std::uint32_t>(component); };
+    return {
+        bits(vertex.position.x), bits(vertex.position.y), bits(vertex.position.z),
+        bits(vertex.normal.x), bits(vertex.normal.y), bits(vertex.normal.z),
+        bits(vertex.color.x), bits(vertex.color.y), bits(vertex.color.z)
+    };
+}
+
+struct VertexHash {
+    std::size_t operator()(const VertexKey &key) const {
+        std::uint64_t hash = 0;
+        for (const auto component : key) {
+            hash = (std::rotl(hash, 7) ^ component) * 0x9e3779b185ebca87ULL;
+        }
+        return static_cast<std::size_t>(hash ^ (hash >> 32));
+    }
+};
+
+} // namespace
+
+IndexedMesh index_mesh(std::span<const Vertex> source) {
+    if (source.size() > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::length_error("The mesh exceeds the 32-bit index count.");
+    }
+
+    IndexedMesh mesh;
+    mesh.vertices.reserve(source.size());
+    mesh.indices.reserve(source.size());
+    std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
+    lookup.reserve(source.size());
+    for (const auto &vertex : source) {
+        const auto [entry, inserted] = lookup.try_emplace(vertex_key(vertex),
+                                                          static_cast<std::uint32_t>(mesh.vertices.size()));
+        if (inserted) {
+            mesh.vertices.push_back(vertex);
+        }
+        mesh.indices.push_back(entry->second);
+    }
+    return mesh;
+}
+
+} // namespace tajs::renderer

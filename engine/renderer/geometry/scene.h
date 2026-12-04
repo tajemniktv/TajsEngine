@@ -3,6 +3,8 @@
 #include <DirectXMath.h>
 
 #include <filesystem>
+#include <iosfwd>
+#include <string>
 #include <vector>
 
 namespace tajs::renderer {
@@ -19,8 +21,31 @@ struct Camera {
     float pitch = 0;
 
     DirectX::XMVECTOR forward() const;
+    DirectX::XMMATRIX view() const;
+    static DirectX::XMMATRIX projection(float aspect);
     void move(float forward_distance, float right_distance, float up_distance);
     void turn(float yaw_delta, float pitch_delta);
+};
+
+enum class Shape { Box, Column };
+
+struct SceneObject {
+    Shape shape = Shape::Box;
+    std::string name;
+    DirectX::XMFLOAT3 position{};
+    DirectX::XMFLOAT3 size{1, 1, 1};
+    DirectX::XMFLOAT3 color{0.55f, 0.45f, 0.35f};
+};
+
+struct SceneDocument {
+    Camera camera;
+    DirectX::XMFLOAT3 direction_to_light{-0.62f, 0.95f, -0.48f};
+    std::vector<SceneObject> objects;
+};
+
+struct Bounds {
+    DirectX::XMFLOAT3 min;
+    DirectX::XMFLOAT3 max;
 };
 
 struct Scene {
@@ -31,6 +56,10 @@ struct Scene {
     DirectX::XMFLOAT3 max{};
 };
 
+Bounds object_bounds(const SceneObject &object);
+SceneDocument read_scene(const std::filesystem::path &path);
+void write_scene(std::ostream &target, const SceneDocument &document);
+Scene build_scene(const SceneDocument &document);
 Scene load_scene(const std::filesystem::path &path);
 
 } // namespace tajs::renderer

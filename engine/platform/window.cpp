@@ -1,6 +1,7 @@
 #include "engine/platform/window.h"
 
 #include <commdlg.h>
+#include <dwmapi.h>
 #include <windowsx.h>
 
 #include <algorithm>
@@ -9,7 +10,8 @@
 
 namespace tajs::platform {
 namespace {
-constexpr wchar_t class_name[] = L"TajsEngineViewer";
+constexpr wchar_t class_name[] = L"TajsEngineEditor";
+constexpr wchar_t viewport_class[] = L"TajsEngineViewport";
 }
 
 Window::Window(HMENU menu) {
@@ -24,22 +26,57 @@ Window::Window(HMENU menu) {
         DestroyMenu(menu);
         throw std::runtime_error("Could not register the viewer window.");
     }
-    RECT desired{0, 0, 1280, 720};
-    AdjustWindowRect(&desired, WS_OVERLAPPEDWINDOW, TRUE);
-    window_ = CreateWindowExW(0, class_name, L"TajsEngine", WS_OVERLAPPEDWINDOW, CW_USEDEFAULT, CW_USEDEFAULT,
+    WNDCLASSW viewport_info = window_class;
+    viewport_info.lpfnWndProc = viewport_procedure;
+    viewport_info.lpszClassName = viewport_class;
+    if (!RegisterClassW(&viewport_info)) {
+        DestroyMenu(menu);
+        throw std::runtime_error("Could not register the engine viewport.");
+    }
+    constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+    RECT desired{0, 0, 1440, 840};
+    AdjustWindowRect(&desired, style, menu != nullptr);
+    window_ = CreateWindowExW(0, class_name, L"TajsEngine", style, CW_USEDEFAULT, CW_USEDEFAULT,
                               desired.right - desired.left, desired.bottom - desired.top,
                               nullptr, menu, instance, this);
     if (!window_) {
         DestroyMenu(menu);
         throw std::runtime_error("Could not create the viewer window.");
     }
-    ShowWindow(window_, SW_SHOW);
+    const BOOL dark_title = TRUE;
+    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title));
+    viewport_ = CreateWindowExW(0, viewport_class, L"Live engine viewport", WS_CHILD | WS_VISIBLE | WS_TABSTOP,
+                                0, 0, 800, 600, window_, nullptr, instance, this);
+    if (!viewport_) {
+        DestroyWindow(window_);
+        throw std::runtime_error("Could not create the engine viewport.");
+    }
 }
 
 Window::~Window() {
+    handler_ = {};
+    if (shortcuts_) {
+        DestroyAcceleratorTable(shortcuts_);
+    }
     if (window_) {
         DestroyWindow(window_);
     }
+}
+
+void Window::show() const {
+    ShowWindow(window_, SW_SHOW);
+    SetFocus(viewport_);
+}
+
+void Window::set_handler(Handler handler) {
+    handler_ = std::move(handler);
+}
+
+void Window::set_shortcuts(std::span<ACCEL> shortcuts) {
+    if (shortcuts_) {
+        DestroyAcceleratorTable(shortcuts_);
+    }
+    shortcuts_ = CreateAcceleratorTableW(shortcuts.data(), static_cast<int>(shortcuts.size()));
 }
 
 bool Window::poll() const {
@@ -48,14 +85,16 @@ bool Window::poll() const {
         if (message.message == WM_QUIT) {
             return false;
         }
+        if (shortcuts_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
+            continue;
+        }
+        if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsDialogMessageW(window_, &message)) {
+            continue;
+        }
         TranslateMessage(&message);
         DispatchMessageW(&message);
     }
     return true;
-}
-
-unsigned Window::take_command() {
-    return std::exchange(command_, 0);
 }
 
 bool Window::take_key(unsigned key) {
@@ -67,17 +106,21 @@ bool Window::take_redraw() {
 }
 
 bool Window::down(int key) const {
-    return GetForegroundWindow() == window_ && GetKeyState(key) < 0;
+    return GetForegroundWindow() == window_ && GetFocus() == viewport_ && GetKeyState(key) < 0;
 }
 
 POINT Window::take_mouse_delta() {
     return std::exchange(mouse_delta_, POINT{});
 }
 
-SIZE Window::client_size() const {
+std::vector<PointerEvent> Window::take_pointer_events() {
+    return std::exchange(pointer_events_, {});
+}
+
+SIZE Window::viewport_size() const {
     RECT rect{};
     if (!IsIconic(window_)) {
-        GetClientRect(window_, &rect);
+        GetClientRect(viewport_, &rect);
     }
     return {rect.right, rect.bottom};
 }
@@ -87,23 +130,27 @@ void Window::title(const std::wstring &text) const {
 }
 
 std::filesystem::path Window::select_scene() const {
-    return file_dialog(false, {});
+    return file_dialog(false, false, {});
+}
+
+std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {
+    return file_dialog(true, false, filename);
 }
 
 std::filesystem::path Window::select_capture(const std::wstring &filename) const {
-    return file_dialog(true, filename);
+    return file_dialog(true, true, filename);
 }
 
-std::filesystem::path Window::file_dialog(bool save, const std::wstring &filename) const {
+std::filesystem::path Window::file_dialog(bool save, bool png, const std::wstring &filename) const {
     std::array<wchar_t, 32'768> buffer{};
     std::copy_n(filename.begin(), std::min(filename.size(), buffer.size() - 1), buffer.begin());
     OPENFILENAMEW options{};
     options.lStructSize = sizeof(options);
     options.hwndOwner = window_;
-    options.lpstrFilter = save ? L"PNG image (*.png)\0*.png\0\0" : L"TajsEngine scene (*.scene)\0*.scene\0\0";
+    options.lpstrFilter = png ? L"PNG image (*.png)\0*.png\0\0" : L"TajsEngine scene (*.scene)\0*.scene\0\0";
     options.lpstrFile = buffer.data();
     options.nMaxFile = static_cast<DWORD>(buffer.size());
-    options.lpstrDefExt = save ? L"png" : L"scene";
+    options.lpstrDefExt = png ? L"png" : L"scene";
     options.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
                     (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
     if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options)) {
@@ -126,6 +173,11 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
 }
 
 LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (handler_) {
+        if (const auto result = handler_(message, wparam, lparam)) {
+            return *result;
+        }
+    }
     switch (message) {
         case WM_CLOSE:
             DestroyWindow(window_);
@@ -140,7 +192,7 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         case WM_GETMINMAXINFO: {
             auto &limits = *reinterpret_cast<MINMAXINFO *>(lparam);
-            limits.ptMinTrackSize = {520, 350};
+            limits.ptMinTrackSize = {1000, 680};
             return 0;
         }
         case WM_PAINT: {
@@ -153,36 +205,92 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         case WM_SIZE:
             redraw_ = true;
             return 0;
-        case WM_COMMAND:
-            command_ = LOWORD(wparam);
+        default:
+            return DefWindowProcW(window_, message, wparam, lparam);
+    }
+}
+
+LRESULT CALLBACK Window::viewport_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
+    if (message == WM_NCCREATE) {
+        auto *window = static_cast<Window *>(reinterpret_cast<CREATESTRUCTW *>(lparam)->lpCreateParams);
+        window->viewport_ = hwnd;
+        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
+    }
+    auto *window = reinterpret_cast<Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+    return window ? window->on_viewport_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
+}
+
+LRESULT Window::on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    const POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+    switch (message) {
+        case WM_PAINT: {
+            PAINTSTRUCT paint{};
+            BeginPaint(viewport_, &paint);
+            EndPaint(viewport_, &paint);
+            redraw_ = true;
             return 0;
+        }
+        case WM_SIZE:
+            redraw_ = true;
+            return 0;
+        case WM_GETDLGCODE:
+            return DLGC_WANTARROWS;
         case WM_KEYDOWN:
             if (wparam < pressed_.size() && !(lparam & (1LL << 30))) {
                 pressed_[wparam] = true;
             }
             return 0;
         case WM_RBUTTONDOWN:
+            if (dragging_) {
+                return 0;
+            }
+            SetFocus(viewport_);
             looking_ = true;
-            mouse_ = {GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            SetCapture(window_);
+            mouse_ = point;
+            SetCapture(viewport_);
             return 0;
         case WM_MOUSEMOVE:
             if (looking_) {
-                const POINT current{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-                mouse_delta_.x += current.x - mouse_.x;
-                mouse_delta_.y += current.y - mouse_.y;
-                mouse_ = current;
+                mouse_delta_.x += point.x - mouse_.x;
+                mouse_delta_.y += point.y - mouse_.y;
+                mouse_ = point;
+            }
+            if (dragging_) {
+                if (!pointer_events_.empty() && pointer_events_.back().phase == PointerPhase::Drag) {
+                    pointer_events_.back().point = point;
+                } else {
+                    pointer_events_.push_back({PointerPhase::Drag, point});
+                }
             }
             return 0;
         case WM_RBUTTONUP:
-            looking_ = false;
-            ReleaseCapture();
+            if (std::exchange(looking_, false)) {
+                ReleaseCapture();
+            }
+            return 0;
+        case WM_LBUTTONDOWN:
+            if (looking_) {
+                return 0;
+            }
+            SetFocus(viewport_);
+            dragging_ = true;
+            pointer_events_.push_back({PointerPhase::Press, point});
+            SetCapture(viewport_);
+            return 0;
+        case WM_LBUTTONUP:
+            if (std::exchange(dragging_, false)) {
+                pointer_events_.push_back({PointerPhase::Release, point});
+                ReleaseCapture();
+            }
             return 0;
         case WM_CAPTURECHANGED:
             looking_ = false;
+            if (std::exchange(dragging_, false)) {
+                pointer_events_.push_back({PointerPhase::Cancel, {}});
+            }
             return 0;
         default:
-            return DefWindowProcW(window_, message, wparam, lparam);
+            return DefWindowProcW(viewport_, message, wparam, lparam);
     }
 }
 

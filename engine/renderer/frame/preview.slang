@@ -1,4 +1,4 @@
-#include "frame.hlsli"
+#include "frame.slangh"
 
 cbuffer Preview : register(b1) {
     uint grayscale;
@@ -18,5 +18,5 @@ PreviewVertexOutput PreviewVertex(uint index : SV_VertexID) {
 
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target {
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
-    return float4(grayscale ? value.rrr : value.rgb, 1);
+    return float4(grayscale != 0 ? value.rrr : value.rgb, 1);
 }

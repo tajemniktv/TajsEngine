@@ -1,0 +1,153 @@
+#include "editor/scene_tools.h"
+
+#include <DirectXCollision.h>
+#include <windows.h>
+
+#include <algorithm>
+#include <cmath>
+#include <fstream>
+#include <limits>
+#include <stdexcept>
+#include <string_view>
+
+namespace tajs::editor {
+namespace {
+using namespace DirectX;
+using namespace renderer;
+
+struct Ray {
+    XMFLOAT3 origin;
+    XMFLOAT3 direction;
+};
+
+Ray viewport_ray(const Camera &camera, float x, float y, float width, float height) {
+    const auto camera_position = XMLoadFloat3(&camera.position);
+    const auto point = XMVector3Unproject(XMVectorSet(x + 0.5f, y + 0.5f, 0, 0), 0, 0, width, height,
+                                          0, 1, Camera::projection(width / height), camera.view(), XMMatrixIdentity());
+    Ray ray{camera.position, {}};
+    XMStoreFloat3(&ray.direction, XMVector3Normalize(point - camera_position));
+    return ray;
+}
+
+float column_hit(const Ray &ray, const SceneObject &object) {
+    const auto [x, y, z] = ray.direction;
+    const auto [base_x, base_y, base_z] = object.position;
+    const float ox = ray.origin.x - base_x;
+    const float oy = ray.origin.y - base_y;
+    const float oz = ray.origin.z - base_z;
+    const float radius_squared = object.size.x * object.size.x;
+    float nearest = std::numeric_limits<float>::infinity();
+    const float length_squared = x * x + z * z;
+    if (length_squared > 1e-8f) {
+        const float half_b = ox * x + oz * z;
+        const float discriminant = half_b * half_b - length_squared * (ox * ox + oz * oz - radius_squared);
+        if (discriminant >= 0) {
+            const float root = std::sqrt(discriminant);
+            for (const float t : {(-half_b - root) / length_squared, (-half_b + root) / length_squared}) {
+                const float elevation = oy + t * y;
+                if (t >= 0 && elevation >= 0 && elevation <= object.size.y) {
+                    nearest = std::min(nearest, t);
+                }
+            }
+        }
+    }
+    if (std::abs(y) > 1e-6f) {
+        for (const float plane : {0.0f, object.size.y}) {
+            const float t = (plane - oy) / y;
+            const float radial_x = ox + t * x;
+            const float radial_z = oz + t * z;
+            if (t >= 0 && radial_x * radial_x + radial_z * radial_z <= radius_squared) {
+                nearest = std::min(nearest, t);
+            }
+        }
+    }
+    return nearest;
+}
+
+float box_hit(const Ray &ray, const SceneObject &object) {
+    const BoundingBox box{object.position, {object.size.x / 2, object.size.y / 2, object.size.z / 2}};
+    float distance;
+    if (box.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
+        return std::max(distance, 0.0f);
+    }
+    return std::numeric_limits<float>::infinity();
+}
+} // namespace
+
+int pick_object(const SceneDocument &document, const Camera &camera, float x, float y, float width, float height) {
+    if (width <= 0 || height <= 0) {
+        return -1;
+    }
+    const Ray ray = viewport_ray(camera, x, y, width, height);
+    int selected = -1;
+    float nearest = 250.0f;
+    for (std::size_t index = 0; index < document.objects.size(); ++index) {
+        const auto &object = document.objects[index];
+        const float distance = object.shape == Shape::Box ? box_hit(ray, object) : column_hit(ray, object);
+        if (distance < nearest) {
+            nearest = distance;
+            selected = static_cast<int>(index);
+        }
+    }
+    return selected;
+}
+
+std::optional<XMFLOAT3> ground_point(const Camera &camera, float x, float y, float width, float height,
+                                    float elevation) {
+    if (width <= 0 || height <= 0) {
+        return std::nullopt;
+    }
+    const Ray ray = viewport_ray(camera, x, y, width, height);
+    if (std::abs(ray.direction.y) < 1e-5f) {
+        return std::nullopt;
+    }
+    const float distance = (elevation - camera.position.y) / ray.direction.y;
+    if (distance <= 0 || distance >= 250) {
+        return std::nullopt;
+    }
+    return XMFLOAT3{ray.origin.x + ray.direction.x * distance, elevation, ray.origin.z + ray.direction.z * distance};
+}
+
+void save_scene_file(const std::filesystem::path &path, const SceneDocument &document) {
+    auto temporary = path;
+    temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L".tmp";
+    try {
+        std::ofstream target(temporary, std::ios::binary | std::ios::trunc);
+        if (!target) {
+            throw std::runtime_error("Could not create a temporary scene file in the selected directory.");
+        }
+        write_scene(target, document);
+        target.close();
+        if (!target || !MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+            throw std::runtime_error("Could not save the scene to the selected file.");
+        }
+    } catch (...) {
+        std::error_code ignored;
+        std::filesystem::remove(temporary, ignored);
+        throw;
+    }
+}
+
+std::wstring wide(std::string_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int count = MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), nullptr, 0);
+    std::wstring converted(count, L'\0');
+    MultiByteToWideChar(CP_UTF8, 0, text.data(), static_cast<int>(text.size()), converted.data(), count);
+    return converted;
+}
+
+std::string utf8(std::wstring_view text) {
+    if (text.empty()) {
+        return {};
+    }
+    const int count = WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                                          nullptr, 0, nullptr, nullptr);
+    std::string converted(count, '\0');
+    WideCharToMultiByte(CP_UTF8, 0, text.data(), static_cast<int>(text.size()),
+                        converted.data(), count, nullptr, nullptr);
+    return converted;
+}
+
+} // namespace tajs::editor
