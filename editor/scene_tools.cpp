@@ -186,6 +186,43 @@ std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) 
     return ordered;
 }
 
+ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden,
+                             bool sun_hidden) {
+    ViewportScene result;
+    result.sun_hidden = sun_hidden;
+    std::size_t hidden_count = 0;
+    if (!hidden.empty()) {
+        result.hidden.resize(authored.objects.size());
+        std::vector<std::uint8_t> ancestry;
+        for (const auto &entry : scene_outliner(authored)) {
+            ancestry.resize(entry.depth);
+            const bool inherited = !ancestry.empty() && ancestry.back();
+            const bool invisible = inherited || hidden.contains(authored.objects[entry.object].id);
+            result.hidden[entry.object] = invisible;
+            ancestry.push_back(invisible);
+            hidden_count += invisible;
+        }
+    }
+    if (hidden_count == 0 && !sun_hidden) {
+        return result;
+    }
+    auto &preview = result.preview.emplace(authored);
+    std::size_t written = 0;
+    for (std::size_t index = 0; index < preview.objects.size(); ++index) {
+        if (!result.is_hidden(index)) {
+            if (written != index) {
+                preview.objects[written] = std::move(preview.objects[index]);
+            }
+            ++written;
+        }
+    }
+    preview.objects.resize(written);
+    if (sun_hidden) {
+        preview.directional_intensity = 0;
+    }
+    return result;
+}
+
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
                             float x, float y, float width, float height) {
     if (width <= 0 || height <= 0) {

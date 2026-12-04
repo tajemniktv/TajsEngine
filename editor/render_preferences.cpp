@@ -46,6 +46,18 @@ void read_camera_speed(std::string_view value, float &speed) {
     }
 }
 
+void read_layout_size(std::string_view value, int &size) {
+    if (value.empty()) {
+        return;
+    }
+    int pixels = 0;
+    const auto end = value.data() + value.size();
+    const auto [position, error] = std::from_chars(value.data(), end, pixels);
+    if (error == std::errc{} && position == end && pixels >= 100 && pixels <= 4096) {
+        size = pixels;
+    }
+}
+
 [[noreturn]] void throw_file_error(const char *operation, const std::filesystem::path &path, DWORD error) {
     throw std::filesystem::filesystem_error(operation, path,
                                            std::error_code(static_cast<int>(error), std::system_category()));
@@ -129,6 +141,22 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
                 read_boolean(value, preferences.realtime_viewport);
             } else if (key == "vsync") {
                 read_boolean(value, preferences.vsync);
+            } else if (key == "outliner_width") {
+                read_layout_size(value, preferences.workspace.outliner_width);
+            } else if (key == "details_width") {
+                read_layout_size(value, preferences.workspace.details_width);
+            } else if (key == "assets_height") {
+                read_layout_size(value, preferences.workspace.assets_height);
+            } else if (key == "outliner_visible") {
+                read_boolean(value, preferences.workspace.outliner_visible);
+            } else if (key == "details_visible") {
+                read_boolean(value, preferences.workspace.details_visible);
+            } else if (key == "assets_visible") {
+                read_boolean(value, preferences.workspace.assets_visible);
+            } else if (key == "swap_sides") {
+                read_boolean(value, preferences.workspace.swap_sides);
+            } else if (key == "scene_settings_tab") {
+                read_boolean(value, preferences.workspace.scene_settings);
             } else if (key == "frame_limit" && !value.empty()) {
                 unsigned limit = 0;
                 const auto end = value.data() + value.size();
@@ -159,6 +187,12 @@ bool store_editor_preferences(const std::filesystem::path &path, const EditorPre
     if (preferences.camera_speed_mps != EditorPreferences::default_camera_speed_mps) {
         contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
     }
+    const auto &workspace = preferences.workspace;
+    contents += std::format("outliner_width={}\ndetails_width={}\nassets_height={}\noutliner_visible={}\n"
+                            "details_visible={}\nassets_visible={}\nswap_sides={}\nscene_settings_tab={}\n",
+                            workspace.outliner_width, workspace.details_width, workspace.assets_height,
+                            workspace.outliner_visible, workspace.details_visible, workspace.assets_visible,
+                            workspace.swap_sides, workspace.scene_settings);
 
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path());

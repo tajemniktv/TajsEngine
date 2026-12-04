@@ -4,6 +4,19 @@
 
 namespace tajs::editor {
 
+struct WorkspacePreferences {
+    int outliner_width = 224;
+    int details_width = 316;
+    int assets_height = 208;
+    bool outliner_visible = true;
+    bool details_visible = true;
+    bool assets_visible = false;
+    bool swap_sides = false;
+    bool scene_settings = false;
+
+    bool operator==(const WorkspacePreferences &) const = default;
+};
+
 struct EditorPreferences {
     static constexpr float default_camera_speed_mps = 4;
     static constexpr unsigned max_frame_limit = 1000;
@@ -13,6 +26,7 @@ struct EditorPreferences {
     bool vsync = true;
     unsigned frame_limit = 0;
     float camera_speed_mps = default_camera_speed_mps;
+    WorkspacePreferences workspace;
 };
 
 std::filesystem::path editor_preferences_path();

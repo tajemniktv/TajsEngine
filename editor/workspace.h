@@ -2,12 +2,14 @@
 
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
+#include "editor/workspace_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/document.h"
 
 #include <array>
+#include <span>
 
 namespace tajs::editor {
 
@@ -25,7 +27,9 @@ enum class Action : unsigned {
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
     ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
-    CommitRenderParameter, OpenProjectScene
+    CommitRenderParameter, OpenProjectScene,
+    AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
+    ToggleObjectVisibility, ShowAllObjects
 };
 
 enum class Field : unsigned {
@@ -44,6 +48,8 @@ struct Event {
     std::wstring value{};
 };
 
+class WorkspacePositions;
+
 class Workspace {
 public:
     explicit Workspace(platform::Window &window);
@@ -52,7 +58,7 @@ public:
     Workspace &operator=(const Workspace &) = delete;
 
     std::vector<Event> take_events();
-    void set_scene(const scene::SceneDocument &document);
+    void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
@@ -63,6 +69,13 @@ public:
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
     void show_asset_browser(bool visible);
+    void toggle_asset_browser();
+    void show_add_menu();
+    void show_layout_menu();
+    void toggle_viewport_focus();
+    void search_outliner();
+    void restore_layout(WorkspacePreferences preferences);
+    const WorkspacePreferences &layout_preferences() const { return layout_preferences_; }
     void set_assets(const scene::Project &project, scene::AssetId selected = 0);
     void set_assets_busy(bool busy);
     scene::AssetId selected_asset() const;
@@ -72,10 +85,23 @@ public:
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
+    enum class Splitter { None, Outliner, Details, Assets };
 
     struct Button {
         Action action;
         HWND handle;
+    };
+
+    struct ObjectRow {
+        int object;
+        unsigned depth;
+        std::wstring name;
+        bool hidden;
+    };
+
+    struct AssetRow {
+        scene::AssetId id;
+        std::wstring name;
     };
 
     HWND button(Action action, const wchar_t *label);
@@ -85,9 +111,19 @@ private:
     HWND button_handle(Action action) const;
     std::optional<LRESULT> message(UINT type, WPARAM wparam, LPARAM lparam);
     void layout();
+    void layout_details(WorkspacePositions &positions, RECT pane);
+    void layout_outliner(WorkspacePositions &positions, RECT pane);
+    void layout_assets(WorkspacePositions &positions, RECT pane);
+    void apply_layout(WorkspacePreferences preferences);
+    Splitter splitter_at(POINT point) const;
+    void update_splitter(POINT point);
+    void refresh_outliner(bool preserve_scroll);
+    void select_outliner_row();
+    void refresh_assets(scene::AssetId selected, bool preserve_scroll);
     void paint();
     HDC paint_buffer(HDC destination, const RECT &client);
     void paint_content(HDC dc, const RECT &client) const;
+    void paint_details(HDC dc) const;
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
@@ -101,6 +137,8 @@ private:
     std::wstring render_parameter_text(unsigned index) const;
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
                                          UINT_PTR id, DWORD_PTR context);
+    static LRESULT CALLBACK outliner_message(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
+                                             UINT_PTR id, DWORD_PTR context);
 
     platform::Window &window_;
     std::vector<Button> buttons_;
@@ -109,6 +147,8 @@ private:
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
     HWND asset_list_ = nullptr;
+    HWND outliner_search_ = nullptr;
+    HWND asset_search_ = nullptr;
     HWND output_choice_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
@@ -125,10 +165,11 @@ private:
     SIZE paint_size_{};
     std::vector<Event> events_;
     std::vector<scene::Shape> object_shapes_;
-    std::vector<OutlinerEntry> hierarchy_;
+    std::vector<ObjectRow> objects_;
+    std::vector<std::size_t> object_rows_;
     bool local_position_ = false;
-    std::vector<scene::AssetId> asset_rows_;
-    bool asset_browser_ = false;
+    std::vector<AssetRow> assets_;
+    std::vector<std::size_t> asset_rows_;
     bool assets_busy_ = false;
     std::wstring scene_name_;
     std::wstring project_name_;
@@ -138,8 +179,13 @@ private:
     std::wstring producer_label_;
     std::wstring producer_status_;
     COLORREF color_ = 0;
-    RECT center_{};
-    unsigned count_ = 0;
+    WorkspacePreferences layout_preferences_;
+    WorkspaceLayout regions_;
+    bool focus_viewport_ = false;
+    Splitter dragging_ = Splitter::None;
+    POINT drag_origin_{};
+    RECT drag_guide_{};
+    WorkspacePreferences drag_preferences_;
     int selection_ = no_selection;
     bool dirty_ = false;
     bool move_tool_ = false;

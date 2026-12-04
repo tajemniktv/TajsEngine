@@ -95,16 +95,18 @@ bool Window::poll() const {
         if (message.message == WM_QUIT) {
             return false;
         }
-        if (shortcuts_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
-            continue;
-        }
         const auto root = message.hwnd ? GetAncestor(message.hwnd, GA_ROOT) : nullptr;
         if (root && root != window_ && GetWindow(root, GW_OWNER) == window_) {
             if (IsDialogMessageW(root, &message)) {
                 continue;
             }
-        } else if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsDialogMessageW(window_, &message)) {
-            continue;
+        } else {
+            if (shortcuts_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
+                continue;
+            }
+            if (message.message == WM_KEYDOWN && message.wParam == VK_TAB && IsDialogMessageW(window_, &message)) {
+                continue;
+            }
         }
         TranslateMessage(&message);
         DispatchMessageW(&message);

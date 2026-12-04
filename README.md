@@ -23,22 +23,27 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Input | Action |
 | --- | --- |
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
-| Project Scenes | Switch between scenes listed in the active project |
-| Assets | Browse the project mesh catalog, import glTF/GLB, place another instance, or reimport |
-| Outliner → Group / Parent… | Create a transform group or change an object’s parent while preserving its world placement |
-| Left click, then V or G | Pick in Final lighting, then select or drag along the ground plane. Use the scene list to select in any pass preview |
-| Inspector | Rename objects, edit positions and dimensions, set base color, roughness, and metallic, or adjust the directional light. Press Enter or leave a field to apply it |
+| Scenes | Switch between scenes in the active project |
+| Add / Parent | Create objects, lights, or groups. Reparent from the Outliner while preserving world placement |
+| Content or Ctrl+Space | Open the searchable project mesh drawer to import, place, or reimport glTF/GLB |
+| Layout / F11 | Choose a workspace preset, swap or hide docks, or enter temporary viewport focus. Drag the gaps between panels to resize them |
+| Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
+| Left click, V, or G | Pick in Final lighting or Path Reference, then select or drag along the ground plane. Use the Outliner to select in other pass previews |
+| F or Outliner double-click | Frame the selected object with the editor camera |
+| Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
 | Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
 | Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
-| Editor Settings or Ctrl+, | Open the separate preferences window for viewport pacing, fly speed, GPU timings, and distance units |
-| Output or 1–7 | Inspect final lighting, camera depth, surface normals, the shadow map, visibility, ambient occlusion, or reflections |
+| Settings or Ctrl+, | Open the separate preferences window for viewport pacing, fly speed, GPU timings, and distance units |
+| Pass or number keys | Inspect the renderer’s outputs, including Final lighting and Path Reference |
 | Save PNG or F12 | Save the selected output as a PNG |
 
-The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file. Editor Settings are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch.
+The editor opens **TajsEngine Lab** by default and starts in Cornell. Courtyard, the shadow fixture, and the textured glTF sample are also listed in the Lab project. File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
+
+Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
 
 The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
 

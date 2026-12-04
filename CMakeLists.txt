@@ -31,6 +31,7 @@ add_executable(TajsEngine
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/workspace.cpp
+    editor/workspace_layout.cpp
 )
 target_link_libraries(TajsEngine PRIVATE Tajs::Engine comctl32 comdlg32 uxtheme)
 if(MSVC)

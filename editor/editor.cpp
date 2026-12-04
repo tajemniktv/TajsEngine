@@ -171,6 +171,7 @@ public:
         } catch (const std::exception &error) {
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
+        workspace_.restore_layout(preferences_.workspace);
         graphics_.set_vsync(preferences_.vsync);
         if (scene.empty() || scene::is_project(scene)) {
             open(scene.empty() ? lab_path() : scene);
@@ -296,6 +297,8 @@ private:
         const auto frame = effective_frame(document);
         renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame));
         renderer_.reset_surface_history();
+        hidden_objects_.clear();
+        viewport_scene_ = {};
         frame_ = frame;
         current_ = {std::move(document), {}, next_revision_++};
         undo_.clear();
@@ -490,6 +493,10 @@ private:
         sync_view();
         sync_inspector();
         workspace_.set_status({});
+        save_preferences();
+    }
+
+    void save_preferences() {
         try {
             if (preferences_path_.empty()) {
                 preferences_path_ = editor_preferences_path();
@@ -501,9 +508,47 @@ private:
     }
 
     void sync_document() {
-        workspace_.set_scene(current_.document);
+        sync_outliner();
         sync_inspector();
         sync_view();
+    }
+
+    void sync_outliner() {
+        workspace_.set_scene(current_.document, viewport_scene_.hidden, viewport_scene_.sun_hidden);
+    }
+
+    void publish_scene(const SceneDocument &document, bool ray_scene) {
+        auto staged = viewport_scene(document, hidden_objects_, viewport_scene_.sun_hidden);
+        renderer_.set_scene(staged.document(document), ray_scene);
+        viewport_scene_ = std::move(staged);
+    }
+
+    void change_viewport_visibility(std::unordered_set<scene::EntityId> hidden, bool sun_hidden) {
+        auto staged = viewport_scene(current_.document, hidden, sun_hidden);
+        renderer_.set_scene(staged.document(current_.document), renderer::frame_needs_ray_scene(frame_));
+        hidden_objects_ = std::move(hidden);
+        viewport_scene_ = std::move(staged);
+        renderer_.reset_surface_history();
+        sync_outliner();
+        sync_outline(selection_index());
+        redraw_ = true;
+    }
+
+    void toggle_object_visibility(int index) {
+        if (index == light_selection) {
+            change_viewport_visibility(hidden_objects_, !viewport_scene_.sun_hidden);
+        } else if (index >= 0 && static_cast<std::size_t>(index) < current_.document.objects.size()) {
+            auto hidden = hidden_objects_;
+            const auto id = current_.document.objects[index].id;
+            if (!hidden.erase(id)) {
+                if (viewport_scene_.is_hidden(index)) {
+                    workspace_.set_status(L"Show the parent to reveal this object.");
+                    return;
+                }
+                hidden.insert(id);
+            }
+            change_viewport_visibility(std::move(hidden), viewport_scene_.sun_hidden);
+        }
     }
 
     int selection_index() const {
@@ -526,10 +571,31 @@ private:
 
     void sync_outline(int index) {
         selection_bounds_.reset();
-        if (index >= 0) {
+        if (index >= 0 && !viewport_scene_.is_hidden(index)) {
             const scene::SceneTransforms transforms(current_.document);
             selection_bounds_ = scene::object_bounds(current_.document.objects[index], transforms.world(index));
         }
+    }
+
+    void frame_selection() {
+        if (!selection_bounds_) {
+            return;
+        }
+        const auto size = window_.viewport_size();
+        if (size.cx <= 0 || size.cy <= 0) {
+            return;
+        }
+        const auto min = XMLoadFloat3(&selection_bounds_->min);
+        const auto max = XMLoadFloat3(&selection_bounds_->max);
+        const auto center = (max + min) * 0.5f;
+        const float radius = std::max(0.15f, XMVectorGetX(XMVector3Length(max - min)) * 0.5f);
+        const auto projection = camera_.projection(static_cast<float>(size.cx) / static_cast<float>(size.cy));
+        const float scale = std::max(XMVectorGetX(projection.r[0]), XMVectorGetY(projection.r[1]));
+        const float distance = radius * std::sqrt(1 + scale * scale) * 1.1f + camera_.near_distance_m;
+        XMStoreFloat3(&camera_.position, center - camera_.forward() * distance);
+        renderer_.reset_surface_history();
+        redraw_ = true;
+        SetFocus(window_.viewport());
     }
 
     void select(Selection selection) {
@@ -552,7 +618,7 @@ private:
         const bool ray_scene = renderer::frame_needs_ray_scene(frame);
         if (update_geometry || document.environment != current_.document.environment ||
             (ray_scene && !renderer::frame_needs_ray_scene(frame_))) {
-            renderer_.set_scene(document, ray_scene);
+            publish_scene(document, ray_scene);
         }
         remember(std::move(current_));
         current_ = {std::move(document), selection, current_.revision};
@@ -572,7 +638,7 @@ private:
             return;
         }
         const auto frame = effective_frame(from.back().document);
-        renderer_.set_scene(from.back().document, renderer::frame_needs_ray_scene(frame));
+        publish_scene(from.back().document, renderer::frame_needs_ray_scene(frame));
         const auto next_entity_id = std::max(current_.document.next_entity_id, from.back().document.next_entity_id);
         to.push_back(std::move(current_));
         current_ = std::move(from.back());
@@ -824,6 +890,18 @@ private:
         finish_move(false);
         switch (event.action) {
             case Action::Open: workspace_.show_open_menu(); break;
+            case Action::AddMenu: workspace_.show_add_menu(); break;
+            case Action::LayoutMenu: workspace_.show_layout_menu(); break;
+            case Action::ToggleViewportFocus: workspace_.toggle_viewport_focus(); redraw_ = true; break;
+            case Action::SearchOutliner: workspace_.search_outliner(); break;
+            case Action::SaveWorkspaceLayout:
+                preferences_.workspace = workspace_.layout_preferences();
+                save_preferences();
+                redraw_ = true;
+                break;
+            case Action::FrameSelection: frame_selection(); break;
+            case Action::ToggleObjectVisibility: toggle_object_visibility(event.index); break;
+            case Action::ShowAllObjects: change_viewport_visibility({}, false); break;
             case Action::OpenFile:
                 if (const auto path = window_.select_scene(); !path.empty() &&
                     (scene::is_project(path) ? finish_before_project_change() : finish_before_leaving())) {
@@ -844,7 +922,7 @@ private:
                 break;
             case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_); break;
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
-            case Action::ShowAssets: workspace_.show_asset_browser(true); break;
+            case Action::ShowAssets: workspace_.toggle_asset_browser(); redraw_ = true; break;
             case Action::ImportAsset:
                 if (!pending_asset_) {
                     begin_asset_operation(AssetOperation::Place, window_.select_mesh_asset());
@@ -939,6 +1017,7 @@ private:
             case Action::Settings: workspace_.show_panel(Workspace::Panel::SceneSettings); break;
             case Action::EditorSettings:
                 settings_window_.show(window_.handle(), preferences_, [this](EditorPreferences preferences) {
+                    preferences.workspace = preferences_.workspace;
                     preferences_ = preferences;
                     apply_editor_preferences();
                 });
@@ -955,7 +1034,7 @@ private:
                     auto frame = frame_;
                     frame.output = viewport_outputs[event.index];
                     if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
-                        renderer_.set_scene(current_.document, true);
+                        publish_scene(current_.document, true);
                     }
                     frame_ = frame;
                     workspace_.set_status({});
@@ -1071,7 +1150,7 @@ private:
             }
         }
         constexpr std::pair<unsigned, Action> bindings[] = {
-            {'V', Action::SelectTool}, {'G', Action::MoveTool},
+            {'V', Action::SelectTool}, {'G', Action::MoveTool}, {'F', Action::FrameSelection},
             {VK_DELETE, Action::DeleteObject}, {VK_F5, Action::Bookmark},
             {VK_HOME, Action::RestoreCamera}, {VK_END, Action::ResetCamera}
         };
@@ -1079,6 +1158,9 @@ private:
             if (window_.take_key(key)) {
                 dispatch({action});
             }
+        }
+        if (window_.take_key('H') && selection_index() != no_selection) {
+            dispatch({Action::ToggleObjectVisibility, selection_index()});
         }
         if (window_.take_key(VK_ESCAPE)) {
             finish_move(true);
@@ -1111,7 +1193,7 @@ private:
                 workspace_.set_status(L"Pick objects in a lit view or the scene list.");
                 return;
             }
-            select({pick_object(current_.document, camera_, x, y, width, height)});
+            select({pick_object(viewport_scene_.document(current_.document), camera_, x, y, width, height)});
             if (const int index = selection_index(); move_tool_ && index >= 0) {
                 const scene::SceneTransforms transforms(current_.document);
                 const auto position = transforms.position(index);
@@ -1129,7 +1211,7 @@ private:
                     try {
                         auto document = current_.document;
                         scene::set_world_position(document, current_.selection.id, next);
-                        renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame_));
+                        publish_scene(document, renderer::frame_needs_ray_scene(frame_));
                         current_.document = std::move(document);
                         move_->last_position = next;
                         move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
@@ -1156,7 +1238,7 @@ private:
         move_.reset();
         if (cancel) {
             current_ = std::move(move.before);
-            renderer_.set_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
+            publish_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
         } else if (move.changed) {
             remember(std::move(move.before));
         }
@@ -1172,6 +1254,8 @@ private:
     std::deque<Edit> undo_, redo_;
     std::optional<Move> move_;
     std::optional<Bounds> selection_bounds_;
+    std::unordered_set<scene::EntityId> hidden_objects_;
+    ViewportScene viewport_scene_;
     Camera camera_, bookmark_;
     std::filesystem::path path_;
     std::filesystem::path active_scene_, project_path_;

@@ -4,6 +4,7 @@
 
 #include <optional>
 #include <string_view>
+#include <unordered_set>
 
 namespace tajs::editor {
 
@@ -13,6 +14,20 @@ struct OutlinerEntry {
 };
 
 std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document);
+
+struct ViewportScene {
+    std::optional<scene::SceneDocument> preview;
+    std::vector<std::uint8_t> hidden;
+    bool sun_hidden = false;
+
+    bool is_hidden(std::size_t object) const { return !hidden.empty() && hidden[object] != 0; }
+    const scene::SceneDocument &document(const scene::SceneDocument &authored) const {
+        return preview ? *preview : authored;
+    }
+};
+
+ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden,
+                             bool sun_hidden);
 
 scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
                             float x, float y, float width, float height);
