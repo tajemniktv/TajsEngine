@@ -33,6 +33,7 @@ add_executable(TajsEngine
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/scrollbars.cpp
+    editor/tajsengine.manifest
     editor/viewport_views.cpp
     editor/workspace.cpp
     editor/workspace_layout.cpp
