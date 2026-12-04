@@ -1135,15 +1135,21 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         label(dc, body_, {rect.left + 10 + indent, rect.top, rect.left + 30 + indent, rect.bottom}, glyph,
               (item.itemState & ODS_SELECTED) ? accent : muted);
         label(dc, body_, {rect.left + 32 + indent, rect.top, end, rect.bottom}, value, hidden ? muted : text);
-    } else if (item.CtlID == technique_id || item.CtlID == settings_category_id) {
-        const auto combo_handle = item.hwndItem;
+    } else if (item.CtlType == ODT_COMBOBOX) {
         const auto rect = item.rcItem;
-        const auto chosen = item.itemState & ODS_SELECTED;
-        fill(dc, rect, chosen ? selected_fill : control_fill);
+        fill(dc, rect, item.itemState & ODS_SELECTED ? selected_fill : control_fill);
         if (item.itemID != static_cast<UINT>(-1)) {
-            wchar_t value[128]{};
-            SendMessageW(combo_handle, CB_GETLBTEXT, item.itemID, reinterpret_cast<LPARAM>(value));
-            label(dc, body_, {rect.left + 8, rect.top, rect.right - 5, rect.bottom}, value, text);
+            const auto length = SendMessageW(item.hwndItem, CB_GETLBTEXTLEN, item.itemID, 0);
+            if (length > 0) {
+                std::wstring caption(static_cast<std::size_t>(length) + 1, L'\0');
+                const auto copied = SendMessageW(item.hwndItem, CB_GETLBTEXT, item.itemID,
+                                                reinterpret_cast<LPARAM>(caption.data()));
+                if (copied > 0) {
+                    caption.resize(static_cast<std::size_t>(copied));
+                    label(dc, body_, {rect.left + 8, rect.top, rect.right - 5, rect.bottom}, caption,
+                          item.itemState & ODS_DISABLED ? muted : text);
+                }
+            }
         }
         if (item.itemState & ODS_COMBOBOXEDIT) {
             if (item.itemState & ODS_FOCUS) {
