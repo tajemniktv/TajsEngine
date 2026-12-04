@@ -270,10 +270,12 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
 
         outliner_ = control(L"LISTBOX", L"", outliner_id, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
                            LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
+        theme::style_scrollbars(outliner_);
         SendMessageW(outliner_, LB_SETITEMHEIGHT, 0, 28);
         SetWindowSubclass(outliner_, outliner_message, 1, reinterpret_cast<DWORD_PTR>(this));
         asset_list_ = control(L"LISTBOX", L"", asset_list_id, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
                              LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
+        theme::style_scrollbars(asset_list_);
         SendMessageW(asset_list_, LB_SETITEMHEIGHT, 0, 28);
         const auto search = [&](unsigned id, const wchar_t *hint) {
             const auto handle = control(L"EDIT", L"", id, ES_AUTOHSCROLL | WS_TABSTOP);

@@ -1,5 +1,7 @@
 #pragma once
 
+#include "editor/scrollbars.h"
+
 #include <windows.h>
 #include <dwmapi.h>
 #include <commctrl.h>
@@ -51,6 +53,12 @@ inline void label(HDC dc, HFONT font_handle, RECT rect, std::wstring_view value,
 }
 
 inline LRESULT CALLBACK combo_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
+    if (message == WM_LBUTTONDOWN || message == WM_KEYDOWN || message == WM_SYSKEYDOWN || message == CB_SHOWDROPDOWN) {
+        COMBOBOXINFO popup{.cbSize = sizeof(popup)};
+        if (GetComboBoxInfo(control, &popup)) {
+            style_scrollbars(popup.hwndList);
+        }
+    }
     const auto result = DefSubclassProc(control, message, wparam, lparam);
     if (message != WM_PAINT && message != WM_PRINTCLIENT) {
         return result;
@@ -59,6 +67,7 @@ inline LRESULT CALLBACK combo_message(HWND control, UINT message, WPARAM wparam,
     if (!GetComboBoxInfo(control, &info)) {
         return result;
     }
+    style_scrollbars(info.hwndList);
     const auto dc = message == WM_PAINT ? GetDC(control) : reinterpret_cast<HDC>(wparam);
     if (!dc) {
         return result;

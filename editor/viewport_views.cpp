@@ -164,6 +164,7 @@ void ViewPicker::show(HWND owner, HWND anchor, HFONT body, HFONT heading, Output
         close();
         throw std::runtime_error("Could not create the view picker controls.");
     }
+    theme::style_scrollbars(list_);
     SendMessageW(search_, EM_SETLIMITTEXT, 128, 0);
     SendMessageW(search_, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 7));
     SendMessageW(list_, LB_SETITEMHEIGHT, 0, row_height);

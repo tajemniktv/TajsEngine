@@ -32,6 +32,7 @@ add_executable(TajsEngine
     editor/editor_settings_window.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
+    editor/scrollbars.cpp
     editor/viewport_views.cpp
     editor/workspace.cpp
     editor/workspace_layout.cpp

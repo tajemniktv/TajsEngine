@@ -135,6 +135,7 @@ void OutputLog::create(HWND parent, HFONT body, HFONT heading) {
         list_ = control(WC_LISTVIEWW, L"Log messages", LogList,
                         LVS_REPORT | LVS_OWNERDATA | LVS_SINGLESEL | LVS_SHOWSELALWAYS | LVS_NOSORTHEADER);
         SetWindowTheme(list_, L"", L"");
+        theme::style_scrollbars(list_);
         SetWindowSubclass(list_, list_input, 1, reinterpret_cast<DWORD_PTR>(this));
         ListView_SetExtendedListViewStyle(list_, LVS_EX_FULLROWSELECT | LVS_EX_DOUBLEBUFFER | LVS_EX_LABELTIP);
         ListView_SetBkColor(list_, theme::canvas);
