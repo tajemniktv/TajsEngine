@@ -56,7 +56,10 @@ inline float parse_distance_meters(std::string_view text) {
     return distance;
 }
 
-inline std::wstring format_distance_meters(float distance) {
+inline std::wstring format_distance_meters(float distance, bool always_meters = false) {
+    if (always_meters) {
+        return std::format(L"{} m", distance);
+    }
     const auto magnitude = std::abs(distance);
     if (magnitude >= 1000) {
         return std::format(L"{:.6g} km", static_cast<double>(distance) / 1000);

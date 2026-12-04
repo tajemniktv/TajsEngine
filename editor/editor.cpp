@@ -158,11 +158,17 @@ public:
         std::wstring preference_issue;
         try {
             preferences_path_ = editor_preferences_path();
-            preferences_ = load_editor_preferences(preferences_path_);
+            preferences_ = load_or_migrate_editor_preferences();
         } catch (const std::exception &error) {
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
-        open(scene.empty() ? assets_ / L"courtyard.scene" : scene, !scene.empty());
+        if (scene.empty() || scene::is_project(scene)) {
+            open(scene.empty() ? lab_path() : scene);
+        } else {
+            project_ = scene::read_project(lab_path());
+            project_path_ = lab_path();
+            open(scene);
+        }
         if (!preference_issue.empty()) {
             workspace_.set_status(std::move(preference_issue));
         }
@@ -216,24 +222,40 @@ public:
                                           renderer_.temporal_pending();
             redraw_ = reference_pending || temporal_pending;
         }
+        graphics_.wait_idle();
     }
 
 private:
-    void open(const std::filesystem::path &path, bool editable) {
+    std::filesystem::path lab_path() const {
+        return assets_ / L"lab.tajsproject";
+    }
+
+    bool bundled(const std::filesystem::path &path) const {
+        std::error_code error;
+        return std::filesystem::equivalent(path.parent_path(), assets_, error);
+    }
+
+    std::filesystem::path scene_destination(const std::filesystem::path &path) const {
+        return bundled(path) || scene::is_gltf(path) ? std::filesystem::path{} : path;
+    }
+
+    void open(const std::filesystem::path &source) {
+        const auto path = std::filesystem::absolute(source).lexically_normal();
         if (scene::is_project(path)) {
-            const auto project = scene::read_project(path);
+            auto project = scene::read_project(path);
             const auto &startup = project.startup_scene;
             auto document = scene::read_scene(startup);
-            const auto project_name = project.name.empty() ? path.stem().wstring() : wide(project.name);
-            establish(std::move(document), editable ? startup.stem().wstring() : project_name,
-                      editable && !scene::is_gltf(startup) ? startup : std::filesystem::path{});
-            workspace_.set_status(L"Opened project " + project_name);
+            establish(std::move(document), startup.stem().wstring(), scene_destination(startup));
+            active_scene_ = startup;
+            project_ = std::move(project);
+            project_path_ = path;
+            workspace_.set_status(L"Opened project " + project_name());
+            sync_view();
             return;
         }
         auto document = scene::read_scene(path);
-        const auto name = editable ? path.stem().wstring() : path.stem() == L"textured" ? L"Textured sample" :
-            path.stem() == L"fixture" ? L"Shadow fixture" : L"Courtyard";
-        establish(std::move(document), name, editable && !scene::is_gltf(path) ? path : std::filesystem::path{});
+        establish(std::move(document), path.stem().wstring(), scene_destination(path));
+        active_scene_ = path;
     }
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
@@ -247,6 +269,7 @@ private:
         saved_revision_ = current_.revision;
         name_ = std::move(name);
         path_ = std::move(destination);
+        active_scene_ = path_;
         camera_ = bookmark_ = current_.document.camera;
         workspace_.set_status({});
         sync_document();
@@ -275,8 +298,15 @@ private:
         if (destination.empty()) {
             return false;
         }
+        if (bundled(destination)) {
+            throw std::runtime_error("Save a copy of bundled scenes outside the installed assets folder.");
+        }
         save_scene_file(destination, current_.document);
-        path_ = std::move(destination);
+        path_ = std::filesystem::absolute(destination).lexically_normal();
+        active_scene_ = path_;
+        if (std::ranges::find(project_.scenes, path_) == project_.scenes.end()) {
+            project_.scenes.push_back(path_);
+        }
         name_ = path_.stem().wstring();
         saved_revision_ = current_.revision;
         workspace_.set_status(L"Saved " + path_.filename().wstring());
@@ -285,22 +315,40 @@ private:
     }
 
     void save_project() {
-        const auto destination = window_.select_project_destination(name_ + L".tajsproject");
+        const auto filename = project_path_.empty() ? L"Project.tajsproject" : project_path_.filename().wstring();
+        const auto destination = window_.select_project_destination(filename);
         if (destination.empty()) {
             return;
         }
         if (!scene::is_project(destination)) {
             throw std::runtime_error("Save projects with a .tajsproject extension.");
         }
-        if ((path_.empty() || dirty()) && !save(false)) {
+        if (bundled(destination)) {
+            throw std::runtime_error("Save a copy of the project outside the installed assets folder.");
+        }
+        if ((active_scene_.empty() || dirty()) && !save(false)) {
             return;
         }
-        save_project_file(destination, {utf8(destination.stem().wstring()), path_});
+        auto project = project_;
+        project.name = utf8(destination.stem().wstring());
+        project.startup_scene = active_scene_;
+        if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
+            project.scenes.push_back(active_scene_);
+        }
+        save_project_file(destination, project);
+        project_ = std::move(project);
+        project_path_ = std::filesystem::absolute(destination).lexically_normal();
         workspace_.set_status(L"Saved " + destination.filename().wstring());
+        sync_view();
+    }
+
+    std::wstring project_name() const {
+        return project_.name.empty() ? project_path_.stem().wstring() : wide(project_.name);
     }
 
     void sync_view() {
-        workspace_.set_view(name_, dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_, current_.document);
+        workspace_.set_view(name_, project_name(), dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_,
+                            current_.document);
         redraw_ = true;
     }
 
@@ -321,6 +369,7 @@ private:
 
     void apply_editor_preferences() {
         sync_view();
+        sync_inspector();
         workspace_.set_status({});
         try {
             if (preferences_path_.empty()) {
@@ -445,7 +494,7 @@ private:
     void change_camera_clip(RenderParameter field, const std::wstring &value) {
         auto document = current_.document;
         auto &distance = field == RenderParameter::CameraNear ? document.camera.near_distance_m : document.camera.far_distance_m;
-        if (scene::format_distance_meters(distance) == value) {
+        if (displayed_value(distance, true) == value) {
             return;
         }
         try {
@@ -596,8 +645,8 @@ private:
         change(std::move(document), current_.selection);
     }
 
-    static std::wstring displayed_value(float value, bool distance = false) {
-        return distance ? scene::format_distance_meters(value) : std::format(L"{:.6g}", value);
+    std::wstring displayed_value(float value, bool distance = false) const {
+        return distance ? scene::format_distance_meters(value, preferences_.always_meters) : std::format(L"{:.6g}", value);
     }
 
     void add(Shape shape) {
@@ -650,7 +699,7 @@ private:
             case Action::Open: workspace_.show_open_menu(); break;
             case Action::OpenFile:
                 if (const auto path = window_.select_scene(); !path.empty() && finish_before_leaving()) {
-                    open(path, true);
+                    open(path);
                 }
                 break;
             case Action::NewScene:
@@ -660,20 +709,16 @@ private:
                     establish(std::move(document), L"Untitled", {});
                 }
                 break;
-            case Action::Courtyard:
-            case Action::Fixture:
+            case Action::OpenLab:
                 if (finish_before_leaving()) {
-                    open(assets_ / (event.action == Action::Courtyard ? L"courtyard.scene" : L"fixture.scene"), false);
+                    open(lab_path());
                 }
                 break;
-            case Action::TexturedSample:
-                if (finish_before_leaving()) {
-                    open(assets_ / L"textured.gltf", false);
-                }
-                break;
-            case Action::CornellProject:
-                if (finish_before_leaving()) {
-                    open(assets_ / L"lab.tajsproject", false);
+            case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_); break;
+            case Action::OpenProjectScene:
+                if (event.index >= 0 && static_cast<std::size_t>(event.index) < project_.scenes.size() &&
+                    finish_before_leaving()) {
+                    open(project_.scenes[event.index]);
                 }
                 break;
             case Action::Save: save(false); break;
@@ -743,8 +788,9 @@ private:
                 break;
             }
             case Action::Capture: capture(); break;
-            case Action::Inspector: workspace_.show_settings(false); break;
-            case Action::Settings: workspace_.show_settings(true); break;
+            case Action::Inspector: workspace_.show_panel(Workspace::Panel::Inspector); break;
+            case Action::Settings: workspace_.show_panel(Workspace::Panel::SceneSettings); break;
+            case Action::EditorSettings: workspace_.show_panel(Workspace::Panel::EditorSettings); break;
             case Action::SetTechnique:
                 if (static_cast<unsigned>(event.index) < techniques.size()) {
                     auto settings = current_.document.render_settings;
@@ -816,6 +862,10 @@ private:
                 break;
             case Action::ClearEnvironment:
                 change_environment({});
+                break;
+            case Action::ToggleAlwaysMeters:
+                preferences_.always_meters = !preferences_.always_meters;
+                apply_editor_preferences();
                 break;
             case Action::ToggleTimings:
                 preferences_.gpu_timings = !preferences_.gpu_timings;
@@ -971,6 +1021,8 @@ private:
     std::optional<Move> move_;
     Camera camera_, bookmark_;
     std::filesystem::path path_;
+    std::filesystem::path active_scene_, project_path_;
+    scene::Project project_;
     std::wstring name_;
     std::uint64_t next_revision_ = 1;
     std::uint64_t saved_revision_ = 0;

@@ -1,3 +1,7 @@
-tajs_project 1
-name "Cornell lighting lab"
+tajs_project 2
+name "TajsEngine Lab"
 startup_scene "cornell.scene"
+scene "cornell.scene"
+scene "courtyard.scene"
+scene "fixture.scene"
+scene "textured.gltf"

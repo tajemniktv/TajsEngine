@@ -124,16 +124,14 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
     Renderer renderer(graphics, assets);
     renderer.resize(width, height);
     std::filesystem::create_directories(options.capture_directory);
-    std::vector<std::filesystem::path> scenes{assets / L"courtyard.scene", assets / L"fixture.scene"};
-    if (!options.scene.empty()) {
-        scenes = {options.scene};
-    }
+    const auto scenes = options.scene.empty() ? tajs::scene::read_project(assets / L"lab.tajsproject").scenes :
+                                               std::vector{options.scene};
     for (const auto &path : scenes) {
         const auto scene = tajs::scene::read_scene(path);
         const bool need_rays = options.path_samples != 0 || !options.technique ||
                                options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion ||
                                scene.render_settings.hybrid_reflections || scene.render_settings.diffuse_probes ||
-                               options.output == Output::ProbeDiffuse;
+                               (!options.output || options.output == Output::ProbeDiffuse);
         const auto uploads = renderer.set_scene(scene, need_rays);
         if (options.timings) {
             std::wcout << path.filename().wstring() << L" | " << uploads.meshes_in_use << L" resident meshes, "
@@ -202,7 +200,7 @@ int wmain(int argc, wchar_t **argv) {
         const auto options = parse_options(argc, argv);
         if (options.help) {
             std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
-            std::cout << "FILE may be a .scene, .gltf or .glb file.\n";
+            std::cout << "FILE may be a .tajsproject, .scene, .gltf or .glb file.\n";
             return 0;
         }
         if (options.capture_directory.empty() && !options.gpu_frustum_culling) {

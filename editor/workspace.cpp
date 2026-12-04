@@ -31,14 +31,16 @@ constexpr int top = 54;
 constexpr int bar = 42;
 constexpr int status_height = 29;
 constexpr int left = 216;
-constexpr int right = 282;
+constexpr int right = 306;
+constexpr int side_content_width = right - 30;
+constexpr int axis_width = (side_content_width - 12) / 3;
+constexpr int axis_pitch = axis_width + 6;
+constexpr int setting_value_width = 102;
 constexpr unsigned outliner_id = 450;
 constexpr unsigned output_id = 451;
 constexpr unsigned technique_id = 452;
 constexpr unsigned exposure_id = 453;
 constexpr unsigned settings_category_id = 454;
-constexpr unsigned scene_scope_id = 455;
-constexpr unsigned editor_scope_id = 456;
 constexpr unsigned indirect_effects_id = 457;
 constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned render_field_base = 470;
@@ -148,11 +150,13 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::MoveTool, L"Move");
         button(Action::Capture, L"Save PNG");
         button(Action::Inspector, L"Inspector");
-        button(Action::Settings, L"Settings");
+        button(Action::Settings, L"Scene settings");
+        button(Action::EditorSettings, L"Editor settings");
+        button(Action::ProjectScenes, L"Project scenes");
         button(Action::AddBox, L"+ Box");
         button(Action::AddColumn, L"+ Column");
-        button(Action::AddPointLight, L"+ Point light");
-        button(Action::AddSpotLight, L"+ Spotlight");
+        button(Action::AddPointLight, L"Point light");
+        button(Action::AddSpotLight, L"Spotlight");
         button(Action::DeleteObject, L"Delete object");
         button(Action::OpenColor, L"Base color");
         button(Action::ToggleLightShadows, L"Cast shadows");
@@ -162,9 +166,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             SendMessageW(output_choice_, CB_ADDSTRING, 0,
                          reinterpret_cast<LPARAM>(outputs[static_cast<unsigned>(output)].name));
         }
-        scene_scope_ = control(L"BUTTON", L"Scene", scene_scope_id, BS_OWNERDRAW | WS_TABSTOP);
-        editor_scope_ = control(L"BUTTON", L"Editor", editor_scope_id, BS_OWNERDRAW | WS_TABSTOP);
-        indirect_effects_ = control(L"BUTTON", L"AO and reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
+        indirect_effects_ = control(L"BUTTON", L"AO / Reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
         indirect_probes_ = control(L"BUTTON", L"Diffuse probes", indirect_probes_id, BS_OWNERDRAW | WS_TABSTOP);
         settings_category_ = combo(settings_category_id);
         for (const auto *category : category_labels) {
@@ -205,6 +207,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::ToggleTemporalAntialiasing, L"Temporal antialiasing");
         button(Action::ToggleGpuCulling, L"GPU frustum culling");
         button(Action::ToggleTimings, L"Show GPU timings");
+        button(Action::ToggleAlwaysMeters, L"Always show meters");
         button(Action::ResetSettings, L"Restore scene defaults");
         button(Action::ResetEditorSettings, L"Restore editor defaults");
 
@@ -224,7 +227,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             {FVIRTKEY | FCONTROL | FSHIFT, 'S', static_cast<WORD>(number(Action::SaveAs))},
             {FVIRTKEY | FCONTROL, 'Z', static_cast<WORD>(number(Action::Undo))},
             {FVIRTKEY | FCONTROL, 'Y', static_cast<WORD>(number(Action::Redo))},
-            {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::Settings))},
+            {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::EditorSettings))},
             {FVIRTKEY, VK_F12, static_cast<WORD>(number(Action::Capture))}
         };
         window_.set_shortcuts(shortcuts);
@@ -313,31 +316,33 @@ void Workspace::layout() {
     top_button(Action::SaveAs, 274, 70);
     top_button(Action::Undo, 360, 59);
     top_button(Action::Redo, 424, 59);
-    const int tools_x = std::max(510, static_cast<int>(client.right / 2) - 68);
+    top_button(Action::ProjectScenes, 490, 116);
+    top_button(Action::EditorSettings, client.right - 141, 127);
+    const int tools_x = std::max(614, static_cast<int>(client.right / 2) - 68);
     top_button(Action::SelectTool, tools_x, 63);
     top_button(Action::MoveTool, tools_x + 68, 63);
     place(button_handle(Action::AddBox), 14, top + 43, 83, 29);
     place(button_handle(Action::AddColumn), 103, top + 43, 99, 29);
-    place(button_handle(Action::AddPointLight), 14, top + 77, 91, 29);
+    place(button_handle(Action::AddPointLight), 14, top + 77, 98, 29);
     place(button_handle(Action::AddSpotLight), 111, top + 77, 91, 29);
     place(outliner_, 8, top + 115, left - 16, client.bottom - status_height - top - 151);
     place(button_handle(Action::DeleteObject), 14, client.bottom - status_height - 34, left - 28, 26);
 
     const int side = center_.right + 15;
     place(button_handle(Action::Inspector), side, top + 7, 102, 28);
-    place(button_handle(Action::Settings), side + 108, top + 7, 144, 28);
-    place(fields_[0], side, top + 92, right - 30, 29);
+    place(button_handle(Action::Settings), side + 108, top + 7, side_content_width - 108, 28);
+    place(fields_[0], side, top + 92, side_content_width, 29);
     for (int axis = 0; axis < 3; ++axis) {
-        place(fields_[1 + axis], side + axis * 86, top + (selection_ == light_selection ? 126 : 176), 80, 29);
-        place(fields_[4 + axis], side + axis * 86, top + 256, 80, 29);
+        place(fields_[1 + axis], side + axis * axis_pitch, top + (selection_ == light_selection ? 126 : 176), axis_width, 29);
+        place(fields_[4 + axis], side + axis * axis_pitch, top + 256, axis_width, 29);
     }
     place(button_handle(Action::OpenColor), side, top + 321, right - 30, 32);
     place(fields_[static_cast<unsigned>(Field::Roughness)], side, top + 381, 122, 29);
     place(fields_[static_cast<unsigned>(Field::Metallic)], side + 130, top + 381, 122, 29);
     const auto color_start = light_color_top(selection_);
     for (int axis = 0; axis < 3; ++axis) {
-        place(fields_[static_cast<unsigned>(light_color_fields[axis])], side + axis * 86, color_start + 39, 80, 29);
-        place(fields_[static_cast<unsigned>(light_direction_fields[axis])], side + axis * 86, top + 381, 80, 29);
+        place(fields_[static_cast<unsigned>(light_color_fields[axis])], side + axis * axis_pitch, color_start + 39, axis_width, 29);
+        place(fields_[static_cast<unsigned>(light_direction_fields[axis])], side + axis * axis_pitch, top + 381, axis_width, 29);
     }
     place(fields_[static_cast<unsigned>(Field::LightIntensity)], side, color_start + 93, 122, 29);
     place(fields_[static_cast<unsigned>(Field::LightRange)], side + 130, color_start + 93, 122, 29);
@@ -348,13 +353,12 @@ void Workspace::layout() {
     place(button_handle(Action::UseCamera), side, client.bottom - status_height - 45, right - 30, 30);
 
     const int pass_y = center_.bottom + 6;
-    place(output_choice_, left + 68, pass_y, 186, 240);
+    place(output_choice_, left + 80, pass_y, 196, 240);
     place(button_handle(Action::Capture), center_.right - 108, pass_y, 93, 30);
-    place(scene_scope_, side, top + 56, 122, 30);
-    place(editor_scope_, side + 130, top + 56, 122, 30);
-    place(settings_category_, side, top + 128, right - 30, 202);
-    place(indirect_effects_, side, top + 158, 122, 27);
-    place(indirect_probes_, side + 130, top + 158, 122, 27);
+    place(settings_category_, side, top + 116, side_content_width, 202);
+    const int tab_width = (side_content_width - 8) / 2;
+    place(indirect_effects_, side, top + 153, tab_width, 28);
+    place(indirect_probes_, side + tab_width + 8, top + 153, tab_width, 28);
     place(button_handle(Action::ToggleDiffuseProbes), side, top + 191, right - 30, 32);
     place(technique_choice_, side, shadow_technique_y, right - 30, 160);
     place(button_handle(Action::ToggleOcclusion), side, ao_toggle_y, right - 30, 32);
@@ -362,14 +366,16 @@ void Workspace::layout() {
     place(button_handle(Action::ToggleReflections), side, reflection_toggle_y, right - 30, 32);
     place(button_handle(Action::ToggleHybridReflections), side, hybrid_reflection_y, right - 30, 32);
     for (unsigned index = 0; index < render_fields_.size(); ++index) {
-        place(render_fields_[index], side + 164, render_settings[index].y, 88, 29);
+        place(render_fields_[index], side + side_content_width - setting_value_width, render_settings[index].y,
+              setting_value_width, 29);
     }
-    place(exposure_field_, side + 164, exposure_y, 88, 29);
+    place(exposure_field_, side + side_content_width - setting_value_width, exposure_y, setting_value_width, 29);
     place(button_handle(Action::ToggleTemporalAntialiasing), side, temporal_antialiasing_y, right - 30, 32);
     place(button_handle(Action::ChooseEnvironment), side, top + 391, 164, 30);
     place(button_handle(Action::ClearEnvironment), side + 172, top + 391, 80, 30);
     place(button_handle(Action::ToggleGpuCulling), side, top + 169, right - 30, 32);
     place(button_handle(Action::ToggleTimings), side, top + 156, right - 30, 32);
+    place(button_handle(Action::ToggleAlwaysMeters), side, top + 269, right - 30, 32);
     for (const auto action : {Action::ResetSettings, Action::ResetEditorSettings}) {
         place(button_handle(action), side, client.bottom - status_height - 45, right - 30, 30);
     }
@@ -407,12 +413,6 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
             if (command == outliner_id && notice == LBN_SELCHANGE) {
                 const auto row = static_cast<int>(SendMessageW(outliner_, LB_GETCURSEL, 0, 0));
                 events_.push_back({Action::SelectObject, row == 0 ? light_selection : row - 1});
-            } else if ((command == scene_scope_id || command == editor_scope_id) && notice == BN_CLICKED) {
-                editor_settings_ = command == editor_scope_id;
-                sync_panels();
-                InvalidateRect(scene_scope_, nullptr, FALSE);
-                InvalidateRect(editor_scope_, nullptr, FALSE);
-                InvalidateRect(window_.handle(), nullptr, FALSE);
             } else if ((command == indirect_effects_id || command == indirect_probes_id) && notice == BN_CLICKED) {
                 probe_settings_ = command == indirect_probes_id;
                 sync_panels();
@@ -486,18 +486,17 @@ void Workspace::paint() {
     fill(dc, {0, client.bottom - status_height, client.right, client.bottom - status_height + 1}, line);
     fill(dc, {16, 16, 19, 38}, accent);
     label(dc, title_, {28, 0, 129, top}, L"TajsEngine", text);
-    label(dc, heading_, {15, top, 84, top + bar}, L"Scene", text);
-    label(dc, body_, {85, top, left - 14, top + bar}, std::to_wstring(count_) + L" objects", muted, DT_RIGHT);
+    label(dc, heading_, {15, top, 95, top + bar}, L"Outliner", text);
+    label(dc, body_, {95, top, left - 14, top + bar}, std::to_wstring(count_) + L" objects", muted, DT_RIGHT);
 
-    label(dc, heading_, {left + 15, top, center_.right - 328, center_.top}, scene_name_, text);
-    label(dc, body_, {center_.right - 323, top, center_.right - 111, center_.top},
-          frame_.output == Output::Lighting ? L"Live viewport" : outputs[static_cast<unsigned>(frame_.output)].label,
-          accent, DT_RIGHT);
-    label(dc, body_, {center_.right - 106, top, center_.right - 15, center_.top}, timing_label_, muted, DT_RIGHT);
+    const int timing_width = timing_label_.empty() ? 0 : 130;
+    const auto view_title = project_name_.empty() ? scene_name_ : project_name_ + L" / " + scene_name_;
+    label(dc, heading_, {left + 15, top, center_.right - 15 - timing_width, center_.top}, view_title, text);
+    label(dc, body_, {center_.right - timing_width, top, center_.right - 15, center_.top}, timing_label_, accent, DT_RIGHT);
     const int side = center_.right + 15;
-    label(dc, heading_, {left + 15, center_.bottom, left + 64, center_.bottom + bar}, L"Output", muted);
+    label(dc, heading_, {left + 15, center_.bottom, left + 78, center_.bottom + bar}, L"Output", muted);
     fill(dc, {side, top + bar, client.right - 15, top + bar + 1}, line);
-    if (settings_panel_) {
+    if (panel_ != Panel::Inspector) {
         paint_settings(dc, side);
     } else if (selection_ == no_selection) {
         label(dc, heading_, {side, top + 52, client.right - 15, top + 76}, L"No selection", text);
@@ -512,7 +511,7 @@ void Workspace::paint() {
             const int color_start = light_color_top(selection_);
             label(dc, heading_, {side, color_start, client.right - 15, color_start + 24}, L"Light color (linear)", text);
             for (int axis = 0; axis < 3; ++axis) {
-                label(dc, body_, {side + axis * 86, color_start + 21, side + axis * 86 + 80, color_start + 40},
+                label(dc, body_, {side + axis * axis_pitch, color_start + 21, side + axis * axis_pitch + axis_width, color_start + 40},
                       std::wstring_view(L"RGB" + axis, 1), muted);
             }
             label(dc, body_, {side, color_start + 72, side + 122, color_start + 94},
@@ -523,7 +522,7 @@ void Workspace::paint() {
             if (local_light && object_shapes_[selection_] == scene::Shape::SpotLight) {
                 label(dc, heading_, {side, top + 340, client.right - 15, top + 365}, L"Spot direction", text);
                 for (int axis = 0; axis < 3; ++axis) {
-                    label(dc, body_, {side + axis * 86, top + 360, side + axis * 86 + 80, top + 381},
+                    label(dc, body_, {side + axis * axis_pitch, top + 360, side + axis * axis_pitch + axis_width, top + 381},
                           std::wstring_view(L"XYZ" + axis, 1), muted);
                 }
                 label(dc, body_, {side, top + 414, side + 122, top + 434}, L"Inner (\u00B0)", muted);
@@ -541,12 +540,13 @@ void Workspace::paint() {
             const std::array dimensions = mesh ? std::array{L"X", L"Y", L"Z"}
                                                : std::array{column ? L"Radius" : L"Width", L"Height", L"Depth"};
             for (int axis = 0; axis < (column ? 2 : 3); ++axis) {
-                label(dc, body_, {side + axis * 86, top + 234, side + axis * 86 + 80, top + 254}, dimensions[axis], muted);
+                label(dc, body_, {side + axis * axis_pitch, top + 234, side + axis * axis_pitch + axis_width, top + 254},
+                      dimensions[axis], muted);
             }
         }
         const int axis_y = top + (selection_ == light_selection ? 103 : 153);
         for (int axis = 0; axis < 3; ++axis) {
-            label(dc, body_, {side + axis * 86, axis_y, side + axis * 86 + 80, axis_y + 21},
+            label(dc, body_, {side + axis * axis_pitch, axis_y, side + axis * axis_pitch + axis_width, axis_y + 21},
                   std::wstring(1, L"XYZ"[axis]), muted);
         }
     }
@@ -559,16 +559,18 @@ void Workspace::paint() {
 }
 
 void Workspace::paint_settings(HDC dc, int side) const {
-    const int end = side + right - 30;
+    const int end = side + side_content_width;
+    const bool editor = panel_ == Panel::EditorSettings;
     const auto parameter = [&](RenderParameter parameter) {
         const auto &setting = render_settings[static_cast<unsigned>(parameter)];
-        label(dc, body_, {side, setting.y, side + 160, setting.y + 29}, setting.label, muted);
+        label(dc, body_, {side, setting.y, end - setting_value_width - 8, setting.y + 29}, setting.label, muted);
     };
-    label(dc, body_, {side, top + 94, end, top + 119},
-          editor_settings_ ? L"Applies to this editor on this PC" : L"Saved with this scene", muted);
-    if (editor_settings_) {
+    label(dc, heading_, {side, top + 52, end, top + 80}, editor ? L"Editor settings" : L"Render settings", text);
+    label(dc, body_, {side, top + 82, end, top + 107}, editor ? L"Saved on this PC" : L"Saved with this scene", muted);
+    if (editor) {
         label(dc, heading_, {side, top + 126, end, top + 153}, L"Viewport", text);
         parameter(RenderParameter::FlySpeed);
+        label(dc, heading_, {side, top + 235, end, top + 262}, L"Units", text);
         return;
     }
     switch (category_) {
@@ -646,6 +648,12 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             SendMessageW(combo_handle, CB_GETLBTEXT, item.itemID, reinterpret_cast<LPARAM>(value));
             label(dc, body_, {rect.left + 8, rect.top, rect.right - 5, rect.bottom}, value, text);
         }
+        if (item.itemState & ODS_COMBOBOXEDIT) {
+            if (item.itemState & ODS_FOCUS) {
+                fill(dc, {rect.left + 2, rect.bottom - 2, rect.right - 2, rect.bottom - 1}, accent);
+            }
+            return;
+        }
     } else {
         const auto action = static_cast<Action>(item.CtlID);
         const std::array toggles{
@@ -656,13 +664,15 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
             std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
             std::pair{Action::ToggleTimings, gpu_timings_},
+            std::pair{Action::ToggleAlwaysMeters, always_meters_},
             std::pair{Action::ToggleLightShadows, light_shadows_},
             std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
         };
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
-                            action == (settings_panel_ ? Action::Settings : Action::Inspector) ||
-                            item.CtlID == (editor_settings_ ? editor_scope_id : scene_scope_id) ||
+                            (action == Action::Inspector && panel_ == Panel::Inspector) ||
+                            (action == Action::Settings && panel_ == Panel::SceneSettings) ||
+                            (action == Action::EditorSettings && panel_ == Panel::EditorSettings) ||
                             item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
@@ -720,7 +730,7 @@ void Workspace::set_field(Field id, const std::wstring &value, bool visible) {
         SetWindowTextW(field, value.c_str());
     }
     field_visible_[static_cast<unsigned>(id)] = visible;
-    ShowWindow(field, visible && !settings_panel_ ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(field, visible && panel_ == Panel::Inspector ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
 void Workspace::set_inspector(const scene::SceneDocument &document, int selection) {
@@ -734,10 +744,10 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const bool spotlight = local_light && object->shape == scene::Shape::SpotLight;
     const bool surface = object && !local_light;
     const auto position_text = [&](float value) {
-        return object ? scene::format_distance_meters(value) : display_number(value);
+        return object ? scene::format_distance_meters(value, always_meters_) : display_number(value);
     };
     const auto size_text = [&](float value) {
-        return object && object->shape == scene::Shape::Mesh ? display_number(value) : scene::format_distance_meters(value);
+        return object && object->shape == scene::Shape::Mesh ? display_number(value) : scene::format_distance_meters(value, always_meters_);
     };
     object_kind_ = selection == light_selection ? L"Directional light" :
                    object ? shape_labels[static_cast<unsigned>(object->shape)] : L"";
@@ -757,7 +767,7 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::LightBlue, display_number(light_color.z), show_light);
     set_field(Field::LightIntensity, display_number(local_light ? object->light.intensity : document.directional_intensity),
               show_light);
-    set_field(Field::LightRange, local_light ? scene::format_distance_meters(object->light.range) : L"", local_light);
+    set_field(Field::LightRange, local_light ? scene::format_distance_meters(object->light.range, always_meters_) : L"", local_light);
     set_field(Field::LightDirectionX, spotlight ? display_number(object->light.direction.x) : L"", spotlight);
     set_field(Field::LightDirectionY, spotlight ? display_number(object->light.direction.y) : L"", spotlight);
     set_field(Field::LightDirectionZ, spotlight ? display_number(object->light.direction.z) : L"", spotlight);
@@ -771,18 +781,19 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     InvalidateRect(button_handle(Action::ToggleLightShadows), nullptr, FALSE);
 }
 
-void Workspace::set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
+void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                          FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document) {
-    scene_name_ = std::move(scene_name);
+    scene_name_ = std::move(scene_name) + (dirty ? L" *" : L"");
+    project_name_ = std::move(project_name);
     move_tool_ = move_tool;
     frame_ = frame;
     gpu_timings_ = preferences.gpu_timings;
+    always_meters_ = preferences.always_meters;
     environment_ = document.environment;
     camera_near_m_ = document.camera.near_distance_m;
     camera_far_m_ = document.camera.far_distance_m;
     camera_speed_mps_ = preferences.camera_speed_mps;
-    const std::wstring caption = scene_name_ + (dirty ? L" *" : L"");
-    window_.title(caption + L" - TajsEngine");
+    window_.title(scene_name_ + L" - TajsEngine");
     EnableWindow(button_handle(Action::Undo), can_undo);
     EnableWindow(button_handle(Action::Redo), can_redo);
     const auto selected_output = std::ranges::find(viewport_outputs, frame_.output);
@@ -818,32 +829,34 @@ void Workspace::set_timings(const PassTimings &timings, unsigned path_samples) {
     }
     if (timing_label_ != label) {
         timing_label_ = label;
-        const RECT region{center_.right - 106, top, center_.right, center_.top};
+        const RECT region{center_.left, top, center_.right, center_.top};
         InvalidateRect(window_.handle(), &region, FALSE);
     }
 }
 
-void Workspace::show_settings(bool show) {
-    if (settings_panel_ == show) {
+void Workspace::show_panel(Panel page) {
+    if (panel_ == page) {
         return;
     }
-    settings_panel_ = show;
+    panel_ = page;
     sync_panels();
     InvalidateRect(button_handle(Action::Inspector), nullptr, FALSE);
     InvalidateRect(button_handle(Action::Settings), nullptr, FALSE);
+    InvalidateRect(button_handle(Action::EditorSettings), nullptr, FALSE);
     InvalidateRect(window_.handle(), nullptr, FALSE);
 }
 
 void Workspace::sync_panels() {
+    const bool inspect = panel_ == Panel::Inspector;
     for (unsigned index = 0; index < fields_.size(); ++index) {
-        ShowWindow(fields_[index], !settings_panel_ && field_visible_[index] ? SW_SHOWNOACTIVATE : SW_HIDE);
+        ShowWindow(fields_[index], inspect && field_visible_[index] ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
-    ShowWindow(button_handle(Action::UseCamera), settings_panel_ ? SW_HIDE : SW_SHOWNOACTIVATE);
+    ShowWindow(button_handle(Action::UseCamera), inspect ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
-    ShowWindow(button_handle(Action::OpenColor), !settings_panel_ && selection_ >= 0 && !local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
-    ShowWindow(button_handle(Action::ToggleLightShadows), !settings_panel_ && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
-    const bool scene_visible = settings_panel_ && !editor_settings_;
-    const bool editor_visible = settings_panel_ && editor_settings_;
+    ShowWindow(button_handle(Action::OpenColor), inspect && selection_ >= 0 && !local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(button_handle(Action::ToggleLightShadows), inspect && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
+    const bool scene_visible = panel_ == Panel::SceneSettings;
+    const bool editor_visible = panel_ == Panel::EditorSettings;
     const bool lighting = scene_visible && category_ == SettingsCategory::Lighting;
     const bool indirect = scene_visible && category_ == SettingsCategory::Indirect;
     const bool effects = indirect && !probe_settings_;
@@ -855,8 +868,6 @@ void Workspace::sync_panels() {
     const auto show = [](HWND control, bool visible) {
         ShowWindow(control, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
     };
-    show(scene_scope_, settings_panel_);
-    show(editor_scope_, settings_panel_);
     show(indirect_effects_, indirect);
     show(indirect_probes_, indirect);
     show(settings_category_, scene_visible);
@@ -890,6 +901,7 @@ void Workspace::sync_panels() {
     show(button_handle(Action::ToggleTemporalAntialiasing), display);
     show(button_handle(Action::ToggleGpuCulling), geometry);
     show(button_handle(Action::ToggleTimings), editor_visible);
+    show(button_handle(Action::ToggleAlwaysMeters), editor_visible);
     show(button_handle(Action::ResetSettings), scene_visible);
     show(button_handle(Action::ResetEditorSettings), editor_visible);
 }
@@ -941,19 +953,17 @@ float Workspace::render_parameter_value(unsigned index) const {
 
 std::wstring Workspace::render_parameter_text(unsigned index) const {
     const auto value = render_parameter_value(index);
-    return render_settings[index].distance ? scene::format_distance_meters(value) : display_number(value);
+    return render_settings[index].distance ? scene::format_distance_meters(value, always_meters_) : display_number(value);
 }
 
 void Workspace::show_open_menu() {
     const HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open...");
-    AppendMenuW(menu, MF_STRING, number(Action::NewScene), L"New scene");
-    AppendMenuW(menu, MF_STRING, number(Action::SaveProject), L"Save project...");
+    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open...\tCtrl+O");
+    AppendMenuW(menu, MF_STRING, number(Action::NewScene), L"New Scene");
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, number(Action::Courtyard), L"Courtyard");
-    AppendMenuW(menu, MF_STRING, number(Action::Fixture), L"Shadow fixture");
-    AppendMenuW(menu, MF_STRING, number(Action::TexturedSample), L"Textured sample");
-    AppendMenuW(menu, MF_STRING, number(Action::CornellProject), L"Cornell lighting lab");
+    AppendMenuW(menu, MF_STRING, number(Action::SaveProject), L"Save project...");
+    AppendMenuW(menu, MF_STRING, number(Action::OpenLab), L"Open Lab Project");
+
     RECT source{};
     GetWindowRect(button_handle(Action::Open), &source);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, source.left, source.bottom,
@@ -961,6 +971,34 @@ void Workspace::show_open_menu() {
     DestroyMenu(menu);
     if (chosen) {
         events_.push_back({static_cast<Action>(chosen)});
+    }
+}
+
+void Workspace::show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene) {
+    const HMENU menu = CreatePopupMenu();
+    if (project.scenes.empty()) {
+        AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"No scenes in this project");
+    }
+    for (unsigned index = 0; index < project.scenes.size(); ++index) {
+        const auto &path = project.scenes[index];
+        auto title = path.filename().wstring();
+        if (path == project.startup_scene) {
+            title += L" (startup)";
+        }
+        std::size_t position = 0;
+        while ((position = title.find(L'&', position)) != std::wstring::npos) {
+            title.insert(position, 1, L'&');
+            position += 2;
+        }
+        AppendMenuW(menu, MF_STRING | (path == active_scene ? MF_CHECKED : 0), index + 1, title.c_str());
+    }
+    RECT anchor{};
+    GetWindowRect(button_handle(Action::ProjectScenes), &anchor);
+    const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
+                                      0, window_.handle(), nullptr);
+    DestroyMenu(menu);
+    if (chosen != 0) {
+        events_.push_back({Action::OpenProjectScene, static_cast<int>(chosen - 1)});
     }
 }
 
@@ -989,8 +1027,7 @@ LRESULT CALLBACK Workspace::edit_message(HWND field, UINT type, WPARAM wparam, L
     if (type == WM_KEYDOWN && (wparam == VK_RETURN || wparam == VK_ESCAPE)) {
         if (wparam == VK_ESCAPE) {
             if (id >= render_subclass_base) {
-                const auto &setting = render_settings[id - render_subclass_base];
-                SetWindowTextW(field, display_number(workspace.frame_.*setting.value).c_str());
+                SetWindowTextW(field, workspace.render_parameter_text(static_cast<unsigned>(id - render_subclass_base)).c_str());
             } else {
                 workspace.events_.push_back({id == exposure_subclass ? Action::CancelExposure : Action::CancelField,
                                          static_cast<int>(id)});

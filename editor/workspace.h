@@ -13,15 +13,15 @@ constexpr int no_selection = -1;
 constexpr int light_selection = -2;
 
 enum class Action : unsigned {
-    Open = 100, Save, SaveAs, NewScene, Courtyard, Fixture, Capture, Close, OpenFile,
+    Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
-    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, TexturedSample, CornellProject,
+    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
     ToggleOcclusion = 304, ToggleReflections, ToggleTimings, ResetSettings, ResetEditorSettings,
     AddPointLight, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
-    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
+    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes, ToggleAlwaysMeters,
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
-    CommitRenderParameter
+    CommitRenderParameter, OpenProjectScene
 };
 
 enum class Field : unsigned {
@@ -50,11 +50,13 @@ public:
     std::vector<Event> take_events();
     void set_scene(const scene::SceneDocument &document);
     void set_inspector(const scene::SceneDocument &document, int selection);
-    void set_view(std::wstring scene_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
+    void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
     void set_timings(const renderer::PassTimings &timings, unsigned path_samples);
-    void show_settings(bool show);
+    enum class Panel { Inspector, SceneSettings, EditorSettings };
+    void show_panel(Panel page);
+    void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
     void show_open_menu();
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
 
@@ -94,8 +96,6 @@ private:
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
     HWND settings_category_ = nullptr;
-    HWND scene_scope_ = nullptr;
-    HWND editor_scope_ = nullptr;
     HWND indirect_effects_ = nullptr;
     HWND indirect_probes_ = nullptr;
     HFONT body_ = nullptr;
@@ -106,6 +106,7 @@ private:
     std::vector<Event> events_;
     std::vector<scene::Shape> object_shapes_;
     std::wstring scene_name_;
+    std::wstring project_name_;
     std::wstring object_kind_;
     std::wstring status_;
     std::wstring timing_label_;
@@ -114,10 +115,10 @@ private:
     unsigned count_ = 0;
     int selection_ = no_selection;
     bool move_tool_ = false;
-    bool settings_panel_ = false;
-    bool editor_settings_ = false;
+    Panel panel_ = Panel::Inspector;
     bool probe_settings_ = false;
     bool gpu_timings_ = true;
+    bool always_meters_ = false;
     bool light_shadows_ = false;
     SettingsCategory category_ = SettingsCategory::Lighting;
     renderer::FrameOptions frame_;

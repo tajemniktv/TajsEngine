@@ -36,6 +36,10 @@ void check_distance_units() {
     require(format_distance_meters(0.004f) == L"4 mm" && format_distance_meters(-0.125f) == L"-12.5 cm" &&
             format_distance_meters(3.25f) == L"3.25 m" && format_distance_meters(2400) == L"2.4 km",
             "Distance formatting selects an appropriate SI unit.");
+    require(format_distance_meters(0.004f, true) == L"0.004 m" &&
+            format_distance_meters(-0.125f, true) == L"-0.125 m" &&
+            format_distance_meters(2400, true) == L"2400 m",
+            "Fixed meter formatting keeps the same unit at both ends of the scale.");
     for (const auto invalid : {"12 px", "1 m/s", "nan m", "1e100 km", "1e-49 mm", "+-1 m", ""}) {
         require_rejection([&] { static_cast<void>(parse_distance_meters(invalid)); }, "Malformed distance was accepted.");
     }
@@ -46,6 +50,35 @@ void write_fixture(const std::filesystem::path &path, std::string_view contents)
     target << contents;
     target.close();
     require(static_cast<bool>(target), "Could not write the scene-unit fixture.");
+}
+
+void check_project_catalog(const std::filesystem::path &folder) {
+    const auto root = std::filesystem::absolute(folder).lexically_normal();
+    const auto manifest = root / "catalog.tajsproject";
+    const auto startup = root / "startup scene.scene";
+    const auto imported = root / "Art" / "sample mesh.glb";
+    write_fixture(manifest, "tajs_project 1\nname \"Legacy\"\nstartup_scene \"startup scene.scene\"\n");
+    const auto legacy = read_project(manifest);
+    require(legacy.startup_scene == startup && legacy.scenes == std::vector{startup},
+            "Legacy projects use their startup scene as the first catalog entry.");
+
+    const Project project{"Native Lab", startup, {imported, startup}};
+    {
+        std::ofstream target(manifest, std::ios::binary | std::ios::trunc);
+        write_project(target, project, manifest);
+        target.close();
+        require(static_cast<bool>(target), "Could not write the project catalog fixture.");
+    }
+    const auto reopened = read_project(manifest);
+    require(reopened.name == project.name && reopened.startup_scene == project.startup_scene && reopened.scenes == project.scenes,
+            "Project catalog order, relative source paths and startup scene survive a save and reopen.");
+
+    write_fixture(manifest, "tajs_project 2\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n");
+    require(read_project(manifest).scenes == std::vector{startup, imported},
+            "The startup scene is available even when omitted from the explicit catalog.");
+    write_fixture(manifest, "tajs_project 2\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n"
+                            "scene \"Art/../Art/sample mesh.glb\"\n");
+    require_rejection([&] { static_cast<void>(read_project(manifest)); }, "Duplicate project scenes must be rejected.");
 }
 
 float depth_at(const Camera &camera, float distance) {
@@ -147,7 +180,8 @@ int wmain(int argc, wchar_t **argv) {
         require(argc == 2, "Pass the scene-unit fixture directory.");
         check_distance_units();
         check_scene_units(argv[1]);
-        std::cout << "Scene units, lux compatibility, and camera clipping checks passed.\n";
+        check_project_catalog(argv[1]);
+        std::cout << "Scene units, lux compatibility, camera clipping, and project catalog checks passed.\n";
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

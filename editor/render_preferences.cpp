@@ -51,9 +51,7 @@ void read_camera_speed(std::string_view value, float &speed) {
                                            std::error_code(static_cast<int>(error), std::system_category()));
 }
 
-} // namespace
-
-std::filesystem::path editor_preferences_path() {
+std::filesystem::path local_app_data() {
     const DWORD capacity = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
     if (capacity == 0) {
         throw std::runtime_error("LOCALAPPDATA is unavailable for editor preferences.");
@@ -65,7 +63,27 @@ std::filesystem::path editor_preferences_path() {
         throw std::runtime_error("Could not read LOCALAPPDATA for editor preferences.");
     }
     app_data.resize(length);
-    return std::filesystem::path(app_data) / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
+    return std::filesystem::path(app_data);
+}
+
+bool store_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences, bool replace);
+
+} // namespace
+
+std::filesystem::path editor_preferences_path() {
+    return local_app_data() / L"Programs" / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
+}
+
+EditorPreferences load_or_migrate_editor_preferences() {
+    const auto path = editor_preferences_path();
+    const auto legacy = local_app_data() / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
+    if (!std::filesystem::exists(path) && std::filesystem::exists(legacy)) {
+        auto preferences = load_editor_preferences(legacy);
+        if (store_editor_preferences(path, preferences, false)) {
+            return preferences;
+        }
+    }
+    return load_editor_preferences(path);
 }
 
 EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
@@ -103,6 +121,8 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
             const auto value = trim(entry.substr(separator + 1));
             if (key == "gpu_timings") {
                 read_boolean(value, preferences.gpu_timings);
+            } else if (key == "always_meters") {
+                read_boolean(value, preferences.always_meters);
             } else if (key == "camera_speed_mps") {
                 read_camera_speed(value, preferences.camera_speed_mps);
             }
@@ -115,11 +135,14 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
     return preferences;
 }
 
-void save_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences) {
+namespace {
+
+bool store_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences, bool replace) {
     if (path.empty()) {
         throw std::invalid_argument("The editor preferences path is empty.");
     }
-    auto contents = std::format("# TajsEngine editor preferences\ngpu_timings={}\n", preferences.gpu_timings);
+    auto contents = std::format("# TajsEngine editor preferences\ngpu_timings={}\nalways_meters={}\n",
+                                preferences.gpu_timings, preferences.always_meters);
     if (preferences.camera_speed_mps != EditorPreferences::default_camera_speed_mps) {
         contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
     }
@@ -165,8 +188,15 @@ void save_editor_preferences(const std::filesystem::path &path, const EditorPref
         if (!closed) {
             throw_file_error("Close temporary editor preferences", temporary, GetLastError());
         }
-        if (!MoveFileExW(temporary.c_str(), path.c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
-            throw_file_error("Replace editor preferences", path, GetLastError());
+        const DWORD move_flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+        if (!MoveFileExW(temporary.c_str(), path.c_str(), move_flags)) {
+            const DWORD error = GetLastError();
+            if (!replace && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS)) {
+                std::error_code ignored;
+                std::filesystem::remove(temporary, ignored);
+                return false;
+            }
+            throw_file_error("Publish editor preferences", path, error);
         }
     } catch (...) {
         if (file != INVALID_HANDLE_VALUE) {
@@ -176,6 +206,13 @@ void save_editor_preferences(const std::filesystem::path &path, const EditorPref
         std::filesystem::remove(temporary, ignored);
         throw;
     }
+    return true;
+}
+
+} // namespace
+
+void save_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences) {
+    store_editor_preferences(path, preferences, true);
 }
 
 } // namespace tajs::editor

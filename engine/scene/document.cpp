@@ -531,9 +531,21 @@ std::wstring normalized_extension(const std::filesystem::path &path) {
 }
 
 void validate_project(const Project &project) {
-    const auto extension = normalized_extension(project.startup_scene);
-    if (extension != L".scene" && extension != L".gltf" && extension != L".glb") {
+    const auto supported = [](const std::filesystem::path &path) {
+        const auto extension = normalized_extension(path);
+        return extension == L".scene" || extension == L".gltf" || extension == L".glb";
+    };
+    if (!supported(project.startup_scene)) {
         throw std::runtime_error("A project needs a .scene, .gltf, or .glb startup scene.");
+    }
+    if (!std::ranges::all_of(project.scenes, supported)) {
+        throw std::runtime_error("Project scenes must use .scene, .gltf, or .glb.");
+    }
+    std::unordered_set<std::filesystem::path> members;
+    for (const auto &scene : project.scenes) {
+        if (!members.insert(std::filesystem::absolute(scene).lexically_normal()).second) {
+            throw std::runtime_error("The project lists this scene twice.");
+        }
     }
     if (std::ranges::any_of(project.name, [](char character) { return static_cast<unsigned char>(character) < 32; })) {
         throw std::runtime_error("The project name must fit on one line.");
@@ -699,9 +711,10 @@ Project read_project(const std::filesystem::path &path) {
     if (!source) {
         throw std::runtime_error("Could not open the TajsEngine project.");
     }
-    const auto directory = std::filesystem::absolute(path).parent_path();
+    const auto directory = std::filesystem::absolute(path).parent_path().lexically_normal();
     bool has_header = false;
     bool has_name = false;
+    std::uint64_t version = 0;
     Project project;
     std::string line;
     unsigned line_number = 0;
@@ -717,8 +730,8 @@ Project read_project(const std::filesystem::path &path) {
         }
         try {
             if (!has_header) {
-                constexpr auto message = "Expected a 'tajs_project 1' header.";
-                if (kind != "tajs_project" || read_unsigned(input, message) != 1) {
+                constexpr auto message = "Expected a 'tajs_project 1' or 'tajs_project 2' header.";
+                if (kind != "tajs_project" || ((version = read_unsigned(input, message)) != 1 && version != 2)) {
                     throw std::runtime_error(message);
                 }
                 has_header = true;
@@ -730,6 +743,8 @@ Project read_project(const std::filesystem::path &path) {
                 has_name = true;
             } else if (kind == "startup_scene" && project.startup_scene.empty()) {
                 project.startup_scene = read_asset_path(input, directory);
+            } else if (kind == "scene" && version == 2) {
+                project.scenes.push_back(read_asset_path(input, directory));
             } else {
                 throw std::runtime_error("Unknown or repeated project statement.");
             }
@@ -744,22 +759,30 @@ Project read_project(const std::filesystem::path &path) {
         throw std::runtime_error("Could not finish reading the TajsEngine project.");
     }
     if (!has_header) {
-        throw std::runtime_error("Expected a 'tajs_project 1' header.");
+        throw std::runtime_error("Expected a TajsEngine project header.");
     }
     validate_project(project);
+    if (std::ranges::find(project.scenes, project.startup_scene) == project.scenes.end()) {
+        project.scenes.insert(project.scenes.begin(), project.startup_scene);
+    }
     return project;
 }
 
 void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination) {
     validate_project(project);
     const auto directory = std::filesystem::absolute(destination).parent_path().lexically_normal();
-    target << "tajs_project 1\n";
+    target << "tajs_project 2\n";
     if (!project.name.empty()) {
         target << "name " << std::quoted(project.name) << '\n';
     }
     target << "startup_scene ";
     write_asset_path(target, project.startup_scene, directory);
     target << '\n';
+    for (const auto &scene : project.scenes) {
+        target << "scene ";
+        write_asset_path(target, scene, directory);
+        target << '\n';
+    }
 }
 
 SceneDocument read_scene(const std::filesystem::path &path) {

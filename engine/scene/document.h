@@ -144,6 +144,7 @@ struct Bounds {
 struct Project {
     std::string name;
     std::filesystem::path startup_scene;
+    std::vector<std::filesystem::path> scenes;
 };
 
 EntityId allocate_entity_id(SceneDocument &document);
