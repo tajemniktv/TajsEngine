@@ -18,8 +18,6 @@ cbuffer LightingOptions : register(b1) {
 float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     require_coverage(input, front_face);
     const int3 pixel = int3(int2(input.position.xy), 0);
-    const float visibility = pass_input.Load(pixel).r;
-    const float openness = use_ambient_occlusion != 0 ? ambient_occlusion.Load(pixel).r : 1.0;
     const EvaluatedMaterial material = evaluate_material(input, front_face);
     const float3 view = normalize(camera_position.xyz - input.world);
     float3 ambient = pbr_ambient_light(material.base_color, material.roughness, material.metallic,
@@ -47,6 +45,8 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
         ambient = max(0.0, ambient - ambient_diffuse) + probe_diffuse;
     }
 
+    const float visibility = pass_input.Load(pixel).r;
+    const float openness = use_ambient_occlusion != 0 ? ambient_occlusion.Load(pixel).r : 1.0;
     uint count, stride;
     scene_lights.GetDimensions(count, stride);
     const float3 sun_radiance = count > 0 ? scene_lights[0].radiance : float3(0.0);

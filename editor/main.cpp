@@ -10,6 +10,7 @@
 #include <cwchar>
 #include <optional>
 #include <algorithm>
+#include <vector>
 
 namespace {
 using tajs::graphics::Device;
@@ -128,11 +129,33 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
                                                std::vector{options.scene};
     for (const auto &path : scenes) {
         const auto scene = tajs::scene::read_scene(path);
-        const bool need_rays = options.path_samples != 0 || !options.technique ||
-                               options.technique == Technique::RayTraced || scene.render_settings.ray_ambient_occlusion ||
-                               scene.render_settings.hybrid_reflections || scene.render_settings.diffuse_probes ||
-                               (!options.output || options.output == Output::ProbeDiffuse);
-        const auto uploads = renderer.set_scene(scene, need_rays);
+        auto base = frame_options(scene.render_settings);
+        base.ambient_occlusion &= options.ambient_occlusion;
+        base.screen_reflections |= options.screen_reflections;
+        base.gpu_frustum_culling &= options.gpu_frustum_culling;
+        std::vector<FrameOptions> frames;
+        if (options.path_samples != 0) {
+            base.output = Output::PathReference;
+            base.reference_samples = options.path_samples;
+            frames.push_back(base);
+        } else {
+            for (unsigned technique = 0; technique < techniques.size(); ++technique) {
+                if (options.technique && *options.technique != static_cast<Technique>(technique)) {
+                    continue;
+                }
+                for (unsigned index = 0; index < outputs.size(); ++index) {
+                    const auto output = static_cast<Output>(index);
+                    if (output == Output::PathReference || (options.output && *options.output != output)) {
+                        continue;
+                    }
+                    auto &frame = frames.emplace_back(base);
+                    frame.technique = static_cast<Technique>(technique);
+                    frame.output = output;
+                }
+            }
+        }
+        const auto uploads = renderer.set_scene(scene, std::ranges::any_of(frames, frame_needs_ray_scene));
+        renderer.reset_surface_history();
         if (options.timings) {
             std::wcout << path.filename().wstring() << L" | " << uploads.meshes_in_use << L" resident meshes, "
                        << scene.objects.size() << L" entities";
@@ -143,15 +166,13 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
             }
             std::wcout << L'\n';
         }
-        auto frame = frame_options(scene.render_settings);
-        frame.ambient_occlusion &= options.ambient_occlusion;
-        frame.screen_reflections |= options.screen_reflections;
-        frame.gpu_frustum_culling &= options.gpu_frustum_culling;
         if (options.path_samples != 0) {
-            frame.output = Output::PathReference;
-            frame.reference_samples = options.path_samples;
+            const auto &frame = frames.front();
             for (unsigned sample = 0; sample < options.path_samples; ++sample) {
                 renderer.draw(scene.camera, frame);
+            }
+            if (!renderer.frame_plan().available()) {
+                throw std::runtime_error("The path reference requires a published ray scene.");
             }
             const auto name = path.stem().wstring() + L"-path-reference";
             tajs::platform::write_png(options.capture_directory / (name + L".png"), width, height, renderer.capture());
@@ -159,36 +180,31 @@ void capture_batch(const Options &options, const std::filesystem::path &assets) 
             std::wcout << name << L" | " << renderer.path_samples() << L" samples/pixel\n";
             continue;
         }
-        for (unsigned technique = 0; technique < techniques.size(); ++technique) {
-            if (options.technique && *options.technique != static_cast<Technique>(technique)) {
-                continue;
+        for (const auto &frame : frames) {
+            const auto technique = static_cast<unsigned>(frame.technique);
+            const auto index = static_cast<unsigned>(frame.output);
+            renderer.draw(scene.camera, frame);
+            if (!renderer.frame_plan().available()) {
+                throw std::runtime_error("The selected output requires a published ray scene.");
             }
-            for (unsigned index = 0; index < static_cast<unsigned>(Output::PathReference); ++index) {
-                if (options.output && *options.output != static_cast<Output>(index)) {
-                    continue;
-                }
-                frame.technique = static_cast<Technique>(technique);
-                frame.output = static_cast<Output>(index);
+            while (frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending()) {
                 renderer.draw(scene.camera, frame);
-                while (frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending()) {
-                    renderer.draw(scene.camera, frame);
-                }
-                const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
-                                      outputs[index].file_stem + L".png";
-                tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
-                if (options.linear_capture && frame.output == Output::Lighting) {
-                    auto linear_filename = std::filesystem::path(filename).replace_extension(L".pfm");
-                    tajs::platform::write_pfm(options.capture_directory / linear_filename, renderer.capture_linear());
-                }
-                std::wcout << filename;
-                if (options.timings) {
-                    const auto &[culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview] = renderer.timings().milliseconds;
-                    std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, probes {:.3f}, "
-                                              L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, temporal {:.3f}, preview {:.3f}",
-                                              culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview);
-                }
-                std::wcout << L'\n';
             }
+            const auto filename = path.stem().wstring() + L"-" + techniques[technique].file_stem + L"-" +
+                                  outputs[index].file_stem + L".png";
+            tajs::platform::write_png(options.capture_directory / filename, width, height, renderer.capture());
+            if (options.linear_capture && frame.output == Output::Lighting) {
+                auto linear_filename = std::filesystem::path(filename).replace_extension(L".pfm");
+                tajs::platform::write_pfm(options.capture_directory / linear_filename, renderer.capture_linear());
+            }
+            std::wcout << filename;
+            if (options.timings) {
+                const auto &[culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview] = renderer.timings().milliseconds;
+                std::wcout << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, probes {:.3f}, "
+                                          L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, temporal {:.3f}, preview {:.3f}",
+                                          culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction, preview);
+            }
+            std::wcout << L'\n';
         }
     }
 }

@@ -81,13 +81,6 @@ constexpr std::array render_numbers{
                  RenderSettings::max_probe_strength, RenderParameter::ProbeStrength}
 };
 
-bool uses_ray_scene(const FrameOptions &frame) {
-    const bool reflections = frame.screen_reflections || frame.output == Output::Reflections;
-    return frame.technique == Technique::RayTraced || frame.output == Output::PathReference ||
-           frame.ray_ambient_occlusion || (reflections && frame.hybrid_reflections) ||
-           frame.diffuse_probes || frame.output == Output::ProbeDiffuse;
-}
-
 float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
     auto value = utf8(text);
     const auto start = value.find_first_not_of(" \t");
@@ -215,7 +208,7 @@ public:
             }
             renderer_.draw(camera_, frame_, FrameDestination::Window, outline ? &*outline : nullptr);
             const auto path_samples = renderer_.path_samples();
-            workspace_.set_timings(renderer_.timings(), path_samples);
+            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples);
             const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
                                            path_samples < frame_.reference_samples;
             const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
@@ -260,7 +253,8 @@ private:
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
         const auto frame = effective_frame(document);
-        renderer_.set_scene(document, uses_ray_scene(frame));
+        renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame));
+        renderer_.reset_surface_history();
         frame_ = frame;
         current_ = {std::move(document), {}, next_revision_++};
         undo_.clear();
@@ -420,9 +414,9 @@ private:
 
     void change(SceneDocument document, Selection selection, bool update_geometry = true) {
         const auto frame = effective_frame(document);
-        const bool ray_scene = uses_ray_scene(frame);
+        const bool ray_scene = renderer::frame_needs_ray_scene(frame);
         if (update_geometry || document.environment != current_.document.environment ||
-            (ray_scene && !uses_ray_scene(frame_))) {
+            (ray_scene && !renderer::frame_needs_ray_scene(frame_))) {
             renderer_.set_scene(document, ray_scene);
         }
         remember(std::move(current_));
@@ -443,7 +437,7 @@ private:
             return;
         }
         const auto frame = effective_frame(from.back().document);
-        renderer_.set_scene(from.back().document, uses_ray_scene(frame));
+        renderer_.set_scene(from.back().document, renderer::frame_needs_ray_scene(frame));
         const auto next_entity_id = std::max(current_.document.next_entity_id, from.back().document.next_entity_id);
         to.push_back(std::move(current_));
         current_ = std::move(from.back());
@@ -802,7 +796,7 @@ private:
                 if (static_cast<unsigned>(event.index) < viewport_outputs.size()) {
                     auto frame = frame_;
                     frame.output = viewport_outputs[event.index];
-                    if (uses_ray_scene(frame) && !uses_ray_scene(frame_)) {
+                    if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
                         renderer_.set_scene(current_.document, true);
                     }
                     frame_ = frame;
@@ -917,8 +911,12 @@ private:
                 break;
             }
             case Action::Bookmark: bookmark_ = camera_; workspace_.set_status(L"Camera bookmarked."); break;
-            case Action::RestoreCamera: camera_ = bookmark_; redraw_ = true; break;
-            case Action::ResetCamera: camera_ = current_.document.camera; redraw_ = true; break;
+            case Action::RestoreCamera:
+            case Action::ResetCamera:
+                camera_ = event.action == Action::RestoreCamera ? bookmark_ : current_.document.camera;
+                renderer_.reset_surface_history();
+                redraw_ = true;
+                break;
         }
     }
 
@@ -985,7 +983,7 @@ private:
                 if (std::abs(next.x - position.x) + std::abs(next.z - position.z) > 0.0001f) {
                     position = next;
                     move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                    renderer_.set_scene(current_.document, uses_ray_scene(frame_));
+                    renderer_.set_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
                     sync_inspector();
                     sync_view();
                 }
@@ -1004,7 +1002,7 @@ private:
         move_.reset();
         if (cancel) {
             current_ = std::move(move.before);
-            renderer_.set_scene(current_.document, uses_ray_scene(frame_));
+            renderer_.set_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
         } else if (move.changed) {
             remember(std::move(move.before));
         }

@@ -44,6 +44,12 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
                                               D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                               D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &radiance_clear,
                                               L"Material diagnostics");
+    const auto motion_clear = color_clear(motion_format, empty_background);
+    const auto id_clear = color_clear(surface_id_format, empty_background);
+    auto motion = create_texture_2d(device, width, height, motion_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                     D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &motion_clear, L"Surface motion vectors");
+    auto surface_id = create_texture_2d(device, width, height, surface_id_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &id_clear, L"Raster surface entity IDs");
     graphics_.resize_swap_chain(width, height);
     view_depth_ = std::move(view_depth);
     visibility_ = std::move(visibility);
@@ -54,6 +60,8 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     geometric_normals_ = std::move(geometric_normals);
     reflections_ = std::move(reflections);
     material_preview_ = std::move(material_preview);
+    motion_ = std::move(motion);
+    surface_id_ = std::move(surface_id);
     D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D};
     device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(1));
     depth_view.Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
@@ -66,6 +74,13 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     device.CreateRenderTargetView(reflections_.Get(), nullptr, rtvs_.cpu(5));
     device.CreateRenderTargetView(material_preview_.Get(), nullptr, rtvs_.cpu(6));
     device.CreateRenderTargetView(geometric_normals_.Get(), nullptr, rtvs_.cpu(7));
+    device.CreateRenderTargetView(motion_.Get(), nullptr, rtvs_.cpu(motion_rtv));
+    device.CreateRenderTargetView(surface_id_.Get(), nullptr, rtvs_.cpu(surface_id_rtv));
+    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(motion_srv));
+    shader_view(device, *surface_id_.Get(), surface_id_format, srvs_.cpu(surface_id_srv));
+    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(static_cast<unsigned>(Output::MotionVectors)));
+    // The common preview's floating t0 stays valid; SurfaceId reads its uint texture through t124.
+    shader_view(device, *motion_.Get(), motion_format, srvs_.cpu(static_cast<unsigned>(Output::SurfaceId)));
     shader_view(device, *geometric_normals_.Get(), scene_color_format, srvs_.cpu(geometric_normal_srv));
     for (unsigned index = static_cast<unsigned>(Output::BaseColor); index <= static_cast<unsigned>(Output::Emission); ++index) {
         shader_view(device, *material_preview_.Get(), lighting_format, srvs_.cpu(index));

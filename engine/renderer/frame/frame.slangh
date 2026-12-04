@@ -16,6 +16,8 @@ cbuffer Frame : register(b0) {
     uint4 probe_dimensions;
     float4 probe_controls;
     float4 camera_clip_distances;
+    row_major float4x4 previous_surface_view_projection;
+    float4 surface_controls; // inverse viewport dimensions, previous raster view valid, reserved
 };
 
 float world_ray_bias(float3 position) {
@@ -36,7 +38,8 @@ struct Vertex {
     float3 normal_x : NORMAL1;
     float3 normal_y : NORMAL2;
     float3 normal_z : NORMAL3;
-    float4 origin_orientation : INSTANCE0;
+    float3 origin : INSTANCE0;
+    uint source_row_orientation : INSTANCE1;
     float4 color_opacity : COLOR0;
     float4 material_factors : MATERIAL0;
     float4 emission_cutoff : MATERIAL1;
@@ -64,13 +67,13 @@ float3 instance_direction(Vertex input, float3 vector) {
 
 Surface instance_surface(Vertex input) {
     Surface output;
-    output.world = instance_direction(input, input.position) + input.origin_orientation.xyz;
+    output.world = instance_direction(input, input.position) + input.origin;
     output.position = mul(float4(output.world, 1.0), view_projection);
     output.normal = normalize(input.normal.x * input.normal_x + input.normal.y * input.normal_y +
                               input.normal.z * input.normal_z);
     output.uv = float4(input.uv, input.uv1);
-    output.tangent = float4(instance_direction(input, input.tangent.xyz), input.tangent.w * input.origin_orientation.w);
-    output.orientation = input.origin_orientation.w;
+    output.orientation = (input.source_row_orientation & 0x80000000u) != 0u ? -1.0 : 1.0;
+    output.tangent = float4(instance_direction(input, input.tangent.xyz), input.tangent.w * output.orientation);
     output.color_opacity = input.color_opacity;
     output.material_factors = input.material_factors;
     output.emission_cutoff = input.emission_cutoff;

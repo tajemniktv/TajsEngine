@@ -95,6 +95,41 @@ void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &
     renderer.draw(document.camera, frame);
     require(!renderer.temporal_pending(), "Disabling TAA should stop settling.");
 }
+
+void verify_provider_fallback(renderer::Renderer &renderer) {
+    using namespace renderer;
+    scene::SceneDocument document;
+    auto &box = document.objects.emplace_back();
+    box.id = scene::allocate_entity_id(document);
+    box.size = {2, 2, 2};
+    document.camera.position = {0, 0, -5};
+    renderer.set_scene(document, false);
+
+    FrameOptions options;
+    options.technique = Technique::RayTraced;
+    options.ray_ambient_occlusion = true;
+    options.diffuse_probes = true;
+    renderer.draw(document.camera, options);
+    const auto plan = renderer.frame_plan();
+    require(plan.available() && plan.visibility.fallback == FrameFallback::RaySceneUnavailable &&
+                plan.occlusion.effective == FrameProvider::ScreenSpaceOcclusion && !plan.uses_probes,
+            "The raster layout must remain renderable with explicit fallbacks when ray data is stale.");
+
+    options.output = Output::PathReference;
+    renderer.draw(document.camera, options);
+    require(!renderer.frame_plan().available() && renderer.frame_plan().output_producer.fallback ==
+                FrameFallback::RaySceneUnavailable,
+            "The reference preview must report unavailable ray data.");
+    const auto cleared = renderer.capture();
+    for (std::size_t index = 4; index < cleared.size(); ++index) {
+        require(cleared[index] == cleared[index % 4], "An unavailable preview must clear the previously displayed image.");
+    }
+
+    renderer.set_scene(document, true);
+    renderer.draw(document.camera, options);
+    require(renderer.frame_plan().available() && renderer.path_samples() == 1 && renderer.capture() != cleared,
+            "Publishing the requested ray scene must make the reference preview available.");
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -114,6 +149,7 @@ int wmain(int argc, wchar_t **argv) {
         renderer.resize(width, height);
         verify_reflections(renderer);
         verify_temporal(renderer, argv[1]);
+        verify_provider_fallback(renderer);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

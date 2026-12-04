@@ -1,16 +1,14 @@
 #include "frame.slangh"
 
-cbuffer TemporalCamera : register(b1) {
-    row_major float4x4 inverse_view_projection;
-};
-
 Texture2D<float> current_depth : register(t1);
 Texture2D<float4> previous_color : register(t2);
-Texture2D<float> previous_depth : register(t3);
+Texture2D<uint4> previous_surface : register(t3);
+Texture2D<uint2> current_entity : register(t124);
+Texture2D<float4> current_motion : register(t127);
 
 struct TemporalTargets {
     float4 color : SV_Target0;
-    float depth : SV_Target1;
+    uint4 surface : SV_Target1;
 };
 
 bool geometry_depth(float depth) {
@@ -34,23 +32,18 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     const int2 pixel = int2(position.xy);
     TemporalTargets output;
     output.color = pass_input.Load(int3(pixel, 0));
-    output.depth = current_depth.Load(int3(pixel, 0));
-    if (!(temporal_controls.x > 0.0) || !geometry_depth(output.depth) || !all(isfinite(output.color.rgb))) {
+    const float depth = current_depth.Load(int3(pixel, 0));
+    const uint2 entity = current_entity.Load(int3(pixel, 0));
+    output.surface = uint4(asuint(depth), entity, 0u);
+    if (!(temporal_controls.x > 0.0) || !geometry_depth(depth) ||
+        !any(entity != 0u) || !all(isfinite(output.color.rgb))) {
         return output;
     }
 
-    const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float4 homogeneous = mul(float4(ndc, output.depth, 1.0), inverse_view_projection);
-    if (!(homogeneous.w > 0.0) || !all(isfinite(homogeneous))) {
-        return output;
-    }
-    const float4 clip = mul(float4(homogeneous.xyz / homogeneous.w, 1.0), previous_view_projection);
-    if (!(clip.w > 0.0) || !all(isfinite(clip))) {
-        return output;
-    }
-    const float3 projected = clip.xyz / clip.w;
-    const float2 reprojection = projected.xy * float2(0.5, -0.5) + 0.5;
-    if (!geometry_depth(projected.z) || any(reprojection < 0.0) || any(reprojection >= 1.0)) {
+    const float4 motion = current_motion.Load(int3(pixel, 0));
+    const float2 reprojection = uv + motion.xy;
+    if (!(motion.w > 0.0) || !all(isfinite(motion)) || !geometry_depth(motion.z) ||
+        any(reprojection < 0.0) || any(reprojection >= 1.0)) {
         return output;
     }
 
@@ -64,7 +57,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     const float2 previous_pixel = reprojection * float2(size) - 0.5;
     const int2 base = int2(floor(previous_pixel));
     const float2 fraction = frac(previous_pixel);
-    const float tolerance = device_depth_tolerance(previous_view_projection, projected.z);
+    const float tolerance = device_depth_tolerance(previous_view_projection, motion.z);
 
     float3 history = 0.0;
     float coverage = 0.0;
@@ -77,8 +70,9 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             if (weight <= 0.0 || any(tap < 0) || any(tap >= size)) {
                 continue;
             }
-            const float depth = previous_depth.Load(int3(tap, 0));
-            if (!geometry_depth(depth) || abs(depth - projected.z) > tolerance) {
+            const uint4 surface = previous_surface.Load(int3(tap, 0));
+            const float tap_depth = asfloat(surface.x);
+            if (any(surface.yz != entity) || !geometry_depth(tap_depth) || abs(tap_depth - motion.z) > tolerance) {
                 continue;
             }
             const float3 color = previous_color.Load(int3(tap, 0)).rgb;
@@ -95,7 +89,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
 
     float3 minimum = output.color.rgb;
     float3 maximum = output.color.rgb;
-    const float neighbor_tolerance = 2.0 * device_depth_tolerance(view_projection, output.depth);
+    const float neighbor_tolerance = 2.0 * device_depth_tolerance(view_projection, depth);
     [unroll] for (int y = -1; y <= 1; ++y) {
         [unroll] for (int x = -1; x <= 1; ++x) {
             if (x == 0 && y == 0) {
@@ -105,8 +99,9 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             if (any(tap < 0) || any(tap >= size)) {
                 continue;
             }
-            const float depth = current_depth.Load(int3(tap, 0));
-            if (!geometry_depth(depth) || abs(depth - output.depth) > neighbor_tolerance) {
+            const float tap_depth = current_depth.Load(int3(tap, 0));
+            if (any(current_entity.Load(int3(tap, 0)) != entity) ||
+                !geometry_depth(tap_depth) || abs(tap_depth - depth) > neighbor_tolerance) {
                 continue;
             }
             const float3 color = pass_input.Load(int3(tap, 0)).rgb;

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "editor/render_preferences.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/document.h"
@@ -53,7 +54,7 @@ public:
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
-    void set_timings(const renderer::PassTimings &timings, unsigned path_samples);
+    void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples);
     enum class Panel { Inspector, SceneSettings, EditorSettings };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
@@ -110,6 +111,8 @@ private:
     std::wstring object_kind_;
     std::wstring status_;
     std::wstring timing_label_;
+    std::wstring producer_label_;
+    std::wstring producer_status_;
     COLORREF color_ = 0;
     RECT center_{};
     unsigned count_ = 0;

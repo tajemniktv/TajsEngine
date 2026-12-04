@@ -491,7 +491,10 @@ void Workspace::paint() {
 
     const int timing_width = timing_label_.empty() ? 0 : 130;
     const auto view_title = project_name_.empty() ? scene_name_ : project_name_ + L" / " + scene_name_;
-    label(dc, heading_, {left + 15, top, center_.right - 15 - timing_width, center_.top}, view_title, text);
+    const int producer_end = center_.right - timing_width - 15;
+    const int title_end = producer_label_.empty() ? producer_end : left + (producer_end - left) / 2;
+    label(dc, heading_, {left + 15, top, title_end, center_.top}, view_title, text);
+    label(dc, body_, {title_end + 8, top, producer_end, center_.top}, producer_label_, muted, DT_RIGHT);
     label(dc, body_, {center_.right - timing_width, top, center_.right - 15, center_.top}, timing_label_, accent, DT_RIGHT);
     const int side = center_.right + 15;
     label(dc, heading_, {left + 15, center_.bottom, left + 78, center_.bottom + bar}, L"Output", muted);
@@ -551,7 +554,7 @@ void Workspace::paint() {
         }
     }
     const auto hint = move_tool_ ? L"Drag an object to move it on XZ" : L"Select in the viewport or scene";
-    const auto info = status_.empty() ? std::wstring(hint) : status_;
+    const auto info = !status_.empty() ? status_ : producer_status_.empty() ? std::wstring(hint) : producer_status_;
     label(dc, body_, {14, client.bottom - status_height, client.right / 2 + 70, client.bottom}, info, muted);
     label(dc, body_, {client.right / 2 + 75, client.bottom - status_height, client.right - 15, client.bottom},
           L"Right-drag to look   /   WASD to fly   /   Q E for height", muted, DT_RIGHT);
@@ -814,23 +817,36 @@ void Workspace::set_status(std::wstring value) {
     InvalidateRect(window_.handle(), nullptr, FALSE);
 }
 
-void Workspace::set_timings(const PassTimings &timings, unsigned path_samples) {
-    if (!gpu_timings_ && frame_.output != Output::PathReference) {
-        return;
-    }
-    std::wstring label;
-    if (frame_.output == Output::PathReference) {
-        label = std::format(L"{}/{} spp", path_samples, frame_.reference_samples);
-    } else {
+void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, unsigned path_samples) {
+    std::wstring timing;
+    if (plan.available() && plan.requested.output == Output::PathReference) {
+        timing = std::format(L"{}/{} spp", path_samples, plan.requested.reference_samples);
+    } else if (plan.available() && gpu_timings_) {
         const auto &values = timings.milliseconds;
-        const double duration = frame_.output == Output::Lighting ? std::accumulate(values.begin(), values.end(), 0.0)
-            : timings.stage(outputs[static_cast<unsigned>(frame_.output)].stage);
-        label = std::format(L"GPU {:.2f} ms", duration);
+        const auto stage = outputs[static_cast<unsigned>(plan.requested.output)].stage;
+        const double duration = plan.requested.output == Output::Lighting ? std::accumulate(values.begin(), values.end(), 0.0)
+                                                                          : timings.stage(stage);
+        timing = std::format(L"GPU {:.2f} ms", duration);
     }
-    if (timing_label_ != label) {
-        timing_label_ = label;
-        const RECT region{center_.left, top, center_.right, center_.top};
-        InvalidateRect(window_.handle(), &region, FALSE);
+
+    std::wstring producer(provider_label(plan.output_producer.effective));
+    if (plan.requested.output == Output::Lighting && plan.visibility.effective != FrameProvider::Unavailable) {
+        producer += L" / ";
+        producer += provider_label(plan.visibility.effective);
+    }
+    std::wstring fallback;
+    const ProviderChoice choices[] = {plan.output_producer, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse};
+    for (const auto &choice : choices) {
+        if (choice.fallback != FrameFallback::None) {
+            fallback = std::format(L"{} · {}", provider_label(choice.requested), fallback_label(choice.fallback));
+            break;
+        }
+    }
+    if (timing_label_ != timing || producer_label_ != producer || producer_status_ != fallback) {
+        timing_label_ = std::move(timing);
+        producer_label_ = std::move(producer);
+        producer_status_ = std::move(fallback);
+        InvalidateRect(window_.handle(), nullptr, FALSE);
     }
 }
 

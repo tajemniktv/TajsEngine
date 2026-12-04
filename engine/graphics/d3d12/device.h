@@ -47,6 +47,7 @@ public:
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<const std::byte> bytes) const;
     std::vector<std::uint8_t> read_rgba(ID3D12Resource &image);
+    std::vector<std::uint8_t> read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state);
 
     static void transition(ID3D12GraphicsCommandList &list, ID3D12Resource &resource,
                            D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after);

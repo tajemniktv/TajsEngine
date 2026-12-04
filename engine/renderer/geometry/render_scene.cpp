@@ -2,10 +2,12 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/indexed_mesh.h"
 #include "engine/renderer/shadows/shadow_system.h"
 
+#include <bit>
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
@@ -37,7 +39,26 @@ bool same_instance_data(const InstanceData &left, const InstanceData &right) {
     return std::memcmp(&left, &right, sizeof(InstanceData)) == 0;
 }
 
-InstanceData gpu_instance(const SceneInstance &instance, const MaterialTextures::Publication &textures) {
+bool same_surface(const SceneInstance &left, const SceneInstance &right) {
+    return left.id == right.id && same_mesh(left, right);
+}
+
+bool same_gpu_material(const InstanceData &left, const InstanceData &right) {
+    constexpr auto start = offsetof(InstanceData, color_opacity);
+    return std::memcmp(reinterpret_cast<const std::byte *>(&left) + start,
+                       reinterpret_cast<const std::byte *>(&right) + start, sizeof(InstanceData) - start) == 0;
+}
+
+struct GpuSurfaceInstance {
+    XMFLOAT4X4 previous_transform;
+    std::array<std::uint32_t, 2> entity_id;
+    std::uint32_t has_previous;
+    std::uint32_t padding = 0;
+};
+static_assert(sizeof(GpuSurfaceInstance) == 80);
+static_assert(offsetof(InstanceData, color_opacity) == 88);
+
+InstanceData gpu_instance(const SceneInstance &instance, const MaterialTextures::Publication &textures, unsigned row) {
     using graphics::TextureColorSpace;
     InstanceData data{};
     const auto transform = XMLoadFloat4x4(&instance.transform);
@@ -51,8 +72,8 @@ InstanceData gpu_instance(const SceneInstance &instance, const MaterialTextures:
         XMStoreFloat3(&data.normal_axes[i], inverse_transpose.r[i]);
     }
     const auto &m = instance.material;
-    data.origin_orientation = {instance.transform._41, instance.transform._42, instance.transform._43,
-                               determinant < 0 ? -1.0f : 1.0f};
+    data.origin = {instance.transform._41, instance.transform._42, instance.transform._43};
+    data.source_row_orientation = row | (determinant < 0 ? 0x8000'0000u : 0u);
     data.color_opacity = {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity};
     data.material_factors = {m.roughness, m.metallic, m.normal_scale, m.occlusion_strength};
     data.emission_cutoff = {m.emission.x, m.emission.y, m.emission.z, m.alpha_cutoff};
@@ -180,10 +201,16 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     auto textures = material_textures_.prepare(scene.instances);
     stats.texture_uploads = textures.uploads;
     std::vector<InstanceData> new_data;
-    new_data.reserve(scene.instances.size());
-    for (const auto &instance : scene.instances) {
-        new_data.push_back(gpu_instance(instance, textures));
+    if (scene.instances.size() > UINT_MAX / sizeof(InstanceData)) {
+        throw std::length_error("The scene exceeds the D3D12 instance view limit.");
     }
+    new_data.reserve(scene.instances.size());
+    for (unsigned i = 0; i < scene.instances.size(); ++i) {
+        new_data.push_back(gpu_instance(scene.instances[i], textures, i));
+    }
+    const bool surfaces_changed = !std::ranges::equal(instances_, scene.instances, same_surface);
+    const bool materials_changed = !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0;
+    const bool temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed;
 
     const bool instance_count_changed = instances_.size() != scene.instances.size();
     std::vector<RayInstanceInput> placements;
@@ -226,9 +253,6 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     }
     const auto instance_bytes = instance_count_changed ? std::as_bytes(std::span(new_data))
                                                        : std::as_bytes(std::span(dirty_data));
-    if (new_data.size() > UINT_MAX / sizeof(InstanceData)) {
-        throw std::length_error("The scene exceeds the D3D12 instance view limit.");
-    }
     std::vector<graphics::StaticBufferUpload> uploads;
     if (instance_count_changed && !instance_bytes.empty()) {
         uploads.push_back({instance_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene instances"});
@@ -294,7 +318,7 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
     environment_ = std::move(pending_environment);
     const bool radiance_changed = geometry_changed || stats.instance_bytes != 0 || stats.texture_uploads != 0 ||
                                   lights_changed || environment_changed;
-    if (!ray_queries && (geometry_changed || stats.instance_bytes != 0)) {
+    if (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0)) {
         rays_.invalidate();
     }
     world_bounds_ = {scene.min, scene.max};
@@ -321,6 +345,21 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
         local_shadows.write_srv(srvs_.cpu(local_depth_srv));
         lights_ = std::move(lights);
     }
+    if (geometry_changed || surfaces_changed) {
+        ++surface_revision_;
+        if (surfaces_changed && !previous_surfaces_.empty()) {
+            // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
+            decltype(previous_surfaces_) still_present;
+            for (const auto &instance : scene.instances) {
+                const auto found = previous_surfaces_.find(instance.id);
+                if (found != previous_surfaces_.end() && found->second.shape == instance.shape &&
+                    found->second.mesh == instance.mesh) {
+                    still_present.emplace(instance.id, found->second);
+                }
+            }
+            previous_surfaces_.swap(still_present);
+        }
+    }
     instances_ = std::move(scene.instances);
     instance_data_ = std::move(new_data);
     if (ray_publication) {
@@ -329,7 +368,65 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
 
     shadows.publish(world_bounds_, scene.direction_to_light, document.camera.near_distance_m, casters_changed,
                     local_views_changed || (lights_changed && local_storage_changed));
-    return {stats, radiance_changed};
+    return {stats, radiance_changed, temporal_changed};
+}
+
+D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned frame_slot) {
+    auto &slot = surface_slots_.at(frame_slot);
+    if (slot.current_revision == surface_revision_ && slot.previous_revision == previous_surface_revision_) {
+        return slot.buffer->GetGPUVirtualAddress();
+    }
+
+    // Bind a real buffer even for an empty scene; no vertex shader reads that placeholder record.
+    const auto record_count = std::max<std::uint64_t>(1, instances_.size());
+    const auto bytes = record_count * sizeof(GpuSurfaceInstance);
+    if (bytes > slot.capacity) {
+        const auto capacity = std::bit_ceil(record_count) * sizeof(GpuSurfaceInstance);
+        slot.buffer = graphics::create_buffer(graphics_.native(), capacity, D3D12_HEAP_TYPE_UPLOAD,
+                                               D3D12_RESOURCE_STATE_GENERIC_READ, L"View surface instances");
+        slot.capacity = capacity;
+    }
+
+    const D3D12_RANGE no_read{0, 0};
+    void *mapped = nullptr;
+    graphics::check(slot.buffer->Map(0, &no_read, &mapped), "Map view surface instances");
+    auto *records = static_cast<GpuSurfaceInstance *>(mapped);
+    if (instances_.empty()) {
+        records[0] = {};
+    }
+    for (std::size_t i = 0; i < instances_.size(); ++i) {
+        const auto &instance = instances_[i];
+        const auto previous = previous_surfaces_.find(instance.id);
+        const bool has_previous = previous != previous_surfaces_.end();
+        records[i] = {has_previous ? previous->second.transform : instance.transform,
+                      {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
+                      has_previous ? 1u : 0u};
+    }
+    const D3D12_RANGE written{0, bytes};
+    slot.buffer->Unmap(0, &written);
+    slot.current_revision = surface_revision_;
+    slot.previous_revision = previous_surface_revision_;
+    return slot.buffer->GetGPUVirtualAddress();
+}
+
+void RenderScene::finish_surface_frame() {
+    if (previous_surface_revision_ == surface_revision_) {
+        return;
+    }
+    decltype(previous_surfaces_) next;
+    next.reserve(instances_.size());
+    for (const auto &instance : instances_) {
+        if (instance.id != 0) {
+            next.emplace(instance.id, PreviousSurface{instance.shape, instance.mesh, instance.transform});
+        }
+    }
+    previous_surfaces_ = std::move(next);
+    previous_surface_revision_ = surface_revision_;
+}
+
+void RenderScene::reset_surface_history() {
+    previous_surfaces_.clear();
+    previous_surface_revision_ = 0;
 }
 
 void RenderScene::draw(ID3D12GraphicsCommandList &list, bool use_culling) const {

@@ -159,20 +159,42 @@ ComPtr<ID3D12Resource> Device::upload(std::span<const std::byte> bytes) const {
 }
 
 std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image) {
+    if (image.GetDesc().Format != color_format) {
+        throw std::invalid_argument("Preview readback requires an RGBA8 UNORM texture.");
+    }
+    return read_texture_2d(image, D3D12_RESOURCE_STATE_COPY_SOURCE);
+}
+
+std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state) {
     const auto desc = image.GetDesc();
+    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 ||
+        desc.SampleDesc.Count != 1) {
+        throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");
+    }
     D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT64 bytes = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, nullptr, nullptr, &bytes);
+    UINT64 bytes = 0, row_size = 0;
+    unsigned rows = 0;
+    device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &bytes);
+    if (rows != desc.Height || row_size == 0 || bytes == UINT64_MAX) {
+        throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
+    }
     auto readback = create_buffer(native(), bytes, D3D12_HEAP_TYPE_READBACK,
-                                  D3D12_RESOURCE_STATE_COPY_DEST, L"Preview readback");
+                                  D3D12_RESOURCE_STATE_COPY_DEST, L"Texture readback");
     auto &list = begin();
+    const bool transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
+    if (transition_needed) {
+        transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    }
     D3D12_TEXTURE_COPY_LOCATION source{.pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
     D3D12_TEXTURE_COPY_LOCATION target{.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
     target.PlacedFootprint = footprint;
     list.CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+    if (transition_needed) {
+        transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
+    }
     submit();
 
-    const auto row_bytes = static_cast<std::size_t>(desc.Width) * 4;
+    const auto row_bytes = static_cast<std::size_t>(row_size);
     std::vector<std::uint8_t> pixels(row_bytes * desc.Height);
     void *mapped = nullptr;
     const D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)};

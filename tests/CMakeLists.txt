@@ -87,3 +87,19 @@ endif()
 add_test(NAME scene.units
     COMMAND tajs_scene_units_test "${CMAKE_CURRENT_BINARY_DIR}/scene-units"
 )
+
+
+add_executable(tajs_frame_plan_test frame_plan.cpp)
+target_link_libraries(tajs_frame_plan_test PRIVATE Tajs::Engine)
+add_test(NAME renderer.frame_plan COMMAND tajs_frame_plan_test)
+
+add_executable(tajs_motion_surface_test motion_surface.cpp)
+target_link_libraries(tajs_motion_surface_test PRIVATE Tajs::Engine)
+add_dependencies(tajs_motion_surface_test TajsEngineAssets)
+add_test(NAME renderer.motion_surface
+    COMMAND tajs_motion_surface_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
+)
+if(MSVC)
+    target_compile_options(tajs_frame_plan_test PRIVATE /W4 /permissive-)
+    target_compile_options(tajs_motion_surface_test PRIVATE /W4 /permissive-)
+endif()

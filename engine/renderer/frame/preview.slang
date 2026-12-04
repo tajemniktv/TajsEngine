@@ -11,6 +11,7 @@ cbuffer Preview : register(b1) {
 };
 
 Texture2D<float4> reflected_light : register(t1);
+Texture2D<uint2> surface_ids : register(t124);
 
 struct PreviewVertexOutput {
     float4 position : SV_Position;
@@ -24,8 +25,28 @@ PreviewVertexOutput PreviewVertex(uint index : SV_VertexID) {
     return output;
 }
 
+uint hash_id(uint value) {
+    value ^= value >> 16u;
+    value *= 0x7feb352du;
+    value ^= value >> 15u;
+    value *= 0x846ca68bu;
+    return value ^ (value >> 16u);
+}
+
 float4 PreviewPixel(PreviewVertexOutput input) : SV_Target {
+    if (preview_mode == 7u) {
+        const uint2 id = surface_ids.Load(int3(int2(input.position.xy), 0));
+        if (all(id == 0u)) {
+            return float4(0, 0, 0, 1);
+        }
+        const uint color = hash_id(id.x ^ hash_id(id.y));
+        return float4(0.18 + 0.82 * float3(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u) / 255.0, 1);
+    }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
+    if (preview_mode == 6u) {
+        const float2 signed_motion = clamp(value.xy * 10.0, -0.5, 0.5);
+        return value.w > 0.5 ? float4(0.5 + signed_motion, 0.5, 1) : float4(0, 0, 0, 1);
+    }
     if (preview_mode == 1) {
         return float4(value.rrr, 1);
     }

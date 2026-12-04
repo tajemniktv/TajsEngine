@@ -18,6 +18,7 @@ add_library(tajs_engine STATIC
     platform/window.cpp
     renderer/emitters/lights.cpp
     renderer/frame/renderer.cpp
+    renderer/frame/frame_plan.cpp
     renderer/frame/frame_pipelines.cpp
     renderer/frame/frame_targets.cpp
     renderer/indirect/diffuse_probes.cpp

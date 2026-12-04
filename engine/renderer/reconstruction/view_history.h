@@ -16,6 +16,7 @@ public:
 
     void resize(unsigned width, unsigned height);
     void invalidate_scene();
+    void scene_changed(bool reset_temporal);
     DirectX::XMMATRIX begin_temporal(const DirectX::XMMATRIX &view, const DirectX::XMMATRIX &projection,
                                       const scene::Camera &camera, const FrameOptions &options);
     void begin_path(const DirectX::XMFLOAT4X4 &view_projection, const scene::Camera &camera, unsigned bounces);
@@ -28,8 +29,7 @@ public:
 
     void record_path(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view,
                      ID3D12PipelineState &pipeline) const;
-    void record_temporal(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view,
-                         ID3D12PipelineState &pipeline) const;
+    void record_temporal(ID3D12GraphicsCommandList &list, ID3D12PipelineState &pipeline) const;
     unsigned preview_srv(bool path, bool accumulate) const;
     ID3D12Resource *resolved_path() const;
     ID3D12Resource *resolved_temporal() const;
@@ -42,7 +42,7 @@ private:
     const graphics::DescriptorHeap &rtvs_, &srvs_;
     unsigned width_ = 0, height_ = 0;
     struct TemporalHistory {
-        Microsoft::WRL::ComPtr<ID3D12Resource> color, depth;
+        Microsoft::WRL::ComPtr<ID3D12Resource> color, surface;
     };
     std::array<TemporalHistory, 2> temporal_history_;
     DirectX::XMFLOAT4X4 temporal_previous_view_{}, temporal_camera_{};

@@ -3,6 +3,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/frame/frame_plan.h"
 
 #include <cstring>
 
@@ -26,14 +27,6 @@ float radical_inverse(unsigned value, unsigned base) {
     return result;
 }
 
-bool same_temporal_inputs(const FrameOptions &a, const FrameOptions &b) {
-    return a.technique == b.technique && a.shadow_filter_scale == b.shadow_filter_scale &&
-           a.ambient_occlusion == b.ambient_occlusion && a.ray_ambient_occlusion == b.ray_ambient_occlusion &&
-           a.ao_radius == b.ao_radius && a.ao_intensity == b.ao_intensity &&
-           a.diffuse_probes == b.diffuse_probes && a.probe_spacing == b.probe_spacing &&
-           a.probe_radius == b.probe_radius && a.probe_strength == b.probe_strength;
-}
-
 } // namespace
 
 void ViewHistory::resize(unsigned width, unsigned height) {
@@ -42,6 +35,17 @@ void ViewHistory::resize(unsigned width, unsigned height) {
     path_history_ = {};
     temporal_history_ = {};
     invalidate_scene();
+}
+
+void ViewHistory::scene_changed(bool reset_temporal) {
+    if (reset_temporal) {
+        invalidate_scene();
+    } else {
+        path_samples_ = 0;
+        if (temporal_frames_ != 0) {
+            temporal_settle_ = temporal_phases;
+        }
+    }
 }
 
 void ViewHistory::invalidate_scene() {
@@ -56,7 +60,7 @@ XMMATRIX ViewHistory::begin_temporal(const XMMATRIX &view, const XMMATRIX &proje
     ensure_temporal_history();
     XMFLOAT4X4 stable_view;
     XMStoreFloat4x4(&stable_view, view * projection);
-    if (!same_temporal_inputs(options, temporal_inputs_) ||
+    if (!same_temporal_lighting_inputs(options, temporal_inputs_) ||
         camera.near_distance_m != temporal_near_ || camera.far_distance_m != temporal_far_) {
         temporal_frames_ = 0;
     }
@@ -166,30 +170,27 @@ void ViewHistory::ensure_temporal_history() {
         auto &history = histories[index];
         history.color = create_texture_2d(device, width_, height_, lighting_format, render_target, sampled,
                                           nullptr, L"Temporal scene-linear history");
-        history.depth = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32_FLOAT, render_target, sampled,
-                                          nullptr, L"Temporal depth history");
+        history.surface = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32B32A32_UINT,
+                                            render_target, sampled, nullptr, L"Temporal depth and entity history");
         device.CreateRenderTargetView(history.color.Get(), nullptr, rtvs_.cpu(temporal_target_rtv + index * 2));
-        device.CreateRenderTargetView(history.depth.Get(), nullptr, rtvs_.cpu(temporal_target_rtv + index * 2 + 1));
+        device.CreateRenderTargetView(history.surface.Get(), nullptr, rtvs_.cpu(temporal_target_rtv + index * 2 + 1));
         shader_view(device, *history.color.Get(), lighting_format, srvs_.cpu(temporal_color_srv + index));
-        shader_view(device, *history.depth.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(temporal_depth_srv + index));
+        shader_view(device, *history.surface.Get(), DXGI_FORMAT_R32G32B32A32_UINT, srvs_.cpu(temporal_depth_srv + index));
     }
     temporal_history_ = std::move(histories);
 }
 
-void ViewHistory::record_temporal(ID3D12GraphicsCommandList &list, const XMMATRIX &inverse_view, ID3D12PipelineState &pipeline) const {
+void ViewHistory::record_temporal(ID3D12GraphicsCommandList &list, ID3D12PipelineState &pipeline) const {
     const unsigned next = temporal_frames_ % 2;
     const auto &target = temporal_history_[next];
     list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(static_cast<unsigned>(Output::Lighting)));
     list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Depth)));
     list.SetGraphicsRootDescriptorTable(4, srvs_.gpu(temporal_color_srv + 1 - next));
     list.SetGraphicsRootDescriptorTable(5, srvs_.gpu(temporal_depth_srv + 1 - next));
-    XMFLOAT4X4 inverse;
-    XMStoreFloat4x4(&inverse, inverse_view);
-    list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &inverse, 0);
     constexpr auto render_target = D3D12_RESOURCE_STATE_RENDER_TARGET;
     constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
     Device::transition(list, *target.color.Get(), sampled, render_target);
-    Device::transition(list, *target.depth.Get(), sampled, render_target);
+    Device::transition(list, *target.surface.Get(), sampled, render_target);
     const D3D12_CPU_DESCRIPTOR_HANDLE views[] = {
         rtvs_.cpu(temporal_target_rtv + next * 2), rtvs_.cpu(temporal_target_rtv + next * 2 + 1)
     };
@@ -198,7 +199,7 @@ void ViewHistory::record_temporal(ID3D12GraphicsCommandList &list, const XMMATRI
     list.SetPipelineState(&pipeline);
     list.DrawInstanced(3, 1, 0, 0);
     Device::transition(list, *target.color.Get(), render_target, sampled);
-    Device::transition(list, *target.depth.Get(), render_target, sampled);
+    Device::transition(list, *target.surface.Get(), render_target, sampled);
 }
 
 } // namespace tajs::renderer

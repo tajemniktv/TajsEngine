@@ -34,7 +34,8 @@ constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
     {"NORMAL", 1, float3_format, 1, offsetof(InstanceData, normal_axes), per_instance, 1},
     {"NORMAL", 2, float3_format, 1, offsetof(InstanceData, normal_axes) + sizeof(XMFLOAT3), per_instance, 1},
     {"NORMAL", 3, float3_format, 1, offsetof(InstanceData, normal_axes) + 2 * sizeof(XMFLOAT3), per_instance, 1},
-    {"INSTANCE", 0, float4_format, 1, offsetof(InstanceData, origin_orientation), per_instance, 1},
+    {"INSTANCE", 0, float3_format, 1, offsetof(InstanceData, origin), per_instance, 1},
+    {"INSTANCE", 1, DXGI_FORMAT_R32_UINT, 1, offsetof(InstanceData, source_row_orientation), per_instance, 1},
     {"COLOR", 0, float4_format, 1, offsetof(InstanceData, color_opacity), per_instance, 1},
     {"MATERIAL", 0, float4_format, 1, offsetof(InstanceData, material_factors), per_instance, 1},
     {"MATERIAL", 1, float4_format, 1, offsetof(InstanceData, emission_cutoff), per_instance, 1},
@@ -53,7 +54,7 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
                                unsigned material_capacity, const graphics::DescriptorHeap &material_samplers) {
     auto &device = graphics.native();
     D3D12_DESCRIPTOR_RANGE texture_ranges[4]{};
-    D3D12_ROOT_PARAMETER parameters[9]{};
+    D3D12_ROOT_PARAMETER parameters[surface_instances_root + 1]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
     parameters[0].Descriptor = {0, 0};
     parameters[2].ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
@@ -76,6 +77,9 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[8].DescriptorTable = {1, &scene_views};
     parameters[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    parameters[surface_instances_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
+    parameters[surface_instances_root].Descriptor = {0, 2};
+    parameters[surface_instances_root].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
     const D3D12_STATIC_SAMPLER_DESC sampler{
         .Filter = D3D12_FILTER_MIN_MAG_MIP_POINT,
         .AddressU = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -140,6 +144,7 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     const auto outline_ps = load_shader(assets / "OutlinePixel.dxil");
     const auto occlusion_ps = load_shader(assets / "AmbientOcclusion.dxil");
     const auto ray_ao_ps = load_material_shader("RayAmbientOcclusion.dxil");
+    const auto surface_vs = load_shader(assets / "SurfaceVertex.dxil");
     const auto surface_ps = load_material_shader("SurfaceProducts.dxil");
     const auto reflections_ps = load_shader(assets / "ScreenReflections.dxil");
     const auto hybrid_reflections_ps = load_material_shader("HybridReflections.dxil");
@@ -175,15 +180,20 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     desc.VS = bytecode(local_shadow_vs);
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&local_shadow_pipeline_)), "Create local shadow depth pipeline");
 
-    desc.VS = bytecode(view_vs);
-    desc.NumRenderTargets = 2;
+    desc.VS = bytecode(surface_vs);
+    desc.NumRenderTargets = 4;
     desc.PS = bytecode(surface_ps);
     desc.RTVFormats[0] = scene_color_format;
     desc.RTVFormats[1] = scene_color_format;
+    desc.RTVFormats[2] = motion_format;
+    desc.RTVFormats[3] = surface_id_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&surface_pipeline_)), "Create camera surface pipeline");
 
+    desc.VS = bytecode(view_vs);
     desc.NumRenderTargets = 1;
     desc.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;
+    desc.RTVFormats[2] = DXGI_FORMAT_UNKNOWN;
+    desc.RTVFormats[3] = DXGI_FORMAT_UNKNOWN;
     desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
     desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
     desc.RTVFormats[0] = visibility_format;
@@ -235,7 +245,7 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&hybrid_reflections_pipeline_)), "Create hybrid reflection pipeline");
     desc.PS = bytecode(temporal_ps);
     desc.NumRenderTargets = 2;
-    desc.RTVFormats[1] = DXGI_FORMAT_R32_FLOAT;
+    desc.RTVFormats[1] = DXGI_FORMAT_R32G32B32A32_UINT;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&temporal_pipeline_)), "Create temporal resolve pipeline");
     desc.NumRenderTargets = 1;
     desc.RTVFormats[1] = DXGI_FORMAT_UNKNOWN;

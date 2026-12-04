@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/graphics/commands/command_queue.h"
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
@@ -14,6 +15,7 @@ class ShadowSystem;
 struct ScenePublication {
     SceneUploadStats stats;
     bool radiance_changed = false;
+    bool temporal_changed = false;
 };
 
 class RenderScene {
@@ -22,6 +24,10 @@ public:
                 const graphics::DescriptorHeap &srvs, unsigned material_capacity);
     ScenePublication publish(const scene::SceneDocument &document, bool ray_queries, ShadowSystem &shadows);
     void cull(ID3D12GraphicsCommandList &list, const DirectX::XMFLOAT4X4 &view_projection);
+    // Prepare after the command slot's fence has completed.
+    D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
+    void finish_surface_frame();
+    void reset_surface_history();
     void draw(ID3D12GraphicsCommandList &list, bool use_culling) const;
     bool has_instances() const { return instance_buffer_ != nullptr; }
     bool has_ray_geometry() const { return rays_.has_geometry(); }
@@ -58,6 +64,21 @@ private:
     std::vector<SceneInstance> instances_;
     std::vector<InstanceData> instance_data_;
     std::vector<CullingBatch> batches_;
+    struct PreviousSurface {
+        scene::Shape shape;
+        std::shared_ptr<const assets::MeshAsset> mesh;
+        DirectX::XMFLOAT4X4 transform;
+    };
+    struct SurfaceSlot {
+        Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
+        std::uint64_t capacity = 0;
+        std::uint64_t current_revision = 0;
+        std::uint64_t previous_revision = 0;
+    };
+    std::unordered_map<scene::EntityId, PreviousSurface> previous_surfaces_;
+    std::array<SurfaceSlot, graphics::CommandQueue::slot_count> surface_slots_;
+    std::uint64_t surface_revision_ = 1;
+    std::uint64_t previous_surface_revision_ = 0;
 };
 
 } // namespace tajs::renderer

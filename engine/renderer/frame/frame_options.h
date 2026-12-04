@@ -8,7 +8,7 @@ namespace tajs::renderer {
 
 enum class FrameDestination { Offscreen, Window };
 enum class Technique { Hard, Filtered, Soft, RayTraced };
-enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, ProbeDiffuse, PathReference };
+enum class Output { ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, ProbeDiffuse, PathReference, MotionVectors, SurfaceId };
 enum class Stage : unsigned { Culling, Shadow, Surface, Visibility, Occlusion, Probes, Lighting, Reflections, Materials, Reference, Reconstruction, Preview, Count };
 
 struct FrameOptions {
@@ -85,13 +85,16 @@ inline constexpr std::array outputs{
     PassOutput{L"Material metallic", L"metallic", L"Metallic", 1, Stage::Materials},
     PassOutput{L"Material emission", L"emission", L"Emission", 0, Stage::Materials},
     PassOutput{L"Diffuse lighting from world-space probes", L"probe-diffuse", L"Probe diffuse", 0, Stage::Probes},
-    PassOutput{L"Progressive scene-linear software reference", L"path-reference", L"Path reference", 0, Stage::Reference}
+    PassOutput{L"Progressive scene-linear software reference", L"path-reference", L"Path reference", 0, Stage::Reference},
+    PassOutput{L"Current-to-previous surface motion", L"motion-vectors", L"Motion vectors", 6, Stage::Surface},
+    PassOutput{L"Stable raster surface entity IDs", L"surface-id", L"Surface ID", 7, Stage::Surface}
 };
 
 inline constexpr std::array viewport_outputs{
     Output::Lighting, Output::Depth, Output::Normals, Output::ShadowMap,
     Output::Visibility, Output::Occlusion, Output::Reflections,
-    Output::BaseColor, Output::Roughness, Output::Metallic, Output::Emission, Output::ProbeDiffuse, Output::PathReference
+    Output::BaseColor, Output::Roughness, Output::Metallic, Output::Emission, Output::ProbeDiffuse, Output::PathReference,
+    Output::MotionVectors, Output::SurfaceId
 };
 
 } // namespace tajs::renderer
