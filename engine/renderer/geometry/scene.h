@@ -9,7 +9,7 @@ namespace tajs::renderer {
 
 using Vertex = assets::MeshVertex;
 
-// Input-assembler data. Keep these fields synchronized with frame.slangh.
+// Input-assembler data. Keep these fields synchronized with raster-surface.slang.
 struct InstanceData {
     std::array<DirectX::XMFLOAT3, 3> axes{};
     std::array<DirectX::XMFLOAT3, 3> normal_axes{};

@@ -32,13 +32,17 @@ enum class Action : unsigned {
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter, OpenProjectScene,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
-    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog
+    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
+    EditMaterial, ResetMaterial, ToggleMaterialSidedness, MaterialSurface, MaterialTextures,
+    MaterialBaseColorTexture, MaterialMetallicRoughnessTexture, MaterialNormalTexture, MaterialOcclusionTexture,
+    MaterialEmissiveTexture
 };
 
 enum class Field : unsigned {
     Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
     LightRed, LightGreen, LightBlue, LightIntensity, LightRange,
-    LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter, Count
+    LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter,
+    Opacity, AlphaCutoff, NormalScale, OcclusionStrength, EmissionRed, EmissionGreen, EmissionBlue, Count
 };
 enum class RenderParameter : unsigned {
     AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
@@ -68,7 +72,7 @@ public:
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
     void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
-    enum class Panel { Inspector, SceneSettings };
+    enum class Panel { Inspector, Material, SceneSettings };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
     void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
@@ -88,6 +92,10 @@ public:
     void show_open_menu();
     void show_parent_menu(const scene::SceneDocument &document, int selection);
     std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
+    enum class MaterialTextureAction { None, Choose, Clear, Reset };
+    MaterialTextureAction material_texture_menu(const scene::SceneObject &object, scene::MaterialProperty property);
+    std::optional<scene::MaterialProperty> material_reset_menu();
+    void show_material_textures(bool textures);
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
@@ -130,9 +138,11 @@ private:
     HDC paint_buffer(HDC destination, const RECT &client);
     void paint_content(HDC dc, const RECT &client) const;
     void paint_details(HDC dc) const;
+    void paint_material(HDC dc, int side, int end) const;
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
+    bool field_on_panel(Field field) const;
     void sync_panels();
     void sync_asset_browser();
     void refresh_settings();
@@ -150,6 +160,12 @@ private:
     std::vector<Button> buttons_;
     std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
     std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
+    std::wstring material_name_;
+    std::array<bool, static_cast<unsigned>(scene::MaterialProperty::Count)> material_overrides_{};
+    bool material_surface_ = false;
+    bool material_mesh_ = false;
+    bool material_double_sided_ = false;
+    bool material_textures_ = false;
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
     HWND asset_list_ = nullptr;

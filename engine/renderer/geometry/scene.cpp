@@ -17,8 +17,9 @@ std::size_t object_vertex_count(scene::Shape shape) {
 }
 
 void quad(std::vector<Vertex> &vertices, const std::array<Point, 4> &positions, Point normal) {
+    constexpr std::array<XMFLOAT2, 4> uv{{{0, 1}, {1, 1}, {1, 0}, {0, 0}}};
     for (const int index : {0, 1, 2, 0, 2, 3}) {
-        vertices.push_back({positions[index], normal});
+        vertices.push_back({positions[index], normal, uv[index]});
     }
 }
 
@@ -47,12 +48,16 @@ void add_column(std::vector<Vertex> &vertices, Point base, float radius, float h
         const Point lower_b{base.x + normal_b.x * radius, base.y, base.z + normal_b.z * radius};
         const Point upper_a{lower_a.x, base.y + height, lower_a.z};
         const Point upper_b{lower_b.x, base.y + height, lower_b.z};
+        const float u_a = static_cast<float>(side) / column_sides;
+        const float u_b = static_cast<float>(side + 1) / column_sides;
+        const XMFLOAT2 cap_a{0.5f + 0.5f * normal_a.x, 0.5f + 0.5f * normal_a.z};
+        const XMFLOAT2 cap_b{0.5f + 0.5f * normal_b.x, 0.5f + 0.5f * normal_b.z};
         vertices.insert(vertices.end(), {
-            {lower_a, normal_a}, {lower_b, normal_b}, {upper_b, normal_b},
-            {lower_a, normal_a}, {upper_b, normal_b}, {upper_a, normal_a},
-            {base, {0, -1, 0}}, {lower_a, {0, -1, 0}}, {lower_b, {0, -1, 0}},
-            {{base.x, base.y + height, base.z}, {0, 1, 0}}, {upper_b, {0, 1, 0}},
-            {upper_a, {0, 1, 0}}
+            {lower_a, normal_a, {u_a, 1}}, {lower_b, normal_b, {u_b, 1}}, {upper_b, normal_b, {u_b, 0}},
+            {lower_a, normal_a, {u_a, 1}}, {upper_b, normal_b, {u_b, 0}}, {upper_a, normal_a, {u_a, 0}},
+            {base, {0, -1, 0}, {0.5f, 0.5f}}, {lower_a, {0, -1, 0}, cap_a}, {lower_b, {0, -1, 0}, cap_b},
+            {{base.x, base.y + height, base.z}, {0, 1, 0}, {0.5f, 0.5f}}, {upper_b, {0, 1, 0}, cap_b},
+            {upper_a, {0, 1, 0}, cap_a}
         });
     }
 }

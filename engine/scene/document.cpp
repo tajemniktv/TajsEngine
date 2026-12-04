@@ -3,6 +3,7 @@
 
 #include "engine/assets/gltf.h"
 #include "engine/platform/atomic_file.h"
+#include "engine/scene/material_edit.h"
 
 #include <algorithm>
 #include <charconv>
@@ -114,29 +115,63 @@ void read_flag(std::istream &input, bool &value) {
     }
 }
 
-void validate_surface_factor(float factor) {
-    if (!std::isfinite(factor) || factor < 0 || factor > 1) {
-        throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
-    }
-}
-
-float read_surface_factor(std::istream &input) {
+float read_material_number(std::istream &input) {
     float factor = 0;
     if (!(input >> factor)) {
-        throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
+        throw std::runtime_error("Expected a numeric material factor.");
     }
-    validate_surface_factor(factor);
     return factor;
 }
 
-void read_object_options(std::istream &input, SceneObject &object) {
+using MaterialImages = std::unordered_map<std::filesystem::path, std::shared_ptr<const assets::ImageAsset>>;
+constexpr std::array<std::string_view, 3> address_names{"repeat", "clamp", "mirror"};
+
+std::filesystem::path read_asset_path(std::istream &input, const std::filesystem::path &directory);
+
+assets::TextureAddress read_address(std::istream &input) {
+    std::string name;
+    input >> name;
+    const auto found = std::ranges::find(address_names, name);
+    if (found == address_names.end()) {
+        throw std::runtime_error("Expected repeat, clamp, or mirror texture addressing.");
+    }
+    return static_cast<assets::TextureAddress>(found - address_names.begin());
+}
+
+void read_texture_option(std::istream &input, SceneObject &object, MaterialProperty property,
+                         const std::filesystem::path &directory, MaterialImages &images) {
+    input >> std::ws;
+    if (input.peek() != '"') {
+        std::string mode;
+        if (!(input >> mode) || mode != "none") {
+            throw std::runtime_error("Expected a quoted texture path or none.");
+        }
+        material_detail::set_texture(object, property, {}, {});
+        return;
+    }
+    const auto source = std::filesystem::weakly_canonical(read_asset_path(input, directory));
+    const auto texcoord = read_unsigned(input, "Expected texture UV set 0 or 1.");
+    if (texcoord > 1) {
+        throw std::runtime_error("Expected texture UV set 0 or 1.");
+    }
+    const auto u = read_address(input);
+    const auto v = read_address(input);
+    auto [found, inserted] = images.try_emplace(source);
+    if (inserted) {
+        found->second = material_detail::load_image(source);
+    }
+    material_detail::set_texture(object, property, source,
+                                 {found->second, static_cast<unsigned>(texcoord), u, v});
+}
+
+void read_object_options(std::istream &input, SceneObject &object, const std::filesystem::path &directory = {},
+                         MaterialImages *images = nullptr) {
+    using namespace material_detail;
     input >> std::ws;
     if (input.peek() == '"' && !(input >> std::quoted(object.name))) {
         throw std::runtime_error("Expected a closing quote for the object name.");
     }
-    bool has_color = false;
-    bool has_roughness = false;
-    bool has_metallic = false;
+    std::bitset<material_property_count> material_options;
     bool has_shadow_flag = false;
     bool has_basis = false;
     const bool is_mesh = object.shape == Shape::Mesh;
@@ -144,19 +179,34 @@ void read_object_options(std::istream &input, SceneObject &object) {
     while (!at_end(input)) {
         std::string option;
         input >> option;
-        if (option == "surface" && has_geometry(object.shape) && !is_mesh && !has_roughness && !has_metallic) {
-            object.material.roughness = read_surface_factor(input);
-            object.material.metallic = read_surface_factor(input);
-            has_roughness = has_metallic = true;
-        } else if (option == "color" && is_mesh && !has_color) {
-            object.material.base_color = read_color(input);
-            has_color = true;
-        } else if (option == "roughness" && is_mesh && !has_roughness) {
-            object.material.roughness = read_surface_factor(input);
-            has_roughness = true;
-        } else if (option == "metallic" && is_mesh && !has_metallic) {
-            object.material.metallic = read_surface_factor(input);
-            has_metallic = true;
+        const auto field = std::ranges::find(option_names, option);
+        if (option == "surface" && has_geometry(object.shape) && !is_mesh &&
+            !material_options.test(index(MaterialProperty::Roughness)) &&
+            !material_options.test(index(MaterialProperty::Metallic))) {
+            set_value(object, MaterialProperty::Roughness, read_material_number(input));
+            set_value(object, MaterialProperty::Metallic, read_material_number(input));
+            material_options.set(index(MaterialProperty::Roughness)).set(index(MaterialProperty::Metallic));
+        } else if (field != option_names.end() && has_geometry(object.shape)) {
+            const auto slot = static_cast<std::size_t>(field - option_names.begin());
+            const auto property = static_cast<MaterialProperty>(slot);
+            if (material_options.test(slot) || (!is_mesh && property == MaterialProperty::BaseColor)) {
+                throw std::runtime_error(std::format("Repeated material option '{}'.", option));
+            }
+            if (is_texture(property)) {
+                if (!images) {
+                    throw std::runtime_error(std::format("The mesh has no UVs for material option '{}'.", option));
+                }
+                read_texture_option(input, object, property, directory, *images);
+            } else if (property == MaterialProperty::BaseColor || property == MaterialProperty::Emission) {
+                set_value(object, property, read_point(input));
+            } else if (property == MaterialProperty::DoubleSided) {
+                bool enabled = false;
+                read_flag(input, enabled);
+                set_value(object, property, enabled);
+            } else {
+                set_value(object, property, read_material_number(input));
+            }
+            material_options.set(slot);
         } else if (option == "shadows" && local_light && !has_shadow_flag) {
             read_flag(input, object.light.shadows);
             has_shadow_flag = true;
@@ -247,7 +297,8 @@ std::filesystem::path read_asset_path(std::istream &input, const std::filesystem
     return (directory / relative).lexically_normal();
 }
 
-SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path &directory, MeshSources &sources) {
+SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path &directory, MeshSources &sources,
+                               MaterialImages &images) {
     SceneObject object;
     object.shape = Shape::Mesh;
     object.mesh_source = read_asset_path(input, directory);
@@ -303,7 +354,7 @@ SceneObject read_mesh_instance(std::istream &input, const std::filesystem::path 
     object.mesh_index = static_cast<std::size_t>(index);
     object.mesh = meshes[object.mesh_index];
     object.material = object.mesh->material;
-    read_object_options(input, object);
+    read_object_options(input, object, directory, &images);
     return object;
 }
 
@@ -484,6 +535,39 @@ void write_asset_path(std::ostream &target, const std::filesystem::path &file, c
     target << std::quoted(std::string_view(reinterpret_cast<const char *>(path.data()), path.size()));
 }
 
+void write_material_options(std::ostream &target, const SceneObject &object,
+                            const std::filesystem::path &directory) {
+    using namespace material_detail;
+    const auto first = object.mesh ? 0 : index(MaterialProperty::Emission);
+    for (auto slot = first; slot < material_property_count; ++slot) {
+        const auto property = static_cast<MaterialProperty>(slot);
+        if (!material_overridden(object, property)) {
+            continue;
+        }
+        target << "   " << option_names[slot] << ' ';
+        if (is_texture(property)) {
+            const auto &binding = material_texture(object, property);
+            if (binding.image) {
+                const auto &source = material_texture_source(object, property);
+                if (source.empty()) {
+                    throw std::runtime_error("An authored material texture needs a file path to save the scene.");
+                }
+                write_asset_path(target, source, directory);
+                target << ' ' << binding.texcoord << ' ' << address_names.at(static_cast<unsigned>(binding.address_u)) <<
+                          ' ' << address_names.at(static_cast<unsigned>(binding.address_v));
+            } else {
+                target << "none";
+            }
+        } else if (const auto parameter = value(object, property); std::holds_alternative<Point>(parameter)) {
+            write_point(target, std::get<Point>(parameter));
+        } else if (const auto *enabled = std::get_if<bool>(&parameter)) {
+            target << (*enabled ? "true" : "false");
+        } else {
+            target << std::get<float>(parameter);
+        }
+    }
+}
+
 void write_object_transform_options(std::ostream &target, const SceneObject &object) {
     if (object.parent != 0) {
         target << "   parent " << object.parent;
@@ -516,19 +600,7 @@ void write_mesh_instance(std::ostream &target, const SceneObject &object, const 
     if (!object.name.empty()) {
         target << "   " << std::quoted(object.name);
     }
-    const auto &inherited = object.mesh->material;
-    const auto &material = object.material;
-    if (material.base_color.x != inherited.base_color.x || material.base_color.y != inherited.base_color.y ||
-        material.base_color.z != inherited.base_color.z) {
-        target << "   color ";
-        write_point(target, material.base_color);
-    }
-    if (material.roughness != inherited.roughness) {
-        target << "   roughness " << material.roughness;
-    }
-    if (material.metallic != inherited.metallic) {
-        target << "   metallic " << material.metallic;
-    }
+    write_material_options(target, object, directory);
     write_object_transform_options(target, object);
 }
 
@@ -654,22 +726,6 @@ EntityId allocate_entity_id(SceneDocument &document) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
     return document.next_entity_id++;
-}
-
-bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness) {
-    validate_surface_factor(roughness);
-    const auto object = std::ranges::find(document.objects, entity, &SceneObject::id);
-    if (entity == 0 || object == document.objects.end()) {
-        throw std::runtime_error(std::format("Scene entity {} was not found.", entity));
-    }
-    if (!has_geometry(object->shape)) {
-        throw std::runtime_error(std::format("Scene entity {} has no surface material.", entity));
-    }
-    if (object->material.roughness == roughness) {
-        return false;
-    }
-    object->material.roughness = roughness;
-    return true;
 }
 
 void validate_camera_clip(const Camera &camera) {
@@ -866,6 +922,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
     SceneDocument document;
     const auto directory = std::filesystem::absolute(path).parent_path();
     MeshSources mesh_sources;
+    MaterialImages material_images;
     bool has_camera = false;
     bool has_light = false;
     bool has_environment = false;
@@ -920,7 +977,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
                        kind == "spot_light" || kind == "group") {
                 SceneObject object;
                 if (kind == "mesh") {
-                    object = read_mesh_instance(input, directory, mesh_sources);
+                    object = read_mesh_instance(input, directory, mesh_sources, material_images);
                 } else if (kind == "point_light" || kind == "spot_light") {
                     object = read_local_light(input, kind == "point_light" ? Shape::PointLight : Shape::SpotLight);
                 } else if (kind == "group") {
@@ -942,7 +999,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
                         object.size = {radius, height, radius};
                     }
                     object.material.base_color = read_color(input);
-                    read_object_options(input, object);
+                    read_object_options(input, object, directory, &material_images);
                 }
                 if (object.id != 0 && !explicit_ids.insert(object.id).second) {
                     throw std::runtime_error(std::format("Duplicate entity ID {}.", object.id));
@@ -1078,6 +1135,7 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         if (object.material.roughness != assets::SurfaceMaterial{}.roughness || object.material.metallic != 0) {
             target << "   surface " << object.material.roughness << ' ' << object.material.metallic;
         }
+        write_material_options(target, object, directory);
         write_object_transform_options(target, object);
     }
 }

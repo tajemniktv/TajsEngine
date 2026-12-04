@@ -550,6 +550,7 @@ std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialR
     }
     const auto vertex_count = positions->count;
     auto mesh = std::make_shared<MeshAsset>();
+    mesh->texcoord_mask = static_cast<std::uint8_t>((uv0 ? 1 : 0) | (uv1 ? 2 : 0));
     mesh->vertices.resize(vertex_count);
     mesh->material = materials.read(primitive.material);
     const auto &material = mesh->material;
@@ -617,6 +618,8 @@ std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialR
             mesh->vertices[index].*member = {values[index * 2], values[index * 2 + 1]};
         }
     }
+    mesh->tangent_texcoord = material.normal_texture.image ? material.normal_texture.texcoord :
+                             (uv0 || !uv1 || (normals && tangents) ? 0U : 1U);
     if (normals && tangents) {
         if (tangents->component_type != cgltf_component_type_r_32f) {
             throw std::runtime_error("A glTF TANGENT accessor must use floating-point components.");
@@ -633,7 +636,7 @@ std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialR
         if (!normals) {
             generate_flat_normals(*mesh);
         }
-        const auto channel = material.normal_texture.image ? material.normal_texture.texcoord : 0;
+        const auto channel = mesh->tangent_texcoord;
         generate_tangents(*mesh, (channel == 0 ? uv0 : uv1) != nullptr, channel);
     }
     return mesh;

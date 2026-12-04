@@ -32,6 +32,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
+| Details → Edit material | Author surface factors, emission, cutout coverage, and texture overrides |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
@@ -93,5 +94,7 @@ The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors*
 The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.
 
 ### Imported assets
+
+See [Author materials](docs/materials.md) for texture channels, inheritance, and scene format options.
 
 The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, imported mesh instances, one directional light, and multiple point and spot lights. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.

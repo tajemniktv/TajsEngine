@@ -113,7 +113,11 @@ void Workspace::show_layout_menu() {
 
 void Workspace::restore_layout(WorkspacePreferences preferences) {
     layout_preferences_ = preferences;
-    panel_ = preferences.scene_settings ? Panel::SceneSettings : Panel::Inspector;
+    if (preferences.scene_settings) {
+        panel_ = Panel::SceneSettings;
+    } else if (panel_ == Panel::SceneSettings) {
+        panel_ = Panel::Inspector;
+    }
     layout();
     sync_panels();
     sync_asset_browser();

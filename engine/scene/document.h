@@ -6,6 +6,8 @@
 
 #include <DirectXMath.h>
 
+#include <array>
+#include <bitset>
 #include <cstdint>
 #include <filesystem>
 #include <iosfwd>
@@ -13,6 +15,7 @@
 #include <optional>
 #include <string>
 #include <unordered_map>
+#include <variant>
 #include <vector>
 
 namespace tajs::scene {
@@ -56,6 +59,16 @@ struct LocalLight {
     bool shadows = true;
 };
 
+enum class MaterialProperty {
+    BaseColor, Roughness, Metallic, Emission, Opacity, AlphaCutoff, NormalScale, OcclusionStrength, DoubleSided,
+    BaseColorTexture, MetallicRoughnessTexture, NormalTexture, OcclusionTexture, EmissiveTexture, Count
+};
+
+using MaterialValue = std::variant<float, DirectX::XMFLOAT3, bool>;
+inline constexpr auto material_property_count = static_cast<std::size_t>(MaterialProperty::Count);
+inline constexpr auto material_texture_count = material_property_count -
+                                               static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
+
 struct SceneObject {
     Shape shape = Shape::Box;
     std::string name;
@@ -70,6 +83,8 @@ struct SceneObject {
     LocalLight light;
     EntityId parent = 0; // Zero is the document root.
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::bitset<material_property_count> material_overrides;
+    std::array<std::filesystem::path, material_texture_count> material_texture_sources;
 };
 
 struct RenderSettings {
@@ -177,7 +192,18 @@ EntityId allocate_entity_id(SceneDocument &document);
 void reparent(SceneDocument &document, EntityId entity, EntityId parent);
 void remove_entity(SceneDocument &document, EntityId entity);
 void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
-// Edits the entity's material instance. Returns false if the authored factor is already equal.
+bool material_property_available(const SceneObject &object, MaterialProperty property);
+bool material_overridden(const SceneObject &object, MaterialProperty property);
+bool set_material_property(SceneDocument &document, EntityId entity, MaterialProperty property, const MaterialValue &value);
+bool reset_material_property(SceneDocument &document, EntityId entity, MaterialProperty property);
+const assets::TextureBinding &material_texture(const SceneObject &object, MaterialProperty property);
+const std::filesystem::path &material_texture_source(const SceneObject &object, MaterialProperty property);
+// An empty path explicitly clears this slot. With no UV selection, preserve the binding's sampler and UVs.
+bool set_material_texture(SceneDocument &document, EntityId entity, MaterialProperty property,
+                          const std::filesystem::path &source, std::optional<unsigned> texcoord = std::nullopt,
+                          assets::TextureAddress address_u = assets::TextureAddress::Repeat,
+                          assets::TextureAddress address_v = assets::TextureAddress::Repeat);
+assets::SurfaceMaterial refresh_material_inheritance(const SceneObject &object, const assets::MeshAsset &parent);
 bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness);
 DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);

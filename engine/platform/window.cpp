@@ -26,6 +26,7 @@ constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tajsproject;*.s
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
 constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
 constexpr wchar_t mesh_asset_filter[] = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
+constexpr wchar_t texture_filter[] = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
 
 POINT raw_mouse_position(const RAWMOUSE &mouse) {
     const bool virtual_desktop = (mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
@@ -166,6 +167,10 @@ std::filesystem::path Window::select_scene() const {
 
 std::filesystem::path Window::select_mesh_asset() const {
     return file_dialog(false, mesh_asset_filter, L"gltf", {});
+}
+
+std::filesystem::path Window::select_material_texture() const {
+    return file_dialog(false, texture_filter, nullptr, {});
 }
 
 void Window::wait_for_events(DWORD timeout) const {

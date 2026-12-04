@@ -23,6 +23,8 @@ struct MeshAsset {
     std::string source_mesh_name;
     std::size_t source_primitive_index = 0;
     bool source_name_unique = false;
+    std::uint8_t texcoord_mask = 0;
+    unsigned tangent_texcoord = 0;
 };
 
 } // namespace tajs::assets

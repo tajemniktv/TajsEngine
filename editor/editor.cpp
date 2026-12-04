@@ -807,19 +807,20 @@ private:
         const unsigned first_size = static_cast<unsigned>(Field::Width);
         const unsigned roughness = static_cast<unsigned>(Field::Roughness);
         const unsigned first_light_value = static_cast<unsigned>(Field::LightRed);
-        if (field < first_axis || field >= static_cast<unsigned>(Field::Count)) {
-            return;
-        }
-        if (field == roughness) {
-            if (object && scene::has_geometry(object->shape) && displayed_value(object->material.roughness) != value &&
-                scene::set_material_roughness(document, object->id, number_from(value, std::numeric_limits<float>::max()))) {
+        const unsigned last_light_value = static_cast<unsigned>(Field::SpotOuter);
+        if (field == roughness || field == static_cast<unsigned>(Field::Metallic) ||
+            (field >= static_cast<unsigned>(Field::Opacity) && field < static_cast<unsigned>(Field::Count))) {
+            if (object && scene::has_geometry(object->shape) &&
+                edit_material_field(document, *object, static_cast<Field>(field), value)) {
                 change(std::move(document), current_.selection);
             }
             return;
         }
+        if (field < first_axis || field > last_light_value) {
+            return;
+        }
         const bool local_light = object && scene::is_local_light(object->shape);
         const bool light_field = field >= first_light_value;
-        const bool material_field = field == static_cast<unsigned>(Field::Metallic);
         const bool dimension = field >= first_size && field < roughness;
         const bool distance = object && (field < first_size || field == static_cast<unsigned>(Field::LightRange) ||
                                           (dimension && object->shape != Shape::Mesh));
@@ -828,8 +829,6 @@ private:
             if (local_light || selection == light_selection) {
                 component = light_value(document, object, field);
             }
-        } else if (material_field && object && !local_light) {
-            component = &object->material.metallic;
         } else if (dimension && object && !local_light) {
             component = &axis(object->size, field - first_size);
         } else if (field < first_size) {
@@ -844,9 +843,6 @@ private:
         if (dimension && updated <= 0) {
             throw std::runtime_error("Dimensions and scale must be greater than zero.");
         }
-        if (material_field && (updated < 0 || updated > 1)) {
-            throw std::runtime_error("Roughness and metallic must be between 0 and 1.");
-        }
         if (*component == updated) {
             return;
         }
@@ -857,6 +853,87 @@ private:
             scene::validate_local_light(object->shape, object->light);
         }
         change(std::move(document), current_.selection);
+    }
+
+    bool edit_material_field(SceneDocument &document, const SceneObject &object, Field field, const std::wstring &text) {
+        using scene::MaterialProperty;
+        struct Scalar {
+            Field field;
+            MaterialProperty property;
+            float assets::SurfaceMaterial::*member;
+        };
+        static constexpr Scalar scalars[]{
+            {Field::Roughness, MaterialProperty::Roughness, &assets::SurfaceMaterial::roughness},
+            {Field::Metallic, MaterialProperty::Metallic, &assets::SurfaceMaterial::metallic},
+            {Field::Opacity, MaterialProperty::Opacity, &assets::SurfaceMaterial::opacity},
+            {Field::AlphaCutoff, MaterialProperty::AlphaCutoff, &assets::SurfaceMaterial::alpha_cutoff},
+            {Field::NormalScale, MaterialProperty::NormalScale, &assets::SurfaceMaterial::normal_scale},
+            {Field::OcclusionStrength, MaterialProperty::OcclusionStrength, &assets::SurfaceMaterial::occlusion_strength},
+        };
+        if (const auto scalar = std::ranges::find(scalars, field, &Scalar::field); scalar != std::end(scalars)) {
+            if (displayed_value(object.material.*(scalar->member)) == text) {
+                return false;
+            }
+            return scene::set_material_property(document, object.id, scalar->property,
+                                                number_from(text, std::numeric_limits<float>::max()));
+        }
+        auto emission = object.material.emission;
+        auto &channel = axis(emission, static_cast<unsigned>(field) - static_cast<unsigned>(Field::EmissionRed));
+        if (displayed_value(channel) == text) {
+            return false;
+        }
+        channel = number_from(text, std::numeric_limits<float>::max());
+        return scene::set_material_property(document, object.id, MaterialProperty::Emission, emission);
+    }
+
+    void reset_material() {
+        const auto selected = workspace_.material_reset_menu();
+        if (!selected || current_.selection.id == 0) {
+            return;
+        }
+        auto document = current_.document;
+        const auto entity = current_.selection.id;
+        bool changed = false;
+        if (*selected == scene::MaterialProperty::Count) {
+            const auto &object = document.objects[selection_index()];
+            for (unsigned index = 0; index < scene::material_property_count; ++index) {
+                const auto property = static_cast<scene::MaterialProperty>(index);
+                if (scene::material_overridden(object, property)) {
+                    changed |= scene::reset_material_property(document, entity, property);
+                }
+            }
+        } else {
+            changed = scene::reset_material_property(document, entity, *selected);
+        }
+        if (changed) {
+            change(std::move(document), current_.selection);
+        }
+    }
+
+    void edit_material_texture(scene::MaterialProperty property) {
+        const int index = selection_index();
+        if (index < 0 || !scene::material_property_available(current_.document.objects[index], property)) {
+            return;
+        }
+        const auto &object = current_.document.objects[index];
+        const auto operation = workspace_.material_texture_menu(object, property);
+        using TextureAction = Workspace::MaterialTextureAction;
+        std::filesystem::path source;
+        if (operation == TextureAction::Choose) {
+            source = window_.select_material_texture();
+            if (source.empty()) {
+                return;
+            }
+        } else if (operation == TextureAction::None) {
+            return;
+        }
+        auto document = current_.document;
+        const bool changed = operation == TextureAction::Reset
+                             ? scene::reset_material_property(document, object.id, property)
+                             : scene::set_material_texture(document, object.id, property, source);
+        if (changed) {
+            change(std::move(document), current_.selection);
+        }
     }
 
     std::wstring displayed_value(float value, bool distance = false) const {
@@ -1025,14 +1102,37 @@ private:
             case Action::CancelField: cancel_field_ = event.index; break;
             case Action::OpenColor:
                 if (const int index = selection_index(); index >= 0 &&
-                    !scene::is_local_light(current_.document.objects[index].shape)) {
+                    scene::has_geometry(current_.document.objects[index].shape)) {
                     auto document = current_.document;
-                    auto &color = document.objects[index].material.base_color;
-                    if (const auto chosen = workspace_.pick_color(color)) {
-                        color = *chosen;
+                    const auto &object = document.objects[index];
+                    if (const auto chosen = workspace_.pick_color(object.material.base_color);
+                        chosen && scene::set_material_property(document, object.id, scene::MaterialProperty::BaseColor, *chosen)) {
                         change(std::move(document), current_.selection);
                     }
                 }
+                break;
+            case Action::EditMaterial: workspace_.show_panel(Workspace::Panel::Material); break;
+            case Action::MaterialSurface: workspace_.show_material_textures(false); break;
+            case Action::MaterialTextures: workspace_.show_material_textures(true); break;
+            case Action::ResetMaterial: reset_material(); break;
+            case Action::ToggleMaterialSidedness:
+                if (const int index = selection_index(); index >= 0 && current_.document.objects[index].shape == Shape::Mesh) {
+                    auto document = current_.document;
+                    const auto &object = document.objects[index];
+                    if (scene::set_material_property(document, object.id, scene::MaterialProperty::DoubleSided,
+                                                     !object.material.double_sided)) {
+                        change(std::move(document), current_.selection);
+                    }
+                }
+                break;
+            case Action::MaterialBaseColorTexture:
+            case Action::MaterialMetallicRoughnessTexture:
+            case Action::MaterialNormalTexture:
+            case Action::MaterialOcclusionTexture:
+            case Action::MaterialEmissiveTexture:
+                edit_material_texture(static_cast<scene::MaterialProperty>(
+                    static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture) +
+                    static_cast<unsigned>(event.action) - static_cast<unsigned>(Action::MaterialBaseColorTexture)));
                 break;
             case Action::ToggleLightShadows:
                 if (const int index = selection_index(); index >= 0 &&

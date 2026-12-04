@@ -116,6 +116,51 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
     std::cout << "Verified 260 material views and sampling past slot 255.\n";
 }
 
+void check_textured_primitives(renderer::Renderer &viewer) {
+    // Two red rows above two green rows. A constant UV cannot resolve both colors.
+    static constexpr std::uint8_t stripes[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04,
+        0x08, 0x02, 0x00, 0x00, 0x00, 0x2b, 0x8d, 0x79, 0x6e, 0x00, 0x00, 0x00,
+        0x15, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xfc, 0xcf, 0x00, 0x02,
+        0x4c, 0x60, 0x92, 0x81, 0x91, 0x01, 0xcc, 0x85, 0xf2, 0x00, 0x27, 0x57,
+        0x02, 0x05, 0x89, 0xd8, 0xce, 0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
+        0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    constexpr unsigned side = 80;
+    viewer.resize(side, side);
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -5};
+    document.directional_intensity = 0;
+    auto &object = document.objects.emplace_back();
+    object.id = scene::allocate_entity_id(document);
+    object.material.base_color = {0, 0, 0};
+    object.material.emission = {4, 4, 4};
+    object.material.emissive_texture = {
+        std::make_shared<assets::ImageAsset>(assets::ImageAsset{{std::begin(stripes), std::end(stripes)}}),
+        0, assets::TextureAddress::Clamp, assets::TextureAddress::Clamp,
+    };
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.reference_samples = 1;
+    frame.reference_bounces = 1;
+    for (const auto shape : {scene::Shape::Box, scene::Shape::Column}) {
+        object.shape = shape;
+        object.size = shape == scene::Shape::Box ? DirectX::XMFLOAT3{2, 2, 2} : DirectX::XMFLOAT3{1, 2, 1};
+        object.position.y = shape == scene::Shape::Column ? -1.0f : 0.0f;
+        viewer.set_scene(document, true);
+        for (const auto output : {renderer::Output::Lighting, renderer::Output::PathReference}) {
+            frame.output = output;
+            viewer.draw(document.camera, frame);
+            const auto image = viewer.capture_linear(output);
+            const auto *upper = image.pixels.data() + (30 * side + side / 2) * 4;
+            const auto *lower = image.pixels.data() + (50 * side + side / 2) * 4;
+            require(upper[0] > 3.5f && upper[1] < 0.2f && lower[0] < 0.2f && lower[1] > 3.5f,
+                    "Native primitives must resolve distinct UVs in raster lighting and the path reference.");
+        }
+    }
+}
+
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
     auto document = scene::read_scene(assets / "textured.gltf");
     require(document.objects.size() == 2 && document.objects[0].mesh &&
@@ -219,6 +264,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     viewer.set_scene(reopened, true);
     require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
     check_extended_bindings(device, viewer);
+    check_textured_primitives(viewer);
 }
 } // namespace
 

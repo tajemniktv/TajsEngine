@@ -24,39 +24,6 @@ bool same_source(const std::filesystem::path &left, const std::filesystem::path 
     return std::filesystem::equivalent(left, right, error);
 }
 
-template <typename T>
-void inherit(T &value, const T &previous, const T &next) {
-    if (value == previous) {
-        value = next;
-    }
-}
-
-void inherit(DirectX::XMFLOAT3 &value, const DirectX::XMFLOAT3 &previous, const DirectX::XMFLOAT3 &next) {
-    if (value.x == previous.x && value.y == previous.y && value.z == previous.z) {
-        value = next;
-    }
-}
-
-assets::SurfaceMaterial refreshed_material(assets::SurfaceMaterial material,
-                                           const assets::SurfaceMaterial &previous,
-                                           const assets::SurfaceMaterial &next) {
-    inherit(material.base_color, previous.base_color, next.base_color);
-    inherit(material.emission, previous.emission, next.emission);
-    inherit(material.roughness, previous.roughness, next.roughness);
-    inherit(material.metallic, previous.metallic, next.metallic);
-    inherit(material.opacity, previous.opacity, next.opacity);
-    inherit(material.alpha_cutoff, previous.alpha_cutoff, next.alpha_cutoff);
-    inherit(material.normal_scale, previous.normal_scale, next.normal_scale);
-    inherit(material.occlusion_strength, previous.occlusion_strength, next.occlusion_strength);
-    inherit(material.double_sided, previous.double_sided, next.double_sided);
-    inherit(material.base_color_texture, previous.base_color_texture, next.base_color_texture);
-    inherit(material.metallic_roughness_texture, previous.metallic_roughness_texture, next.metallic_roughness_texture);
-    inherit(material.normal_texture, previous.normal_texture, next.normal_texture);
-    inherit(material.occlusion_texture, previous.occlusion_texture, next.occlusion_texture);
-    inherit(material.emissive_texture, previous.emissive_texture, next.emissive_texture);
-    return material;
-}
-
 } // namespace
 
 std::filesystem::path canonical_asset_source(const std::filesystem::path &source) {
@@ -149,8 +116,7 @@ std::size_t reimport_mesh_asset(SceneDocument &document, const std::filesystem::
             throw std::runtime_error(std::format("Reimport could not match mesh {} used by entity {}.",
                                                  object.mesh_index, object.id));
         }
-        replacements.push_back({index, slot, refreshed_material(object.material, previous.material,
-                                                               imported.meshes[slot]->material)});
+        replacements.push_back({index, slot, refresh_material_inheritance(object, *imported.meshes[slot])});
     }
 
     for (auto &replacement : replacements) {

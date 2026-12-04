@@ -46,6 +46,7 @@ constexpr unsigned outliner_search_id = 460;
 constexpr unsigned asset_search_id = 461;
 constexpr unsigned render_field_base = 470;
 constexpr unsigned field_base = 500;
+constexpr unsigned material_field_base = 700;
 constexpr int visibility_width = 34;
 constexpr UINT_PTR exposure_subclass = 100;
 constexpr UINT_PTR render_subclass_base = 200;
@@ -88,6 +89,31 @@ constexpr std::array shape_labels{L"Box", L"Column", L"Mesh", L"Point light", L"
 constexpr std::array shape_glyphs{L"\u25A1", L"\u25CB", L"\u25C7", L"\u2609", L"\u25B3", L"\u229E"};
 constexpr std::array light_color_fields{Field::LightRed, Field::LightGreen, Field::LightBlue};
 constexpr std::array light_direction_fields{Field::LightDirectionX, Field::LightDirectionY, Field::LightDirectionZ};
+constexpr std::array emission_fields{Field::EmissionRed, Field::EmissionGreen, Field::EmissionBlue};
+using scene::MaterialProperty;
+struct MaterialFieldPair {
+    Field left, right;
+    MaterialProperty left_property, right_property;
+    int y;
+};
+constexpr std::array material_pairs{
+    MaterialFieldPair{Field::Roughness, Field::Metallic, MaterialProperty::Roughness, MaterialProperty::Metallic, 198},
+    MaterialFieldPair{Field::Opacity, Field::AlphaCutoff, MaterialProperty::Opacity, MaterialProperty::AlphaCutoff, 251},
+    MaterialFieldPair{Field::NormalScale, Field::OcclusionStrength, MaterialProperty::NormalScale, MaterialProperty::OcclusionStrength, 304},
+};
+constexpr std::array material_labels{L"Base color", L"Roughness", L"Metallic", L"Emission", L"Mask opacity",
+                                     L"Mask cutoff (0 off)", L"Normal map scale", L"Occlusion weight", L"Double-sided",
+                                     L"Base color map", L"Metallic / roughness map", L"Normal map",
+                                     L"Occlusion map", L"Emission map"};
+static_assert(material_labels.size() == static_cast<unsigned>(MaterialProperty::Count));
+constexpr std::array material_texture_buttons{Action::MaterialBaseColorTexture, Action::MaterialMetallicRoughnessTexture,
+    Action::MaterialNormalTexture, Action::MaterialOcclusionTexture, Action::MaterialEmissiveTexture};
+constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
+
+constexpr unsigned edit_field_id(unsigned index) {
+    constexpr auto first_material_field = static_cast<unsigned>(Field::Opacity);
+    return index < first_material_field ? field_base + index : material_field_base + index - first_material_field;
+}
 
 int light_color_top(int selection) {
     return top + (selection == light_selection ? 163 : 213);
@@ -225,6 +251,14 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::ChooseParent, L"Parent");
         button(Action::DeleteObject, L"Delete");
         button(Action::OpenColor, L"Base color");
+        button(Action::EditMaterial, L"Edit material...");
+        button(Action::MaterialSurface, L"Surface");
+        button(Action::MaterialTextures, L"Textures");
+        button(Action::ToggleMaterialSidedness, L"Double-sided");
+        button(Action::ResetMaterial, L"Reset overrides...");
+        for (const auto action : material_texture_buttons) {
+            button(action, L"");
+        }
         button(Action::ToggleLightShadows, L"Cast shadows");
         button(Action::UseCamera, L"Set scene camera");
         indirect_effects_ = control(L"BUTTON", L"AO / Reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
@@ -288,7 +322,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         outliner_search_ = search(outliner_search_id, L"Find objects");
         asset_search_ = search(asset_search_id, L"Find assets");
         for (unsigned index = 0; index < fields_.size(); ++index) {
-            HWND field = control(L"EDIT", L"", field_base + index, ES_AUTOHSCROLL | WS_TABSTOP);
+            HWND field = control(L"EDIT", L"", edit_field_id(index), ES_AUTOHSCROLL | WS_TABSTOP);
             SendMessageW(field, EM_SETLIMITTEXT, index == 0 ? 96 : 24, 0);
             SendMessageW(field, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 6));
             SetWindowSubclass(field, edit_message, index, reinterpret_cast<DWORD_PTR>(this));
@@ -471,12 +505,35 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
         positions.place(fields_[1 + axis], side + axis * axis_pitch, top + (selection_ == light_selection ? 126 : 176), axis_width, 29);
         positions.place(fields_[4 + axis], side + axis * axis_pitch, top + 256, axis_width, 29);
     }
-    positions.place(button_handle(Action::OpenColor), side, top + 321, side_content_width, 32);
+    if (panel_ != Panel::Material) {
+        positions.place(button_handle(Action::OpenColor), side, top + 321, side_content_width, 32);
+    }
     const auto pair = [&](Field a, Field b, int y) {
         positions.place(fields_[static_cast<unsigned>(a)], side, y, pair_width, 29);
         positions.place(fields_[static_cast<unsigned>(b)], side + pair_width + 8, y, pair_width, 29);
     };
-    pair(Field::Roughness, Field::Metallic, top + 381);
+    if (panel_ != Panel::Material) {
+        pair(Field::Roughness, Field::Metallic, top + 381);
+    }
+    positions.place(button_handle(Action::EditMaterial), side, top + 417, side_content_width, 28);
+    positions.place(button_handle(Action::MaterialSurface), side, top + 101, pair_width, 27);
+    positions.place(button_handle(Action::MaterialTextures), side + pair_width + 8, top + 101, pair_width, 27);
+    positions.place(button_handle(Action::ResetMaterial), side, pane.bottom - 30, side_content_width, 26);
+    if (panel_ == Panel::Material) {
+        positions.place(button_handle(Action::OpenColor), side, top + 139, side_content_width, 29);
+        for (const auto &row : material_pairs) {
+            pair(row.left, row.right, top + row.y);
+        }
+        for (int axis = 0; axis < 3; ++axis) {
+            positions.place(fields_[static_cast<unsigned>(emission_fields[axis])], side + axis * axis_pitch,
+                            top + 381, axis_width, 29);
+        }
+        positions.place(button_handle(Action::ToggleMaterialSidedness), side, top + 419, side_content_width, 27);
+        for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
+            positions.place(button_handle(material_texture_buttons[slot]), side, top + 160 + 53 * slot,
+                            side_content_width, 28);
+        }
+    }
     const auto color_start = light_color_top(selection_);
     for (int axis = 0; axis < 3; ++axis) {
         positions.place(fields_[static_cast<unsigned>(light_color_fields[axis])], side + axis * axis_pitch, color_start + 39, axis_width, 29);
@@ -632,12 +689,9 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                         events_.push_back({Action::CommitRenderParameter, static_cast<int>(index), value});
                     }
                 }
-            } else if (command >= field_base && command < field_base + fields_.size()) {
+            } else if (const auto field = std::ranges::find(fields_, reinterpret_cast<HWND>(lparam)); field != fields_.end()) {
                 if (notice == EN_KILLFOCUS) {
-                    const auto field = reinterpret_cast<HWND>(lparam);
-                    wchar_t value[128]{};
-                    GetWindowTextW(field, value, static_cast<int>(std::size(value)));
-                    events_.push_back({Action::CommitField, static_cast<int>(command - field_base), value});
+                    events_.push_back({Action::CommitField, static_cast<int>(field - fields_.begin()), control_text(*field)});
                 }
             } else if (notice <= 1) {
                 const HWND focused = GetFocus();
@@ -801,8 +855,10 @@ void Workspace::paint_details(HDC dc) const {
     const int axis_pitch = axis_width + 6;
     const int second = side + (end - side - 8) / 2 + 8;
     fill(dc, {side, top + bar, end, top + bar + 1}, line);
-    if (panel_ != Panel::Inspector) {
+    if (panel_ == Panel::SceneSettings) {
         paint_settings(dc, side);
+    } else if (panel_ == Panel::Material) {
+        paint_material(dc, side, end);
     } else if (selection_ == no_selection) {
         label(dc, heading_, {side, top + 52, end, top + 76}, L"No selection", text);
         label(dc, body_, {side, top + 79, end, top + 103}, frame_.output == Output::ShadowMap ?
@@ -855,6 +911,35 @@ void Workspace::paint_details(HDC dc) const {
             label(dc, body_, {side + axis * axis_pitch, axis_y, side + axis * axis_pitch + axis_width, axis_y + 21},
                   std::wstring(1, L"XYZ"[axis]), muted);
         }
+    }
+}
+
+void Workspace::paint_material(HDC dc, int side, int end) const {
+    label(dc, heading_, {side, top + 47, end, top + 72}, L"Material", accent);
+    label(dc, body_, {side, top + 73, end, top + 94}, material_name_, muted);
+    const auto property_label = [&](MaterialProperty property, RECT area) {
+        const auto index = static_cast<unsigned>(property);
+        label(dc, body_, area, material_labels[index], material_overrides_[index] ? accent : muted);
+    };
+    if (material_textures_) {
+        for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
+            const int y = top + 140 + 53 * slot;
+            property_label(static_cast<MaterialProperty>(first_texture_property + slot), {side, y, end, y + 20});
+        }
+        return;
+    }
+    const int second = side + (end - side - 8) / 2 + 8;
+    for (const auto &row : material_pairs) {
+        const int y = top + row.y - 21;
+        property_label(row.left_property, {side, y, second - 8, y + 21});
+        property_label(row.right_property, {second, y, end, y + 21});
+    }
+    label(dc, heading_, {side, top + 340, end, top + 361}, L"Emission (cd/m\u00B2)",
+          material_overrides_[static_cast<unsigned>(MaterialProperty::Emission)] ? accent : text);
+    const int axis_width = (end - side - 12) / 3;
+    for (int axis = 0; axis < 3; ++axis) {
+        const int x = side + axis * (axis_width + 6);
+        label(dc, body_, {x, top + 361, x + axis_width, top + 381}, std::wstring_view(L"RGB" + axis, 1), muted);
     }
 }
 
@@ -974,7 +1059,8 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
             std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
             std::pair{Action::ToggleLightShadows, light_shadows_},
-            std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
+            std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling},
+            std::pair{Action::ToggleMaterialSidedness, material_double_sided_}
         };
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
@@ -983,6 +1069,8 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
                             (action == Action::ToggleViewportFocus && focus_viewport_) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
                             (action == Action::Settings && panel_ == Panel::SceneSettings) ||
+                            (action == Action::MaterialSurface && !material_textures_) ||
+                            (action == Action::MaterialTextures && material_textures_) ||
                             item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
@@ -997,12 +1085,15 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         if (action == Action::OpenColor) {
             fill(dc, {rect.left + 9, rect.top + 7, rect.left + 39, rect.bottom - 7}, color_);
         }
-        wchar_t value[64]{};
-        GetWindowTextW(item.hwndItem, value, static_cast<int>(std::size(value)));
-        if (action == Action::ViewModeMenu) {
-            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value, accent);
+        wchar_t caption[256]{};
+        const auto length = GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
+        const std::wstring_view value(caption, static_cast<std::size_t>(length));
+        const bool texture_slot = action >= Action::MaterialBaseColorTexture && action <= Action::MaterialEmissiveTexture;
+        if (action == Action::ViewModeMenu || texture_slot) {
+            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value,
+                  texture_slot ? (enabled ? text : muted) : accent);
             const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-            SetDCPenColor(dc, accent);
+            SetDCPenColor(dc, enabled ? accent : muted);
             const int x = rect.right - 13;
             const int y = (rect.top + rect.bottom) / 2;
             const POINT caret[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
@@ -1087,7 +1178,16 @@ void Workspace::set_field(Field id, const std::wstring &value, bool visible) {
         SetWindowTextW(field, value.c_str());
     }
     field_visible_[static_cast<unsigned>(id)] = visible;
-    ShowWindow(field, visible && !focus_viewport_ && layout_preferences_.details_visible && panel_ == Panel::Inspector ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(field, visible && !focus_viewport_ && layout_preferences_.details_visible && field_on_panel(id)
+              ? SW_SHOWNOACTIVATE : SW_HIDE);
+}
+
+bool Workspace::field_on_panel(Field field) const {
+    if (panel_ == Panel::Inspector) {
+        return field < Field::Opacity;
+    }
+    return panel_ == Panel::Material && !material_textures_ &&
+           (field == Field::Roughness || field == Field::Metallic || field >= Field::Opacity);
 }
 
 void Workspace::set_inspector(const scene::SceneDocument &document, int selection) {
@@ -1101,6 +1201,19 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const bool show_light = local_light || selection == light_selection;
     const bool spotlight = local_light && object->shape == scene::Shape::SpotLight;
     const bool surface = object && scene::has_geometry(object->shape);
+    material_name_ = surface ? wide(object->name) : L"";
+    material_surface_ = surface;
+    material_mesh_ = surface && object->shape == scene::Shape::Mesh;
+    material_double_sided_ = material_mesh_ && object->material.double_sided;
+    if (!material_surface_ && panel_ == Panel::Material) {
+        panel_ = Panel::Inspector;
+    }
+    if (!material_surface_) {
+        material_textures_ = false;
+    }
+    for (unsigned index = 0; index < material_overrides_.size(); ++index) {
+        material_overrides_[index] = surface && scene::material_overridden(*object, static_cast<MaterialProperty>(index));
+    }
     const auto position_text = [&](float value) {
         return object ? scene::format_distance_meters(value, always_meters_) : display_number(value);
     };
@@ -1118,7 +1231,32 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::Depth, size_text(size.z), surface && object->shape != scene::Shape::Column);
     set_field(Field::Roughness, surface ? display_number(object->material.roughness) : L"", surface);
     set_field(Field::Metallic, surface ? display_number(object->material.metallic) : L"", surface);
+    set_field(Field::Opacity, surface ? display_number(object->material.opacity) : L"", surface);
+    set_field(Field::AlphaCutoff, surface ? display_number(object->material.alpha_cutoff) : L"", surface);
+    set_field(Field::NormalScale, surface ? display_number(object->material.normal_scale) : L"", surface);
+    set_field(Field::OcclusionStrength, surface ? display_number(object->material.occlusion_strength) : L"", surface);
+    const auto emission = surface ? object->material.emission : DirectX::XMFLOAT3{};
+    set_field(Field::EmissionRed, display_number(emission.x), surface);
+    set_field(Field::EmissionGreen, display_number(emission.y), surface);
+    set_field(Field::EmissionBlue, display_number(emission.z), surface);
     color_ = surface ? swatch(object->material.base_color) : 0;
+    for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
+        const auto handle = button_handle(material_texture_buttons[slot]);
+        const auto property = static_cast<MaterialProperty>(first_texture_property + slot);
+        const bool available = material_surface_ && scene::material_property_available(*object, property);
+        std::wstring name = L"No compatible UVs";
+        if (available) {
+            const auto &source = scene::material_texture_source(*object, property);
+            if (!source.empty()) {
+                name = source.filename().wstring();
+            } else {
+                name = scene::material_texture(*object, property).image ? L"Inherited from glTF" : L"No texture";
+            }
+        }
+        SetWindowTextW(handle, name.c_str());
+        EnableWindow(handle, available);
+    }
+    EnableWindow(button_handle(Action::ResetMaterial), std::ranges::any_of(material_overrides_, std::identity{}));
     const auto light_color = local_light ? object->light.color : document.directional_color;
     set_field(Field::LightRed, display_number(light_color.x), show_light);
     set_field(Field::LightGreen, display_number(light_color.y), show_light);
@@ -1284,25 +1422,93 @@ void Workspace::show_view_picker() {
 }
 
 void Workspace::show_panel(Panel page) {
-    if (panel_ == page) {
+    if (panel_ == page || (page == Panel::Material && !material_surface_)) {
         return;
     }
+    panel_ = page;
     auto preferences = layout_preferences_;
     preferences.scene_settings = page == Panel::SceneSettings;
     apply_layout(preferences);
 }
 
+void Workspace::show_material_textures(bool textures) {
+    if (textures && !material_surface_) {
+        return;
+    }
+    material_textures_ = textures;
+    sync_panels();
+    InvalidateRect(button_handle(Action::MaterialSurface), nullptr, FALSE);
+    InvalidateRect(button_handle(Action::MaterialTextures), nullptr, FALSE);
+    InvalidateRect(window_.handle(), &regions_.details, FALSE);
+}
+
+Workspace::MaterialTextureAction Workspace::material_texture_menu(const scene::SceneObject &object,
+                                                                 MaterialProperty property) {
+    enum Item { choose = 1, clear, reset };
+    const auto menu = CreatePopupMenu();
+    AppendMenuW(menu, MF_STRING, choose, L"Choose image...");
+    AppendMenuW(menu, MF_STRING | (scene::material_texture(object, property).image ? 0 : MF_GRAYED), clear, L"Clear texture");
+    AppendMenuW(menu, MF_STRING | (scene::material_overridden(object, property) ? 0 : MF_GRAYED), reset, L"Restore inherited texture");
+    const auto slot = static_cast<unsigned>(property) - first_texture_property;
+    RECT anchor{};
+    GetWindowRect(button_handle(material_texture_buttons[slot]), &anchor);
+    const auto item = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
+                                     0, window_.handle(), nullptr);
+    DestroyMenu(menu);
+    switch (item) {
+        case choose: return MaterialTextureAction::Choose;
+        case clear: return MaterialTextureAction::Clear;
+        case reset: return MaterialTextureAction::Reset;
+        default: return MaterialTextureAction::None;
+    }
+}
+
+std::optional<MaterialProperty> Workspace::material_reset_menu() {
+    const auto menu = CreatePopupMenu();
+    for (unsigned index = 0; index < material_overrides_.size(); ++index) {
+        if (material_overrides_[index]) {
+            AppendMenuW(menu, MF_STRING, index + 1, material_labels[index]);
+        }
+    }
+    constexpr auto reset_all = static_cast<unsigned>(MaterialProperty::Count) + 1;
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING, reset_all, L"Reset all overrides");
+    RECT anchor{};
+    GetWindowRect(button_handle(Action::ResetMaterial), &anchor);
+    const auto item = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY | TPM_BOTTOMALIGN, anchor.left, anchor.top,
+                                     0, window_.handle(), nullptr);
+    DestroyMenu(menu);
+    return item > 0 ? std::optional{static_cast<MaterialProperty>(item - 1)} : std::nullopt;
+}
+
 void Workspace::sync_panels() {
     const bool details_visible = !focus_viewport_ && layout_preferences_.details_visible;
     const bool inspect = details_visible && panel_ == Panel::Inspector;
-    ShowWindow(button_handle(Action::Inspector), details_visible ? SW_SHOWNA : SW_HIDE);
+    const bool material = details_visible && panel_ == Panel::Material;
+    const auto details = button_handle(Action::Inspector);
+    const auto details_caption = panel_ == Panel::Material ? L"\u2039 Details" : L"Details";
+    if (control_text(details) != details_caption) {
+        SetWindowTextW(details, details_caption);
+    }
+    ShowWindow(details, details_visible ? SW_SHOWNA : SW_HIDE);
     ShowWindow(button_handle(Action::Settings), details_visible ? SW_SHOWNA : SW_HIDE);
     for (unsigned index = 0; index < fields_.size(); ++index) {
-        ShowWindow(fields_[index], inspect && field_visible_[index] ? SW_SHOWNOACTIVATE : SW_HIDE);
+        ShowWindow(fields_[index], details_visible && field_visible_[index] && field_on_panel(static_cast<Field>(index))
+                   ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
     ShowWindow(button_handle(Action::UseCamera), inspect ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
-    ShowWindow(button_handle(Action::OpenColor), inspect && selection_ >= 0 && scene::has_geometry(object_shapes_[selection_]) ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(button_handle(Action::OpenColor), material_surface_ && (inspect || (material && !material_textures_))
+               ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(button_handle(Action::EditMaterial), inspect && material_surface_ ? SW_SHOWNOACTIVATE : SW_HIDE);
+    for (const auto action : {Action::MaterialSurface, Action::MaterialTextures, Action::ResetMaterial}) {
+        ShowWindow(button_handle(action), material ? SW_SHOWNOACTIVATE : SW_HIDE);
+    }
+    ShowWindow(button_handle(Action::ToggleMaterialSidedness), material && !material_textures_ && material_mesh_
+               ? SW_SHOWNOACTIVATE : SW_HIDE);
+    for (const auto action : material_texture_buttons) {
+        ShowWindow(button_handle(action), material && material_textures_ ? SW_SHOWNOACTIVATE : SW_HIDE);
+    }
     ShowWindow(button_handle(Action::ToggleLightShadows), inspect && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool scene_visible = details_visible && panel_ == Panel::SceneSettings;
     const bool lighting = scene_visible && category_ == SettingsCategory::Lighting;
@@ -1581,10 +1787,11 @@ std::optional<DirectX::XMFLOAT3> Workspace::pick_color(DirectX::XMFLOAT3 current
     CHOOSECOLORW choice{};
     choice.lStructSize = sizeof(choice);
     choice.hwndOwner = window_.handle();
-    choice.rgbResult = swatch(current);
+    const auto original = swatch(current);
+    choice.rgbResult = original;
     choice.lpCustColors = palette;
     choice.Flags = CC_RGBINIT | CC_FULLOPEN;
-    if (!ChooseColorW(&choice)) {
+    if (!ChooseColorW(&choice) || choice.rgbResult == original) {
         return std::nullopt;
     }
     const auto channel = [](unsigned value) {
