@@ -73,12 +73,6 @@ box 0 -0.1 0    10 0.2 10   0.5 0.5 0.5
 column 0 0 0    0.35 1.5    0.7 0.4 0.2    "Test column" surface 0.35 0.8
 ```
 
-## TajsGodot porting references
-
-TajsRenderer's C++ implementation lives under `servers/rendering/renderer_rd/tajs/` and its shader sources under `servers/rendering/renderer_rd/shaders/tajs/`. Use them as references and build each port against TajsEngine's own interfaces.
-
-The standalone renderer adapts exact vertex identity and indexed raster submission from the old geometry path. Its soft mode adapts TajsGodot's texel-scaled bias and receiver-plane depth correction and adds a directional blocker search. The ambient-occlusion pass uses the Intel ASSAO disk samples and falloff from TajsGodot with depth-derived normals. The material path adapts the old opaque BRDF. [Third-party notices](third-party-notices.txt) ship alongside the compiled shaders.
-
 | Area | Standalone inputs needed for the next port |
 | --- | --- |
 | Frame products and culling | Stable instance and material IDs, surface normals, GPU scene residency, and a D3D12 indirect submission format |
