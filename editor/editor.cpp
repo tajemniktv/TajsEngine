@@ -809,7 +809,7 @@ private:
         const unsigned first_light_value = static_cast<unsigned>(Field::LightRed);
         const unsigned last_light_value = static_cast<unsigned>(Field::SpotOuter);
         if (field == roughness || field == static_cast<unsigned>(Field::Metallic) ||
-            (field >= static_cast<unsigned>(Field::Opacity) && field < static_cast<unsigned>(Field::Count))) {
+            (field >= static_cast<unsigned>(Field::Opacity) && field < static_cast<unsigned>(Field::OpticalX))) {
             if (object && scene::has_geometry(object->shape) &&
                 edit_material_field(document, *object, static_cast<Field>(field), value)) {
                 change(std::move(document), current_.selection);
@@ -884,6 +884,37 @@ private:
         }
         channel = number_from(text, std::numeric_limits<float>::max());
         return scene::set_material_property(document, object.id, MaterialProperty::Emission, emission);
+    }
+
+    void edit_optical_material(const Event &event) {
+        using scene::MaterialProperty;
+        const int index = selection_index();
+        if (index < 0 || !scene::has_geometry(current_.document.objects[index].shape)) {
+            return;
+        }
+        auto document = current_.document;
+        const auto &object = document.objects[index];
+        const auto property = static_cast<MaterialProperty>(event.material_property);
+        auto value = scene::material_property_value(object, property);
+        if (auto *scalar = std::get_if<float>(&value)) {
+            const bool distance = property == MaterialProperty::Thickness || property == MaterialProperty::AttenuationDistance;
+            if (displayed_value(*scalar, distance) == event.value) {
+                return;
+            }
+            *scalar = distance ? scene::parse_distance_meters(utf8(event.value))
+                               : number_from(event.value, std::numeric_limits<float>::max());
+        } else if (auto *color = std::get_if<XMFLOAT3>(&value)) {
+            auto &channel = axis(*color, static_cast<unsigned>(event.index) - static_cast<unsigned>(Field::OpticalX));
+            if (displayed_value(channel) == event.value) {
+                return;
+            }
+            channel = number_from(event.value, std::numeric_limits<float>::max());
+        } else {
+            return;
+        }
+        if (scene::set_material_property(document, object.id, property, value)) {
+            change(std::move(document), current_.selection);
+        }
     }
 
     void reset_material() {
@@ -1089,7 +1120,11 @@ private:
             case Action::CommitField:
                 if (cancel_field_ != event.index) {
                     try {
-                        change_field(static_cast<unsigned>(event.index), event.value);
+                        if (event.material_property != 0) {
+                            edit_optical_material(event);
+                        } else {
+                            change_field(static_cast<unsigned>(event.index), event.value);
+                        }
                     } catch (...) {
                         sync_inspector();
                         throw;
@@ -1112,9 +1147,20 @@ private:
                 }
                 break;
             case Action::EditMaterial: workspace_.show_panel(Workspace::Panel::Material); break;
-            case Action::MaterialSurface: workspace_.show_material_textures(false); break;
-            case Action::MaterialTextures: workspace_.show_material_textures(true); break;
+            case Action::MaterialSurface: workspace_.show_material_page(Workspace::MaterialPage::Surface); break;
+            case Action::MaterialOptics: workspace_.show_material_page(Workspace::MaterialPage::Optics); break;
+            case Action::MaterialTextures: workspace_.show_material_page(Workspace::MaterialPage::Textures); break;
             case Action::ResetMaterial: reset_material(); break;
+            case Action::ToggleOpticalValue:
+                if (const int index = selection_index(); index >= 0 && scene::has_geometry(current_.document.objects[index].shape) &&
+                    event.index == static_cast<int>(scene::MaterialProperty::Unlit)) {
+                    auto document = current_.document;
+                    const auto &object = document.objects[index];
+                    if (scene::set_material_property(document, object.id, scene::MaterialProperty::Unlit, !object.material.unlit)) {
+                        change(std::move(document), current_.selection);
+                    }
+                }
+                break;
             case Action::ToggleMaterialSidedness:
                 if (const int index = selection_index(); index >= 0 && current_.document.objects[index].shape == Shape::Mesh) {
                     auto document = current_.document;
@@ -1130,9 +1176,7 @@ private:
             case Action::MaterialNormalTexture:
             case Action::MaterialOcclusionTexture:
             case Action::MaterialEmissiveTexture:
-                edit_material_texture(static_cast<scene::MaterialProperty>(
-                    static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture) +
-                    static_cast<unsigned>(event.action) - static_cast<unsigned>(Action::MaterialBaseColorTexture)));
+                edit_material_texture(static_cast<scene::MaterialProperty>(event.index));
                 break;
             case Action::ToggleLightShadows:
                 if (const int index = selection_index(); index >= 0 &&

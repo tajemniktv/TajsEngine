@@ -4,26 +4,17 @@ import transport.ray_query;
 import transport.ray_surface;
 import emitters.environment;
 import materials.pbr;
+import materials.environment_lighting;
 
 Texture2D<float4> reflection_source : register(t125);
 Texture2D<float4> reflection_geometric_normal : register(t123);
 
 float3 reflected_surface_radiance(RayHit hit, float3 view) {
     const RaySurfaceMaterial material = ray_surface_material(hit, view);
-    float3 ambient;
-    if (environment_controls.w != 0.0) {
-        const float nv = saturate(dot(material.normal, view));
-        const float3 diffuse = material.base_color * (1.0 - material.metallic) *
-            filtered_environment(material.normal, 0.85) * pbr_dielectric_transmittance(nv);
-        const float3 f0 = pbr_normal_reflectance(material.base_color, material.metallic);
-        const float3 fresnel = lerp(f0, float3(1.0), pbr_schlick_weight(nv));
-        const float3 specular = filtered_environment(reflect(-view, material.normal), material.roughness) * fresnel;
-        ambient = diffuse + specular;
-    } else {
-        ambient = pbr_ambient_light(material.base_color, material.roughness, material.metallic, material.normal, view,
-                                    float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36));
+    if (material.pbr.unlit) {
+        return material.emission;
     }
-    return material.emission + ray_surface_direct(hit, material, view) + ambient;
+    return material.emission + ray_surface_direct(hit, material, view) + material_environment(material.pbr, view);
 }
 
 float4 HybridReflections(float4 position : SV_Position) : SV_Target0 {

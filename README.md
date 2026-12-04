@@ -32,7 +32,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
-| Details → Edit material | Author surface factors, emission, cutout coverage, and texture overrides |
+| Details → Edit material | Author surface factors, emission, texture overrides, and optical material layers |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |

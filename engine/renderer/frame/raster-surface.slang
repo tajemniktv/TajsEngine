@@ -1,6 +1,7 @@
 module raster_surface;
 
 import frame.frame_data;
+import materials.material_layers;
 
 public struct Vertex {
     public float3 position : POSITION;
@@ -21,6 +22,15 @@ public struct Vertex {
     public float4 emission_cutoff : MATERIAL1;
     public uint4 textures : MATERIAL2;
     public uint2 emissive_sided : MATERIAL3;
+    public float4 dielectric : MATERIAL4;
+    public float4 coat : MATERIAL5;
+    public float4 sheen : MATERIAL6;
+    public float4 transmission : MATERIAL7;
+    public float4 attenuation : MATERIAL8;
+    public float4 diffuse_transmission : MATERIAL9;
+    public uint4 maps0 : MATERIAL10;
+    public uint4 maps1 : MATERIAL11;
+    public uint4 maps2 : MATERIAL12;
 };
 
 public struct Surface {
@@ -35,7 +45,21 @@ public struct Surface {
     public nointerpolation float4 emission_cutoff : MATERIAL1;
     public nointerpolation uint4 textures : MATERIAL2;
     public nointerpolation uint2 emissive_sided : MATERIAL3;
+    public nointerpolation float4 dielectric : MATERIAL4;
+    public nointerpolation float4 coat : MATERIAL5;
+    public nointerpolation float4 sheen : MATERIAL6;
+    public nointerpolation float4 transmission : MATERIAL7;
+    public nointerpolation float4 attenuation : MATERIAL8;
+    public nointerpolation float4 diffuse_transmission : MATERIAL9;
+    public nointerpolation uint4 maps0 : MATERIAL10;
+    public nointerpolation uint4 maps1 : MATERIAL11;
+    public nointerpolation uint4 maps2 : MATERIAL12;
 };
+
+public GpuMaterialLayers surface_layers(Surface input) {
+    return {input.dielectric, input.coat, input.sheen, input.transmission, input.attenuation,
+            input.diffuse_transmission, input.maps0, input.maps1, input.maps2};
+}
 
 float3 instance_direction(Vertex input, float3 vector) {
     return vector.x * input.axis_x + vector.y * input.axis_y + vector.z * input.axis_z;
@@ -55,5 +79,14 @@ public Surface instance_surface(Vertex input) {
     output.emission_cutoff = input.emission_cutoff;
     output.textures = input.textures;
     output.emissive_sided = input.emissive_sided;
+    output.dielectric = input.dielectric;
+    output.coat = input.coat;
+    output.sheen = input.sheen;
+    output.transmission = input.transmission;
+    output.attenuation = input.attenuation;
+    output.diffuse_transmission = input.diffuse_transmission;
+    output.maps0 = input.maps0;
+    output.maps1 = input.maps1;
+    output.maps2 = input.maps2;
     return output;
 }

@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_asset.h"
+#include "engine/renderer/materials/material_layers.h"
 #include "engine/scene/document.h"
 
 #include <array>
@@ -21,6 +22,7 @@ struct InstanceData {
     DirectX::XMFLOAT4 emission_cutoff{};
     std::array<std::uint32_t, 5> textures{};
     std::uint32_t double_sided = 0;
+    GpuMaterialLayers layers;
 };
 
 struct SceneInstance {

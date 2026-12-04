@@ -3,16 +3,14 @@ module ray_surface;
 import frame.frame_data;
 import emitters.lights;
 import materials.material_sampling;
+import materials.material_layers;
 import materials.pbr;
 import transport.ray_query;
 
 public struct RaySurfaceMaterial {
-    public float3 base_color;
     public float3 emission;
     public float3 geometric_normal;
-    public float3 normal;
-    public float roughness;
-    public float metallic;
+    public PbrSurface pbr;
 };
 
 public float3 ray_surface_normalize(float3 vector, float3 fallback) {
@@ -25,33 +23,23 @@ float4 ray_surface_texture(uint binding, RayHit hit) {
     return sample_material_texture_base_level(binding, uv);
 }
 
-float3 unpack_normal(uint code, float3 fallback) {
-    if (code == 0x80008000u) {
-        return fallback;
-    }
-    const float2 oct = float2(int(code << 16u) >> 16, int(code) >> 16) / 32767.0;
-    float3 normal = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
-    const float2 signs = float2(normal.x >= 0.0 ? 1.0 : -1.0, normal.y >= 0.0 ? 1.0 : -1.0);
-    normal.xy -= max(0.0, -normal.z) * signs;
-    return normalize(normal);
-}
-
-float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial material) {
+float3 ray_surface_normal(RayHit hit, float3 geometric) {
     const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
     const float3x3 world_to_local = (float3x3)ray_instances[hit.instance].world_to_local;
-    const float3 a = unpack_normal(triangle.normal_a, 0.0);
-    const float3 b = unpack_normal(triangle.normal_b, 0.0);
-    const float3 c = unpack_normal(triangle.normal_c, 0.0);
+    const float3 a = ray_unpack_normal(triangle.normal_a, 0.0);
+    const float3 b = ray_unpack_normal(triangle.normal_b, 0.0);
+    const float3 c = ray_unpack_normal(triangle.normal_c, 0.0);
     const float3 local_normal = a + hit.barycentrics.x * (b - a) + hit.barycentrics.y * (c - a);
-    float3 normal = ray_surface_normalize(mul(world_to_local, local_normal), geometric);
-    if (dot(normal, geometric) < 0.0) {
-        normal = -normal;
-    }
+    const float3 normal = ray_surface_normalize(mul(world_to_local, local_normal), geometric);
+    return dot(normal, geometric) >= 0.0 ? normal : -normal;
+}
 
-    const uint binding = material.textures.z;
+float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale) {
     if ((binding & 65535u) == 0u) {
         return normal;
     }
+    const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
+    const float3x3 world_to_local = (float3x3)ray_instances[hit.instance].world_to_local;
     const bool second_uv = (binding & 65536u) != 0u;
     const float2 uv_a = second_uv ? triangle.uv1_a : triangle.uv0_a;
     const float2 uv_b = second_uv ? triangle.uv1_b : triangle.uv0_b;
@@ -84,22 +72,32 @@ float3 ray_surface_shading_normal(RayHit hit, float3 geometric, RayGpuMaterial m
     const float3 cross_bitangent = cross(normal, tangent);
     const float sign = dot(cross_bitangent, bitangent) < 0.0 ? -1.0 : 1.0;
     float3 mapped = 2.0 * ray_surface_texture(binding, hit).xyz - 1.0;
-    mapped.xy *= material.material_factors.z;
+    mapped.xy *= scale;
     return ray_surface_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + normal * mapped.z, normal);
 }
 
 public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view) {
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
-    material.base_color = saturate(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb);
+    const float3 color = saturate(source.color_opacity.rgb * ray_surface_texture(source.textures.x, hit).rgb);
     material.emission = max(source.emission_cutoff.rgb * ray_surface_texture(source.emissive_sided.x, hit).rgb, 0.0);
     const float2 packed = ray_surface_texture(source.textures.y, hit).gb;
-    material.roughness = clamp(source.material_factors.x * packed.x, pbr_min_roughness, 1.0);
-    material.metallic = saturate(source.material_factors.y * packed.y);
+    const float2 factors = saturate(source.material_factors.xy * packed);
     material.geometric_normal = dot(hit.geometric_normal, view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
-    material.normal = ray_surface_shading_normal(hit, material.geometric_normal, source);
-    if (dot(material.normal, view) <= 0.0 || dot(material.normal, material.geometric_normal) <= 0.0) {
-        material.normal = material.geometric_normal;
+    const float3 surface_normal = ray_surface_normal(hit, material.geometric_normal);
+    float3 normal = ray_surface_map(hit, surface_normal, source.textures.z, source.material_factors.z);
+    if (dot(normal, view) <= 0.0 || dot(normal, material.geometric_normal) <= 0.0) {
+        normal = material.geometric_normal;
+    }
+    float3 coat_normal = ray_surface_map(hit, surface_normal, source.layers.maps1.x, source.layers.coat.w);
+    if (dot(coat_normal, view) <= 0.0 || dot(coat_normal, material.geometric_normal) <= 0.0) {
+        coat_normal = material.geometric_normal;
+    }
+    material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal, float4(hit.uv0, hit.uv1), true);
+    if (material.pbr.unlit) {
+        material.emission = color;
+    } else if (material.pbr.coat > 0.0) {
+        material.emission *= pbr_coat_transmittance(material.pbr.coat, dot(coat_normal, view));
     }
     return material;
 }
@@ -110,6 +108,9 @@ public float ray_surface_bias(float3 position) {
 
 public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias) {
     float3 result = 0.0;
+    if (material.pbr.unlit) {
+        return result;
+    }
     uint light_count, stride;
     scene_lights.GetDimensions(light_count, stride);
     [loop] for (uint index = 0u; index < light_count; ++index) {
@@ -120,17 +121,21 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         if (light.kind != 0u && !local_light_incident(light, hit.position, direction, incident, distance)) {
             continue;
         }
-        if (dot(material.geometric_normal, direction) <= 0.0 || dot(material.normal, direction) <= 0.0) {
+        const float side = dot(material.geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
+        if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0) {
+            continue;
+        }
+        const float3 response = pbr_evaluate(material.pbr, view, direction);
+        if (!any(response > 0.0)) {
             continue;
         }
         if (light.shadows != 0u) {
-            const float3 shadow_origin = hit.position + (material.geometric_normal + direction) * bias;
+            const float3 shadow_origin = hit.position + (side * material.geometric_normal + direction) * bias;
             if (ray_occluded(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias), true)) {
                 continue;
             }
         }
-        result += pbr_direct_light(material.base_color, material.roughness, material.metallic,
-                                   material.normal, view, direction) * incident;
+        result += response * incident;
     }
     return result;
 }

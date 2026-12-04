@@ -41,7 +41,16 @@ constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
     {"MATERIAL", 1, float4_format, 1, offsetof(InstanceData, emission_cutoff), per_instance, 1},
     {"MATERIAL", 2, DXGI_FORMAT_R32G32B32A32_UINT, 1, offsetof(InstanceData, textures), per_instance, 1},
     {"MATERIAL", 3, DXGI_FORMAT_R32G32_UINT, 1, offsetof(InstanceData, textures) + 4 * sizeof(std::uint32_t),
-     per_instance, 1}
+     per_instance, 1},
+    {"MATERIAL", 4, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, dielectric), per_instance, 1},
+    {"MATERIAL", 5, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, coat), per_instance, 1},
+    {"MATERIAL", 6, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, sheen), per_instance, 1},
+    {"MATERIAL", 7, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, transmission), per_instance, 1},
+    {"MATERIAL", 8, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, attenuation), per_instance, 1},
+    {"MATERIAL", 9, float4_format, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, diffuse_transmission), per_instance, 1},
+    {"MATERIAL", 10, DXGI_FORMAT_R32G32B32A32_UINT, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps), per_instance, 1},
+    {"MATERIAL", 11, DXGI_FORMAT_R32G32B32A32_UINT, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 16, per_instance, 1},
+    {"MATERIAL", 12, DXGI_FORMAT_R32G32B32A32_UINT, 1, offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 32, per_instance, 1},
 };
 
 D3D12_SHADER_BYTECODE bytecode(const std::vector<std::byte> &shader) {

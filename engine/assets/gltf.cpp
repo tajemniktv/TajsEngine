@@ -376,8 +376,8 @@ public:
         if (source->alpha_mode == cgltf_alpha_mode_blend) {
             throw std::runtime_error("glTF alpha BLEND materials are unsupported.");
         }
-        if (source->unlit || source->has_pbr_specular_glossiness) {
-            throw std::runtime_error("glTF unlit and specular-glossiness materials are unsupported.");
+        if (source->has_pbr_specular_glossiness) {
+            throw std::runtime_error("The archived glTF specular-glossiness material workflow is unsupported.");
         }
         const auto &pbr = source->pbr_metallic_roughness;
         material.base_color = {pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]};
@@ -388,7 +388,11 @@ public:
         material.alpha_cutoff = source->alpha_mode == cgltf_alpha_mode_mask ? source->alpha_cutoff : 0;
         material.normal_scale = source->normal_texture.texture ? source->normal_texture.scale : 1;
         material.occlusion_strength = source->occlusion_texture.texture ? source->occlusion_texture.scale : 1;
+        material.unlit = source->unlit != 0;
         const float strength = source->has_emissive_strength ? source->emissive_strength.emissive_strength : 1;
+        if (!std::isfinite(strength) || strength < 0) {
+            throw std::runtime_error("A glTF emissive strength must be finite and nonnegative.");
+        }
         material.emission = {source->emissive_factor[0] * strength, source->emissive_factor[1] * strength,
                              source->emissive_factor[2] * strength};
 
@@ -405,10 +409,81 @@ public:
         material.normal_texture = texture(source->normal_texture);
         material.occlusion_texture = texture(source->occlusion_texture);
         material.emissive_texture = texture(source->emissive_texture);
+        read_optical_extensions(*source, material);
         return material;
     }
 
 private:
+    void read_optical_extensions(const cgltf_material &source, SurfaceMaterial &material) {
+        const auto color = [](const float (&factor)[3]) { return XMFLOAT3{factor[0], factor[1], factor[2]}; };
+        if (source.has_ior) {
+            material.index_of_refraction = source.ior.ior;
+        }
+        if (source.has_specular) {
+            const auto &specular = source.specular;
+            material.specular_factor = specular.specular_factor;
+            material.specular_color = color(specular.specular_color_factor);
+            material.specular_texture = texture(specular.specular_texture);
+            material.specular_color_texture = texture(specular.specular_color_texture);
+        }
+        if (source.has_clearcoat) {
+            const auto &coat = source.clearcoat;
+            material.coat = coat.clearcoat_factor;
+            material.coat_roughness = coat.clearcoat_roughness_factor;
+            material.coat_normal_scale = coat.clearcoat_normal_texture.texture ? coat.clearcoat_normal_texture.scale : 1;
+            material.coat_texture = texture(coat.clearcoat_texture);
+            material.coat_roughness_texture = texture(coat.clearcoat_roughness_texture);
+            material.coat_normal_texture = texture(coat.clearcoat_normal_texture);
+        }
+        if (source.has_sheen) {
+            material.sheen_color = color(source.sheen.sheen_color_factor);
+            material.sheen_roughness = source.sheen.sheen_roughness_factor;
+            material.sheen_color_texture = texture(source.sheen.sheen_color_texture);
+            material.sheen_roughness_texture = texture(source.sheen.sheen_roughness_texture);
+        }
+        if (source.has_transmission) {
+            material.transmission = source.transmission.transmission_factor;
+            material.transmission_texture = texture(source.transmission.transmission_texture);
+        }
+        if (source.has_volume) {
+            const auto &volume = source.volume;
+            material.thickness_m = volume.thickness_factor;
+            material.attenuation_color = color(volume.attenuation_color);
+            if (!(volume.attenuation_distance > 0) || !std::isfinite(volume.attenuation_distance)) {
+                throw std::runtime_error("A glTF volume needs a positive attenuation distance.");
+            }
+            // cgltf represents the omitted (infinite) distance by FLT_MAX.
+            material.attenuation_distance_m = volume.attenuation_distance == std::numeric_limits<float>::max()
+                                              ? 0 : volume.attenuation_distance;
+            material.thickness_texture = texture(volume.thickness_texture);
+        }
+        if (source.has_diffuse_transmission) {
+            const auto &diffuse = source.diffuse_transmission;
+            material.diffuse_transmission = diffuse.diffuse_transmission_factor;
+            material.diffuse_transmission_color = color(diffuse.diffuse_transmission_color_factor);
+            material.diffuse_transmission_texture = texture(diffuse.diffuse_transmission_texture);
+            material.diffuse_transmission_color_texture = texture(diffuse.diffuse_transmission_color_texture);
+        }
+        if (source.has_dispersion) {
+            material.dispersion = source.dispersion.dispersion;
+        }
+
+        const std::array normalized{material.specular_factor, material.coat, material.coat_roughness,
+                                    material.sheen_color.x, material.sheen_color.y, material.sheen_color.z,
+                                    material.sheen_roughness, material.transmission, material.attenuation_color.x,
+                                    material.attenuation_color.y, material.attenuation_color.z,
+                                    material.diffuse_transmission, material.diffuse_transmission_color.x,
+                                    material.diffuse_transmission_color.y, material.diffuse_transmission_color.z};
+        const std::array positive{material.specular_color.x, material.specular_color.y, material.specular_color.z,
+                                  material.thickness_m, material.dispersion};
+        const float ior = material.index_of_refraction;
+        if (!std::ranges::all_of(normalized, [](float x) { return x >= 0 && x <= 1; }) ||
+            !std::ranges::all_of(positive, [](float x) { return std::isfinite(x) && x >= 0; }) ||
+            !std::isfinite(ior) || (ior != 0 && ior < 1) || !std::isfinite(material.coat_normal_scale)) {
+            throw std::runtime_error("A glTF material extension has an out-of-range factor.");
+        }
+    }
+
     std::shared_ptr<const ImageAsset> image(const cgltf_image &source) {
         auto &entry = images_[cgltf_image_index(&data_, &source)];
         if (!entry) {
@@ -555,7 +630,11 @@ std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialR
     mesh->material = materials.read(primitive.material);
     const auto &material = mesh->material;
     for (const auto *binding : {&material.base_color_texture, &material.metallic_roughness_texture, &material.normal_texture,
-                               &material.occlusion_texture, &material.emissive_texture}) {
+                               &material.occlusion_texture, &material.emissive_texture, &material.specular_texture,
+                               &material.specular_color_texture, &material.coat_texture, &material.coat_roughness_texture,
+                               &material.coat_normal_texture, &material.sheen_color_texture,
+                               &material.sheen_roughness_texture, &material.transmission_texture, &material.thickness_texture,
+                               &material.diffuse_transmission_texture, &material.diffuse_transmission_color_texture}) {
         if (binding->image && !(binding->texcoord == 0 ? uv0 : uv1)) {
             throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
         }
@@ -790,10 +869,32 @@ GltfAsset load_gltf(const std::filesystem::path &path) try {
         (data->asset.min_version && decoded_json_string(data->asset.min_version) != "2.0")) {
         throw std::runtime_error("Only glTF asset version 2.0 is supported.");
     }
+    constexpr std::string_view supported_extensions[]{
+        "KHR_materials_emissive_strength", "KHR_materials_ior", "KHR_materials_specular", "KHR_materials_clearcoat",
+        "KHR_materials_sheen", "KHR_materials_transmission", "KHR_materials_volume", "KHR_materials_diffuse_transmission",
+        "KHR_materials_dispersion", "KHR_materials_unlit",
+        // Asset metadata does not affect rendering. Accept both the archived and current names.
+        "KHR_xmp", "KHR_xmp_json_ld",
+    };
     for (const auto *extension : std::span(data->extensions_required, data->extensions_required_count)) {
-        if (std::string_view(extension) != "KHR_materials_emissive_strength") {
-            throw std::runtime_error("Required glTF extension is unsupported: " + std::string(extension));
+        const auto name = decoded_json_string(extension);
+        if (!std::ranges::contains(supported_extensions, name)) {
+            throw std::runtime_error("Required glTF extension is unsupported: " + name);
         }
+    }
+    for (const auto *extension : std::span(data->extensions_used, data->extensions_used_count)) {
+        const auto name = decoded_json_string(extension);
+        if (name.starts_with("KHR_materials_") && !std::ranges::contains(supported_extensions, name)) {
+            core::log_format(core::LogLevel::Warning, "assets",
+                             "glTF optional material extension {} is unsupported. Using supported material inputs.", name);
+        }
+    }
+    if (std::ranges::any_of(std::span(data->materials, data->materials_count), [](const cgltf_material &material) {
+            return material.has_ior && material.ior.ior == 0 &&
+                   material.has_transmission && material.transmission.transmission_factor > 0;
+        })) {
+        core::log(core::LogLevel::Warning, "assets",
+                  "glTF IOR zero uses reflection-only compatibility mode for specular transmission.");
     }
     SourcePayload payload(path.parent_path());
     load_buffers(*data, payload, buffers);

@@ -207,6 +207,69 @@ void check_rejected(const std::filesystem::path &path, std::string_view error) {
     }
     throw std::runtime_error("invalid glTF fixture unexpectedly loaded");
 }
+
+void check_material_extensions(const std::filesystem::path &directory, std::string extended) {
+    replace(extended, R"("extensionsUsed": ["KHR_materials_emissive_strength"])",
+            R"("extensionsUsed": ["KHR_materials_emissive_strength","KHR_materials_ior","KHR_materials_specular",
+                "KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission","KHR_materials_volume",
+                "KHR_materials_diffuse_transmission","KHR_materials_dispersion"],
+               "extensionsRequired": ["KHR_materials_ior","KHR_materials_specular","KHR_materials_clearcoat",
+                "KHR_materials_sheen","KHR_materials_transmission","KHR_materials_volume",
+                "KHR_materials_diffuse_transmission","KHR_materials_dispersion"])");
+    replace(extended, R"("extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}})", R"(
+        "extensions": {
+            "KHR_materials_emissive_strength": {"emissiveStrength": 4},
+            "KHR_materials_ior": {"ior": 1.8},
+            "KHR_materials_specular": {"specularFactor": 0.5, "specularColorFactor": [1.5, 0.6, 0.7],
+                "specularTexture": {"index": 0, "texCoord": 1}, "specularColorTexture": {"index": 0, "texCoord": 1}},
+            "KHR_materials_clearcoat": {"clearcoatFactor": 0.9, "clearcoatRoughnessFactor": 0.2,
+                "clearcoatTexture": {"index": 0, "texCoord": 1}, "clearcoatRoughnessTexture": {"index": 0, "texCoord": 1},
+                "clearcoatNormalTexture": {"index": 0, "texCoord": 1, "scale": 0.75}},
+            "KHR_materials_sheen": {"sheenColorFactor": [0.1, 0.2, 0.4], "sheenRoughnessFactor": 0.8,
+                "sheenColorTexture": {"index": 0, "texCoord": 1}, "sheenRoughnessTexture": {"index": 0, "texCoord": 1}},
+            "KHR_materials_transmission": {"transmissionFactor": 0.45, "transmissionTexture": {"index": 0, "texCoord": 1}},
+            "KHR_materials_volume": {"thicknessFactor": 0.15, "thicknessTexture": {"index": 0, "texCoord": 1},
+                "attenuationColor": [0.4, 0.7, 0.9], "attenuationDistance": 0.75},
+            "KHR_materials_diffuse_transmission": {"diffuseTransmissionFactor": 0.1,
+                "diffuseTransmissionColorFactor": [0.6, 0.8, 1.0], "diffuseTransmissionTexture": {"index": 0, "texCoord": 1},
+                "diffuseTransmissionColorTexture": {"index": 0, "texCoord": 1}},
+            "KHR_materials_dispersion": {"dispersion": 0.23}
+        })");
+    const auto optical_path = directory / "optical.gltf";
+    write(optical_path, extended);
+    const auto asset = tajs::assets::load_gltf(optical_path);
+    check_asset(asset);
+    const auto &m = asset.meshes[0]->material;
+    require(near(m.index_of_refraction, 1.8f) && near(m.specular_factor, 0.5f) && near(m.specular_color.x, 1.5f) &&
+                near(m.coat, 0.9f) && near(m.coat_roughness, 0.2f) && near(m.coat_normal_scale, 0.75f) &&
+                near(m.sheen_color.z, 0.4f) && near(m.sheen_roughness, 0.8f) &&
+                near(m.transmission, 0.45f) && near(m.thickness_m, 0.15f) &&
+                near(m.attenuation_color.y, 0.7f) && near(m.attenuation_distance_m, 0.75f) &&
+                near(m.diffuse_transmission, 0.1f) && near(m.diffuse_transmission_color.x, 0.6f) &&
+                near(m.dispersion, 0.23f), "glTF optical extensions must retain their authored values");
+    for (const auto *map : {&m.specular_texture, &m.specular_color_texture, &m.coat_texture, &m.coat_roughness_texture,
+                           &m.coat_normal_texture, &m.sheen_color_texture, &m.sheen_roughness_texture,
+                           &m.transmission_texture, &m.thickness_texture, &m.diffuse_transmission_texture,
+                           &m.diffuse_transmission_color_texture}) {
+        require(*map == m.base_color_texture, "extension maps must preserve image sharing, UVs and sampler addressing");
+    }
+
+    auto omitted_distance = extended;
+    replace(omitted_distance, R"(, "attenuationDistance": 0.75)", "");
+    write(optical_path, omitted_distance);
+    require(tajs::assets::load_gltf(optical_path).meshes[0]->material.attenuation_distance_m == 0,
+            "The glTF infinite attenuation default must map to native zero");
+
+    auto invalid = extended;
+    replace(invalid, R"("ior": 1.8)", R"("ior": 0.5)");
+    write(optical_path, invalid);
+    check_rejected(optical_path, "extension has an out-of-range factor");
+
+    replace(extended, R"("ior": 1.8)", R"("ior": 0)");
+    write(optical_path, extended);
+    require(tajs::assets::load_gltf(optical_path).meshes[0]->material.index_of_refraction == 0,
+            "The Khronos IOR-zero compatibility sentinel must survive import");
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -230,6 +293,18 @@ int wmain(int argc, wchar_t **argv) {
 
         write(directory / L"embedded.glb", make_glb());
         check_asset(tajs::assets::load_gltf(directory / L"embedded.glb"));
+
+        check_material_extensions(directory, external);
+
+        auto unlit = external;
+        replace(unlit, R"("extensionsUsed": ["KHR_materials_emissive_strength"])",
+                R"("extensionsUsed": ["KHR_materials_unlit","KHR_xmp"],
+                   "extensionsRequired": ["KHR_materials_unlit","KHR_xmp"])");
+        replace(unlit, R"("extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}})",
+                R"("extensions": {"KHR_materials_unlit": {}})");
+        write(directory / "unlit.gltf", unlit);
+        require(tajs::assets::load_gltf(directory / "unlit.gltf").meshes[0]->material.unlit,
+                "Required unlit must survive import alongside metadata");
 
         auto malformed = external;
         replace(malformed, "\"byteOffset\": 52", "\"byteOffset\": 18446744073709551600");

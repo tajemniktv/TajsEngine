@@ -197,9 +197,9 @@ void read_object_options(std::istream &input, SceneObject &object, const std::fi
                     throw std::runtime_error(std::format("The mesh has no UVs for material option '{}'.", option));
                 }
                 read_texture_option(input, object, property, directory, *images);
-            } else if (property == MaterialProperty::BaseColor || property == MaterialProperty::Emission) {
+            } else if (const auto current = material_property_value(object, property); std::holds_alternative<Point>(current)) {
                 set_value(object, property, read_point(input));
-            } else if (property == MaterialProperty::DoubleSided) {
+            } else if (std::holds_alternative<bool>(current)) {
                 bool enabled = false;
                 read_flag(input, enabled);
                 set_value(object, property, enabled);
@@ -558,7 +558,7 @@ void write_material_options(std::ostream &target, const SceneObject &object,
             } else {
                 target << "none";
             }
-        } else if (const auto parameter = value(object, property); std::holds_alternative<Point>(parameter)) {
+        } else if (const auto parameter = material_property_value(object, property); std::holds_alternative<Point>(parameter)) {
             write_point(target, std::get<Point>(parameter));
         } else if (const auto *enabled = std::get_if<bool>(&parameter)) {
             target << (*enabled ? "true" : "false");

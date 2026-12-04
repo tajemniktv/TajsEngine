@@ -76,6 +76,17 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
         add(m.normal_texture, TextureColorSpace::Linear);
         add(m.occlusion_texture, TextureColorSpace::Linear);
         add(m.emissive_texture, TextureColorSpace::Srgb);
+        add(m.specular_texture, TextureColorSpace::Linear);
+        add(m.specular_color_texture, TextureColorSpace::Srgb);
+        add(m.coat_texture, TextureColorSpace::Linear);
+        add(m.coat_roughness_texture, TextureColorSpace::Linear);
+        add(m.coat_normal_texture, TextureColorSpace::Linear);
+        add(m.sheen_color_texture, TextureColorSpace::Srgb);
+        add(m.sheen_roughness_texture, TextureColorSpace::Linear);
+        add(m.transmission_texture, TextureColorSpace::Linear);
+        add(m.thickness_texture, TextureColorSpace::Linear);
+        add(m.diffuse_transmission_texture, TextureColorSpace::Linear);
+        add(m.diffuse_transmission_color_texture, TextureColorSpace::Srgb);
     }
 
     publication.entries.resize(std::max(current_.entries.size(), requests.size() + 1));

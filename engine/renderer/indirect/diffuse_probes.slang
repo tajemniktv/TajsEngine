@@ -4,6 +4,7 @@ import transport.ray_query;
 import transport.ray_surface;
 import emitters.environment;
 import materials.pbr;
+import materials.environment_lighting;
 
 static const uint probe_samples_per_axis = 8u;
 static const float3 probe_axes[probe_axis_count] = {
@@ -33,11 +34,12 @@ float probe_ray_bias(float3 position) {
 
 float3 probe_first_hit_radiance(RayHit hit, float3 view) {
     const RaySurfaceMaterial material = ray_surface_material(hit, view);
-    const float nv = saturate(dot(material.normal, view));
-    const float3 environment = environment_controls.w != 0.0 ? filtered_environment(material.normal, 0.85)
-                                                           : environment_radiance(material.normal);
-    const float3 diffuse_environment = material.base_color * (1.0 - material.metallic) *
-                                       pbr_dielectric_transmittance(nv) * environment;
+    if (material.pbr.unlit) {
+        return material.emission;
+    }
+    const float3 environment = environment_controls.w != 0.0 ? filtered_environment(material.pbr.normal, 0.85)
+                                                           : environment_radiance(material.pbr.normal);
+    const float3 diffuse_environment = material_diffuse_tint(material.pbr, view) * environment;
     return material.emission + ray_surface_direct(hit, material, view, probe_ray_bias(hit.position)) + diffuse_environment;
 }
 

@@ -74,7 +74,9 @@ void write_mesh(const std::filesystem::path &path, Fixture fixture) {
            << (fixture == Fixture::Original ? "0.8" : "0.4")
            << R"(,"baseColorTexture":{"index":0,"texCoord":1},"metallicFactor":)"
            << (fixture == Fixture::Original ? "0.25" : "0.9")
-           << R"(}},{"pbrMetallicRoughness":{"roughnessFactor":0.6}}],)"
+           << R"(},"extensions":{"KHR_materials_specular":{"specularFactor":)"
+           << (fixture == Fixture::Original ? "1" : "0.6")
+           << R"(}}},{"pbrMetallicRoughness":{"roughnessFactor":0.6}}],)"
            << R"("textures":[{"source":0,"sampler":0}],"images":[{"uri":"parent.png"}],"samplers":[{"wrapS":33071,"wrapT":33648}],)"
            << R"("buffers":[{"byteLength":60,"uri":"data:application/octet-stream;base64,)"
            << (fixture == Fixture::Original ? "AAAAAAAAAAAAAAAAAACAPwAAAAAAAAAAAAAAAAAAgD8AAAAAAAAAAAAAAAAAAIA/AAAAAAAAAAAAAIA/"
@@ -113,6 +115,14 @@ void check_material_authoring(const std::filesystem::path &directory, const std:
                 material_overridden(scene.objects[0], Metallic) &&
                 !set_material_property(scene, imported, Metallic, 0.25f),
             "Authoring the inherited metallic factor must persist an explicit override exactly once.");
+    require(set_material_property(scene, imported, SpecularFactor, 1.0f) &&
+                material_overridden(scene.objects[0], SpecularFactor) &&
+                set_material_property(scene, box, SpecularColor, DirectX::XMFLOAT3{1.5f, 1, 1}) &&
+                set_material_property(scene, box, IndexOfRefraction, 1.75f) &&
+                set_material_property(scene, box, AttenuationDistance, 0.25f) &&
+                set_material_property(scene, box, Unlit, true) &&
+                set_material_texture(scene, box, CoatNormalTexture, image),
+            "Native optics must support explicit inherited values, color and flag edits, and layer maps.");
     const auto saved = directory / "materials.scene";
     save_scene_file(saved, scene);
     write_mesh(source, Fixture::Reordered);
@@ -127,15 +137,24 @@ void check_material_authoring(const std::filesystem::path &directory, const std:
                 native.material.emission.x == 27 && native.material.emission.y == 3 &&
                 native.material.opacity == 0.5f && native.material.alpha_cutoff == 0.25f,
             "Reopening must retain equal-value overrides, explicit clears, sampler state, physical emission and coverage.");
+    require(reopened.objects[0].material.specular_factor == 1 && reopened.objects[2].material.specular_factor == 0.6f &&
+                std::get<DirectX::XMFLOAT3>(material_property_value(native, SpecularColor)).x == 1.5f &&
+                std::get<float>(material_property_value(native, IndexOfRefraction)) == 1.75f &&
+                std::get<float>(material_property_value(native, AttenuationDistance)) == 0.25f &&
+                std::get<bool>(material_property_value(native, Unlit)) &&
+                material_texture(native, CoatNormalTexture).image == material_texture(native, EmissiveTexture).image,
+            "Optical factors, typed property reads, and shared layer maps must survive a scene round trip.");
 
     const auto fresh = assets::load_gltf(source);
     require(reimport_mesh_asset(scene, source, fresh) == 3 &&
                 scene.objects[0].material.metallic == 0.25f && scene.objects[2].material.metallic == 0.9f &&
+                scene.objects[0].material.specular_factor == 1 && scene.objects[2].material.specular_factor == 0.6f &&
                 !material_texture(scene.objects[2], BaseColorTexture).image,
             "Reimport must retain explicit inherited-value and empty-texture overrides.");
     require(reset_material_property(reopened, imported, Metallic) &&
+                reset_material_property(reopened, imported, SpecularFactor) &&
                 reset_material_property(reopened, cleared, BaseColorTexture) &&
-                reopened.objects[0].material.metallic == 0.9f &&
+                reopened.objects[0].material.metallic == 0.9f && reopened.objects[0].material.specular_factor == 0.6f &&
                 material_texture(reopened.objects[2], BaseColorTexture).image ==
                     reopened.objects[2].mesh->material.base_color_texture.image &&
                 !material_overridden(reopened.objects[2], BaseColorTexture),

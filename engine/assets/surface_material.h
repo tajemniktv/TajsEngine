@@ -34,6 +34,29 @@ struct SurfaceMaterial {
     DirectX::XMFLOAT3 emission{};
     TextureBinding base_color_texture, metallic_roughness_texture, normal_texture, occlusion_texture, emissive_texture;
     bool double_sided = true;
+
+    float index_of_refraction = 1.5f;
+    float specular_factor = 1;
+    DirectX::XMFLOAT3 specular_color{1, 1, 1};
+    float coat = 0;
+    float coat_roughness = 0;
+    float coat_normal_scale = 1;
+    DirectX::XMFLOAT3 sheen_color{};
+    float sheen_roughness = 0;
+    float transmission = 0;
+    float thickness_m = 0;
+    DirectX::XMFLOAT3 attenuation_color{1, 1, 1};
+    float attenuation_distance_m = 0; // Zero denotes infinite attenuation distance.
+    float diffuse_transmission = 0;
+    DirectX::XMFLOAT3 diffuse_transmission_color{1, 1, 1};
+    float dispersion = 0;
+    bool unlit = false;
+
+    TextureBinding specular_texture, specular_color_texture;
+    TextureBinding coat_texture, coat_roughness_texture, coat_normal_texture;
+    TextureBinding sheen_color_texture, sheen_roughness_texture;
+    TextureBinding transmission_texture, thickness_texture;
+    TextureBinding diffuse_transmission_texture, diffuse_transmission_color_texture;
 };
 
 } // namespace tajs::assets

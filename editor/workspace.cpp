@@ -44,6 +44,8 @@ constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned asset_list_id = 459;
 constexpr unsigned outliner_search_id = 460;
 constexpr unsigned asset_search_id = 461;
+constexpr unsigned optical_choice_id = 462;
+constexpr unsigned texture_group_id = 463;
 constexpr unsigned render_field_base = 470;
 constexpr unsigned field_base = 500;
 constexpr unsigned material_field_base = 700;
@@ -103,12 +105,35 @@ constexpr std::array material_pairs{
 };
 constexpr std::array material_labels{L"Base color", L"Roughness", L"Metallic", L"Emission", L"Mask opacity",
                                      L"Mask cutoff (0 off)", L"Normal map scale", L"Occlusion weight", L"Double-sided",
-                                     L"Base color map", L"Metallic / roughness map", L"Normal map",
-                                     L"Occlusion map", L"Emission map"};
+                                     L"Index of refraction", L"Specular strength", L"Specular color",
+                                     L"Coat strength", L"Coat roughness", L"Coat normal scale",
+                                     L"Sheen color", L"Sheen roughness", L"Transmission", L"Thickness",
+                                     L"Attenuation color", L"Attenuation distance", L"Diffuse transmission",
+                                     L"Diffuse transmission color", L"Dispersion", L"Unlit",
+                                     L"Base color map", L"Metallic / roughness map", L"Normal map", L"Occlusion map",
+                                     L"Emission map", L"Specular strength map", L"Specular color map", L"Coat strength map",
+                                     L"Coat roughness map", L"Coat normal map", L"Sheen color map", L"Sheen roughness map",
+                                     L"Transmission map", L"Thickness map", L"Diffuse transmission map",
+                                     L"Diffuse transmission color map"};
 static_assert(material_labels.size() == static_cast<unsigned>(MaterialProperty::Count));
 constexpr std::array material_texture_buttons{Action::MaterialBaseColorTexture, Action::MaterialMetallicRoughnessTexture,
     Action::MaterialNormalTexture, Action::MaterialOcclusionTexture, Action::MaterialEmissiveTexture};
 constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
+struct TextureGroup {
+    const wchar_t *label;
+    unsigned first;
+    unsigned count;
+};
+constexpr std::array texture_groups{
+    TextureGroup{L"Base surface", 0, 5}, TextureGroup{L"Specular and coat", 5, 5},
+    TextureGroup{L"Sheen", 10, 2}, TextureGroup{L"Transmission", 12, 4},
+};
+static_assert(texture_groups.back().first + texture_groups.back().count == scene::material_texture_count);
+constexpr auto optical_field = static_cast<unsigned>(Field::OpticalX);
+
+bool optical_distance(MaterialProperty property) {
+    return property == MaterialProperty::Thickness || property == MaterialProperty::AttenuationDistance;
+}
 
 constexpr unsigned edit_field_id(unsigned index) {
     constexpr auto first_material_field = static_cast<unsigned>(Field::Opacity);
@@ -253,12 +278,24 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::OpenColor, L"Base color");
         button(Action::EditMaterial, L"Edit material...");
         button(Action::MaterialSurface, L"Surface");
+        button(Action::MaterialOptics, L"Optics");
         button(Action::MaterialTextures, L"Textures");
+        button(Action::ToggleOpticalValue, L"Unlit");
         button(Action::ToggleMaterialSidedness, L"Double-sided");
         button(Action::ResetMaterial, L"Reset overrides...");
         for (const auto action : material_texture_buttons) {
             button(action, L"");
         }
+        optical_choice_ = combo(optical_choice_id);
+        for (unsigned index = first_optical_property; index < first_optical_property + optical_property_count; ++index) {
+            SendMessageW(optical_choice_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(material_labels[index]));
+        }
+        SendMessageW(optical_choice_, CB_SETCURSEL, 0, 0);
+        texture_group_ = combo(texture_group_id);
+        for (const auto &group : texture_groups) {
+            SendMessageW(texture_group_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(group.label));
+        }
+        SendMessageW(texture_group_, CB_SETCURSEL, 0, 0);
         button(Action::ToggleLightShadows, L"Cast shadows");
         button(Action::UseCamera, L"Set scene camera");
         indirect_effects_ = control(L"BUTTON", L"AO / Reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
@@ -516,8 +553,9 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
         pair(Field::Roughness, Field::Metallic, top + 381);
     }
     positions.place(button_handle(Action::EditMaterial), side, top + 417, side_content_width, 28);
-    positions.place(button_handle(Action::MaterialSurface), side, top + 101, pair_width, 27);
-    positions.place(button_handle(Action::MaterialTextures), side + pair_width + 8, top + 101, pair_width, 27);
+    positions.place(button_handle(Action::MaterialSurface), side, top + 101, axis_width, 27);
+    positions.place(button_handle(Action::MaterialOptics), side + axis_pitch, top + 101, axis_width, 27);
+    positions.place(button_handle(Action::MaterialTextures), side + 2 * axis_pitch, top + 101, axis_width, 27);
     positions.place(button_handle(Action::ResetMaterial), side, pane.bottom - 30, side_content_width, 26);
     if (panel_ == Panel::Material) {
         positions.place(button_handle(Action::OpenColor), side, top + 139, side_content_width, 29);
@@ -529,8 +567,16 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
                             top + 381, axis_width, 29);
         }
         positions.place(button_handle(Action::ToggleMaterialSidedness), side, top + 419, side_content_width, 27);
+        positions.place(optical_choice_, side, top + 141, side_content_width, 245);
+        positions.place(texture_group_, side, top + 140, side_content_width, 145);
+        positions.place(button_handle(Action::ToggleOpticalValue), side, top + 213, side_content_width, 30);
+        const bool color = std::holds_alternative<DirectX::XMFLOAT3>(optical_values_[optical_property_]);
+        for (unsigned channel = 0; channel < 3; ++channel) {
+            positions.place(fields_[optical_field + channel], side + static_cast<int>(channel) * axis_pitch,
+                            top + 214, color ? axis_width : side_content_width, 29);
+        }
         for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
-            positions.place(button_handle(material_texture_buttons[slot]), side, top + 160 + 53 * slot,
+            positions.place(button_handle(material_texture_buttons[slot]), side, top + 199 + 51 * slot,
                             side_content_width, 28);
         }
     }
@@ -676,6 +722,22 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                 if (row >= 0) {
                     events_.push_back({Action::SetTechnique, row});
                 }
+            } else if (command == optical_choice_id && notice == CBN_SELCHANGE) {
+                const auto row = SendMessageW(optical_choice_, CB_GETCURSEL, 0, 0);
+                if (row >= 0 && static_cast<std::size_t>(row) < optical_values_.size()) {
+                    optical_property_ = static_cast<unsigned>(row);
+                    refresh_optical_fields();
+                    sync_panels();
+                    layout();
+                }
+            } else if (command == texture_group_id && notice == CBN_SELCHANGE) {
+                const auto row = SendMessageW(texture_group_, CB_GETCURSEL, 0, 0);
+                if (row >= 0 && static_cast<std::size_t>(row) < texture_groups.size()) {
+                    material_texture_group_ = static_cast<unsigned>(row);
+                    refresh_material_textures();
+                    sync_panels();
+                    InvalidateRect(window_.handle(), &regions_.details, FALSE);
+                }
             } else if (command == exposure_id && notice == EN_KILLFOCUS) {
                 wchar_t value[32]{};
                 GetWindowTextW(exposure_field_, value, static_cast<int>(std::size(value)));
@@ -691,7 +753,9 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                 }
             } else if (const auto field = std::ranges::find(fields_, reinterpret_cast<HWND>(lparam)); field != fields_.end()) {
                 if (notice == EN_KILLFOCUS) {
-                    events_.push_back({Action::CommitField, static_cast<int>(field - fields_.begin()), control_text(*field)});
+                    const auto index = static_cast<unsigned>(field - fields_.begin());
+                    const auto property = index >= optical_field ? first_optical_property + optical_property_ : 0;
+                    events_.push_back({Action::CommitField, static_cast<int>(index), control_text(*field), property});
                 }
             } else if (notice <= 1) {
                 const HWND focused = GetFocus();
@@ -709,7 +773,19 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                     }
                     SetFocus(window_.viewport());
                 }
-                events_.push_back({static_cast<Action>(command)});
+                const auto action = static_cast<Action>(command);
+                const auto slot = std::ranges::find(material_texture_buttons, action);
+                if (slot != material_texture_buttons.end()) {
+                    const auto &group = texture_groups[material_texture_group_];
+                    const auto row = static_cast<unsigned>(slot - material_texture_buttons.begin());
+                    if (row < group.count) {
+                        events_.push_back({action, static_cast<int>(first_texture_property + group.first + row)});
+                    }
+                } else if (action == Action::ToggleOpticalValue) {
+                    events_.push_back({action, static_cast<int>(first_optical_property + optical_property_)});
+                } else {
+                    events_.push_back({action});
+                }
             }
             return 0;
         }
@@ -921,10 +997,36 @@ void Workspace::paint_material(HDC dc, int side, int end) const {
         const auto index = static_cast<unsigned>(property);
         label(dc, body_, area, material_labels[index], material_overrides_[index] ? accent : muted);
     };
-    if (material_textures_) {
-        for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
-            const int y = top + 140 + 53 * slot;
-            property_label(static_cast<MaterialProperty>(first_texture_property + slot), {side, y, end, y + 20});
+    if (material_page_ == MaterialPage::Textures) {
+        const auto &group = texture_groups[material_texture_group_];
+        for (unsigned slot = 0; slot < group.count; ++slot) {
+            const int y = top + 179 + 51 * slot;
+            property_label(static_cast<MaterialProperty>(first_texture_property + group.first + slot), {side, y, end, y + 20});
+        }
+        return;
+    }
+    if (material_page_ == MaterialPage::Optics) {
+        const auto property = static_cast<MaterialProperty>(first_optical_property + optical_property_);
+        if (std::holds_alternative<DirectX::XMFLOAT3>(optical_values_[optical_property_])) {
+            const int axis_width = (end - side - 12) / 3;
+            for (int axis = 0; axis < 3; ++axis) {
+                const int x = side + axis * (axis_width + 6);
+                label(dc, body_, {x, top + 193, x + axis_width, top + 214}, std::wstring_view(L"RGB" + axis, 1), muted);
+            }
+        } else if (property != MaterialProperty::Unlit) {
+            property_label(property, {side, top + 190, end, top + 211});
+        }
+        const wchar_t *hint = nullptr;
+        switch (property) {
+            case MaterialProperty::AttenuationDistance: hint = L"0 m means infinite distance."; break;
+            case MaterialProperty::IndexOfRefraction: hint = L"0 selects legacy specular compatibility."; break;
+            case MaterialProperty::Transmission: hint = L"Path Reference traces scene refraction."; break;
+            case MaterialProperty::Thickness: hint = L"Positive thickness selects a closed volume."; break;
+            case MaterialProperty::Dispersion: hint = L"Path Reference evaluates dispersion."; break;
+            default: break;
+        }
+        if (hint) {
+            label(dc, body_, {side, top + 253, end, top + 277}, hint, muted);
         }
         return;
     }
@@ -1060,7 +1162,9 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
             std::pair{Action::ToggleLightShadows, light_shadows_},
             std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling},
-            std::pair{Action::ToggleMaterialSidedness, material_double_sided_}
+            std::pair{Action::ToggleMaterialSidedness, material_double_sided_},
+            std::pair{Action::ToggleOpticalValue, std::get_if<bool>(&optical_values_[optical_property_]) &&
+                                                std::get<bool>(optical_values_[optical_property_])}
         };
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
@@ -1069,8 +1173,9 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
                             (action == Action::ToggleViewportFocus && focus_viewport_) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
                             (action == Action::Settings && panel_ == Panel::SceneSettings) ||
-                            (action == Action::MaterialSurface && !material_textures_) ||
-                            (action == Action::MaterialTextures && material_textures_) ||
+                            (action == Action::MaterialSurface && material_page_ == MaterialPage::Surface) ||
+                            (action == Action::MaterialOptics && material_page_ == MaterialPage::Optics) ||
+                            (action == Action::MaterialTextures && material_page_ == MaterialPage::Textures) ||
                             item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
@@ -1186,8 +1291,14 @@ bool Workspace::field_on_panel(Field field) const {
     if (panel_ == Panel::Inspector) {
         return field < Field::Opacity;
     }
-    return panel_ == Panel::Material && !material_textures_ &&
-           (field == Field::Roughness || field == Field::Metallic || field >= Field::Opacity);
+    if (panel_ != Panel::Material) {
+        return false;
+    }
+    if (material_page_ == MaterialPage::Optics) {
+        return field >= Field::OpticalX;
+    }
+    return material_page_ == MaterialPage::Surface &&
+           (field == Field::Roughness || field == Field::Metallic || (field >= Field::Opacity && field < Field::OpticalX));
 }
 
 void Workspace::set_inspector(const scene::SceneDocument &document, int selection) {
@@ -1209,7 +1320,7 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
         panel_ = Panel::Inspector;
     }
     if (!material_surface_) {
-        material_textures_ = false;
+        material_page_ = MaterialPage::Surface;
     }
     for (unsigned index = 0; index < material_overrides_.size(); ++index) {
         material_overrides_[index] = surface && scene::material_overridden(*object, static_cast<MaterialProperty>(index));
@@ -1240,8 +1351,12 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::EmissionGreen, display_number(emission.y), surface);
     set_field(Field::EmissionBlue, display_number(emission.z), surface);
     color_ = surface ? swatch(object->material.base_color) : 0;
-    for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
-        const auto handle = button_handle(material_texture_buttons[slot]);
+    for (unsigned index = 0; index < optical_values_.size(); ++index) {
+        const auto property = static_cast<MaterialProperty>(first_optical_property + index);
+        optical_values_[index] = surface ? scene::material_property_value(*object, property) : scene::MaterialValue{};
+    }
+    refresh_optical_fields();
+    for (unsigned slot = 0; slot < material_texture_names_.size(); ++slot) {
         const auto property = static_cast<MaterialProperty>(first_texture_property + slot);
         const bool available = material_surface_ && scene::material_property_available(*object, property);
         std::wstring name = L"No compatible UVs";
@@ -1253,9 +1368,10 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
                 name = scene::material_texture(*object, property).image ? L"Inherited from glTF" : L"No texture";
             }
         }
-        SetWindowTextW(handle, name.c_str());
-        EnableWindow(handle, available);
+        material_texture_names_[slot] = std::move(name);
+        material_texture_available_[slot] = available;
     }
+    refresh_material_textures();
     EnableWindow(button_handle(Action::ResetMaterial), std::ranges::any_of(material_overrides_, std::identity{}));
     const auto light_color = local_light ? object->light.color : document.directional_color;
     set_field(Field::LightRed, display_number(light_color.x), show_light);
@@ -1431,15 +1547,43 @@ void Workspace::show_panel(Panel page) {
     apply_layout(preferences);
 }
 
-void Workspace::show_material_textures(bool textures) {
-    if (textures && !material_surface_) {
+void Workspace::show_material_page(MaterialPage page) {
+    if (!material_surface_) {
         return;
     }
-    material_textures_ = textures;
+    material_page_ = page;
     sync_panels();
-    InvalidateRect(button_handle(Action::MaterialSurface), nullptr, FALSE);
-    InvalidateRect(button_handle(Action::MaterialTextures), nullptr, FALSE);
+    for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures}) {
+        InvalidateRect(button_handle(action), nullptr, FALSE);
+    }
     InvalidateRect(window_.handle(), &regions_.details, FALSE);
+}
+
+void Workspace::refresh_optical_fields() {
+    const auto &value = optical_values_[optical_property_];
+    const auto property = static_cast<MaterialProperty>(first_optical_property + optical_property_);
+    const auto *color = std::get_if<DirectX::XMFLOAT3>(&value);
+    const auto *factor = std::get_if<float>(&value);
+    if (factor) {
+        const auto number_text = optical_distance(property) ? scene::format_distance_meters(*factor, always_meters_)
+                                                             : display_number(*factor);
+        set_field(Field::OpticalX, number_text, material_surface_);
+    } else {
+        set_field(Field::OpticalX, color ? display_number(color->x) : L"", material_surface_ && color);
+    }
+    set_field(Field::OpticalY, color ? display_number(color->y) : L"", material_surface_ && color);
+    set_field(Field::OpticalZ, color ? display_number(color->z) : L"", material_surface_ && color);
+    InvalidateRect(button_handle(Action::ToggleOpticalValue), nullptr, FALSE);
+}
+
+void Workspace::refresh_material_textures() {
+    const auto &group = texture_groups[material_texture_group_];
+    for (unsigned row = 0; row < group.count; ++row) {
+        const auto slot = group.first + row;
+        const auto handle = button_handle(material_texture_buttons[row]);
+        SetWindowTextW(handle, material_texture_names_[slot].c_str());
+        EnableWindow(handle, material_texture_available_[slot]);
+    }
 }
 
 Workspace::MaterialTextureAction Workspace::material_texture_menu(const scene::SceneObject &object,
@@ -1449,9 +1593,10 @@ Workspace::MaterialTextureAction Workspace::material_texture_menu(const scene::S
     AppendMenuW(menu, MF_STRING, choose, L"Choose image...");
     AppendMenuW(menu, MF_STRING | (scene::material_texture(object, property).image ? 0 : MF_GRAYED), clear, L"Clear texture");
     AppendMenuW(menu, MF_STRING | (scene::material_overridden(object, property) ? 0 : MF_GRAYED), reset, L"Restore inherited texture");
-    const auto slot = static_cast<unsigned>(property) - first_texture_property;
+    const auto &group = texture_groups[material_texture_group_];
+    const auto slot = static_cast<unsigned>(property) - first_texture_property - group.first;
     RECT anchor{};
-    GetWindowRect(button_handle(material_texture_buttons[slot]), &anchor);
+    GetWindowRect(slot < group.count ? button_handle(material_texture_buttons[slot]) : texture_group_, &anchor);
     const auto item = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
                                      0, window_.handle(), nullptr);
     DestroyMenu(menu);
@@ -1485,6 +1630,9 @@ void Workspace::sync_panels() {
     const bool details_visible = !focus_viewport_ && layout_preferences_.details_visible;
     const bool inspect = details_visible && panel_ == Panel::Inspector;
     const bool material = details_visible && panel_ == Panel::Material;
+    const bool surface = material && material_page_ == MaterialPage::Surface;
+    const bool optics = material && material_page_ == MaterialPage::Optics;
+    const bool textures = material && material_page_ == MaterialPage::Textures;
     const auto details = button_handle(Action::Inspector);
     const auto details_caption = panel_ == Panel::Material ? L"\u2039 Details" : L"Details";
     if (control_text(details) != details_caption) {
@@ -1498,16 +1646,21 @@ void Workspace::sync_panels() {
     }
     ShowWindow(button_handle(Action::UseCamera), inspect ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
-    ShowWindow(button_handle(Action::OpenColor), material_surface_ && (inspect || (material && !material_textures_))
+    ShowWindow(button_handle(Action::OpenColor), material_surface_ && (inspect || surface)
                ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(button_handle(Action::EditMaterial), inspect && material_surface_ ? SW_SHOWNOACTIVATE : SW_HIDE);
-    for (const auto action : {Action::MaterialSurface, Action::MaterialTextures, Action::ResetMaterial}) {
+    for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures, Action::ResetMaterial}) {
         ShowWindow(button_handle(action), material ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
-    ShowWindow(button_handle(Action::ToggleMaterialSidedness), material && !material_textures_ && material_mesh_
+    ShowWindow(button_handle(Action::ToggleMaterialSidedness), surface && material_mesh_
                ? SW_SHOWNOACTIVATE : SW_HIDE);
-    for (const auto action : material_texture_buttons) {
-        ShowWindow(button_handle(action), material && material_textures_ ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(optical_choice_, optics ? SW_SHOWNOACTIVATE : SW_HIDE);
+    const bool optical_toggle = optics && std::holds_alternative<bool>(optical_values_[optical_property_]);
+    ShowWindow(button_handle(Action::ToggleOpticalValue), optical_toggle ? SW_SHOWNOACTIVATE : SW_HIDE);
+    ShowWindow(texture_group_, textures ? SW_SHOWNOACTIVATE : SW_HIDE);
+    for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
+        ShowWindow(button_handle(material_texture_buttons[slot]),
+                   textures && slot < texture_groups[material_texture_group_].count ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
     ShowWindow(button_handle(Action::ToggleLightShadows), inspect && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool scene_visible = details_visible && panel_ == Panel::SceneSettings;

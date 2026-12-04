@@ -61,7 +61,12 @@ struct LocalLight {
 
 enum class MaterialProperty {
     BaseColor, Roughness, Metallic, Emission, Opacity, AlphaCutoff, NormalScale, OcclusionStrength, DoubleSided,
-    BaseColorTexture, MetallicRoughnessTexture, NormalTexture, OcclusionTexture, EmissiveTexture, Count
+    IndexOfRefraction, SpecularFactor, SpecularColor, Coat, CoatRoughness, CoatNormalScale, SheenColor, SheenRoughness,
+    Transmission, Thickness, AttenuationColor, AttenuationDistance, DiffuseTransmission, DiffuseTransmissionColor,
+    Dispersion, Unlit,
+    BaseColorTexture, MetallicRoughnessTexture, NormalTexture, OcclusionTexture, EmissiveTexture, SpecularTexture,
+    SpecularColorTexture, CoatTexture, CoatRoughnessTexture, CoatNormalTexture, SheenColorTexture, SheenRoughnessTexture,
+    TransmissionTexture, ThicknessTexture, DiffuseTransmissionTexture, DiffuseTransmissionColorTexture, Count
 };
 
 using MaterialValue = std::variant<float, DirectX::XMFLOAT3, bool>;
@@ -194,6 +199,7 @@ void remove_entity(SceneDocument &document, EntityId entity);
 void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
 bool material_property_available(const SceneObject &object, MaterialProperty property);
 bool material_overridden(const SceneObject &object, MaterialProperty property);
+MaterialValue material_property_value(const SceneObject &object, MaterialProperty property);
 bool set_material_property(SceneDocument &document, EntityId entity, MaterialProperty property, const MaterialValue &value);
 bool reset_material_property(SceneDocument &document, EntityId entity, MaterialProperty property);
 const assets::TextureBinding &material_texture(const SceneObject &object, MaterialProperty property);

@@ -49,7 +49,7 @@ bool same_shadow_caster(const SceneInstance &left, const SceneInstance &right) {
 }
 
 bool same_instance_data(const InstanceData &left, const InstanceData &right) {
-    static_assert(sizeof(InstanceData) == 160); // All fields have 4-byte alignment and leave no padding.
+    static_assert(sizeof(InstanceData) == 160 + sizeof(GpuMaterialLayers));
     return std::memcmp(&left, &right, sizeof(InstanceData)) == 0;
 }
 
@@ -97,6 +97,30 @@ InstanceData gpu_instance(const SceneInstance &instance, const MaterialTextures:
                      textures.binding(m.occlusion_texture, TextureColorSpace::Linear),
                      textures.binding(m.emissive_texture, TextureColorSpace::Srgb)};
     data.double_sided = instance.mesh ? static_cast<std::uint32_t>(m.double_sided) : 2;
+    const auto dielectric = m.specular_color;
+    const auto sheen = m.sheen_color;
+    const auto attenuation = m.attenuation_color;
+    const auto diffuse = m.diffuse_transmission_color;
+    data.layers = {
+        {dielectric.x, dielectric.y, dielectric.z, m.index_of_refraction},
+        {m.specular_factor, m.coat, m.coat_roughness, m.coat_normal_scale},
+        {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
+        {m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
+        {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
+        {diffuse.x, diffuse.y, diffuse.z, m.unlit ? 1.0f : 0.0f},
+        {textures.binding(m.specular_texture, TextureColorSpace::Linear),
+         textures.binding(m.specular_color_texture, TextureColorSpace::Srgb),
+         textures.binding(m.coat_texture, TextureColorSpace::Linear),
+         textures.binding(m.coat_roughness_texture, TextureColorSpace::Linear),
+         textures.binding(m.coat_normal_texture, TextureColorSpace::Linear),
+         textures.binding(m.sheen_color_texture, TextureColorSpace::Srgb),
+         textures.binding(m.sheen_roughness_texture, TextureColorSpace::Linear),
+         textures.binding(m.transmission_texture, TextureColorSpace::Linear),
+         textures.binding(m.thickness_texture, TextureColorSpace::Linear),
+         textures.binding(m.diffuse_transmission_texture, TextureColorSpace::Linear),
+         textures.binding(m.diffuse_transmission_color_texture, TextureColorSpace::Srgb),
+         std::bit_cast<std::uint32_t>(m.thickness_m > 0 ? std::cbrt(std::abs(determinant)) : 1.0f)},
+    };
     return data;
 }
 

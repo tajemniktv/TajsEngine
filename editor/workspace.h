@@ -35,14 +35,15 @@ enum class Action : unsigned {
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
     EditMaterial, ResetMaterial, ToggleMaterialSidedness, MaterialSurface, MaterialTextures,
     MaterialBaseColorTexture, MaterialMetallicRoughnessTexture, MaterialNormalTexture, MaterialOcclusionTexture,
-    MaterialEmissiveTexture
+    MaterialEmissiveTexture, MaterialOptics, ToggleOpticalValue
 };
 
 enum class Field : unsigned {
     Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
     LightRed, LightGreen, LightBlue, LightIntensity, LightRange,
     LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter,
-    Opacity, AlphaCutoff, NormalScale, OcclusionStrength, EmissionRed, EmissionGreen, EmissionBlue, Count
+    Opacity, AlphaCutoff, NormalScale, OcclusionStrength, EmissionRed, EmissionGreen, EmissionBlue,
+    OpticalX, OpticalY, OpticalZ, Count
 };
 enum class RenderParameter : unsigned {
     AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
@@ -53,6 +54,7 @@ struct Event {
     Action action;
     int index = 0;
     std::wstring value{};
+    unsigned material_property = 0;
 };
 
 class WorkspacePositions;
@@ -95,7 +97,8 @@ public:
     enum class MaterialTextureAction { None, Choose, Clear, Reset };
     MaterialTextureAction material_texture_menu(const scene::SceneObject &object, scene::MaterialProperty property);
     std::optional<scene::MaterialProperty> material_reset_menu();
-    void show_material_textures(bool textures);
+    enum class MaterialPage { Surface, Optics, Textures };
+    void show_material_page(MaterialPage page);
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
@@ -139,6 +142,8 @@ private:
     void paint_content(HDC dc, const RECT &client) const;
     void paint_details(HDC dc) const;
     void paint_material(HDC dc, int side, int end) const;
+    void refresh_optical_fields();
+    void refresh_material_textures();
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
@@ -165,7 +170,17 @@ private:
     bool material_surface_ = false;
     bool material_mesh_ = false;
     bool material_double_sided_ = false;
-    bool material_textures_ = false;
+    static constexpr auto first_optical_property = static_cast<unsigned>(scene::MaterialProperty::IndexOfRefraction);
+    static constexpr auto optical_property_count = static_cast<unsigned>(scene::MaterialProperty::Unlit) -
+                                                   first_optical_property + 1;
+    std::array<scene::MaterialValue, optical_property_count> optical_values_{};
+    std::array<std::wstring, scene::material_texture_count> material_texture_names_{};
+    std::array<bool, scene::material_texture_count> material_texture_available_{};
+    MaterialPage material_page_ = MaterialPage::Surface;
+    unsigned optical_property_ = 0;
+    unsigned material_texture_group_ = 0;
+    HWND optical_choice_ = nullptr;
+    HWND texture_group_ = nullptr;
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
     HWND asset_list_ = nullptr;

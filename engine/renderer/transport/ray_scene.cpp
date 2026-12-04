@@ -11,7 +11,7 @@ using graphics::Device;
 
 constexpr std::size_t material_offset = offsetof(InstanceData, color_opacity);
 constexpr unsigned material_stride = sizeof(InstanceData) - material_offset;
-static_assert(material_stride == 72);
+static_assert(material_stride == 72 + sizeof(GpuMaterialLayers));
 constexpr unsigned slots[] = {ray_nodes_srv, ray_triangles_srv, ray_blas_srv, ray_instances_srv, ray_materials_srv};
 constexpr unsigned strides[] = {sizeof(RayBvhNode), sizeof(RayGeometryTriangle), sizeof(RayBvhNode),
                                 sizeof(RayGpuInstance), material_stride};

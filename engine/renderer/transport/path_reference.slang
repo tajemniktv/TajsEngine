@@ -1,7 +1,10 @@
 import frame.frame_data;
 import transport.ray_query;
 import transport.ray_surface;
+import transport.path_dielectric;
+import transport.path_scattering;
 import emitters.environment;
+import emitters.lights;
 import materials.pbr;
 
 cbuffer ReferenceCamera : register(b1) {
@@ -10,6 +13,15 @@ cbuffer ReferenceCamera : register(b1) {
 
 static const float path_infinity = 3.402823e38;
 static const uint path_max_bounces = 16;
+static const uint path_medium_capacity = 4u;
+
+struct PathMedium {
+    float3 attenuation_color;
+    float attenuation_distance;
+    float ior;
+    uint instance;
+    bool entered_optically;
+};
 
 uint path_hash(uint input) {
     const uint state = input * 747796405u + 2891336453u;
@@ -22,74 +34,6 @@ float path_random(inout uint state) {
     return float(state >> 8u) * (1.0 / 16777216.0);
 }
 
-float3 path_to_world(float3 local, float3 normal) {
-    const float3 auxiliary = abs(normal.z) < 0.999 ? float3(0, 0, 1) : float3(0, 1, 0);
-    const float3 tangent = normalize(cross(auxiliary, normal));
-    return tangent * local.x + cross(normal, tangent) * local.y + normal * local.z;
-}
-
-float path_ggx_pdf(float3 normal, float3 view, float3 outgoing, float alpha_squared) {
-    const float3 half_vector = ray_surface_normalize(view + outgoing, normal);
-    const float nh = saturate(dot(normal, half_vector));
-    const float vh = saturate(dot(view, half_vector));
-    const float denominator = (1.0 - nh) * (1.0 + nh) + alpha_squared * nh * nh;
-    const float distribution = alpha_squared / (pbr_pi * denominator * denominator);
-    return vh > 0.0 ? distribution * nh / (4.0 * vh) : 0.0;
-}
-
-bool path_scatter(RaySurfaceMaterial material, float3 view, inout uint random_state,
-                  out float3 direction, out float3 weight) {
-    const float nv = saturate(dot(material.normal, view));
-    const float3 f0 = pbr_normal_reflectance(material.base_color, material.metallic);
-    const float3 fresnel_at_view = lerp(f0, float3(1.0), pbr_schlick_weight(nv));
-    const float3 luminance = float3(0.2126, 0.7152, 0.0722);
-    const float specular_energy = dot(fresnel_at_view, luminance);
-    const float diffuse_energy = (1.0 - material.metallic) * pbr_dielectric_transmittance(nv) *
-                                 dot(material.base_color, luminance);
-    const float specular_probability = diffuse_energy <= 1e-8 ? 1.0 :
-        clamp(specular_energy / max(specular_energy + diffuse_energy, 1e-8), 0.05, 0.95);
-    const float alpha = material.roughness * material.roughness;
-    const float alpha_squared = alpha * alpha;
-    const bool sample_specular = path_random(random_state) < specular_probability;
-    const float azimuth = 2.0 * pbr_pi * path_random(random_state);
-    const float u = path_random(random_state);
-    float sine, cosine;
-    sincos(azimuth, sine, cosine);
-    weight = 0.0;
-
-    if (sample_specular) {
-        // Sample the GGX normal distribution D(h) * NdotH and reflect about h.
-        const float denominator = (1.0 - u) + alpha_squared * u;
-        const float sin_theta = sqrt(alpha_squared * u / denominator);
-        const float cos_theta = sqrt((1.0 - u) / denominator);
-        const float3 half_vector = path_to_world(float3(cosine * sin_theta, sine * sin_theta, cos_theta), material.normal);
-        if (dot(view, half_vector) <= 0.0) {
-            direction = 0.0;
-            return false;
-        }
-        direction = ray_surface_normalize(reflect(-view, half_vector), material.normal);
-    } else {
-        // Cosine hemisphere sampling has density NdotL / pi in solid angle.
-        const float radius = sqrt(u);
-        direction = path_to_world(float3(cosine * radius, sine * radius, sqrt(1.0 - u)), material.normal);
-    }
-
-    const float nl = dot(material.normal, direction);
-    if (nl <= 0.0 || dot(material.geometric_normal, direction) <= 0.0) {
-        return false;
-    }
-    const float diffuse_pdf = nl / pbr_pi;
-    const float specular_pdf = path_ggx_pdf(material.normal, view, direction, alpha_squared);
-    // The denominator is the mixture PDF, regardless of which lobe supplied this direction.
-    const float pdf = lerp(diffuse_pdf, specular_pdf, specular_probability);
-    if (!(pdf > 1e-15) || !isfinite(pdf)) {
-        return false;
-    }
-    weight = pbr_direct_light(material.base_color, material.roughness, material.metallic,
-                              material.normal, view, direction) / pdf;
-    return all(isfinite(weight));
-}
-
 float reference_ray_bias(RayHit hit, float3 normal, float3 incoming) {
     // Stand clear of FP32 position and ray reconstruction error without tying transport
     // to the editor camera's near plane or a global world-space shadow bias.
@@ -98,31 +42,148 @@ float reference_ray_bias(RayHit hit, float3 normal, float3 incoming) {
     return max(1.0e-7, (position_scale + travel_scale) * 4.76837158e-7);
 }
 
+PathMedium path_air() {
+    return {float3(1.0), 0.0, 1.0, 0u, false};
+}
+
+PathMedium path_material_medium(PbrSurface material, uint instance, float ior) {
+    return {material.attenuation_color, material.attenuation_distance_m, ior, instance, false};
+}
+
+float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
+                            PathMedium incident_medium, PathMedium opposite_medium, float3 view, float bias) {
+    float3 result = 0.0;
+    uint light_count, stride;
+    scene_lights.GetDimensions(light_count, stride);
+    [loop] for (uint index = 0u; index < light_count; ++index) {
+        const AnalyticLight light = scene_lights[index];
+        float3 outgoing = light.direction;
+        float3 incident = light.radiance;
+        float distance = path_infinity;
+        if (light.kind != 0u && !local_light_incident(light, hit.position, outgoing, incident, distance)) {
+            continue;
+        }
+        const float side = dot(material.geometric_normal, outgoing) >= 0.0 ? 1.0 : -1.0;
+        const PathMedium medium = side > 0.0 ? incident_medium : opposite_medium;
+        if (distance == path_infinity && medium.attenuation_distance > 0.0) {
+            // An emitter at infinity cannot reside inside an absorbing volume.
+            continue;
+        }
+        const float3 response = path_evaluate_direct(material.pbr, boundary, material.geometric_normal, view, outgoing);
+        if (!any(response > 0.0)) {
+            continue;
+        }
+        const float3 origin = hit.position + (material.geometric_normal * side + outgoing) * bias;
+        if (light.shadows != 0u && ray_occluded(origin, outgoing, 0.0, max(0.0, distance - 2.0 * bias), true)) {
+            continue;
+        }
+        result += response * incident * path_beer_filter(medium.attenuation_color, medium.attenuation_distance, distance);
+    }
+    return result;
+}
+
 float3 path_sample(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
                    uint bounce_limit, inout uint random_state) {
     float3 radiance = 0.0;
     float3 throughput = 1.0;
+    PathMedium media[path_medium_capacity] = {};
+    uint medium_count = 0u;
+    int color_channel = -1;
     [loop] for (uint bounce = 0u; bounce < bounce_limit; ++bounce) {
         RayHit hit;
         if (path_options.z == 0u ||
             !ray_nearest(origin, direction, bounce == 0u ? primary_minimum : 0.0,
-                         bounce == 0u ? primary_maximum : path_infinity, hit)) {
-            radiance += throughput * environment_radiance(direction);
+                         bounce == 0u ? primary_maximum : path_infinity, hit, true)) {
+            if (medium_count == 0u) {
+                radiance += throughput * environment_radiance(direction);
+            }
             break;
         }
 
         const float3 view = -direction;
-        const RaySurfaceMaterial material = ray_surface_material(hit, view);
+        RaySurfaceMaterial material = ray_surface_material(hit, view);
         const float bias = reference_ray_bias(hit, material.geometric_normal, direction);
-        // Delta lights are sampled explicitly. Emissive triangles and the environment are reached by BSDF sampling.
-        radiance += throughput * (material.emission + ray_surface_direct(hit, material, view, bias));
+        const bool closed = material.pbr.thickness_m > 0.0;
+        const bool exiting = closed && !hit.front_face;
+        const float material_ior = material.pbr.ior;
+        const bool optical_valid = material_ior >= 1.0; // Zero is glTF's infinite-IOR compatibility sentinel.
+        const float specular_share = optical_valid ? material.pbr.transmission : 0.0;
+        const float dielectric_share = 1.0 - material.pbr.metallic;
+        const float optical_fraction = dielectric_share * specular_share;
+        const float diffuse_fraction = dielectric_share * (1.0 - specular_share) * material.pbr.diffuse_transmission;
+        const bool transmits = optical_fraction > 0.0 || diffuse_fraction > 0.0;
+        const bool tracked_boundary = exiting && medium_count > 0u && media[medium_count - 1u].instance == hit.instance;
+        if (closed && material.pbr.dispersion > 0.0 && color_channel < 0 &&
+            (tracked_boundary || transmits)) {
+            // Choose a single RGB band when the path first reaches a dispersive
+            // boundary and keep it across all later interfaces.
+            color_channel = min(int(path_random(random_state) * 3.0), 2);
+            const float selected = throughput[color_channel];
+            throughput = 0.0;
+            throughput[color_channel] = 3.0 * selected;
+        }
+        const float interface_ior = path_rgb_ior(max(1.0, material_ior), closed ? material.pbr.dispersion : 0.0,
+                                                color_channel);
+        bool inside = tracked_boundary;
+        if (exiting && !inside && transmits) {
+            if (bounce != 0u || medium_count != 0u) {
+                break; // A closed mesh must exit the innermost tracked volume.
+            }
+            // The camera can start inside a closed volume. The first back face
+            // supplies the initial medium when its boundary is visible.
+            PathMedium initial_medium = path_material_medium(material.pbr, hit.instance, interface_ior);
+            initial_medium.entered_optically = diffuse_fraction == 0.0;
+            media[medium_count++] = initial_medium;
+            inside = true;
+        }
+        const PathMedium incident_medium = medium_count > 0u ? media[medium_count - 1u] : path_air();
+        throughput *= path_beer_filter(incident_medium.attenuation_color, incident_medium.attenuation_distance, hit.distance);
+        radiance += throughput * material.emission;
+        if (material.pbr.unlit) {
+            break;
+        }
+
+        PathBoundary boundary;
+        boundary.optical_only = inside && incident_medium.entered_optically && diffuse_fraction == 0.0;
+        boundary.fraction = boundary.optical_only ? 1.0 : optical_fraction;
+        boundary.exiting = inside;
+        // Always evaluate the discrete medium identity from the traced surface;
+        // the thickness map is for the raster estimate, not path distances.
+        PathMedium opposite_medium = inside ? (medium_count > 1u ? media[medium_count - 2u] : path_air()) :
+            (closed && transmits ? path_material_medium(material.pbr, hit.instance, interface_ior) : incident_medium);
+        boundary.interface_data = {incident_medium.ior, inside ? opposite_medium.ior : interface_ior, material_ior, !closed};
+        if (boundary.fraction == 0.0) {
+            material.pbr.transmission = 0.0;
+        }
+        // Delta lights are sampled explicitly. Emissive triangles and the
+        // environment are reached by BSDF sampling.
+        radiance += throughput * (boundary.fraction == 0.0 && medium_count == 0u && !(closed && transmits) ?
+            ray_surface_direct(hit, material, view, bias) :
+            path_direct_lighting(hit, material, boundary, incident_medium, opposite_medium, view, bias));
         if (bounce + 1u == bounce_limit) {
             break;
         }
 
         float3 continuation, weight;
-        if (!path_scatter(material, view, random_state, continuation, weight)) {
+        bool refracts;
+        const float choice = path_random(random_state);
+        const float sample_x = path_random(random_state);
+        const float sample_y = path_random(random_state);
+        const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
+        if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
+                                  float2(sample_x, sample_y), interface_event, continuation, weight, refracts)) {
             break;
+        }
+        const bool changes_side = dot(material.geometric_normal, continuation) < 0.0;
+        if (changes_side && closed) {
+            if (inside) {
+                --medium_count;
+            } else if (medium_count < path_medium_capacity) {
+                opposite_medium.entered_optically = refracts;
+                media[medium_count++] = opposite_medium;
+            } else {
+                break;
+            }
         }
         throughput *= weight;
         const float strength = max(max(throughput.x, throughput.y), throughput.z);
@@ -136,7 +197,8 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
             }
             throughput /= survival;
         }
-        origin = hit.position + material.geometric_normal * bias;
+        const float offset = changes_side ? -bias : bias;
+        origin = hit.position + material.geometric_normal * offset;
         direction = continuation;
     }
     return all(isfinite(radiance)) ? max(radiance, 0.0) : float3(0.0);

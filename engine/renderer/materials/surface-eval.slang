@@ -2,6 +2,8 @@ module surface_eval;
 
 import frame.raster_surface;
 import materials.material_sampling;
+import materials.material_layers;
+import materials.pbr;
 
 public void require_coverage(Surface input, bool front_face) {
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
@@ -22,6 +24,7 @@ public struct EvaluatedMaterial {
     public float ao;
     public float3 emission;
     public float3 normal;
+    public PbrSurface pbr;
 };
 
 public float3 material_geometric_normal(Surface input, bool front_face) {
@@ -30,9 +33,7 @@ public float3 material_geometric_normal(Surface input, bool front_face) {
     return normalize(input.normal) * (front || input.emissive_sided.y == 2u ? 1.0 : -1.0);
 }
 
-public float3 shading_normal(Surface input, bool front_face) {
-    const float3 normal = material_geometric_normal(input, front_face);
-    const uint binding = input.textures.z;
+float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bool use_supplied_tangent) {
     if (binding == 0u) {
         return normal;
     }
@@ -40,7 +41,7 @@ public float3 shading_normal(Surface input, bool front_face) {
     const float2 uv = texture_uv(binding, input.uv);
     float3 tangent = input.tangent.xyz;
     float handedness = input.tangent.w;
-    if (handedness == 0.0 || (binding & 65536u) != 0u) {
+    if (!use_supplied_tangent || handedness == 0.0 || (binding & 65536u) != 0u) {
         const float3 dpdx = ddx(input.world);
         const float3 dpdy = ddy(input.world);
         const float2 duvdx = ddx(uv);
@@ -61,10 +62,15 @@ public float3 shading_normal(Surface input, bool front_face) {
     tangent *= rsqrt(length_squared);
     const float3 bitangent = cross(normal, tangent) * handedness;
     float3 map = 2.0 * sample_material_texture(binding, uv).xyz - 1.0;
-    map.xy *= input.material_factors.z;
+    map.xy *= scale;
     const float3 mapped = tangent * map.x + bitangent * map.y + normal * map.z;
     const float mapped_length = dot(mapped, mapped);
     return mapped_length > 1e-12 ? mapped * rsqrt(mapped_length) : normal;
+}
+
+public float3 shading_normal(Surface input, bool front_face) {
+    return mapped_normal(input, material_geometric_normal(input, front_face), input.textures.z,
+                         input.material_factors.z, true);
 }
 
 public float2 roughness_metallic(Surface input) {
@@ -84,5 +90,9 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face) {
     material.emission = input.emission_cutoff.xyz *
         sample_material_texture(input.emissive_sided.x, texture_uv(input.emissive_sided.x, input.uv)).rgb;
     material.normal = shading_normal(input, front_face);
+    const float3 coat_normal = mapped_normal(input, material_geometric_normal(input, front_face),
+                                              input.maps1.x, input.coat.w, false);
+    material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness, material.metallic,
+                                  material.normal, coat_normal, input.uv, false);
     return material;
 }

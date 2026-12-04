@@ -192,6 +192,112 @@ void verify_shading_normal(renderer::Renderer &viewer) {
                 {expected, expected, expected}, 0.01f);
 }
 
+void verify_volume_attenuation(renderer::Renderer &viewer) {
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.directional_intensity = 0;
+    auto &emitter = add_patch(document);
+    emitter.position.z = 5.0f;
+    emitter.size = {12.0f, 12.0f, 0.1f};
+    emitter.material.emission = {4, 2, 1};
+
+    const auto add_volume = [&](float depth, DirectX::XMFLOAT3 color) {
+        auto &volume = add_patch(document);
+        volume.size = {depth + 6.0f, depth + 6.0f, depth};
+        volume.material.base_color = {1, 1, 1};
+        volume.material.transmission = 1;
+        volume.material.index_of_refraction = 1;
+        volume.material.thickness_m = 0.1f;
+        volume.material.attenuation_color = color;
+        volume.material.attenuation_distance_m = 2;
+    };
+    auto frame = reference_options(document);
+    frame.reference_samples = 1;
+    frame.reference_bounces = 5;
+    const auto check_center = [&](Rgb expected) {
+        viewer.set_scene(document, true);
+        viewer.draw(document.camera, frame);
+        check_pixel(viewer.capture_linear(frame.output), width / 2, height / 2, expected, 0.003f);
+    };
+    add_volume(2, {0.25f, 0.5f, 1});
+    // Matched IORs transmit straight through. The ray crosses two metres of
+    // the box, so Beer attenuation equals the authored color at that distance.
+    check_center({1, 1, 1});
+
+    document.objects[1].size.z = 4;
+    check_center({0.25f, 0.5f, 1});
+
+    add_volume(2, {1, 0.5f, 0.25f});
+    // The inner volume displaces two metres of the outer one and restores
+    // the outer medium for the final segment. Russian roulette multiplies
+    // surviving RGB paths by a scalar, so the band ratios remain precise.
+    constexpr unsigned nested_width = 32;
+    constexpr unsigned nested_height = 24;
+    viewer.resize(nested_width, nested_height);
+    frame.reference_samples = 64;
+    viewer.set_scene(document, true);
+    for (unsigned pass = 0; pass < frame.reference_samples; ++pass) {
+        viewer.draw(document.camera, frame);
+    }
+    const auto image = viewer.capture_linear(frame.output);
+    const auto *pixel = image.pixels.data() + ((nested_height / 2) * nested_width + nested_width / 2) * 4;
+    require(pixel[0] > 0.0f && std::abs(pixel[1] / pixel[0] - 0.5f) < 0.005f &&
+                std::abs(pixel[2] / pixel[0] - 0.25f) < 0.005f,
+            "A nested dielectric path must resume the outer absorption after exiting the inner volume.");
+    viewer.resize(width, height);
+}
+
+void verify_diffuse_volume(renderer::Renderer &viewer, const std::filesystem::path &environment) {
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -6};
+    document.directional_intensity = 0;
+    document.environment.source = environment;
+    document.environment.strength = 0.5f;
+
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = renderer::primitive_vertices(scene::Shape::Box);
+    mesh->min = {-0.5f, -0.5f, -0.5f};
+    mesh->max = {0.5f, 0.5f, 0.5f};
+    for (std::uint32_t vertex = 0; vertex < mesh->vertices.size(); vertex += 3) {
+        // The procedural box uses reversed winding. Build an outward-facing
+        // single-sided mesh so its back face requires the volume query rule.
+        mesh->indices.insert(mesh->indices.end(), {vertex, vertex + 2, vertex + 1});
+    }
+    auto &slab = add_patch(document);
+    slab.shape = scene::Shape::Mesh;
+    slab.mesh = std::move(mesh);
+    slab.size = {200.0f, 200.0f, 2.0f};
+    slab.material.double_sided = false;
+    slab.material.index_of_refraction = 1.0f;
+    slab.material.specular_factor = 0.0f;
+    slab.material.diffuse_transmission = 1.0f;
+    slab.material.thickness_m = 0.1f;
+    auto frame = reference_options(document);
+    frame.reference_samples = 1;
+    frame.reference_bounces = 3;
+
+    const auto capture = [&] {
+        viewer.set_scene(document, true);
+        viewer.draw(document.camera, frame);
+        return viewer.capture_linear(frame.output);
+    };
+    constexpr Rgb sky{4.015625f, 2.015625f, 0.515625f};
+    // Unit diffuse transmission with zero interface reflection preserves a
+    // uniform environment through both boundaries of a nonabsorbing slab.
+    check_pixel(capture(), width / 2, height / 2, sky);
+
+    slab.material.attenuation_color = {0.25f, 0.5f, 1.0f};
+    slab.material.attenuation_distance_m = 2.0f;
+    const auto filtered = capture();
+    check_shape(filtered);
+    const auto *pixel = filtered.pixels.data() + ((height / 2) * width + width / 2) * 4;
+    // Every scattered interior direction from the center travels at least
+    // two metres, so the authored attenuation color is an upper bound.
+    require(pixel[0] <= sky[0] * 0.25f + 0.001f && pixel[1] <= sky[1] * 0.5f + 0.001f &&
+                std::abs(pixel[2] - sky[2]) < 0.001f,
+            "Diffuse transmission through single-sided volume boundaries must apply the interior Beer filter.");
+}
+
 void verify_indirect(renderer::Renderer &viewer, const std::filesystem::path &environment) {
     constexpr unsigned size = 32;
     constexpr unsigned sample_count = 128;
@@ -337,6 +443,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     verify_direct(viewer);
     verify_primary_projection(viewer, environment.path());
     verify_shading_normal(viewer);
+    verify_volume_attenuation(viewer);
+    verify_diffuse_volume(viewer, environment.path());
     verify_indirect(viewer, environment.path());
 }
 

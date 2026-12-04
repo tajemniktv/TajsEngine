@@ -24,9 +24,19 @@ using Member = std::variant<XMFLOAT3 SurfaceMaterial::*, float SurfaceMaterial::
 constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::base_color, &SurfaceMaterial::roughness, &SurfaceMaterial::metallic, &SurfaceMaterial::emission,
     &SurfaceMaterial::opacity, &SurfaceMaterial::alpha_cutoff, &SurfaceMaterial::normal_scale,
-    &SurfaceMaterial::occlusion_strength, &SurfaceMaterial::double_sided, &SurfaceMaterial::base_color_texture,
+    &SurfaceMaterial::occlusion_strength, &SurfaceMaterial::double_sided,
+    &SurfaceMaterial::index_of_refraction, &SurfaceMaterial::specular_factor, &SurfaceMaterial::specular_color,
+    &SurfaceMaterial::coat, &SurfaceMaterial::coat_roughness, &SurfaceMaterial::coat_normal_scale,
+    &SurfaceMaterial::sheen_color, &SurfaceMaterial::sheen_roughness, &SurfaceMaterial::transmission,
+    &SurfaceMaterial::thickness_m, &SurfaceMaterial::attenuation_color, &SurfaceMaterial::attenuation_distance_m,
+    &SurfaceMaterial::diffuse_transmission, &SurfaceMaterial::diffuse_transmission_color,
+    &SurfaceMaterial::dispersion, &SurfaceMaterial::unlit, &SurfaceMaterial::base_color_texture,
     &SurfaceMaterial::metallic_roughness_texture, &SurfaceMaterial::normal_texture, &SurfaceMaterial::occlusion_texture,
-    &SurfaceMaterial::emissive_texture,
+    &SurfaceMaterial::emissive_texture, &SurfaceMaterial::specular_texture, &SurfaceMaterial::specular_color_texture,
+    &SurfaceMaterial::coat_texture, &SurfaceMaterial::coat_roughness_texture, &SurfaceMaterial::coat_normal_texture,
+    &SurfaceMaterial::sheen_color_texture, &SurfaceMaterial::sheen_roughness_texture, &SurfaceMaterial::transmission_texture,
+    &SurfaceMaterial::thickness_texture, &SurfaceMaterial::diffuse_transmission_texture,
+    &SurfaceMaterial::diffuse_transmission_color_texture,
 };
 
 template<typename T>
@@ -76,26 +86,36 @@ void validate(float amount, MaterialProperty property) {
     if (!std::isfinite(amount)) {
         throw std::runtime_error("Enter a finite material value.");
     }
-    if (property == MaterialProperty::NormalScale) {
-        return;
-    }
-    if (property == MaterialProperty::AlphaCutoff) {
-        if (amount < 0) {
-            throw std::runtime_error("Alpha cutoff must be nonnegative.");
-        }
-        return;
-    }
-    if (amount < 0 || amount > 1) {
-        throw std::runtime_error("This material factor must be between 0 and 1.");
+    switch (property) {
+        case MaterialProperty::NormalScale:
+        case MaterialProperty::CoatNormalScale:
+            return;
+        case MaterialProperty::IndexOfRefraction:
+            if (amount != 0 && amount < 1) {
+                throw std::runtime_error("Index of refraction must be at least 1, or 0 for the glTF compatibility mode.");
+            }
+            return;
+        case MaterialProperty::AlphaCutoff:
+        case MaterialProperty::Thickness:
+        case MaterialProperty::AttenuationDistance:
+        case MaterialProperty::Dispersion:
+            if (amount < 0) {
+                throw std::runtime_error("This material factor must be nonnegative.");
+            }
+            return;
+        default:
+            if (amount < 0 || amount > 1) {
+                throw std::runtime_error("This material factor must be between 0 and 1.");
+            }
     }
 }
 
 void validate(XMFLOAT3 color, MaterialProperty property) {
+    const bool allow_hdr = property == MaterialProperty::Emission || property == MaterialProperty::SpecularColor;
     for (float channel : {color.x, color.y, color.z}) {
-        if (!std::isfinite(channel) || channel < 0 || (property == MaterialProperty::BaseColor && channel > 1)) {
-            throw std::runtime_error(property == MaterialProperty::BaseColor ?
-                                     "Base color must have finite channels between 0 and 1." :
-                                     "Emission channels must be finite and nonnegative.");
+        if (!std::isfinite(channel) || channel < 0 || (!allow_hdr && channel > 1)) {
+            throw std::runtime_error(allow_hdr ? "Material color channels must be finite and nonnegative." :
+                                                "Material color channels must be between 0 and 1.");
         }
     }
 }
@@ -148,7 +168,7 @@ bool material_overridden(const SceneObject &object, MaterialProperty property) {
                       members[index(property)]);
 }
 
-MaterialValue material_detail::value(const SceneObject &object, MaterialProperty property) {
+MaterialValue material_property_value(const SceneObject &object, MaterialProperty property) {
     return std::visit([&](auto member) -> MaterialValue {
         using Type = std::decay_t<decltype(object.material.*member)>;
         if constexpr (std::is_same_v<Type, TextureBinding>) {

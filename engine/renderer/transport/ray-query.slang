@@ -1,6 +1,7 @@
 module ray_query;
 
 import materials.material_sampling;
+import materials.material_layers;
 
 struct RayBvhNode {
     float3 minimum;
@@ -34,6 +35,7 @@ public struct RayGpuMaterial {
     public float4 emission_cutoff;
     public uint4 textures;
     public uint2 emissive_sided;
+    public GpuMaterialLayers layers;
 };
 
 StructuredBuffer<RayBvhNode> tlas_nodes : register(t2);
@@ -136,7 +138,8 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics) {
 }
 
 bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material, float maximum,
-                             bool reverse_sidedness, out float distance, out float2 barycentrics, out bool front_face) {
+                             bool reverse_sidedness, bool optical_boundaries,
+                             out float distance, out float2 barycentrics, out bool front_face) {
     distance = 0.0;
     barycentrics = 0.0;
     front_face = false;
@@ -146,8 +149,10 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     const float determinant = dot(edge_ab, perpendicular);
     // The ray is in mesh space. The determinant already excludes the instance's mirror.
     front_face = determinant > 0.0;
+    const bool volume_boundary = optical_boundaries && material.layers.transmission.y > 0.0 &&
+                                 (material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0);
     if (determinant == 0.0 || !isfinite(determinant) ||
-        (material.emissive_sided.y == 0u && front_face == reverse_sidedness)) {
+        (material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness)) {
         return false;
     }
     const float3 relative_origin = ray.origin - triangle.a;
@@ -175,7 +180,7 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     return true;
 }
 
-bool ray_walk_mesh(RaySegment world, uint instance_slot, inout RayCandidate candidate) {
+bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, inout RayCandidate candidate) {
     const RayGpuInstance instance = ray_instances[instance_slot];
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
     // Do not normalize the transformed direction. The local intersection uses world-ray t.
@@ -206,7 +211,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, inout RayCandidate cand
             float distance;
             float2 barycentrics;
             bool front_face;
-            if (ray_intersects_triangle(ray, ray_triangles[index], material, candidate.distance, false,
+            if (ray_intersects_triangle(ray, ray_triangles[index], material, candidate.distance, false, optical_boundaries,
                                         distance, barycentrics, front_face)) {
                 candidate.instance = instance_slot;
                 candidate.triangle = index;
@@ -220,7 +225,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, inout RayCandidate cand
     return hit;
 }
 
-bool ray_walk_scene(RaySegment world, float maximum, out RayCandidate candidate) {
+bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, out RayCandidate candidate) {
     candidate = {};
     candidate.distance = maximum;
     uint count, stride;
@@ -247,7 +252,7 @@ bool ray_walk_scene(RaySegment world, float maximum, out RayCandidate candidate)
             ray_queue_children(world, node, tlas_nodes, candidate.distance, pending, stack);
             continue;
         }
-        if (ray_walk_mesh(world, node.left_or_first, candidate)) {
+        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, candidate)) {
             hit = true;
         }
     }
@@ -289,7 +294,7 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
                     float distance;
                     float2 barycentrics;
                     bool front_face;
-                    blocked = ray_intersects_triangle(local, ray_triangles[index], material, maximum, reverse_sidedness,
+                    blocked = ray_intersects_triangle(local, ray_triangles[index], material, maximum, reverse_sidedness, false,
                                                       distance, barycentrics, front_face);
                 }
             }
@@ -315,16 +320,35 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
     return blocked;
 }
 
-public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum, out RayHit hit) {
+public float3 ray_unpack_normal(uint code, float3 fallback) {
+    if (code == 0x80008000u) {
+        return fallback;
+    }
+    const float2 oct = float2(int(code << 16u) >> 16, int(code) >> 16) / 32767.0;
+    float3 normal = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    const float2 signs = float2(normal.x >= 0.0 ? 1.0 : -1.0, normal.y >= 0.0 ? 1.0 : -1.0);
+    normal.xy -= max(0.0, -normal.z) * signs;
+    return normalize(normal);
+}
+
+public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum, out RayHit hit,
+                        bool optical_boundaries = false) {
     hit = {};
     RayCandidate candidate;
-    if (!ray_walk_scene(ray_segment(origin, direction, minimum), maximum, candidate)) {
+    if (!ray_walk_scene(ray_segment(origin, direction, minimum), maximum, optical_boundaries, candidate)) {
         return false;
     }
 
     const RayGeometryTriangle triangle = ray_triangles[candidate.triangle];
     const RayGpuInstance instance = ray_instances[candidate.instance];
-    const float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
+    float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
+    hit.front_face = candidate.front_face;
+    if (optical_boundaries && ray_materials[candidate.instance].emissive_sided.y == 2u &&
+        dot(local_normal, ray_unpack_normal(triangle.normal_a, local_normal)) < 0.0) {
+        // Procedural side triangles and caps can have different winding. Use the authored outward normal.
+        local_normal = -local_normal;
+        hit.front_face = !hit.front_face;
+    }
     const float3 world_normal = mul((float3x3)instance.world_to_local, local_normal);
     hit.position = origin + direction * candidate.distance;
     hit.geometric_normal = normalize(world_normal);
@@ -335,6 +359,5 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
     hit.instance = candidate.instance;
     hit.triangle = candidate.triangle;
     hit.source_triangle = triangle.source_triangle;
-    hit.front_face = candidate.front_face;
     return true;
 }

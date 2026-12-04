@@ -2,6 +2,7 @@ import frame.frame_data;
 import frame.raster_surface;
 import materials.surface_eval;
 import materials.pbr;
+import materials.environment_lighting;
 import emitters.lights;
 import emitters.environment;
 import shadows.local_shadow_maps;
@@ -27,29 +28,17 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     const int3 pixel = int3(int2(input.position.xy), 0);
     const EvaluatedMaterial material = evaluate_material(input, front_face);
     const float3 view = normalize(camera_position.xyz - input.world);
-    float3 ambient = pbr_ambient_light(material.base_color, material.roughness, material.metallic,
-                                            material.normal, view, float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36));
-
-    const float nv = saturate(dot(material.normal, view));
-    const float3 diffuse_tint = material.base_color * (1.0 - material.metallic) *
-                                pbr_dielectric_transmittance(nv);
-    const float3 approximate_sky = lerp(float3(0.14, 0.13, 0.12), float3(0.23, 0.28, 0.36),
-                                        saturate(0.5 + 0.5 * material.normal.y));
-    float3 ambient_diffuse = diffuse_tint * approximate_sky * ((1.0 - pbr_dielectric_f0) * (20.0 / 21.0));
-    if (environment_controls.w != 0.0) {
-        ambient_diffuse = diffuse_tint * filtered_environment(material.normal, 0.85);
-        const float3 reflectance = lerp(pbr_normal_reflectance(material.base_color, material.metallic),
-                                        float3(1.0), pbr_schlick_weight(nv));
-        const float3 specular = filtered_environment(reflect(-view, material.normal), material.roughness) * reflectance;
-        ambient = ambient_diffuse + specular;
+    if (material.pbr.unlit) {
+        return float4(show_probe_diffuse != 0u ? float3(0.0) : material.base_color, 1.0);
     }
-
-    const float3 probe_diffuse = diffuse_tint * probe_irradiance(input.world, material_geometric_normal(input, front_face));
+    float3 ambient = material_environment(material.pbr, view);
+    const float3 geometric_normal = material_geometric_normal(input, front_face);
+    const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probe_irradiance(input.world, geometric_normal);
     if (show_probe_diffuse != 0u) {
         return float4(probe_diffuse, 1.0);
     }
     if (probe_dimensions.w != 0u) {
-        ambient = max(0.0, ambient - ambient_diffuse) + probe_diffuse;
+        ambient = max(0.0, ambient - material_environment_diffuse(material.pbr, view)) + probe_diffuse;
     }
 
     const float visibility = pass_input.Load(pixel).r;
@@ -57,26 +46,40 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     uint count, stride;
     scene_lights.GetDimensions(count, stride);
     const float3 sun_radiance = count > 0 ? scene_lights[0].radiance : float3(0.0);
-    float3 direct = pbr_direct_light(material.base_color, material.roughness, material.metallic,
-                                    material.normal, view, direction_to_light.xyz) * (sun_radiance * visibility);
-    const float3 geometric_normal = material_geometric_normal(input, front_face);
     const float bias = world_ray_bias(input.world);
+    float directional_visibility = visibility;
+    if (material.pbr.diffuse_transmission > 0.0 && dot(geometric_normal, direction_to_light.xyz) < 0.0) {
+        directional_visibility = trace_local_shadows == 0u ||
+            !ray_occluded(input.world + (direction_to_light.xyz - geometric_normal) * bias,
+                          direction_to_light.xyz, 0.0, 3.402823e38, true) ? 1.0 : 0.0;
+    }
+    const float3 sun_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
+                              material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
+    float3 direct = pbr_evaluate(material.pbr, view, direction_to_light.xyz) * sun_radiance * directional_visibility * sun_filter;
     [loop] for (uint index = 1; index < count; ++index) {
         const AnalyticLight light = scene_lights[index];
         float3 direction, incident;
         float distance;
-        if (local_light_incident(light, input.world, direction, incident, distance) &&
-            dot(material.normal, direction) > 0) {
+        if (local_light_incident(light, input.world, direction, incident, distance)) {
+            const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
+            if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0) {
+                continue;
+            }
+            const float3 response = pbr_evaluate(material.pbr, view, direction);
+            if (!any(response > 0.0)) {
+                continue;
+            }
             const bool occluded = trace_local_shadows != 0u && light.shadows != 0u &&
-                ray_occluded(input.world + (geometric_normal + direction) * bias,
+                ray_occluded(input.world + (side * geometric_normal + direction) * bias,
                              direction, 0.0, max(0.0, distance - 2.0 * bias), true);
             if (!occluded) {
                 const float local_visibility = raster_local_shadows != 0u ?
-                    raster_local_visibility(light, input.world, geometric_normal, filter_local_shadows) : 1.0;
-                direct += pbr_direct_light(material.base_color, material.roughness, material.metallic,
-                                           material.normal, view, direction) * (incident * local_visibility);
+                    raster_local_visibility(light, input.world, side * geometric_normal, filter_local_shadows) : 1.0;
+                const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr, direction) : float3(1.0);
+                direct += response * incident * local_visibility * slab_filter;
             }
         }
     }
-    return float4(ambient * (material.ao * openness) + direct + material.emission, 1);
+    const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(material.pbr.coat_normal, view));
+    return float4(ambient * (material.ao * openness) + direct + material.emission * emission_weight, 1);
 }
