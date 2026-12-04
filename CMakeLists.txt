@@ -1,6 +1,5 @@
 cmake_minimum_required(VERSION 4.4)
-project(TajsEngine)
+project(TajsEngine LANGUAGES CXX)
 
-set(CMAKE_CXX_STANDARD 23)
-
-add_executable(TajsEngine main.cpp)
+add_executable(TajsEngine editor/main.cpp)
+target_compile_features(TajsEngine PRIVATE cxx_std_23)
