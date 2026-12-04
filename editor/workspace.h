@@ -1,6 +1,8 @@
 #pragma once
 
 #include "editor/render_preferences.h"
+#include "editor/output_log.h"
+#include "editor/project_scene_tabs.h"
 #include "editor/scene_tools.h"
 #include "editor/viewport_views.h"
 #include "editor/workspace_layout.h"
@@ -30,7 +32,7 @@ enum class Action : unsigned {
     SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
     CommitRenderParameter, OpenProjectScene,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
-    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu
+    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog
 };
 
 enum class Field : unsigned {
@@ -68,9 +70,11 @@ public:
     void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
     enum class Panel { Inspector, SceneSettings };
     void show_panel(Panel page);
-    void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene);
+    void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
+    void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();
+    void toggle_output_log();
     void show_add_menu();
     void show_layout_menu();
     void show_view_picker();
@@ -87,7 +91,7 @@ public:
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
-    enum class Splitter { None, Outliner, Details, Assets };
+    enum class Splitter { None, Outliner, Details, Drawer };
 
     struct Button {
         Action action;
@@ -182,6 +186,8 @@ private:
     std::wstring producer_status_;
     COLORREF color_ = 0;
     ViewPicker view_picker_;
+    OutputLog output_log_;
+    ProjectSceneTabs scene_tabs_;
     WorkspacePreferences layout_preferences_;
     WorkspaceLayout regions_;
     bool focus_viewport_ = false;

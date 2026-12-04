@@ -2,6 +2,7 @@
 
 #include <windows.h>
 #include <dwmapi.h>
+#include <commctrl.h>
 
 #include <string_view>
 
@@ -47,6 +48,62 @@ inline void label(HDC dc, HFONT font_handle, RECT rect, std::wstring_view value,
     DrawTextW(dc, value.data(), static_cast<int>(value.size()), &rect,
               align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(dc, previous);
+}
+
+inline LRESULT CALLBACK combo_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
+    const auto result = DefSubclassProc(control, message, wparam, lparam);
+    if (message != WM_PAINT && message != WM_PRINTCLIENT) {
+        return result;
+    }
+    COMBOBOXINFO info{.cbSize = sizeof(info)};
+    if (!GetComboBoxInfo(control, &info)) {
+        return result;
+    }
+    const auto dc = message == WM_PAINT ? GetDC(control) : reinterpret_cast<HDC>(wparam);
+    if (!dc) {
+        return result;
+    }
+    const auto rect = info.rcButton;
+    fill(dc, rect, field);
+    const int x = (rect.left + rect.right) / 2;
+    const int y = (rect.top + rect.bottom) / 2;
+    const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
+    SetDCPenColor(dc, IsWindowEnabled(control) ? text : muted);
+    const POINT caret[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
+    Polyline(dc, caret, 3);
+    SelectObject(dc, pen);
+    RECT outline{};
+    GetClientRect(control, &outline);
+    SetDCBrushColor(dc, GetFocus() == control ? accent : border);
+    FrameRect(dc, &outline, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
+    if (message == WM_PAINT) {
+        ReleaseDC(control, dc);
+    }
+    return result;
+}
+
+inline LRESULT CALLBACK search_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR context) {
+    const auto result = DefSubclassProc(control, message, wparam, lparam);
+    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
+        InvalidateRect(control, nullptr, TRUE);
+    }
+    if ((message == WM_PAINT || message == WM_PRINTCLIENT) && GetWindowTextLengthW(control) == 0) {
+        const auto dc = message == WM_PAINT ? GetDC(control) : reinterpret_cast<HDC>(wparam);
+        if (dc) {
+            RECT area{};
+            GetClientRect(control, &area);
+            const bool focused = GetFocus() == control;
+            area.left = focused ? 10 : 0;
+            fill(dc, area, field);
+            area.left = focused ? 12 : 7;
+            label(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)), area,
+                  reinterpret_cast<const wchar_t *>(context), muted);
+            if (message == WM_PAINT) {
+                ReleaseDC(control, dc);
+            }
+        }
+    }
+    return result;
 }
 
 } // namespace tajs::editor::theme

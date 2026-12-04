@@ -29,7 +29,8 @@ constexpr COLORREF muted = theme::muted;
 constexpr COLORREF accent = theme::accent;
 constexpr COLORREF selected_fill = theme::selected;
 
-constexpr int top = WorkspaceLayout::toolbar_height;
+constexpr int toolbar_height = WorkspaceLayout::toolbar_height;
+constexpr int top = WorkspaceLayout::dock_top;
 constexpr int bar = WorkspaceLayout::viewport_bar_height;
 constexpr int status_height = WorkspaceLayout::status_height;
 constexpr int pane_padding = 14;
@@ -68,10 +69,10 @@ constexpr std::array render_settings{
     RenderSetting{L"Radius", &FrameOptions::ao_radius, top + 264, true},
     RenderSetting{L"Strength", &FrameOptions::ao_intensity, top + 300},
     RenderSetting{L"Maximum distance", &FrameOptions::reflection_range, top + 430, true},
-    RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 468},
+    RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 461},
     RenderSetting{L"Filter scale", &FrameOptions::shadow_filter_scale, top + 270},
     RenderSetting{L"Scale (cd/m\u00B2)", nullptr, top + 430},
-    RenderSetting{L"Yaw (\u00B0)", nullptr, top + 468},
+    RenderSetting{L"Yaw (\u00B0)", nullptr, top + 461},
     RenderSetting{L"Sample limit", nullptr, top + 173},
     RenderSetting{L"Maximum bounces", nullptr, top + 212},
     RenderSetting{L"Near clip", nullptr, top + 173, true},
@@ -149,60 +150,6 @@ COLORREF swatch(DirectX::XMFLOAT3 color) {
     return RGB(channel(color.x), channel(color.y), channel(color.z));
 }
 
-LRESULT CALLBACK combo_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {
-    const auto result = DefSubclassProc(control, message, wparam, lparam);
-    if (message != WM_PAINT && message != WM_PRINTCLIENT) {
-        return result;
-    }
-    COMBOBOXINFO info{.cbSize = sizeof(info)};
-    if (!GetComboBoxInfo(control, &info)) {
-        return result;
-    }
-    const auto dc = message == WM_PAINT ? GetDC(control) : reinterpret_cast<HDC>(wparam);
-    if (!dc) {
-        return result;
-    }
-    const auto rect = info.rcButton;
-    fill(dc, rect, control_fill);
-    const int x = (rect.left + rect.right) / 2;
-    const int y = (rect.top + rect.bottom) / 2;
-    const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
-    SetDCPenColor(dc, IsWindowEnabled(control) ? text : muted);
-    const POINT caret[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
-    Polyline(dc, caret, 3);
-    SelectObject(dc, pen);
-    RECT border{};
-    GetClientRect(control, &border);
-    SetDCBrushColor(dc, GetFocus() == control ? accent : line);
-    FrameRect(dc, &border, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
-    if (message == WM_PAINT) {
-        ReleaseDC(control, dc);
-    }
-    return result;
-}
-
-LRESULT CALLBACK search_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR context) {
-    const auto result = DefSubclassProc(control, message, wparam, lparam);
-    if (message == WM_SETFOCUS || message == WM_KILLFOCUS) {
-        InvalidateRect(control, nullptr, TRUE);
-    }
-    if ((message == WM_PAINT || message == WM_PRINTCLIENT) && GetFocus() != control && GetWindowTextLengthW(control) == 0) {
-        const auto dc = message == WM_PAINT ? GetDC(control) : reinterpret_cast<HDC>(wparam);
-        if (dc) {
-            RECT area{};
-            GetClientRect(control, &area);
-            fill(dc, area, control_fill);
-            area.left += 7;
-            label(dc, reinterpret_cast<HFONT>(SendMessageW(control, WM_GETFONT, 0, 0)), area,
-                  reinterpret_cast<const wchar_t *>(context), muted);
-            if (message == WM_PAINT) {
-                ReleaseDC(control, dc);
-            }
-        }
-    }
-    return result;
-}
-
 } // namespace
 
 class WorkspacePositions {
@@ -271,6 +218,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::EditorSettings, L"Settings");
         button(Action::ProjectScenes, L"Scenes");
         button(Action::ShowAssets, L"Content");
+        button(Action::ToggleOutputLog, L"Output Log");
         button(Action::ImportAsset, L"Import");
         button(Action::PlaceAsset, L"Place");
         button(Action::ReimportAsset, L"Reimport");
@@ -332,7 +280,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             SendMessageW(handle, EM_SETLIMITTEXT, 128, 0);
             SendMessageW(handle, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 7));
             SendMessageW(handle, EM_SETCUEBANNER, FALSE, reinterpret_cast<LPARAM>(hint));
-            SetWindowSubclass(handle, search_message, 1, reinterpret_cast<DWORD_PTR>(hint));
+            SetWindowSubclass(handle, theme::search_message, 1, reinterpret_cast<DWORD_PTR>(hint));
             return handle;
         };
         outliner_search_ = search(outliner_search_id, L"Find objects");
@@ -352,17 +300,23 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
             {FVIRTKEY | FCONTROL, 'Y', static_cast<WORD>(number(Action::Redo))},
             {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::EditorSettings))},
             {FVIRTKEY | FCONTROL, 'F', static_cast<WORD>(number(Action::SearchOutliner))},
+            {FVIRTKEY | FCONTROL, 'L', static_cast<WORD>(number(Action::ToggleOutputLog))},
             {FVIRTKEY | FCONTROL, VK_SPACE, static_cast<WORD>(number(Action::ShowAssets))},
             {FVIRTKEY, VK_F7, static_cast<WORD>(number(Action::ViewModeMenu))},
             {FVIRTKEY, VK_F11, static_cast<WORD>(number(Action::ToggleViewportFocus))},
             {FVIRTKEY, VK_F12, static_cast<WORD>(number(Action::Capture))}
         };
         window_.set_shortcuts(shortcuts);
+        output_log_.create(window_.handle(), body_, heading_);
+        scene_tabs_.create(window_.handle(), body_, [this](int index) { events_.push_back({Action::OpenProjectScene, index}); },
+                           [this] { events_.push_back({Action::ProjectScenes, 1}); });
         sync_panels();
         sync_asset_browser();
         layout();
     } catch (...) {
         window_.set_handler({});
+        scene_tabs_.close();
+        output_log_.close();
         DeleteObject(body_);
         DeleteObject(heading_);
         DeleteObject(title_);
@@ -374,6 +328,8 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
 
 Workspace::~Workspace() {
     view_picker_.close();
+    scene_tabs_.close();
+    output_log_.close();
     window_.set_handler({});
     RemoveWindowSubclass(outliner_, outliner_message, 1);
     for (unsigned index = 0; index < fields_.size(); ++index) {
@@ -415,7 +371,7 @@ HWND Workspace::combo(unsigned id) {
                                 WS_VSCROLL | WS_TABSTOP);
     SendMessageW(handle, CB_SETITEMHEIGHT, 0, 28);
     SendMessageW(handle, CB_SETITEMHEIGHT, static_cast<WPARAM>(-1), 26);
-    SetWindowSubclass(handle, combo_message, 1, 0);
+    SetWindowSubclass(handle, theme::combo_message, 1, 0);
     return handle;
 }
 
@@ -442,6 +398,9 @@ void Workspace::layout() {
     regions_ = workspace_layout(client, layout_preferences_, focus_viewport_);
     const auto &view = regions_.viewport;
     positions.place(window_.viewport(), view.left, view.top, view.right - view.left, view.bottom - view.top);
+    positions.place(scene_tabs_.handle(), WorkspaceLayout::gap, toolbar_height,
+                    client.right - 2 * WorkspaceLayout::gap, WorkspaceLayout::scene_tabs_height);
+    positions.place(button_handle(Action::ToggleOutputLog), 8, client.bottom - status_height + 2, 96, 23);
     const auto top_button = [&](Action action, int x, int width) {
         positions.place(button_handle(action), x, 10, width, 31);
     };
@@ -471,6 +430,10 @@ void Workspace::layout() {
     }
     if (!IsRectEmpty(&regions_.assets)) {
         layout_assets(positions, regions_.assets);
+    }
+    if (!IsRectEmpty(&regions_.output_log)) {
+        const auto &drawer = regions_.output_log;
+        positions.place(output_log_.handle(), drawer.left, drawer.top, drawer.right - drawer.left, drawer.bottom - drawer.top);
     }
     positions.apply();
     InvalidateRect(window_.handle(), nullptr, FALSE);
@@ -520,8 +483,8 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
     pair(Field::LightIntensity, Field::LightRange, color_start + 93);
     pair(Field::SpotInner, Field::SpotOuter, top + 434);
     const bool spotlight = selection_ >= 0 && object_shapes_[selection_] == scene::Shape::SpotLight;
-    positions.place(button_handle(Action::ToggleLightShadows), side, top + (spotlight ? 470 : 345), side_content_width, 30);
-    positions.place(button_handle(Action::UseCamera), side, pane.bottom - 39, side_content_width, 30);
+    positions.place(button_handle(Action::ToggleLightShadows), side, top + (spotlight ? 466 : 345), side_content_width, 25);
+    positions.place(button_handle(Action::UseCamera), side, pane.bottom - 30, side_content_width, 26);
 
     positions.place(settings_category_, side, top + 116, side_content_width, 202);
     const int tab_width = (side_content_width - 8) / 2;
@@ -542,7 +505,7 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
     positions.place(button_handle(Action::ChooseEnvironment), side, top + 391, 164, 30);
     positions.place(button_handle(Action::ClearEnvironment), side + 172, top + 391, 80, 30);
     positions.place(button_handle(Action::ToggleGpuCulling), side, top + 169, side_content_width, 32);
-    positions.place(button_handle(Action::ResetSettings), side, pane.bottom - 39, side_content_width, 30);
+    positions.place(button_handle(Action::ResetSettings), side, pane.bottom - 30, side_content_width, 26);
 }
 
 std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lparam) {
@@ -558,7 +521,7 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
             GetCursorPos(&point);
             ScreenToClient(window_.handle(), &point);
             if (const auto splitter = splitter_at(point); splitter != Splitter::None) {
-                SetCursor(LoadCursorW(nullptr, splitter == Splitter::Assets ? IDC_SIZENS : IDC_SIZEWE));
+                SetCursor(LoadCursorW(nullptr, splitter == Splitter::Drawer ? IDC_SIZENS : IDC_SIZEWE));
                 return TRUE;
             }
             return std::nullopt;
@@ -677,7 +640,7 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
             } else if (notice <= 1) {
                 const HWND focused = GetFocus();
                 if (notice == 1 && command == number(Action::Undo) &&
-                    (focused == outliner_search_ || focused == asset_search_)) {
+                    (focused == outliner_search_ || focused == asset_search_ || focused == output_log_.search_handle())) {
                     SendMessageW(focused, EM_UNDO, 0, 0);
                     return 0;
                 }
@@ -750,15 +713,11 @@ HDC Workspace::paint_buffer(HDC destination, const RECT &client) {
 
 void Workspace::paint_content(HDC dc, const RECT &client) const {
     fill(dc, client, theme::canvas);
-    fill(dc, {0, 0, client.right, top - 5}, frame_color);
+    fill(dc, {0, 0, client.right, toolbar_height - 5}, frame_color);
     rounded(dc, {14, 12, 39, 37}, theme::field, 10);
     label(dc, heading_, {14, 11, 39, 37}, L"T", accent, DT_CENTER);
-    label(dc, title_, {47, 0, 143, top - 4}, L"TajsEngine", text);
-    auto scene_title = project_name_.empty() ? scene_name_ : project_name_ + L"  /  " + scene_name_;
-    if (dirty_) {
-        scene_title += L" *";
-    }
-    label(dc, body_, {548, 0, client.right - 344, top - 4}, scene_title, muted, DT_CENTER);
+    label(dc, title_, {47, 0, 143, toolbar_height - 4}, L"TajsEngine", text);
+    label(dc, body_, {548, 0, client.right - 344, toolbar_height - 4}, project_name_, muted, DT_CENTER);
 
     for (const auto &pane : {regions_.outliner, regions_.details, regions_.assets}) {
         if (!IsRectEmpty(&pane)) {
@@ -816,7 +775,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
             rounded(dc, {x - 1, y - 13, x + 2, y + 13}, line, 4);
         }
     }
-    const auto &drawer_splitter = regions_.assets_splitter;
+    const auto &drawer_splitter = regions_.drawer_splitter;
     if (!IsRectEmpty(&drawer_splitter)) {
         const int x = (drawer_splitter.left + drawer_splitter.right) / 2;
         const int y = (drawer_splitter.top + drawer_splitter.bottom) / 2;
@@ -825,7 +784,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     const auto hint = frame_.output == Output::ShadowMap ? L"Light-space view. Select objects in the Outliner." :
                       move_tool_ ? L"Drag to move on XZ" : L"F to frame selection";
     const auto info = status_.empty() ? std::wstring_view(hint) : std::wstring_view(status_);
-    label(dc, body_, {14, client.bottom - status_height, client.right / 2 + 55, client.bottom}, info, muted);
+    label(dc, body_, {113, client.bottom - status_height, client.right / 2 + 55, client.bottom}, info, muted);
     label(dc, body_, {client.right / 2 + 60, client.bottom - status_height, client.right - 14, client.bottom},
           L"Right-drag to look  /  F7 views  /  F11 focus", muted, DT_RIGHT);
     if (dragging_ != Splitter::None) {
@@ -1018,6 +977,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
         const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
                             (action == Action::ShowAssets && layout_preferences_.assets_visible && !focus_viewport_) ||
+                            (action == Action::ToggleOutputLog && layout_preferences_.output_log_visible && !focus_viewport_) ||
                             (action == Action::ToggleViewportFocus && focus_viewport_) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
                             (action == Action::Settings && panel_ == Panel::SceneSettings) ||
@@ -1028,7 +988,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         MapWindowPoints(item.hwndItem, window_.handle(), &origin, 1);
         const bool on_panel = PtInRect(&regions_.outliner, origin) || PtInRect(&regions_.details, origin) ||
                               PtInRect(&regions_.assets, origin);
-        fill(dc, rect, on_panel ? panel : frame_color);
+        fill(dc, rect, action == Action::ToggleOutputLog ? theme::canvas : on_panel ? panel : frame_color);
         const auto background = active ? accent : (item.itemState & ODS_SELECTED) ? selected_fill :
                                 enabled ? control_fill : on_panel ? panel : frame_color;
         rounded(dc, rect, background);
@@ -1198,10 +1158,7 @@ void Workspace::update_drag(DirectX::XMFLOAT3 local_position, bool dirty) {
     if (dirty_ != dirty) {
         dirty_ = dirty;
         update_title();
-        RECT client{};
-        GetClientRect(window_.handle(), &client);
-        const RECT title_area{548, 0, client.right - 344, top - 4};
-        InvalidateRect(window_.handle(), &title_area, FALSE);
+        scene_tabs_.set_dirty(dirty);
     }
 }
 
@@ -1516,7 +1473,11 @@ void Workspace::show_add_menu() {
     }
 }
 
-void Workspace::show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene) {
+void Workspace::set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene) {
+    scene_tabs_.update(project.scenes, active_scene, scene_name_, dirty_);
+}
+
+void Workspace::show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs) {
     const HMENU menu = CreatePopupMenu();
     if (project.scenes.empty()) {
         AppendMenuW(menu, MF_STRING | MF_GRAYED, 0, L"No scenes in this project");
@@ -1535,7 +1496,8 @@ void Workspace::show_project_scenes(const scene::Project &project, const std::fi
         AppendMenuW(menu, MF_STRING | (path == active_scene ? MF_CHECKED : 0), index + 1, title.c_str());
     }
     RECT anchor{};
-    GetWindowRect(button_handle(Action::ProjectScenes), &anchor);
+    const auto overflow = scene_tabs_.overflow_button();
+    GetWindowRect(from_tabs && IsWindowVisible(overflow) ? overflow : button_handle(Action::ProjectScenes), &anchor);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
                                       0, window_.handle(), nullptr);
     DestroyMenu(menu);

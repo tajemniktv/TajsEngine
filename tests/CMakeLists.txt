@@ -2,6 +2,13 @@ add_test(NAME renderer.warp_capture
     COMMAND TajsEngine --warp --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 
+add_executable(tajs_log_history_test log_history.cpp)
+target_link_libraries(tajs_log_history_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_log_history_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME core.log_history COMMAND tajs_log_history_test "${CMAKE_CURRENT_BINARY_DIR}/log-history")
+
 add_executable(tajs_scene_publication_test scene_publication.cpp)
 target_link_libraries(tajs_scene_publication_test PRIVATE Tajs::Engine)
 if(MSVC)

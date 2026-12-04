@@ -23,9 +23,10 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Input | Action |
 | --- | --- |
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
-| Scenes | Switch between scenes in the active project |
+| Top scene tabs or Scenes | Switch between scenes in the active project. The active tab marks unsaved changes, and switching prompts before leaving an edited scene |
 | Add / Parent | Create objects, lights, or groups. Reparent from the Outliner while preserving world placement |
 | Content or Ctrl+Space | Open the searchable project mesh drawer to import, place, or reimport glTF/GLB |
+| Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
 | Layout / F11 | Choose a workspace preset, swap or hide docks, or enter temporary viewport focus. Drag the gaps between panels to resize them |
 | Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
@@ -51,6 +52,8 @@ The viewport renders continuously by default with VSync enabled. Turn off **Rend
 The strip below the viewport explains the selected view’s colors or values and reports the effective renderer provider and any fallback. GPU timing describes the last completed frame. In Path Reference, the viewport reports progress in samples per pixel.
 
 Editor and capture sessions write a UTF-8 log under `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\logs`. Logs include application, asset, scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entries.
+
+The editor retains the latest 2,048 session messages for Output Log, including startup and debug messages. **Follow** scrolls to new entries while no row is selected. **Copy** copies the selected entry. **Clear** clears the drawer view and preserves the session log file.
 
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 

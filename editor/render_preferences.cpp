@@ -147,12 +147,16 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
                 read_layout_size(value, preferences.workspace.details_width);
             } else if (key == "assets_height") {
                 read_layout_size(value, preferences.workspace.assets_height);
+            } else if (key == "output_log_height") {
+                read_layout_size(value, preferences.workspace.output_log_height);
             } else if (key == "outliner_visible") {
                 read_boolean(value, preferences.workspace.outliner_visible);
             } else if (key == "details_visible") {
                 read_boolean(value, preferences.workspace.details_visible);
             } else if (key == "assets_visible") {
                 read_boolean(value, preferences.workspace.assets_visible);
+            } else if (key == "output_log_visible") {
+                read_boolean(value, preferences.workspace.output_log_visible);
             } else if (key == "swap_sides") {
                 read_boolean(value, preferences.workspace.swap_sides);
             } else if (key == "scene_settings_tab") {
@@ -166,6 +170,9 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
                 }
             }
         }
+    }
+    if (preferences.workspace.output_log_visible) {
+        preferences.workspace.assets_visible = false;
     }
     if (source.bad() || !source.eof()) {
         throw std::filesystem::filesystem_error("Read editor preferences", path,
@@ -188,10 +195,11 @@ bool store_editor_preferences(const std::filesystem::path &path, const EditorPre
         contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
     }
     const auto &workspace = preferences.workspace;
-    contents += std::format("outliner_width={}\ndetails_width={}\nassets_height={}\noutliner_visible={}\n"
-                            "details_visible={}\nassets_visible={}\nswap_sides={}\nscene_settings_tab={}\n",
-                            workspace.outliner_width, workspace.details_width, workspace.assets_height,
-                            workspace.outliner_visible, workspace.details_visible, workspace.assets_visible,
+    contents += std::format("outliner_width={}\ndetails_width={}\nassets_height={}\noutput_log_height={}\n"
+                            "outliner_visible={}\ndetails_visible={}\nassets_visible={}\noutput_log_visible={}\n"
+                            "swap_sides={}\nscene_settings_tab={}\n",
+                            workspace.outliner_width, workspace.details_width, workspace.assets_height, workspace.output_log_height,
+                            workspace.outliner_visible, workspace.details_visible, workspace.assets_visible, workspace.output_log_visible,
                             workspace.swap_sides, workspace.scene_settings);
 
     if (path.has_parent_path()) {

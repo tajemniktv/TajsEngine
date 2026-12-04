@@ -8,9 +8,11 @@ struct WorkspacePreferences {
     int outliner_width = 224;
     int details_width = 316;
     int assets_height = 208;
+    int output_log_height = 228;
     bool outliner_visible = true;
     bool details_visible = true;
     bool assets_visible = false;
+    bool output_log_visible = false;
     bool swap_sides = false;
     bool scene_settings = false;
 

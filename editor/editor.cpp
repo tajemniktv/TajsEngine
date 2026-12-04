@@ -282,8 +282,7 @@ private:
             auto project = scene::read_project(path);
             const auto &startup = project.startup_scene;
             auto document = scene::read_scene(startup);
-            establish(std::move(document), startup.stem().wstring(), scene_destination(startup));
-            active_scene_ = startup;
+            establish(std::move(document), startup.stem().wstring(), scene_destination(startup), startup);
             project_ = std::move(project);
             project_path_ = path;
             project_assets_dirty_ = false;
@@ -293,11 +292,11 @@ private:
             return;
         }
         auto document = scene::read_scene(path);
-        establish(std::move(document), path.stem().wstring(), scene_destination(path));
-        active_scene_ = path;
+        establish(std::move(document), path.stem().wstring(), scene_destination(path), path);
     }
 
-    void establish(SceneDocument document, std::wstring name, std::filesystem::path destination) {
+    void establish(SceneDocument document, std::wstring name, std::filesystem::path destination,
+                   std::filesystem::path source) {
         const auto frame = effective_frame(document);
         renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame));
         renderer_.reset_surface_history();
@@ -312,7 +311,7 @@ private:
         ++scene_session_;
         name_ = std::move(name);
         path_ = std::move(destination);
-        active_scene_ = path_;
+        active_scene_ = std::move(source);
         camera_ = bookmark_ = current_.document.camera;
         workspace_.set_status({});
         sync_document();
@@ -474,6 +473,7 @@ private:
     void sync_view() {
         workspace_.set_view(name_, project_name(), dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_,
                             current_.document);
+        workspace_.set_project_scene_tabs(project_, active_scene_);
         redraw_ = true;
     }
 
@@ -918,7 +918,7 @@ private:
                 if (finish_before_leaving()) {
                     auto document = SceneDocument{};
                     document.camera = current_.document.camera;
-                    establish(std::move(document), L"Untitled", {});
+                    establish(std::move(document), L"Untitled", {}, {});
                 }
                 break;
             case Action::OpenLab:
@@ -926,9 +926,10 @@ private:
                     open(lab_path());
                 }
                 break;
-            case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_); break;
+            case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_, event.index != 0); break;
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
             case Action::ShowAssets: workspace_.toggle_asset_browser(); redraw_ = true; break;
+            case Action::ToggleOutputLog: workspace_.toggle_output_log(); redraw_ = true; break;
             case Action::ImportAsset:
                 if (!pending_asset_) {
                     begin_asset_operation(AssetOperation::Place, window_.select_mesh_asset());

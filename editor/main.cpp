@@ -260,6 +260,9 @@ int wmain(int argc, wchar_t **argv) {
         }
         const auto assets = assets_directory();
         interactive = options.capture_directory.empty();
+        if (interactive) {
+            core::enable_log_history();
+        }
         core::log(core::LogLevel::Info, "host", interactive ? "Starting native editor" : "Starting offscreen capture");
         core::log_path(core::LogLevel::Debug, "host", "Runtime asset directory", assets);
         if (interactive) {
