@@ -87,13 +87,19 @@ The graphics layer publishes GPU timestamp intervals after the frame fence compl
 
 Editor and capture hosts open the startup Level by ID from a `.tproject` descriptor. `.tlevel` files serialize asset IDs, named slot assignments, and component data. `.tasset` files store reusable authored assets with project-owned immutable bulk for large payloads. The Content Browser imports glTF/GLB as native assets and a Blueprint. The capture tool can also read glTF/GLB directly for source inspection. See [asset and level authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts.
 
-Level entities can reference a parent by stable ID. Local translation and an optional affine basis compose into a world transform used by the renderer, lights, picking, and motion history. Static Mesh components reference native meshes and carry placement scale and material-slot assignments. Transform groups publish no geometry. Reparent and promote-on-delete operations preserve world placement.
+Level entities can reference a parent by stable ID. The editor exposes local position, rotation, and scale. The underlying affine basis preserves shear and reflection through local edits, reparenting, and saving. Child entities inherit the entity transform. The separate Static Mesh placement basis and scale affect only its geometry. Reparent and promote-on-delete operations preserve world placement.
 
 Levels and imported glTF geometry use meters and a Y-up coordinate system. Camera component clip distances use meters. The editor converts explicit length suffixes to meters before publication. Camera speed is in meters per second and node scale is dimensionless. The reference project at `projects/Lab` uses the same project layout and authoring commands as other projects.
 
 The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
 
 Levels and reusable compositions serialize component graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. A level's `settings` object holds its render overrides and active camera, light, and environment selections. Shading parameters are authored in Material and Material Instance assets. [Example level](../projects/Lab/Content/Levels/Cornell.tlevel)
+
+### Content and memory lifetimes
+
+The DDC disk budget governs regenerable texture products. Authoritative project bulk lives with the project. The registry loads native CPU payloads on demand and keeps them for the lifetime of their asset handles, including undo snapshots. Renderer allocations follow the published world and graphics submission lifetime.
+
+Future residency policy can budget CPU asset payloads, GPU geometry, textures and acceleration structures, and transient rendering or staging memory independently. Each budget has a different owner and release point.
 
 | Area | Standalone inputs needed for the next port |
 | --- | --- |

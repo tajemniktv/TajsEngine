@@ -89,7 +89,7 @@ struct ScriptComponent {
 };
 
 struct EntityComponents {
-    std::optional<StaticMeshComponent> mesh_renderer;
+    std::optional<StaticMeshComponent> static_mesh;
     std::optional<LightComponent> light;
     std::optional<Camera> camera;
     std::optional<Environment> environment;
@@ -163,7 +163,7 @@ constexpr float local_light_marker_radius = 0.25f;
 inline constexpr unsigned render_setting_count = 19;
 using RenderSettingMask = std::bitset<render_setting_count>;
 
-struct SceneDocument {
+struct LevelDocument {
     std::vector<SceneObject> objects;
     RenderSettings render_settings;
     EntityId next_entity_id = 1;
@@ -183,7 +183,7 @@ struct Bounds {
 // mesh geometry are separate from the transforms inherited by child nodes.
 class SceneTransforms {
 public:
-    explicit SceneTransforms(const SceneDocument &document);
+    explicit SceneTransforms(const LevelDocument &document);
     std::optional<std::size_t> index(EntityId id) const;
     DirectX::XMMATRIX world(std::size_t index) const;
     DirectX::XMFLOAT3 position(std::size_t index) const;
@@ -193,11 +193,23 @@ private:
     std::vector<DirectX::XMFLOAT4X4> world_;
 };
 
-SceneDocument create_default_level(Camera camera = {});
-EntityId allocate_entity_id(SceneDocument &document);
-void reparent(SceneDocument &document, EntityId entity, EntityId parent);
-void remove_entity(SceneDocument &document, EntityId entity);
-void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
+LevelDocument create_default_level(Camera camera = {});
+EntityId allocate_entity_id(LevelDocument &document);
+void reparent(LevelDocument &document, EntityId entity, EntityId parent);
+void remove_entity(LevelDocument &document, EntityId entity);
+void set_world_position(LevelDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
+enum class TransformSpace { Local, World };
+struct TransformValues {
+    DirectX::XMFLOAT3 rotation_degrees;
+    DirectX::XMFLOAT3 scale;
+};
+// Decompose the editable values without discarding any shear in the authored basis.
+TransformValues local_transform_values(const SceneObject &object);
+bool set_local_rotation_axis(LevelDocument &document, EntityId entity, unsigned axis, float degrees);
+bool set_local_scale_axis(LevelDocument &document, EntityId entity, unsigned axis, float scale);
+void rotate_entity(LevelDocument &document, EntityId entity, unsigned axis, float degrees, TransformSpace space);
+void scale_entity(LevelDocument &document, EntityId entity, DirectX::XMFLOAT3 factors, TransformSpace space);
+DirectX::XMMATRIX transform_orientation(DirectX::FXMMATRIX affine);
 DirectX::XMMATRIX geometry_transform(const StaticMeshComponent &component, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
 Bounds mesh_bounds(const assets::MeshAsset &mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
@@ -205,6 +217,6 @@ void validate_camera_clip(const Camera &camera);
 void validate_light(LightKind kind, const LocalLight &light);
 void validate_environment(const Environment &environment);
 bool is_gltf(const std::filesystem::path &path);
-SceneTransforms validate_scene_metadata(const SceneDocument &document);
+SceneTransforms validate_scene_metadata(const LevelDocument &document);
 
 } // namespace tajs::scene

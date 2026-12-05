@@ -23,7 +23,7 @@ using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMat
 
 std::vector<ResolvedPrimitive> resolve_scene_mesh(const SceneObject &entity, const assets::AssetDatabase &database,
                                                   ResolvedMaterials &materials) {
-    const auto &component = *entity.components.mesh_renderer;
+    const auto &component = *entity.components.static_mesh;
     const auto *record = database.find(component.mesh);
     const auto *mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
     if (!mesh) {
@@ -66,7 +66,7 @@ void add_section(EvaluatedWorld &world, EvaluatedStaticMeshSection section) {
 
 void extract_geometry(EvaluatedWorld &world, const SceneObject &object, FXMMATRIX node_transform,
                       const std::vector<ResolvedPrimitive> &primitives) {
-    const auto &component = *object.components.mesh_renderer;
+    const auto &component = *object.components.static_mesh;
     if (!component.visible) return;
     const auto transform = geometry_transform(component, node_transform);
     XMFLOAT4X4 placement;
@@ -100,7 +100,7 @@ void extract_light(EvaluatedWorld &world, const SceneObject &object, const Scene
 
 } // namespace
 
-EvaluatedWorld evaluate_world(const SceneDocument &document, const assets::AssetDatabase &database) {
+EvaluatedWorld evaluate_world(const LevelDocument &document, const assets::AssetDatabase &database) {
     const auto transforms = validate_scene_metadata(document);
     EvaluatedWorld world;
     world.camera = evaluate_scene_camera(document, transforms);
@@ -119,7 +119,7 @@ EvaluatedWorld evaluate_world(const SceneDocument &document, const assets::Asset
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     for (std::size_t index = 0; index < document.objects.size(); ++index) {
         const auto &object = document.objects[index];
-        if (const auto &component = object.components.mesh_renderer) {
+        if (const auto &component = object.components.static_mesh) {
             if (component->materials.empty()) {
                 auto [entry, fresh] = shared_meshes.try_emplace(component->mesh);
                 if (fresh) entry->second = resolve_scene_mesh(object, database, materials);

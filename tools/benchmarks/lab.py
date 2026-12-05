@@ -26,7 +26,7 @@ def sha256(path):
 def capture(exe, scene, directory, size, common_flags, extra_flags, timeout):
     directory.mkdir()
     report_path = directory / "capture.json"
-    command = [str(exe), "--scene", str(scene), "--capture-dir", str(directory),
+    command = [str(exe), "--open", str(scene), "--capture-dir", str(directory),
                "--capture-report", str(report_path), "--size", size, *common_flags, *extra_flags]
     log = directory / "capture.log"
     started = time.perf_counter()

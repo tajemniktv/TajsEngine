@@ -168,9 +168,9 @@ std::optional<platform::RgbaImage> preview_native(const assets::AssetDatabase &d
             }
             return preview_meshes(inputs);
         }
-        if (const auto *prefab = record->get<assets::PrefabAsset>()) {
-            scene::SceneDocument document;
-            scene::instantiate_prefab(document, *prefab, database);
+        if (const auto *composition = record->get<assets::CompositionAsset>()) {
+            scene::LevelDocument document;
+            scene::instantiate_composition(document, *composition, database);
             const auto world = scene::evaluate_world(document, database);
             std::vector<PreviewMesh> meshes;
             for (const auto &section : world.sections) {

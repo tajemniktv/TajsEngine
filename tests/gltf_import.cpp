@@ -185,7 +185,7 @@ void check_asset(const GltfAsset &asset) {
             near(mesh.vertices[0].normal.z, -1) && near(mesh.vertices[0].tangent.x, 1) &&
             near(mesh.vertices[0].tangent.w, -1), "sparse geometry, LH winding or generated tangent frame is incorrect");
 
-    const auto &surface = mesh.material;
+    const auto &surface = *asset.material_sources[0].surface;
     require(near(surface.base_color.y, 0.4f) && near(surface.opacity, 0.9f) && near(surface.alpha_cutoff, 0.4f) &&
             near(surface.roughness, 0.3f) && near(surface.metallic, 0.8f) && near(surface.emission.x, 2) &&
             near(surface.normal_scale, 0.75f) && near(surface.occlusion_strength, 0.5f) && surface.double_sided,
@@ -239,7 +239,7 @@ void check_material_extensions(const std::filesystem::path &directory, std::stri
     write(optical_path, extended);
     const auto asset = tajs::assets::load_gltf(optical_path);
     check_asset(asset);
-    const auto &m = asset.meshes[0]->material;
+    const auto &m = *asset.material_sources[0].surface;
     require(near(m.index_of_refraction, 1.8f) && near(m.specular_factor, 0.5f) && near(m.specular_color.x, 1.5f) &&
                 near(m.coat, 0.9f) && near(m.coat_roughness, 0.2f) && near(m.coat_normal_scale, 0.75f) &&
                 near(m.sheen_color.z, 0.4f) && near(m.sheen_roughness, 0.8f) &&
@@ -257,7 +257,7 @@ void check_material_extensions(const std::filesystem::path &directory, std::stri
     auto omitted_distance = extended;
     replace(omitted_distance, R"(, "attenuationDistance": 0.75)", "");
     write(optical_path, omitted_distance);
-    require(tajs::assets::load_gltf(optical_path).meshes[0]->material.attenuation_distance_m == 0,
+    require(tajs::assets::load_gltf(optical_path).material_sources[0].surface->attenuation_distance_m == 0,
             "The glTF infinite attenuation default must map to native zero");
 
     auto invalid = extended;
@@ -267,7 +267,7 @@ void check_material_extensions(const std::filesystem::path &directory, std::stri
 
     replace(extended, R"("ior": 1.8)", R"("ior": 0)");
     write(optical_path, extended);
-    require(tajs::assets::load_gltf(optical_path).meshes[0]->material.index_of_refraction == 0,
+    require(tajs::assets::load_gltf(optical_path).material_sources[0].surface->index_of_refraction == 0,
             "The Khronos IOR-zero compatibility sentinel must survive import");
 }
 } // namespace
@@ -303,7 +303,7 @@ int wmain(int argc, wchar_t **argv) {
         replace(unlit, R"("extensions": {"KHR_materials_emissive_strength": {"emissiveStrength": 4}})",
                 R"("extensions": {"KHR_materials_unlit": {}})");
         write(directory / "unlit.gltf", unlit);
-        require(tajs::assets::load_gltf(directory / "unlit.gltf").meshes[0]->material.unlit,
+        require(tajs::assets::load_gltf(directory / "unlit.gltf").material_sources[0].surface->unlit,
                 "Required unlit must survive import alongside metadata");
 
         auto malformed = external;

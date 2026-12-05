@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_asset.h"
+#include "engine/assets/surface_material.h"
 
 #include <cstddef>
 #include <filesystem>
@@ -31,6 +32,7 @@ struct GltfMeshSource {
 
 struct GltfMaterialSource {
     std::string name, key;
+    std::shared_ptr<const SurfaceMaterial> surface;
 };
 
 struct GltfImageSource {

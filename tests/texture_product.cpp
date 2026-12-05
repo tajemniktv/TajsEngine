@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <array>
+#include <fstream>
 #include <iostream>
 #include <stdexcept>
 
@@ -88,6 +89,41 @@ void product_cache(const RgbaImage &image, const std::filesystem::path &director
     clear_derived_data(cache);
 }
 
+void disposable_products(const std::filesystem::path &directory) {
+    const DerivedDataOptions cache{.directory = directory / L"budget", .budget_bytes = 128};
+    clear_derived_data(cache);
+    const std::array<std::uint8_t, 1> source{42};
+    const DerivedDataKey first{.product = "test", .input = source};
+    auto other_version = first;
+    other_version.builder_version = 2;
+    unsigned builds = 0;
+    const auto build = [&] {
+        ++builds;
+        return std::vector<std::uint8_t>(48, 19);
+    };
+    auto disabled = cache;
+    disabled.enabled = false;
+    expect(derived_bytes(first, disabled, build).size() == 48 && derived_data_usage(cache) == 0,
+           "Disabling the cache must still build a product without writing it.");
+    const auto expected = derived_bytes(first, cache, build);
+    expect(derived_bytes(first, cache, build) == expected && builds == 2, "Equal product keys must reuse the cached bytes.");
+    expect(derived_bytes(other_version, cache, build) == expected && builds == 3 &&
+               derived_data_usage(cache) <= cache.budget_bytes, "Changing the builder revision must remain inside the disk budget.");
+    expect(derived_bytes(first, cache, build) == expected && builds == 4,
+           "The cache must regenerate the product evicted to satisfy the budget.");
+
+    std::filesystem::path product;
+    for (const auto &entry : std::filesystem::directory_iterator(cache.directory)) {
+        if (entry.path().extension() == L".product") product = entry.path();
+    }
+    expect(!product.empty(), "The cache must publish the rebuilt product.");
+    { std::ofstream corrupt(product, std::ios::binary | std::ios::trunc); corrupt << "corrupt"; }
+    expect(derived_bytes(first, cache, build) == expected && builds == 5,
+           "A corrupt entry must be rebuilt from its source without affecting the output.");
+    expect(clear_derived_data(cache) > 0 && derived_data_usage(cache) == 0,
+           "Manual clearing must remove the managed derived products.");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv) try {
@@ -97,6 +133,7 @@ int wmain(int argc, wchar_t **argv) try {
     mip_color_space();
     compressed_layout(image);
     product_cache(image, argv[1]);
+    disposable_products(argv[1]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

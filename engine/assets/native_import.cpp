@@ -84,8 +84,8 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase &database, const std::file
         const auto &identity = gltf.material_sources.at(index);
         const auto key = "material:" + identity.key;
         if (const auto *record = staged.find(source, key)) return record->id;
-
-        MaterialAsset material{.surface = gltf.meshes.at(index)->material, .textures = {}};
+        if (!identity.surface) throw std::invalid_argument("The imported primitive is missing its material data.");
+        MaterialAsset material{.surface = *identity.surface, .textures = {}};
         for (std::size_t slot = 0; slot < material.textures.size(); ++slot) {
             const auto property = static_cast<scene::MaterialProperty>(static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture) + slot);
             const auto &binding = scene::material_texture(material.surface, property);
@@ -110,8 +110,10 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase &database, const std::file
         // Retain the old payload while dependent material insertion can grow the registry.
         const auto old_payload = previous ? previous->payload_data() : nullptr;
         const auto *old_mesh = old_payload ? std::get_if<StaticMeshAsset>(old_payload.get()) : nullptr;
-        StaticMeshAsset mesh;
-        if (old_mesh) mesh.slots = old_mesh->slots;
+        // Reimport replaces source geometry while retaining native slot edits and collision policy.
+        auto mesh = old_mesh ? *old_mesh : StaticMeshAsset{};
+        mesh.primitives.clear();
+        mesh.primitives.reserve(entry.primitives.size());
         std::unordered_map<std::string_view, unsigned> slots;
         for (const auto index : entry.primitives) {
             const auto &identity = gltf.material_sources.at(index);
@@ -136,9 +138,7 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase &database, const std::file
                     mesh.slots.push_back({std::move(name), default_material(index), asset_id_string(new_asset_id()), identity.key});
                 }
             }
-            auto geometry = std::make_shared<MeshAsset>(*gltf.meshes.at(index));
-            geometry->material = {};
-            mesh.primitives.push_back({std::move(geometry), slot->second});
+            mesh.primitives.push_back({gltf.meshes.at(index), slot->second});
         }
         imported[i] = store(staged, source, source_key, entry.name, L"Meshes", std::move(mesh), reimport);
     }
@@ -147,12 +147,12 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase &database, const std::file
     return imported;
 }
 
-AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path &input,
+AssetId import_gltf_composition(AssetDatabase &database, const std::filesystem::path &input,
                            const GltfAsset &gltf, bool reimport) {
     auto staged = database;
     const auto source = std::filesystem::weakly_canonical(std::filesystem::absolute(input));
     const auto meshes = import_gltf_assets(staged, source, gltf, reimport);
-    scene::SceneDocument definition;
+    scene::LevelDocument definition;
     scene::SceneObject root;
     root.name = clean_import_name(utf8_stem(source));
     root.id = scene::allocate_entity_id(definition);
@@ -179,8 +179,8 @@ AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path 
         entity.position = {node.transform._41, node.transform._42, node.transform._43};
         entity.local_basis._41 = entity.local_basis._42 = entity.local_basis._43 = 0;
     }
-    auto prefab = scene::capture_prefab(definition, root_id);
-    const auto result = store(staged, source, "prefab", utf8_stem(source), L"Blueprints", std::move(prefab), reimport);
+    auto composition = scene::capture_composition(definition, root_id);
+    const auto result = store(staged, source, "prefab", utf8_stem(source), L"Blueprints", std::move(composition), reimport);
     database = std::move(staged);
     return result;
 }

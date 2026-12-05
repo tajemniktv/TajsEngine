@@ -2,7 +2,7 @@
 
 The Content Browser opens asset inspectors in the same Details dock used for entities. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Blueprint for the source hierarchy. Place an editable copy of a Blueprint or reusable Scene to add its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's `native-textured` level places two entities that share one mesh and material.
 
-Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` within the project's Content directory preserves references. Import records the source locator and subobject key for manual reimport. Unique glTF names provide subobject keys, with source indices as the fallback for unnamed or duplicate entries. Reimport refreshes geometry, textures, and the imported Blueprint while preserving independently authored materials and existing mesh slot assignments where their names still match. Native levels open and render after the source is removed.
+Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` within the project's Content directory preserves references. Import records the source locator and subobject key for manual reimport. Unique glTF names provide subobject keys, with source indices as the fallback for unnamed or duplicate entries. Reimport refreshes geometry, textures, and the imported Blueprint while preserving independently authored materials, mesh names and folders, collision policies, and existing material slots. Native levels open and render after the source is removed.
 
 ## Ownership and inheritance
 
@@ -26,7 +26,9 @@ Entities can carry static mesh, light, camera, environment, collider, and script
 
 The `.tproject` descriptor identifies the project and its startup Level by ID. The `Content/` tree holds `.tasset` documents and `Content/Levels/` holds `.tlevel` documents. These are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `Bulk/` directory, addressed by content hash. Keep the descriptor, `Content/`, and `Bulk/` together when copying a project. `Sources/` is a conventional location for optional original imports. Asset and level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
 
-Asset and entity edits participate in editor undo and redo. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. Deletion checks asset dependencies and saved Levels. **Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Clearing derived products leaves the project's `Bulk/` intact.
+Asset, entity, and project settings edits share undo and redo within the active editor session. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** lists dependent assets and Levels, including open Level entities from the current draft. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
+
+**Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Clearing derived products leaves the project's `Bulk/` intact.
 
 ## Command line
 
@@ -36,11 +38,22 @@ The CLI and the editor share the asset registry, property validation, and save o
 TajsEngine --project Study/Study.tproject --init-project Study
 TajsEngine --project Study/Study.tproject --import-asset Chair.glb --list-assets
 TajsEngine --project Study/Study.tproject --set-asset-property MATERIAL_ID roughness 0.45
-TajsEngine --project Study/Study.tproject --place-asset BLUEPRINT_ID --scene Study/Content/Levels/Main.tlevel --save-scene Study/Content/Levels/Main.tlevel
+TajsEngine --project Study/Study.tproject --find-references ASSET_ID
+TajsEngine --project Study/Study.tproject --place-asset BLUEPRINT_ID --open Study/Content/Levels/Main.tlevel --save-level Study/Content/Levels/Main.tlevel
 ```
 
 For a native project from the earlier layout, move `Levels/` into `Content/` and rename `.tajs-bulk/` to `Bulk/`. Level and asset references continue to resolve by ID. Keep any original sources at their recorded paths if you plan to reimport them.
 
 ## Render settings
 
-Project descriptors can define sparse `render_defaults` and named `quality_profiles`. Select a profile with `quality_profile`. An explicit setting in a Level's `settings.render` takes precedence over the selected profile, followed by the project defaults and engine defaults. A Level reset clears its render overrides. Viewport preview choices and capture switches apply for the current host session. Use `TajsEngine --scene Study/Study.tproject --list-render-settings` to inspect effective authored values and their scopes.
+Open **Preferences → Project settings** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save project** to persist it. Project settings and pending Level or asset edits can be saved together.
+
+New Levels inherit rendering values. An explicit Level override takes precedence over the active quality profile, followed by project defaults and engine defaults. The Level settings panel names each value's source. **Override** keeps the current value at Level scope. **Reset** removes the override so the value follows the inherited settings again. **Reset render overrides** clears all of the Level's render overrides. The Lab's explicit fixture settings preserve repeatable comparisons.
+
+Viewport preview choices and capture switches are session values. Use `TajsEngine --open Study/Study.tproject --list-render-settings` to inspect effective authored values and their scopes. The CLI and editor use the same setting keys, value validation, and reset behavior.
+
+```powershell
+TajsEngine --project Study/Study.tproject --set-render-setting ao_radius_m "50 cm"
+TajsEngine --open Study/Content/Levels/Main.tlevel --set-render-setting exposure_ev 1 --save-level Study/Content/Levels/Main.tlevel
+TajsEngine --open Study/Content/Levels/Main.tlevel --reset-render-setting exposure_ev --save-level Study/Content/Levels/Main.tlevel
+```

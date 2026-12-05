@@ -11,7 +11,7 @@
 namespace tajs::capture {
 
 struct CaptureOptions {
-    std::filesystem::path scene;
+    std::filesystem::path input;
     std::filesystem::path capture_directory;
     std::filesystem::path report_path;
     bool warp = false;

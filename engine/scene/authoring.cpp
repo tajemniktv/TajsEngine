@@ -16,7 +16,7 @@
 namespace tajs::scene {
 namespace {
 
-SceneObject &find_entity(SceneDocument &document, EntityId entity) {
+SceneObject &find_entity(LevelDocument &document, EntityId entity) {
     const auto found = std::ranges::find(document.objects, entity, &SceneObject::id);
     if (entity == 0 || found == document.objects.end()) {
         throw std::invalid_argument("The scene has no entity with the requested ID.");
@@ -86,7 +86,7 @@ MaterialValue parse_material_parameter(MaterialProperty property, std::string_vi
     throw std::invalid_argument("Unknown material property type.");
 }
 
-bool set_entity_name(SceneDocument &document, EntityId entity, std::string_view name) {
+bool set_entity_name(LevelDocument &document, EntityId entity, std::string_view name) {
     if (name.find_first_of("\r\n") != name.npos || name.find('\0') != name.npos) {
         throw std::invalid_argument("An entity name must fit on one line.");
     }
@@ -98,7 +98,7 @@ bool set_entity_name(SceneDocument &document, EntityId entity, std::string_view 
     return true;
 }
 
-bool set_local_position_component(SceneDocument &document, EntityId entity, unsigned component, std::string_view distance) {
+bool set_local_position_component(LevelDocument &document, EntityId entity, unsigned component, std::string_view distance) {
     const auto position = parse_distance_meters(distance);
     auto &current = axis(find_entity(document, entity).position, component);
     if (current == position) {
@@ -108,10 +108,10 @@ bool set_local_position_component(SceneDocument &document, EntityId entity, unsi
     return true;
 }
 
-bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
+bool apply_property_edit(LevelDocument &document, const PropertyEdit &edit) {
     const auto mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
     if (mesh_property != static_mesh_properties.end()) {
-        auto &mesh = find_entity(document, edit.entity).components.mesh_renderer;
+        auto &mesh = find_entity(document, edit.entity).components.static_mesh;
         if (!mesh) throw std::invalid_argument("Select an entity with a Static Mesh Component.");
         if (edit.value && *edit.value != "true" && *edit.value != "false") {
             throw std::invalid_argument("Enter true or false for this property.");
@@ -130,12 +130,22 @@ bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
             return set_local_position_component(document, edit.entity,
                 static_cast<unsigned>(component - local_position_properties.begin()), value);
         }
+        if (const auto rotation = std::ranges::find(local_rotation_properties, edit.property);
+            rotation != local_rotation_properties.end()) {
+            return set_local_rotation_axis(document, edit.entity,
+                static_cast<unsigned>(rotation - local_rotation_properties.begin()), number(value));
+        }
+        if (const auto scale = std::ranges::find(local_scale_properties, edit.property);
+            scale != local_scale_properties.end()) {
+            return set_local_scale_axis(document, edit.entity,
+                static_cast<unsigned>(scale - local_scale_properties.begin()), number(value));
+        }
         auto &entity = find_entity(document, edit.entity);
         const auto scale = std::ranges::find(mesh_scale_properties, edit.property);
-        if (scale != mesh_scale_properties.end() && entity.components.mesh_renderer) {
+        if (scale != mesh_scale_properties.end() && entity.components.static_mesh) {
             const float next = number(value);
             if (next <= 0) throw std::invalid_argument("Scale must be greater than zero.");
-            auto &target = axis(entity.components.mesh_renderer->scale, static_cast<unsigned>(scale - mesh_scale_properties.begin()));
+            auto &target = axis(entity.components.static_mesh->scale, static_cast<unsigned>(scale - mesh_scale_properties.begin()));
             if (target == next) return false;
             target = next;
             return true;
@@ -174,7 +184,22 @@ bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
                                             edit.property));
 }
 
-EntityId create_entity(SceneDocument &document, assets::AssetDatabase &database, EntityTemplate kind,
+bool apply_property_edits(LevelDocument &document, std::span<const PropertyEdit> edits) {
+    if (edits.empty()) return false;
+    auto staged = document;
+    bool changed = false;
+    for (const auto &edit : edits) {
+        try {
+            changed |= apply_property_edit(staged, edit);
+        } catch (const std::exception &error) {
+            throw std::invalid_argument(std::format("Entity {} property '{}': {}", edit.entity, edit.property, error.what()));
+        }
+    }
+    if (changed) document = std::move(staged);
+    return changed;
+}
+
+EntityId create_entity(LevelDocument &document, assets::AssetDatabase &database, EntityTemplate kind,
                        DirectX::XMFLOAT3 position) {
     constexpr std::array names{"Group", "Box", "Column", "Point Light", "Spotlight"};
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
@@ -185,9 +210,9 @@ EntityId create_entity(SceneDocument &document, assets::AssetDatabase &database,
     entity.position = position;
     if (kind == EntityTemplate::Box || kind == EntityTemplate::Column) {
         const bool column = kind == EntityTemplate::Column;
-        entity.components.mesh_renderer.emplace();
-        entity.components.mesh_renderer->mesh = ensure_primitive_asset(database, column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
-        if (column) entity.components.mesh_renderer->scale = {.5f, 1.8f, .5f};
+        entity.components.static_mesh.emplace();
+        entity.components.static_mesh->mesh = ensure_primitive_asset(database, column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
+        if (column) entity.components.static_mesh->scale = {.5f, 1.8f, .5f};
     } else if (kind == EntityTemplate::PointLight || kind == EntityTemplate::SpotLight) {
         entity.components.light = LightComponent{kind == EntityTemplate::SpotLight ? LightKind::Spot : LightKind::Point, {}};
     }
@@ -195,19 +220,19 @@ EntityId create_entity(SceneDocument &document, assets::AssetDatabase &database,
     return document.objects.emplace_back(std::move(entity)).id;
 }
 
-EntityId place_asset(SceneDocument &document, const assets::AssetDatabase &database, assets::AssetId id,
+EntityId place_asset(LevelDocument &document, const assets::AssetDatabase &database, assets::AssetId id,
                      DirectX::XMFLOAT3 position) {
     const auto *record = database.find(id);
     if (!record) throw std::invalid_argument("Unknown asset ID.");
     if (record->kind() == assets::AssetKind::StaticMesh) return place_mesh(document, id, record->name, position);
-    if (const auto *composition = record->get<assets::PrefabAsset>()) {
-        const auto roots = instantiate_prefab(document, *composition, database, 0, position);
+    if (const auto *composition = record->get<assets::CompositionAsset>()) {
+        const auto roots = instantiate_composition(document, *composition, database, 0, position);
         if (!roots.empty()) return roots.front();
     }
     throw std::invalid_argument("Select a Static Mesh, Scene, or Blueprint to place.");
 }
 
-void set_level_camera(SceneDocument &document, Camera camera) {
+void set_level_camera(LevelDocument &document, Camera camera) {
     validate_camera_clip(camera);
     if (auto *active = authored_camera(document)) {
         using namespace DirectX;
@@ -229,7 +254,7 @@ void set_level_camera(SceneDocument &document, Camera camera) {
     }
 }
 
-void set_level_environment(SceneDocument &document, const assets::AssetDatabase &database, Environment environment) {
+void set_level_environment(LevelDocument &document, const assets::AssetDatabase &database, Environment environment) {
     validate_environment(environment);
     if (environment.texture) {
         const auto *record = database.find(environment.texture);
@@ -249,7 +274,7 @@ void set_level_environment(SceneDocument &document, const assets::AssetDatabase 
     }
 }
 
-void set_camera_clip(SceneDocument &document, bool near_plane, float meters) {
+void set_camera_clip(LevelDocument &document, bool near_plane, float meters) {
     auto camera = evaluate_scene_camera(document);
     if (const auto *active = authored_camera(document)) camera = *active;
     (near_plane ? camera.near_distance_m : camera.far_distance_m) = meters;
@@ -258,7 +283,7 @@ void set_camera_clip(SceneDocument &document, bool near_plane, float meters) {
     else set_level_camera(document, camera);
 }
 
-void reset_level_settings(SceneDocument &document, const RenderSettings &defaults) {
+void reset_level_settings(LevelDocument &document, const RenderSettings &defaults) {
     document.render_settings = defaults;
     document.render_overrides = RenderSettingMask{};
     if (auto *environment = authored_environment(document)) *environment = {};
@@ -281,12 +306,12 @@ ImportPayload read_import_source(const std::filesystem::path &source, assets::As
 assets::AssetId import_source(assets::AssetDatabase &database, const std::filesystem::path &source,
                               ImportPayload payload, bool reimport) {
     if (auto *gltf = std::get_if<assets::GltfAsset>(&payload)) {
-        return assets::import_gltf_prefab(database, source, *gltf, reimport);
+        return assets::import_gltf_composition(database, source, *gltf, reimport);
     }
     return assets::import_texture_asset(database, source, std::get<assets::AssetPayload>(std::move(payload)), reimport);
 }
 
-AssetEditResult apply_asset_edit(SceneDocument &document, assets::AssetDatabase &database, const AssetEdit &edit) {
+AssetEditResult apply_asset_edit(LevelDocument &document, assets::AssetDatabase &database, const AssetEdit &edit) {
     using enum AssetOperation;
     const auto *record = database.find(edit.asset);
     if (!record && edit.operation != Create && edit.operation != AssignMaterial) {
@@ -300,8 +325,8 @@ AssetEditResult apply_asset_edit(SceneDocument &document, assets::AssetDatabase 
             result.selected = database.create(value, assets::MaterialAsset{}, L"Materials");
         } else if (edit.kind == assets::AssetKind::MaterialInstance) {
             result.selected = database.create(value, assets::MaterialInstanceAsset{.parent = edit.reference}, L"Materials");
-        } else if (edit.kind == assets::AssetKind::Prefab) {
-            auto composition = capture_prefab(document, edit.entity);
+        } else if (edit.kind == assets::AssetKind::Composition) {
+            auto composition = capture_composition(document, edit.entity);
             composition.role = edit.role;
             result.selected = database.create(value, std::move(composition),
                 edit.role == assets::CompositionRole::Scene ? L"Scenes" : L"Blueprints");
@@ -322,16 +347,16 @@ AssetEditResult apply_asset_edit(SceneDocument &document, assets::AssetDatabase 
         result.selected = {};
         break;
     case UpdateComposition: {
-        const auto *previous = record->get<assets::PrefabAsset>();
+        const auto *previous = record->get<assets::CompositionAsset>();
         if (!previous) throw std::invalid_argument("Select a Blueprint or Scene.");
-        auto composition = capture_prefab(document, edit.entity);
+        auto composition = capture_composition(document, edit.entity);
         composition.role = previous->role;
         database.replace(edit.asset, std::move(composition));
         break;
     }
     case CreateSlotInstance:
     case AssignMaterial: {
-        const auto *component = &find_entity(document, edit.entity).components.mesh_renderer;
+        const auto *component = &find_entity(document, edit.entity).components.static_mesh;
         const auto *mesh_record = *component ? database.find((*component)->mesh) : nullptr;
         const auto *mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
         if (!mesh) throw std::invalid_argument("Select an entity with a Static Mesh Component.");

@@ -7,7 +7,7 @@ set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab")
 add_compile_definitions(TAJS_LAB_DIR="${tajs_lab_directory}")
 
 add_test(NAME renderer.warp_capture
-    COMMAND TajsEngine --scene "${tajs_lab_directory}/Lab.tproject" --all-levels --warp --size 320x180
+    COMMAND TajsEngine --open "${tajs_lab_directory}/Lab.tproject" --all-levels --warp --size 320x180
             --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 

@@ -75,7 +75,7 @@ float section_hit(const Ray &ray, const scene::EvaluatedStaticMeshSection &secti
 
 } // namespace
 
-std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) {
+std::vector<OutlinerEntry> scene_outliner(const scene::LevelDocument &document) {
     std::unordered_map<scene::EntityId, std::vector<std::size_t>> children;
     for (std::size_t index = 0; index < document.objects.size(); ++index) {
         children[document.objects[index].parent].push_back(index);
@@ -101,7 +101,7 @@ std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) 
     return ordered;
 }
 
-ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden) {
+ViewportScene viewport_scene(const scene::LevelDocument &authored, const std::unordered_set<scene::EntityId> &hidden) {
     ViewportScene result;
     std::size_t hidden_count = 0;
     if (!hidden.empty()) {
@@ -177,11 +177,6 @@ scene::Bounds entity_bounds(const scene::EvaluatedWorld &world, scene::EntityId 
     XMStoreFloat3(&point.min, transform.r[3] - extent);
     XMStoreFloat3(&point.max, transform.r[3] + extent);
     return point;
-}
-
-std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y, float width, float height,
-                                    float elevation) {
-    return viewport_plane_point(camera, {x, y}, {width, height}, {0, elevation, 0}, {0, 1, 0});
 }
 
 std::optional<XMFLOAT3> viewport_plane_point(const scene::Camera &camera, XMFLOAT2 pixel, XMFLOAT2 viewport,

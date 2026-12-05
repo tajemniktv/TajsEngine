@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_asset.h"
+#include "engine/assets/surface_material.h"
 #include "engine/scene/material_properties.h"
 
 namespace tajs::scene {

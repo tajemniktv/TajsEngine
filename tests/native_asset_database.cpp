@@ -60,9 +60,9 @@ void native_assets(const std::filesystem::path &folder) {
     triangle->source_mesh_name = "ChairSeat";
     triangle->source_name_unique = true;
     const auto chair = assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}}, "Models");
-    tajs::scene::SceneDocument composition;
+    tajs::scene::LevelDocument composition;
     const auto root = tajs::scene::place_mesh(composition, chair, "Chair");
-    const auto prefab = assets.create("Chair and lamp", tajs::scene::capture_prefab(composition, root), "Blueprints");
+    const auto prefab = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Blueprints");
 
     const auto previous = assets;
     const auto dark_revision = assets.find(dark)->revision;

@@ -1,10 +1,10 @@
 # TajsEngine Lab
 
-The Lab is a TajsEngine project for comparing rendering techniques and exercising project authoring, importing, asset resolution, settings, serialization, and rendering together. Open `Lab.tproject` in the editor or pass it to `--scene`. It opens Cornell as its startup level.
+The Lab is a TajsEngine project for comparing rendering techniques and exercising project authoring, importing, asset resolution, settings, serialization, and rendering together. Open `Lab.tproject` in the editor or pass it to `--open`. It opens Cornell as its startup level.
 
 ```powershell
-.\cmake-build-clang-release\TajsEngine.exe --scene .\projects\Lab\Lab.tproject
-.\cmake-build-clang-release\TajsEngine.exe --scene .\projects\Lab\Lab.tproject --all-levels --technique ray --output lighting --capture-dir .codex\temp\lab
+.\cmake-build-clang-release\TajsEngine.exe --open .\projects\Lab\Lab.tproject
+.\cmake-build-clang-release\TajsEngine.exe --open .\projects\Lab\Lab.tproject --all-levels --technique ray --output lighting --capture-dir .codex\temp\lab
 ```
 
 | Level | What it exercises |

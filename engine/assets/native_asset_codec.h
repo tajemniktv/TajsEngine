@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/asset_database.h"
+#include "engine/scene/native_level.h"
 
 namespace tajs::assets {
 
@@ -15,6 +16,8 @@ struct NativeAssetMetadata {
     std::string source_key;
     std::vector<AssetId> dependencies;
     std::optional<CompositionRole> composition_role;
+    std::vector<std::string> mesh_slots;
+    std::vector<scene::MeshSlotReference> slot_references;
 };
 
 NativeAssetMetadata inspect_native_asset(std::string_view json);

@@ -38,7 +38,7 @@ bool material_kind(AssetKind kind) {
 }
 
 bool placeable_kind(AssetKind kind) {
-    return kind == AssetKind::StaticMesh || kind == AssetKind::Prefab;
+    return kind == AssetKind::StaticMesh || kind == AssetKind::Composition;
 }
 
 std::wstring asset_name(const assets::AssetDatabase &database, AssetId id, std::wstring_view empty) {
@@ -70,6 +70,18 @@ void Workspace::set_project_levels(std::span<const scene::NativeLevelEntry> leve
     state_->request();
 }
 
+AssetId Workspace::reference_target() const {
+    return state_->show_asset_references ? state_->active_asset : AssetId{};
+}
+
+void Workspace::set_project_references(AssetId target, std::optional<std::vector<scene::ProjectReference>> references) {
+    auto &s = *state_;
+    if (s.show_asset_references && s.active_asset == target) {
+        s.project_references = std::move(references);
+        s.request();
+    }
+}
+
 void Workspace::set_native_assets(const assets::AssetDatabase &database, AssetId selected, bool reset_selection) {
     auto &s = *state_;
     if (reset_selection) {
@@ -79,6 +91,7 @@ void Workspace::set_native_assets(const assets::AssetDatabase &database, AssetId
         s.asset_details_y = 0;
         s.image_metadata_source.reset();
         s.show_asset_references = false;
+        s.project_references.reset();
         if (s.page == Panel::AssetInspector) s.page = Panel::Inspector;
     }
     s.native_assets = database;
@@ -114,6 +127,7 @@ void Workspace::State::inspect_asset(AssetId id) {
     if (active_asset != id) {
         asset_details_y = 0;
         show_asset_references = false;
+        project_references.reset();
     }
     active_asset = id;
     focus_viewport = false;
@@ -160,9 +174,9 @@ void Workspace::State::open_asset_actions(const AssetRecord &record, Box at) {
     const auto kind = record.kind();
     const auto send_intent = [this, id](AssetAction action) { send_asset({.action = action, .asset = id}); };
     std::vector<MenuItem> items;
-    if (placeable_kind(kind)) items.push_back({"asset.place", kind == AssetKind::Prefab ? L"Place editable copy" : L"Place in level",
+    if (placeable_kind(kind)) items.push_back({"asset.place", kind == AssetKind::Composition ? L"Place editable copy" : L"Place in level",
                                               [send_intent] { send_intent(AssetAction::Place); }});
-    if (kind == AssetKind::Prefab) {
+    if (kind == AssetKind::Composition) {
         const auto entity = object ? object->id : 0;
         items.push_back({"asset.update_prefab", L"Update from selected hierarchy", [this, id, entity] {
             send_asset({.action = AssetAction::UpdateComposition, .asset = id, .entity = entity});
@@ -200,6 +214,7 @@ void Workspace::State::open_asset_actions(const AssetRecord &record, Box at) {
         inspect_asset(id);
         show_asset_references = true;
         asset_details_y = 0;
+        send_asset({.action = AssetAction::FindReferences, .asset = id});
         request();
     }});
     items.push_back({"asset.delete", L"Delete asset", [this, name, send_intent] {
@@ -272,9 +287,9 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
         };
         std::vector<MenuItem> items{
             {"content.asset_new.material", L"New material", [create] { create(AssetKind::Material, L"Material"); }},
-            {"content.asset_new.prefab", L"Blueprint from selected hierarchy", [create] { create(AssetKind::Prefab, L"Blueprint"); }, entity != 0},
+            {"content.asset_new.composition", L"Blueprint from selected hierarchy", [create] { create(AssetKind::Composition, L"Blueprint"); }, entity != 0},
             {"content.asset_new.scene", L"Scene from selected hierarchy", [create] {
-                create(AssetKind::Prefab, L"Scene", assets::CompositionRole::Scene);
+                create(AssetKind::Composition, L"Scene", assets::CompositionRole::Scene);
             }, entity != 0 && active_scene.extension() == L".tlevel"},
             {"content.asset_import.mesh", L"Import glTF / GLB", [this] { send_asset({.action = AssetAction::Import}); }, !assets_busy},
             {"content.asset_import.image", L"Import texture", [this] {
@@ -316,7 +331,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
         case AssetFilter::Meshes: return kind == AssetKind::StaticMesh;
         case AssetFilter::Materials: return material_kind(kind);
         case AssetFilter::Textures: return kind == AssetKind::Texture2D || kind == AssetKind::EnvironmentTexture;
-        case AssetFilter::Prefabs: return kind == AssetKind::Prefab;
+        case AssetFilter::Compositions: return kind == AssetKind::Composition;
         case AssetFilter::Levels: return false;
         }
         return false;
@@ -368,7 +383,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
         };
         const auto preview = asset_thumbnail(id);
         const auto icon = material_kind(kind) ? Icon::Material : kind == AssetKind::StaticMesh ? Icon::Box :
-                          kind == AssetKind::Prefab ? Icon::Hierarchy : Icon::Image;
+                          kind == AssetKind::Composition ? Icon::Hierarchy : Icon::Image;
         widget.on_paint = [grid, selected_asset, icon, preview](const Item &item, DrawList &out) {
             const auto tile = item.bounds;
             if (grid || selected_asset || item.hovered || item.focused) {
@@ -393,7 +408,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
 
 float Workspace::State::entity_components_height(const scene::SceneObject &object) {
     const auto &components = object.components;
-    const unsigned count = static_cast<unsigned>(components.mesh_renderer.has_value()) +
+    const unsigned count = static_cast<unsigned>(components.static_mesh.has_value()) +
         static_cast<unsigned>(components.light.has_value()) + static_cast<unsigned>(components.camera.has_value()) +
         static_cast<unsigned>(components.environment.has_value()) + static_cast<unsigned>(components.collider.has_value()) +
         static_cast<unsigned>(components.script.has_value());
@@ -413,7 +428,7 @@ void Workspace::State::build_entity_components(Item &parent, Box area, const sce
             const auto *anchor = tree.find("details.components.add");
             if (!anchor) return;
             open_menu("menu.entity.add_component", anchor->bounds, {
-                {"component.add.static-mesh", components.mesh_renderer ? L"Replace static mesh asset" : L"Static Mesh Component",
+                {"component.add.static-mesh", components.static_mesh ? L"Replace static mesh asset" : L"Static Mesh Component",
                     [this, entity] {
                         open_asset_choices("menu.entity.mesh_asset", "details.components.add",
                             [](const AssetRecord &candidate) { return candidate.kind() == AssetKind::StaticMesh; },
@@ -461,8 +476,8 @@ void Workspace::State::build_entity_components(Item &parent, Box area, const sce
         }), Icon::Close, false, true, true);
         y += 32;
     };
-    if (components.mesh_renderer) {
-        attached("static-mesh", L"Static Mesh Component", asset_name(native_assets, components.mesh_renderer->mesh, L"No mesh assigned"), Icon::Box);
+    if (components.static_mesh) {
+        attached("static-mesh", L"Static Mesh Component", asset_name(native_assets, components.static_mesh->mesh, L"No mesh assigned"), Icon::Box);
     }
     if (components.light) {
         const auto &light = *components.light;
@@ -491,7 +506,7 @@ void Workspace::State::build_entity_components(Item &parent, Box area, const sce
 }
 
 void Workspace::State::build_mesh_slots(Item &parent, Box area, const scene::SceneObject &selected_object) {
-    const auto &component = *selected_object.components.mesh_renderer;
+    const auto &component = *selected_object.components.static_mesh;
     const auto *record = native_assets.find(component.mesh);
     if (!record) return;
     const auto *mesh = record->get<assets::StaticMeshAsset>();
@@ -575,7 +590,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     const auto *instance = record->get<assets::MaterialInstanceAsset>();
     const auto *image = record->get<assets::Texture2DAsset>();
     const auto *environment_asset = record->get<assets::EnvironmentTextureAsset>();
-    const auto *prefab = record->get<assets::PrefabAsset>();
+    const auto *composition = record->get<assets::CompositionAsset>();
     const auto record_name = wide(record->name);
     const auto preview = asset_thumbnail(id);
     const auto kind_text = std::wstring(kind_label(*record));
@@ -587,19 +602,11 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
             index == static_cast<unsigned>(scene::MaterialProperty::Unlit)) return 0U;
         return 1U;
     };
-    auto refs = show_asset_references ? native_assets.references_to(id) : std::vector<AssetId>{};
-    std::vector<const OutlinerRow *> scene_refs;
-    if (show_asset_references) {
-        for (const auto &[target, entity] : asset_references) {
-            if (target != id) continue;
-            const auto found = std::ranges::find(outliner, entity, &OutlinerRow::entity);
-            if (found != outliner.end()) scene_refs.push_back(&*found);
-        }
-    }
     const auto dependencies = record->dependencies();
     const bool can_act = placeable_kind(kind) || environment_asset;
     float extent = 71 + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
-    if (show_asset_references) extent += row * static_cast<float>(std::max<std::size_t>(1, refs.size() + scene_refs.size()));
+    if (show_asset_references) extent += row * static_cast<float>(
+        project_references ? std::max<std::size_t>(1, project_references->size()) : 1);
     if (mesh) extent += row * (3.f + static_cast<float>(mesh->slots.size()));
     if (material) {
         extent += row * (4.f + (instance ? 1.f : 0.f));
@@ -609,7 +616,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
         }
     }
     if (image) extent += row * 5;
-    if (environment_asset || prefab) extent += row;
+    if (environment_asset || composition) extent += row;
     if (!dependencies.empty()) extent += row * static_cast<float>(dependencies.size() + 1);
 
     auto &list = scroll(dock, "asset_inspector.properties", area, L"Asset properties", asset_details_y, extent);
@@ -621,7 +628,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     visual.on_paint = [swatch, preview, kind](const Item &item, DrawList &out) {
         const auto b = item.bounds;
         const auto glyph = swatch ? Icon::Material : kind == AssetKind::StaticMesh ? Icon::Box :
-                           kind == AssetKind::Prefab ? Icon::Hierarchy : Icon::Image;
+                           kind == AssetKind::Composition ? Icon::Hierarchy : Icon::Image;
         surface(out, b, panel, true);
         draw_icon(out, b, glyph, swatch.value_or(muted), 25);
         if (preview) out.image(b, preview, {0, 0, 1, 1}, {1, 1, 1, 1}, 8);
@@ -645,35 +652,44 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
         const auto action = environment_asset ? AssetAction::SetEnvironment : AssetAction::Place;
         style_button(button(list, "asset_inspector.primary", {0, y, w, 25},
             environment_asset ? L"Use as level environment" :
-            prefab ? L"Place editable copy" : L"Place in level",
+            composition ? L"Place editable copy" : L"Place in level",
             [this, action, id] { send_asset({.action = action, .asset = id}); }), Icon::Plus);
         y += row;
     }
     style_button(button(list, "asset_inspector.references", {0, y, w, 25},
-            show_asset_references ? L"Hide references" : L"Find references", [this] {
+            show_asset_references ? L"Hide references" : L"Find references", [this, id] {
                 show_asset_references = !show_asset_references;
+                if (show_asset_references) send_asset({.action = AssetAction::FindReferences, .asset = id});
                 request();
             }), Icon::Link, show_asset_references, false, true);
     y += row;
     if (show_asset_references) {
-        if (refs.empty() && scene_refs.empty()) {
-            label(list, "asset_inspector.references.none", {5, y, w - 10, 25}, L"No references in project assets or this level", muted);
+        if (!project_references || project_references->empty()) {
+            label(list, "asset_inspector.references.none", {5, y, w - 10, 25},
+                  project_references ? L"No references in this project" : L"References unavailable", muted);
             y += row;
         }
-        for (const auto ref : refs) {
-            style_button(button(list, "asset_inspector.ref." + assets::asset_id_string(ref), {0, y, w, 25},
-                asset_name(native_assets, ref, L"Missing asset"), [this, ref] { inspect_asset(ref); }),
-                Icon::Box, false, false, true);
-            y += row;
-        }
-        for (const auto *ref : scene_refs) {
-            style_button(button(list, key("asset_inspector.entity_ref", ref->entity), {0, y, w, 25},
-                ref->name, [this, index = ref->object, entity = ref->entity] {
-                    page = Panel::Inspector;
-                    send({.action = Action::SelectObject, .index = index, .entity = entity}, true);
-                    request();
-                }), Icon::Hierarchy, false, false, true);
-            y += row;
+        if (project_references) {
+            for (const auto &ref : *project_references) {
+                const auto name = wide(ref.name);
+                const Box entry{0, y, w, 25};
+                if (ref.kind == scene::ProjectReferenceKind::Asset) {
+                    style_button(button(list, "asset_inspector.ref." + assets::asset_id_string(ref.owner), entry, name,
+                        [this, owner = ref.owner] { inspect_asset(owner); }), Icon::Box, false, false, true);
+                } else if (ref.entity) {
+                    style_button(button(list, key("asset_inspector.entity_ref", ref.entity), entry, name,
+                        [this, entity = ref.entity] {
+                            page = Panel::Inspector;
+                            send({.action = Action::SelectObject, .entity = entity}, true);
+                            request();
+                        }), Icon::Hierarchy, false, false, true);
+                } else {
+                    style_button(button(list, "asset_inspector.level_ref." + assets::asset_id_string(ref.owner), entry,
+                        name + L" (Level)", [this, owner = ref.owner] { send_asset({.action = AssetAction::OpenLevel, .asset = owner}); }),
+                        Icon::Log, false, false, true);
+                }
+                y += row;
+            }
         }
     }
 
@@ -903,7 +919,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
         y += row;
     }
     if (environment_asset) readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
-    if (prefab) readout("asset_inspector.prefab_refs", L"Asset references", std::to_wstring(prefab->references.size()));
+    if (composition) readout("asset_inspector.prefab_refs", L"Asset references", std::to_wstring(composition->references.size()));
     if (!dependencies.empty()) {
         label(list, "asset_inspector.dependencies", {4, y, w - 8, 25}, L"Dependencies", text, true);
         y += row;

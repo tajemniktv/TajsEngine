@@ -1,5 +1,6 @@
 #include "engine/scene/evaluated_world.h"
 #include "engine/scene/native_project.h"
+#include "engine/scene/project_authoring.h"
 #include "engine/scene/units.h"
 
 #include <cmath>
@@ -144,6 +145,45 @@ void check_scene_units(const std::filesystem::path &folder) {
         check_import_framing(folder, scale);
     }
 }
+void check_project_settings(const std::filesystem::path &folder) {
+    const auto project_folder = folder / tajs::assets::asset_id_string(tajs::assets::new_asset_id());
+    const auto path = project_folder / "Settings.tproject";
+    create_native_project(path, "Settings fixture");
+    NativeProject project(path);
+    NativeProject stale(path);
+    const auto level_path = project.startup_level();
+    const auto before = project.read_level(level_path);
+    auto settings = project.descriptor().render_settings;
+    edit_render_setting(settings.defaults, "ao_radius_m", "125 cm");
+    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "75 cm");
+    settings.selected_profile = "Preview";
+    auto write = project.settings_write(settings);
+    const tajs::assets::AssetDatabase empty;
+    auto revisions = project_asset_revisions(project);
+    write_project_changes(project, empty, empty, revisions, std::span(&write, 1));
+    project.accept_settings_write(settings, std::move(write.contents));
+
+    const auto inherited = project.read_level(level_path);
+    require(inherited.level.document.render_settings.ao_radius == 0.75f &&
+            inherited.level.document.render_overrides.none() && before.contents == inherited.contents,
+            "A quality profile updates an inherited value without rewriting the Level.");
+
+    auto stale_write = stale.settings_write({});
+    require_rejection([&] { write_project_changes(stale, empty, empty, revisions, std::span(&stale_write, 1)); },
+                      "A stale project settings writer must not overwrite the newer descriptor.");
+    NativeProject reopened(path);
+    require(reopened.descriptor().render_settings == settings, "The project settings survive reopening.");
+
+    auto draft = inherited.level.document;
+    require(edit_level_render_setting(draft, settings, "ao_radius_m", "75 cm") && draft.render_overrides.any(),
+            "Pinning an inherited value must author an override even when the effective value is unchanged.");
+    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "250 cm");
+    inherit_level_render_settings(draft, settings);
+    require(draft.render_settings.ao_radius == 0.75f, "A Level override wins over the changed profile.");
+    edit_level_render_setting(draft, settings, "ao_radius_m", std::nullopt);
+    require(draft.render_overrides.none() && draft.render_settings.ao_radius == 2.5f,
+            "Reset clears the Level override and reveals the current profile value.");
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -151,6 +191,7 @@ int wmain(int argc, wchar_t **argv) {
         require(argc == 2, "Pass the scene-unit fixture directory.");
         check_distance_units();
         check_scene_units(argv[1]);
+        check_project_settings(argv[1]);
         std::cout << "Level units, illuminance, and camera clipping checks passed.\n";
         return 0;
     } catch (const std::exception &error) {

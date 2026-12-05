@@ -23,10 +23,10 @@ execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Prope
 file(READ "${level}" document)
 string(JSON camera GET "${document}" settings active_camera)
 
-execute_process(COMMAND "${ENGINE}" --scene "${level}"
+execute_process(COMMAND "${ENGINE}" --open "${level}"
     --set-property "${camera}" name "A new name"
     --set-property "${camera}" transform.position.x "125 cm"
-    --save-scene "${edited}" COMMAND_ERROR_IS_FATAL ANY)
+    --save-level "${edited}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${edited}" document)
 string(JSON entity_count LENGTH "${document}" graph entities)
 math(EXPR last_index "${entity_count} - 1")
@@ -46,8 +46,8 @@ if(NOT name STREQUAL "A new name" OR NOT x EQUAL 1.25)
 endif()
 
 file(SHA256 "${edited}" before)
-execute_process(COMMAND "${ENGINE}" --scene "${edited}" --set-property "${camera}" name "Must not persist"
-    --set-property "${camera}" transform.position.y "2 widgets" --save-scene "${edited}"
+execute_process(COMMAND "${ENGINE}" --open "${edited}" --set-property "${camera}" name "Must not persist"
+    --set-property "${camera}" transform.position.y "2 widgets" --save-level "${edited}"
     RESULT_VARIABLE result ERROR_VARIABLE error)
 if(result EQUAL 0)
     message(FATAL_ERROR "The invalid distance was accepted.")

@@ -2,6 +2,8 @@
 
 #include "engine/assets/mesh_asset.h"
 
+#include <memory>
+
 namespace tajs::assets {
 
 enum class PrimitiveKind { Box, Column };

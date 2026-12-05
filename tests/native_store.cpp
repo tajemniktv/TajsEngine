@@ -45,6 +45,83 @@ std::shared_ptr<const assets::MeshAsset> triangle() {
     return std::make_shared<const assets::MeshAsset>(std::move(mesh));
 }
 
+void check_project_slots(const fs::path &base) {
+    const auto root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
+    const auto descriptor = root / L"Slots.tproject";
+    scene::create_native_project(descriptor, "Slots");
+    scene::NativeProject project(descriptor);
+    const auto closed_path = project.levels_directory() / L"Closed.tlevel";
+    assets::AssetDatabase empty, authored;
+    const auto material = authored.create("Finish", assets::MaterialAsset{});
+    const auto mesh = authored.create("Frame", assets::StaticMeshAsset{
+        {{triangle(), 0}}, {{"Panel", material, "panel", {}}}});
+    scene::LevelDocument level;
+    const auto entity_id = scene::place_mesh(level, mesh, "Closed placement");
+    scene::set_material_slot(level, entity_id, "panel", material);
+    level.objects.front().components.static_mesh->visible = false;
+    const auto composition = authored.create("Assembly", scene::capture_composition(level, entity_id));
+    auto revisions = scene::project_asset_revisions(project);
+    const auto saved = scene::save_project_level(project, closed_path, level, nullptr, empty, authored, revisions);
+    auto baseline = project.asset_store().load_catalog();
+
+    fs::rename(root / L"Bulk", root / L"offline-bulk");
+    const auto references = scene::find_project_references(&project, mesh);
+    require(references.size() == 2 &&
+                std::ranges::any_of(references, [&](const auto &ref) {
+                    return ref.kind == scene::ProjectReferenceKind::Level && ref.owner == saved.level.id &&
+                           ref.path == saved.path && !ref.entity;
+                }) &&
+                std::ranges::any_of(references, [&](const auto &ref) {
+                    return ref.kind == scene::ProjectReferenceKind::Asset && ref.owner == composition;
+                }),
+            "Project reference queries must include closed Levels and compositions without loading bulk.");
+    const scene::LevelDocument removed;
+    const auto draft_refs = scene::find_project_references(&project, mesh, &baseline, &removed, saved.path);
+    require(draft_refs.size() == 1 && draft_refs.front().owner == composition,
+            "The active draft must replace its saved Level in project reference results.");
+    const auto active_refs = scene::find_project_references(&project, mesh, &baseline, &level, saved.path);
+    require(active_refs.size() == 2 && std::ranges::any_of(active_refs, [&](const auto &ref) {
+                return ref.kind == scene::ProjectReferenceKind::Level && ref.owner == saved.level.id &&
+                       ref.entity == entity_id && ref.name == "Closed placement";
+            }),
+            "An open Level reference must identify its draft entity.");
+    fs::rename(root / L"offline-bulk", root / L"Bulk");
+
+    auto invalid_material = level;
+    scene::set_material_slot(invalid_material, entity_id, "panel", mesh);
+    expect_failure([&] {
+        scene::save_project_level(project, closed_path, invalid_material, &saved, baseline, baseline, revisions);
+    }, "needs a Material or Material Instance");
+
+    auto revised = baseline;
+    auto changed_mesh = *revised.find(mesh)->get<assets::StaticMeshAsset>();
+    changed_mesh.slots.front().id = "insert";
+    revised.replace(mesh, std::move(changed_mesh));
+    expect_failure([&] { scene::write_project_changes(project, baseline, revised, revisions); }, "Assembly.tasset");
+
+    auto repaired = level;
+    scene::set_material_slot(repaired, entity_id, "panel", {});
+    scene::set_material_slot(repaired, entity_id, "insert", material);
+    revised.replace(composition, scene::capture_composition(repaired, entity_id));
+    expect_failure([&] { scene::write_project_changes(project, baseline, revised, revisions); }, "Closed.tlevel");
+    expect_failure([&] { scene::save_project_level(project, closed_path, level, &saved, baseline, revised, revisions); },
+                   "Material slot 'panel'");
+    require(revisions.at(mesh) == 1 && revisions.at(composition) == 1 &&
+                project.asset_store().find(mesh)->metadata.mesh_slots == std::vector<std::string>{"panel"} &&
+                project.asset_store().find(composition)->metadata.slot_references.front().slot == "panel" &&
+                project.read_level(closed_path).contents == saved.contents,
+            "A rejected slot transaction must leave the previous assets, Level and revisions intact.");
+
+    const auto updated = scene::save_project_level(project, closed_path, repaired, &saved, baseline, revised, revisions);
+    scene::NativeProject reopened(descriptor);
+    const auto persisted = reopened.read_level(closed_path);
+    require(updated.level.revision == saved.level.revision + 1 && persisted.contents == updated.contents &&
+                reopened.asset_store().find(mesh)->metadata.mesh_slots == std::vector<std::string>{"insert"} &&
+                reopened.asset_store().find(composition)->metadata.slot_references.front().slot == "insert" &&
+                persisted.level.document.objects.front().components.static_mesh->materials.front().slot == "insert",
+            "A single save must be able to replace a slot and repair its Level and composition assignments together.");
+}
+
 void run(const fs::path &base) {
     const auto root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
     const auto descriptor = root / L"Recovery.tproject";
@@ -112,7 +189,7 @@ void run(const fs::path &base) {
     const auto final = scene::open_level(descriptor);
     const auto final_world = scene::evaluate_world(final.document, final.assets);
     const auto entity = std::ranges::find(final.document.objects, placement->id, &scene::SceneObject::id);
-    require(entity != final.document.objects.end() && entity->components.mesh_renderer->materials.front().slot == "surface" &&
+    require(entity != final.document.objects.end() && entity->components.static_mesh->materials.front().slot == "surface" &&
             final_world.sections.size() == 1,
             "Renaming a material slot label invalidated its placement assignment.");
 
@@ -155,6 +232,7 @@ void run(const fs::path &base) {
 int wmain(int argc, wchar_t **argv) {
     try {
         if (argc != 2) throw std::invalid_argument("Expected the test scratch directory.");
+        check_project_slots(argv[1]);
         run(argv[1]);
         return 0;
     } catch (const std::exception &error) {

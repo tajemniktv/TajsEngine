@@ -183,7 +183,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     scene::SceneObject child;
     child.id = 10;
     child.parent = 11;
-    child.components.mesh_renderer = scene::StaticMeshComponent{.mesh = mesh_id};
+    child.components.static_mesh = scene::StaticMeshComponent{.mesh = mesh_id};
     scene::SceneObject group;
     group.id = 11;
     group.position.x = -0.4f;

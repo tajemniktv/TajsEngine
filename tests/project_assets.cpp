@@ -85,7 +85,16 @@ void check_reimport_and_material_authoring(const std::filesystem::path &director
     database.set_material_parameter(instance, "attenuation_distance_m", "25 cm");
     database.set_material_parameter(instance, "unlit", "true");
 
-    SceneDocument level;
+    const auto authored_default = database.create("Default Beacon finish", assets::MaterialInstanceAsset{.parent = parent});
+    auto authored = original;
+    authored.slots.front().name = "Beacon housing";
+    authored.slots.front().material = authored_default;
+    authored.collision = assets::SharedCollision::MeshTriangles;
+    database.replace(beacon, std::move(authored));
+    database.rename(beacon, "Authored Beacon");
+    database.move(beacon, L"Custom/Meshes");
+
+    LevelDocument level;
     const auto override_placement = place_asset(level, database, beacon);
     static_cast<void>(place_asset(level, database, beacon));
     apply_asset_edit(level, database, {.operation = AssetOperation::AssignMaterial, .asset = instance,
@@ -96,9 +105,13 @@ void check_reimport_and_material_authoring(const std::filesystem::path &director
     require(second.size() == 2 && second[0] == first[1] && second[1] == beacon,
             "Reordered named meshes must retain stable native identities.");
     const auto &updated = *database.find(beacon)->get<assets::StaticMeshAsset>();
-    require(updated.slots.front().identifier() == slot && updated.slots.front().material == parent &&
+    require(updated.slots.front().identifier() == slot && updated.slots.front().name == "Beacon housing" &&
+                updated.slots.front().material == authored_default &&
                 updated.primitives.front().mesh->max.x > original.primitives.front().mesh->max.x,
             "Reimport must refresh geometry without replacing stable material slots or authored defaults.");
+    require(updated.collision == assets::SharedCollision::MeshTriangles &&
+                database.find(beacon)->name == "Authored Beacon" && database.find(beacon)->folder == L"Custom/Meshes",
+            "Reimport must retain the authored collision policy, asset name, and asset folder.");
 
     const auto world = evaluate_world(level, database);
     const auto &painted = world.sections.at(0);

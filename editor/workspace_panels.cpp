@@ -10,6 +10,7 @@
 #include <cmath>
 #include <format>
 #include <numeric>
+#include <type_traits>
 
 namespace tajs::editor {
 using namespace ui;
@@ -51,7 +52,7 @@ std::optional<scene::LightKind> light_kind(const scene::SceneObject &object) {
 }
 
 const wchar_t *entity_kind_name(const scene::SceneObject &object) {
-    if (object.components.mesh_renderer) return L"Static mesh";
+    if (object.components.static_mesh) return L"Static mesh";
     if (const auto kind = light_kind(object)) {
         if (*kind == scene::LightKind::Directional) return L"Directional light";
         return *kind == scene::LightKind::Spot ? L"Spotlight" : L"Point light";
@@ -64,7 +65,8 @@ constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display
 constexpr std::array field_names{
     L"Name", L"X", L"Y", L"Z", L"Width", L"Height", L"Depth",
     L"Red", L"Green", L"Blue", L"Intensity", L"Range",
-    L"Direction X", L"Direction Y", L"Direction Z", L"Inner angle", L"Outer angle"
+    L"Direction X", L"Direction Y", L"Direction Z", L"Inner angle", L"Outer angle",
+    L"Rotation X", L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y", L"Scale Z"
 };
 constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> field_properties{
     "name",
@@ -73,7 +75,9 @@ constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> fiel
     scene::light_color_properties[0], scene::light_color_properties[1], scene::light_color_properties[2],
     "light.intensity", "light.range",
     scene::light_direction_properties[0], scene::light_direction_properties[1], scene::light_direction_properties[2],
-    "light.inner_angle", "light.outer_angle"
+    "light.inner_angle", "light.outer_angle",
+    scene::local_rotation_properties[0], scene::local_rotation_properties[1], scene::local_rotation_properties[2],
+    scene::local_scale_properties[0], scene::local_scale_properties[1], scene::local_scale_properties[2]
 };
 constexpr std::array stage_names{
     L"Culling", L"Shadow map", L"Surface", L"Visibility", L"Ambient occlusion", L"Diffuse probes",
@@ -113,22 +117,18 @@ void Workspace::State::refresh_outliner() {
     request();
 }
 
-void Workspace::set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden) {
+void Workspace::set_scene(const scene::LevelDocument &document, std::span<const std::uint8_t> hidden) {
     auto &s = *state_;
     s.outliner.clear();
-    s.asset_references.clear();
     s.active_camera_entity = document.active_camera;
     s.active_environment_entity = document.active_environment;
     s.active_sun_entity = document.active_sun;
-    for (const auto &object : document.objects) {
-        for (const auto id : scene::entity_asset_references(object)) s.asset_references.emplace_back(id, object.id);
-    }
     s.outliner.reserve(document.objects.size());
     for (const auto &entry : scene_outliner(document)) {
         const auto &object = document.objects[entry.object];
         auto title = object.name.empty() ? std::wstring(entity_kind_name(object)) + L" " + std::to_wstring(entry.object + 1) : wide(object.name);
         auto glyph = State::Icon::Group;
-        if (object.components.mesh_renderer) glyph = State::Icon::Mesh;
+        if (object.components.static_mesh) glyph = State::Icon::Mesh;
         else if (const auto kind = light_kind(object)) {
             glyph = *kind == scene::LightKind::Directional ? State::Icon::Sun :
                     *kind == scene::LightKind::Spot ? State::Icon::Spot : State::Icon::Light;
@@ -276,7 +276,7 @@ void Workspace::State::build_outliner(Item &root, Box b) {
     command(dock, {b.width - 60, b.height - 34, 51, 25}, L"Delete", Action::DeleteObject, selection >= 0);
 }
 
-void Workspace::set_inspector(const scene::SceneDocument &document, int selection) {
+void Workspace::set_inspector(const scene::LevelDocument &document, int selection) {
     auto &s = *state_;
     const bool valid = selection >= 0 && static_cast<std::size_t>(selection) < document.objects.size();
     const auto *object = valid ? &document.objects[selection] : nullptr;
@@ -295,10 +295,8 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const auto n = State::number;
     if (object) put(Field::Name, wide(object->name));
     if (object) {
-        put(Field::X, distance(object->position.x));
-        put(Field::Y, distance(object->position.y));
-        put(Field::Z, distance(object->position.z));
-        if (const auto &mesh = object->components.mesh_renderer) {
+        s.set_transform_fields(*object);
+        if (const auto &mesh = object->components.static_mesh) {
             put(Field::Width, n(mesh->scale.x));
             put(Field::Height, n(mesh->scale.y));
             put(Field::Depth, n(mesh->scale.z));
@@ -319,11 +317,23 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     s.request();
 }
 
-void Workspace::update_drag(DirectX::XMFLOAT3 position, bool dirty) {
+void Workspace::State::set_transform_fields(const scene::SceneObject &value) {
+    const auto put = [this](Field field, std::wstring value) { fields[static_cast<unsigned>(field)] = std::move(value); };
+    const auto transform = scene::local_transform_values(value);
+    put(Field::X, scene::format_distance_meters(value.position.x, meters));
+    put(Field::Y, scene::format_distance_meters(value.position.y, meters));
+    put(Field::Z, scene::format_distance_meters(value.position.z, meters));
+    put(Field::RotationX, number(transform.rotation_degrees.x));
+    put(Field::RotationY, number(transform.rotation_degrees.y));
+    put(Field::RotationZ, number(transform.rotation_degrees.z));
+    put(Field::ScaleX, number(transform.scale.x));
+    put(Field::ScaleY, number(transform.scale.y));
+    put(Field::ScaleZ, number(transform.scale.z));
+}
+
+void Workspace::update_drag(const scene::SceneObject &object, bool dirty) {
     auto &s = *state_;
-    s.fields[static_cast<unsigned>(Field::X)] = scene::format_distance_meters(position.x, s.meters);
-    s.fields[static_cast<unsigned>(Field::Y)] = scene::format_distance_meters(position.y, s.meters);
-    s.fields[static_cast<unsigned>(Field::Z)] = scene::format_distance_meters(position.z, s.meters);
+    s.set_transform_fields(object);
     if (s.dirty != dirty) {
         s.dirty = dirty;
         s.update_title();
@@ -348,7 +358,7 @@ void Workspace::State::build_details(Item &root, Box b) {
         return;
     }
     const auto entity = object ? object->id : 0;
-    const bool mesh = object && object->components.mesh_renderer.has_value();
+    const bool mesh = object && object->components.static_mesh.has_value();
     const auto kind = object ? light_kind(*object) : std::nullopt;
     const auto *light = object ? light_properties(*object) : nullptr;
     const bool directional = kind == scene::LightKind::Directional;
@@ -358,10 +368,11 @@ void Workspace::State::build_details(Item &root, Box b) {
     constexpr float disclosure = 33;
     constexpr float identity = 32;
     const auto light_rows = 2 + int(local_light) + int(light != nullptr) + int(directional || spot) + 2 * int(spot);
-    const std::array<float, 3> body{row, row, row * light_rows};
+    constexpr float transform_header = 18;
+    const std::array<float, 3> body{transform_header + 3 * row, row, row * light_rows};
     const auto section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0f); };
-    const auto *mesh_record = object && object->components.mesh_renderer
-        ? native_assets.find(object->components.mesh_renderer->mesh) : nullptr;
+    const auto *mesh_record = object && object->components.static_mesh
+        ? native_assets.find(object->components.static_mesh->mesh) : nullptr;
     const auto *asset_mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
     const float slots_height = asset_mesh
         ? row * static_cast<float>(asset_mesh->slots.size() + 1 + scene::static_mesh_properties.size()) + 6 : 0;
@@ -396,14 +407,6 @@ void Workspace::State::build_details(Item &root, Box b) {
         label(list, "details.kind", {4, y, w - 6, 24}, tag, muted);
     }
     y += identity;
-    if (object) {
-        build_entity_components(list, {1, y, w - 2, components_height}, *object);
-        y += components_height;
-    }
-    if (asset_mesh) {
-        build_mesh_slots(list, {1, y, w - 2, slots_height}, *object);
-        y += slots_height;
-    }
     const auto section = [&](unsigned index, std::wstring title) {
         auto card = node("", Role::None, {0, y, w, section_height(index) - 4});
         card.on_paint = [](const Item &self, DrawList &out) { surface(out, self.bounds, header, true); };
@@ -439,11 +442,36 @@ void Workspace::State::build_details(Item &root, Box b) {
         }
         y += row;
     };
-    if (section(0, object->parent != 0 ? L"Local position" : L"Transform")) {
-        three_fields({Field::X, Field::Y, Field::Z}, L"Position");
+    if (section(0, object->parent != 0 ? L"Local transform" : L"Transform")) {
+        const std::array axes{L"X", L"Y", L"Z"};
+        const auto labels_width = std::min(77.f, .32f * w);
+        const auto column = (w - labels_width - 3) / 3;
+        for (unsigned i = 0; i < axes.size(); ++i) {
+            label(list, key("transform.axis", i), {labels_width + i * column + 6, y, column - 6, transform_header},
+                  axes[i], muted);
+        }
+        y += transform_header;
+        const auto transform_row = [&](std::wstring name, std::array<Field, 3> ids) {
+            label(list, key("transform.row", static_cast<unsigned>(ids[0])), {3, y, labels_width - 4, 24}, name, muted);
+            for (unsigned i = 0; i < axes.size(); ++i) {
+                property_field(ids[i], {labels_width + i * column, y, column - 4, 24}, name + L" " + axes[i]);
+            }
+            y += row;
+        };
+        transform_row(L"Position", {Field::X, Field::Y, Field::Z});
+        transform_row(L"Rotation (°)", {Field::RotationX, Field::RotationY, Field::RotationZ});
+        transform_row(L"Scale", {Field::ScaleX, Field::ScaleY, Field::ScaleZ});
     }
-    if (mesh && section(1, L"Scale")) {
-        three_fields({Field::Width, Field::Height, Field::Depth}, L"Scale");
+    if (object) {
+        build_entity_components(list, {1, y, w - 2, components_height}, *object);
+        y += components_height;
+    }
+    if (asset_mesh) {
+        build_mesh_slots(list, {1, y, w - 2, slots_height}, *object);
+        y += slots_height;
+    }
+    if (mesh && section(1, L"Mesh-local scale")) {
+        three_fields({Field::Width, Field::Height, Field::Depth}, L"Mesh scale");
     }
     if (light && section(2, L"Lighting")) {
         const auto light_row = [&](Field id, std::wstring title) {
@@ -622,6 +650,53 @@ void Workspace::State::build_diagnostics(Item &root, Box b) {
     }
 }
 
+void Workspace::State::render_setting_row(Item &list, std::string id, float y, float w, std::size_t index,
+                                          const scene::EffectiveRenderSettings &settings, bool overridden,
+                                          std::function<void(std::optional<std::wstring>)> commit) {
+    const auto &definition = scene::render_setting_schema()[index];
+    const auto scalar = scene::render_setting_value(settings.values, index);
+    const auto title = wide(definition.label) + (definition.unit.empty() ? L"" : L" (" + wide(definition.unit) + L")");
+    const auto value = std::visit([](auto value) -> std::wstring {
+        if constexpr (std::is_same_v<decltype(value), bool>) return value ? L"true" : L"false";
+        else return std::format(L"{}", value);
+    }, scalar);
+    constexpr float value_width = 112;
+    const Box control{w - value_width, y, value_width, 26};
+    label(list, id + ".label", {4, y, w - value_width - 9, 26}, title);
+    tooltips[id + ".label"] = wide(definition.description);
+    if (const auto *toggle = std::get_if<bool>(&scalar)) {
+        button(list, id + ".value", control, title,
+               [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle,
+               *toggle ? L"On" : L"Off");
+    } else if (definition.key == "shadow_technique") {
+        const auto selected = std::get<unsigned>(scalar);
+        auto &picker = button(list, id + ".value", control, renderer::techniques[selected].label,
+            [this, id, commit] {
+                const auto *widget = tree.find(id + ".value");
+                if (!widget) return;
+                std::vector<MenuItem> choices;
+                for (std::size_t i = 0; i < renderer::techniques.size(); ++i) {
+                    choices.push_back({id + ".technique." + std::to_string(i), renderer::techniques[i].label,
+                                       [commit, i] { commit(std::to_wstring(i)); }});
+                }
+                open_menu("menu.render.technique", widget->bounds, std::move(choices));
+            });
+        style_button(picker, Icon::None, false, false, false, true);
+    } else {
+        const auto display = definition.unit == "m" ? scene::format_distance_meters(std::get<float>(scalar), meters) : value;
+        edit_field(list, id + ".value", control, title, display,
+                   [commit](std::wstring input) { commit(std::move(input)); });
+    }
+    constexpr std::array scopes{L"Engine default", L"Project default", L"Quality profile", L"Level override"};
+    const auto scope = scopes[static_cast<unsigned>(settings.scopes[index])];
+    const auto viewport_override = definition.key == "ambient_occlusion" && id.starts_with("level.render.") &&
+                                   std::get<bool>(scalar) != frame.ambient_occlusion;
+    const auto source = std::wstring(scope) + (viewport_override ? L" · Viewport off" : L"");
+    label(list, id + ".scope", {4, y + 27, w - 83, 20}, source, overridden ? accent : muted);
+    button(list, id + ".override", {w - 76, y + 27, 76, 21}, overridden ? L"Reset" : L"Override",
+           [commit, overridden, value] { commit(overridden ? std::nullopt : std::optional(value)); });
+}
+
 void Workspace::State::build_settings(Item &root, Box b) {
     using enum RenderParameter;
     auto &dock = region(root, "dock.settings", Role::Panel, b, L"Level settings");
@@ -638,19 +713,28 @@ void Workspace::State::build_settings(Item &root, Box b) {
         }
         open_menu("menu.settings.category", {b.x + 10, b.y + 42, b.width - 20, 27}, std::move(items));
     });
-    constexpr float row = 36;
+    constexpr float render_row = 54, component_row = 36;
+    const auto &schema = scene::render_setting_schema();
+    const auto group = static_cast<unsigned>(category);
+    const auto count = std::ranges::count_if(schema, [group](const auto &setting) {
+        return static_cast<unsigned>(setting.group) == group;
+    });
     const Box bounds{10, 80, b.width - 22, std::max(0.0f, b.height - 118)};
-    const auto rows = category == Category::Lighting ? 8 : category == Category::Indirect ? (indirect_probes ? 5 : 9) :
-                      category == Category::Display ? 2 : category == Category::Camera ? 3 : category == Category::Reference ? 2 : 1;
-    const auto extent = row * static_cast<float>(rows);
+    const auto extent = render_row * static_cast<float>(count) +
+        (category == Category::Lighting ? 4 * component_row : category == Category::Camera ? 3 * component_row : 0);
     auto &list = scroll(dock, "scene.settings.properties", bounds, L"Level rendering properties", details_y, extent);
     const auto w = bounds.width - 8;
     float y = -details_y;
-    const auto toggle = [&](Action action, std::wstring title, bool value, bool enabled = true) {
-        button(list, key("settings.toggle", static_cast<unsigned>(action)), {0, y, w, 28}, std::move(title),
-               [this, action] { send({action}, true); }, enabled, false, Role::Toggle, value ? L"On" : L"Off");
-        y += row;
-    };
+    for (std::size_t i = 0; i < schema.size(); ++i) {
+        if (static_cast<unsigned>(schema[i].group) != group) continue;
+        render_setting_row(list, "level.render." + std::string(schema[i].key), y, w, i, authored_render,
+                           authored_render.scopes[i] == scene::RenderSettingScope::Level,
+                           [this, i](std::optional<std::wstring> value) {
+            const auto action = value ? Action::EditLevelSetting : Action::ResetLevelSetting;
+            send({action, static_cast<int>(i), value ? std::move(*value) : std::wstring{}}, true);
+        });
+        y += render_row;
+    }
     const auto param = [&](RenderParameter id, std::wstring title, float value, bool units = false, bool enabled = true) {
         const auto index = static_cast<unsigned>(id);
         label(list, key("setting.label", index), {4, y, w - 103, 28}, title);
@@ -658,88 +742,28 @@ void Workspace::State::build_settings(Item &root, Box b) {
                    units ? scene::format_distance_meters(value, meters) : number(value),
                    [this, index](std::wstring value) { send({Action::CommitRenderParameter, static_cast<int>(index), std::move(value)}, true); },
                    enabled);
-        y += row;
+        y += component_row;
     };
-    switch (category) {
-        case Category::Lighting: {
-            button(list, "settings.shadows", {0, y, w, 28}, renderer::techniques[static_cast<unsigned>(frame.technique)].label, [this, b, y, w] {
-                std::vector<MenuItem> values;
-                for (unsigned i = 0; i < renderer::techniques.size(); ++i) {
-                    values.push_back({key("settings.technique", i), renderer::techniques[i].label,
-                        [this, i] { send({Action::SetTechnique, static_cast<int>(i)}, true); }});
-                }
-                open_menu("menu.shadow.technique", {b.x + 10, b.y + 80 + y, w, 28}, std::move(values));
-            });
-            y += row;
-            param(ShadowFilterScale, L"Filter scale", frame.shadow_filter_scale, false,
-                  frame.technique == renderer::Technique::Filtered || frame.technique == renderer::Technique::Soft);
-            const auto *environment_record = native_assets.find(environment.texture);
-            const bool has_environment = static_cast<bool>(environment.texture);
-            const auto environment_label = environment_record ? wide(environment_record->name) :
-                L"HDR environment";
-            label(list, "settings.environment", {4, y, w - 8, 28}, environment_label, muted);
-            y += row;
-            command(list, {0, y, w - 79, 28}, L"Choose HDR\u2026", Action::ChooseEnvironment);
-            command(list, {w - 74, y, 74, 28}, L"Clear HDR", Action::ClearEnvironment, has_environment);
-            y += row;
-            param(EnvironmentStrength, L"HDR scale (cd/m\u00b2)", environment.strength, false, has_environment);
-            param(EnvironmentYaw, L"HDR yaw (\u00b0)", environment.yaw_degrees, false, has_environment);
-            break;
-        }
-        case Category::Indirect: {
-            button(list, "settings.indirect.effects", {0, y, w / 2 - 3, 27}, L"AO and reflections", [this] {
-                indirect_probes = false; details_y = 0; request();
-            }, true, !indirect_probes, Role::Tab);
-            button(list, "settings.indirect.probes", {w / 2 + 3, y, w / 2 - 3, 27}, L"Diffuse probes", [this] {
-                indirect_probes = true; details_y = 0; request();
-            }, true, indirect_probes, Role::Tab);
-            y += row;
-            if (indirect_probes) {
-                const auto enabled = frame.diffuse_probes || frame.output == renderer::Output::ProbeDiffuse;
-                toggle(Action::ToggleDiffuseProbes, L"Diffuse probes", frame.diffuse_probes);
-                param(ProbeSpacing, L"Probe spacing", frame.probe_spacing, true, enabled);
-                param(ProbeRadius, L"Trace radius", frame.probe_radius, true, enabled);
-                param(ProbeStrength, L"Strength", frame.probe_strength, false, enabled);
-            } else {
-                toggle(Action::ToggleOcclusion, L"Ambient occlusion", frame.ambient_occlusion);
-                toggle(Action::ToggleRayOcclusion, L"Ray-traced AO", frame.ray_ambient_occlusion, frame.ambient_occlusion);
-                param(AoRadius, L"AO radius", frame.ao_radius, true, frame.ambient_occlusion);
-                param(AoIntensity, L"AO strength", frame.ao_intensity, false, frame.ambient_occlusion);
-                toggle(Action::ToggleReflections, L"Screen-space reflections", frame.screen_reflections);
-                toggle(Action::ToggleHybridReflections, L"Ray-traced fallback", frame.hybrid_reflections,
-                       frame.screen_reflections || frame.output == renderer::Output::Reflections);
-                param(ReflectionRange, L"Maximum distance", frame.reflection_range, true, frame.screen_reflections);
-                param(ReflectionStrength, L"Reflection strength", frame.reflection_strength, false, frame.screen_reflections);
-            }
-            break;
-        }
-        case Category::Display: {
-            label(list, "settings.exposure.label", {4, y, w - 103, 28}, L"Exposure (EV)");
-            edit_field(list, "settings.exposure", {w - 99, y, 98, 27}, L"Exposure (EV)", number(frame.exposure_ev),
-                       [this](std::wstring value) { send({Action::CommitExposure, 0, std::move(value)}, true); });
-            y += row;
-            toggle(Action::ToggleTemporalAntialiasing, L"Temporal anti-aliasing", frame.temporal_antialiasing,
-                   frame.output != renderer::Output::PathReference);
-            break;
-        }
-        case Category::Geometry:
-            toggle(Action::ToggleGpuCulling, L"GPU frustum culling", frame.gpu_frustum_culling);
-            break;
-        case Category::Reference:
-            param(ReferenceSamples, L"Sample limit", static_cast<float>(frame.reference_samples));
-            param(ReferenceBounces, L"Maximum bounces", static_cast<float>(frame.reference_bounces));
-            break;
-        case Category::Camera:
-            param(CameraNear, L"Near clip", authored_camera.near_distance_m, true);
-            param(CameraFar, L"Far clip", authored_camera.far_distance_m, true);
-            command(list, {0, y, w, 28}, L"Set level camera from viewport", Action::UseCamera);
-            break;
+    if (category == Category::Lighting) {
+        const auto *environment_record = native_assets.find(environment.texture);
+        const bool has_environment = static_cast<bool>(environment.texture);
+        label(list, "settings.environment", {4, y, w - 8, 28},
+              environment_record ? wide(environment_record->name) : L"HDR environment", muted);
+        y += component_row;
+        command(list, {0, y, w - 79, 28}, L"Choose HDR\u2026", Action::ChooseEnvironment);
+        command(list, {w - 74, y, 74, 28}, L"Clear HDR", Action::ClearEnvironment, has_environment);
+        y += component_row;
+        param(EnvironmentStrength, L"HDR scale (cd/m\u00b2)", environment.strength, false, has_environment);
+        param(EnvironmentYaw, L"HDR yaw (\u00b0)", environment.yaw_degrees, false, has_environment);
+    } else if (category == Category::Camera) {
+        param(CameraNear, L"Near clip", authored_camera.near_distance_m, true);
+        param(CameraFar, L"Far clip", authored_camera.far_distance_m, true);
+        command(list, {0, y, w, 28}, L"Set level camera from viewport", Action::UseCamera);
     }
     scrollbar(dock, "scene.settings.scroll", {b.width - 12, bounds.y, 10, bounds.height}, details_y, extent);
-    command(dock, {10, b.height - 31, b.width - 20, 24}, L"Restore level defaults", Action::ResetSettings);
+    command(dock, {10, b.height - 31, b.width - 20, 24}, L"Reset render overrides", Action::ResetSettings,
+            std::ranges::contains(authored_render.scopes, scene::RenderSettingScope::Level));
 }
-
-
 
 void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond) {
     auto &s = *state_;
@@ -784,6 +808,19 @@ void Workspace::show_engine_preferences() {
     s.request();
 }
 
+void Workspace::show_project_settings(scene::ProjectRenderSettings value,
+                                      std::function<void(scene::ProjectRenderSettings)> apply) {
+    auto &s = *state_;
+    s.commit_edit(false);
+    s.tree.cancel();
+    s.tree.focus({});
+    s.close_menu();
+    auto &modal = s.modal.emplace();
+    modal.title = L"Project settings";
+    modal.project_settings.emplace(Workspace::State::ProjectSettingsForm{std::move(value), std::move(apply)});
+    s.request();
+}
+
 void Workspace::show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply) {
     auto &s = *state_;
     s.commit_edit(false);
@@ -820,12 +857,17 @@ void Workspace::State::finish_modal(unsigned choice) {
         return;
     }
     tree.focus({});
+    close_menu();
     auto finished = std::exchange(modal, std::nullopt);
     request();
     if (finished->respond) finished->respond(choice);
     else if (choice == 0 && finished->apply) finished->apply(finished->draft);
     else if (choice == 0 && finished->apply_color) finished->apply_color(finished->color);
     else if (choice == 0 && finished->apply_text) finished->apply_text(std::move(finished->entry));
+    else if (choice == 0 && finished->project_settings) {
+        auto &form = *finished->project_settings;
+        form.apply(std::move(form.draft));
+    }
 }
 
 void Workspace::State::build_cache_preferences(Item &dialog, float w) {
@@ -898,6 +940,135 @@ void Workspace::State::build_cache_preferences(Item &dialog, float w) {
     tooltips["ddc.status"] = cache_message;
 }
 
+void Workspace::State::build_project_settings(Item &dialog, float w, float h) {
+    auto &form = *modal->project_settings;
+    const bool quality = !form.layer.empty();
+    const bool active = form.layer == form.draft.selected_profile;
+    const auto active_label = form.draft.selected_profile.empty() ? L"Active layer · Project defaults" :
+        L"Active profile · " + wide(form.draft.selected_profile);
+    label(dialog, "project.settings.active_layer", {16, 43, w - 34, 21}, active_label, muted);
+
+    auto &layer_picker = button(dialog, "project.settings.layer", {16, 69, w - 153, 29},
+        quality ? wide(form.layer) : L"Project defaults", [this] {
+            const auto *anchor = tree.find("project.settings.layer");
+            if (!anchor) return;
+            const auto select = [this](std::string layer) {
+                auto &form = *modal->project_settings;
+                form.layer = std::move(layer);
+                form.profile_name = wide(form.layer);
+                form.scroll_y = 0;
+                modal->error.clear();
+                request();
+            };
+            std::vector<MenuItem> layers{{"project.settings.layer.default", L"Project defaults", [select] { select({}); }}};
+            for (const auto &[name, values] : modal->project_settings->draft.profiles) {
+                static_cast<void>(values);
+                layers.push_back({key("project.settings.layer.profile", layers.size()), wide(name), [select, name] { select(name); }});
+            }
+            open_menu("menu.project.settings.layer", anchor->bounds, std::move(layers));
+        });
+    style_button(layer_picker, Icon::None, false, false, false, true);
+    button(dialog, "project.settings.activate", {w - 126, 69, 110, 29},
+           active ? L"Active" : quality ? L"Use profile" : L"Use defaults", [this] {
+        auto &form = *modal->project_settings;
+        form.draft.selected_profile = form.layer;
+        request();
+    }, !active);
+
+    edit_field(dialog, "project.settings.profile_name", {16, 108, w - 259, 27}, L"Quality profile name",
+               form.profile_name, [this](std::wstring name) {
+        modal->project_settings->profile_name = std::move(name);
+        modal->error.clear();
+        request();
+    });
+    const auto save_profile = [this](bool rename) {
+        auto &form = *modal->project_settings;
+        const auto name = utf8(form.profile_name);
+        try {
+            auto candidate = form.draft;
+            const auto existing = candidate.profiles.find(form.layer);
+            if (rename && name == form.layer) return;
+            const auto layer = rename ? existing->second : scene::RenderSettingsLayer{};
+            if (!candidate.profiles.emplace(name, layer).second) {
+                throw std::invalid_argument("A quality profile already uses that name.");
+            }
+            if (rename) {
+                if (candidate.selected_profile == form.layer) candidate.selected_profile = name;
+                candidate.profiles.erase(existing);
+            }
+            scene::validate_project_render_settings(candidate);
+            form.draft = std::move(candidate);
+            form.layer = name;
+            form.scroll_y = 0;
+            modal->error.clear();
+        } catch (const std::exception &error) {
+            modal->error = wide(error.what());
+        }
+        request();
+    };
+    button(dialog, "project.settings.add_profile", {w - 235, 108, 62, 27}, L"New", [save_profile] { save_profile(false); });
+    button(dialog, "project.settings.rename_profile", {w - 166, 108, 73, 27}, L"Rename",
+           [save_profile] { save_profile(true); }, quality);
+    button(dialog, "project.settings.remove_profile", {w - 86, 108, 70, 27}, L"Remove", [this] {
+        auto &form = *modal->project_settings;
+        if (form.draft.selected_profile == form.layer) form.draft.selected_profile.clear();
+        form.draft.profiles.erase(form.layer);
+        form.layer.clear();
+        form.profile_name.clear();
+        modal->error.clear();
+        form.scroll_y = 0;
+        request();
+    }, quality);
+
+    auto &group_picker = button(dialog, "project.settings.group", {16, 149, w - 32, 27}, category_names[form.group], [this] {
+        const auto *anchor = tree.find("project.settings.group");
+        if (!anchor) return;
+        std::vector<MenuItem> groups;
+        for (unsigned i = 0; i < static_cast<unsigned>(Category::Camera); ++i) {
+            groups.push_back({key("project.settings.group", i), category_names[i], [this, i] {
+                modal->project_settings->group = i;
+                modal->project_settings->scroll_y = 0;
+                request();
+            }});
+        }
+        open_menu("menu.project.settings.group", anchor->bounds, std::move(groups));
+    });
+    style_button(group_picker, Icon::None, false, false, false, true);
+
+    const auto &schema = scene::render_setting_schema();
+    const auto count = std::ranges::count_if(schema, [&](const auto &setting) {
+        return static_cast<unsigned>(setting.group) == form.group;
+    });
+    constexpr float row = 54;
+    const auto extent = static_cast<float>(count) * row;
+    const Box bounds{16, 184, w - 43, std::max(0.f, h - 252)};
+    auto &list = scroll(dialog, "project.settings.render", bounds, L"Project render settings", form.scroll_y, extent);
+    auto displayed = form.draft;
+    displayed.selected_profile = form.layer;
+    const auto resolved = scene::resolve_render_settings(displayed);
+    const auto &layer = quality ? form.draft.profiles.at(form.layer) : form.draft.defaults;
+    float y = -form.scroll_y;
+    for (std::size_t i = 0; i < schema.size(); ++i) {
+        if (static_cast<unsigned>(schema[i].group) != form.group) continue;
+        const auto setting = schema[i].key;
+        render_setting_row(list, "project.render." + std::string(setting), y, bounds.width, i, resolved, layer.fields.test(i),
+                           [this, setting](std::optional<std::wstring> value) {
+            auto &form = *modal->project_settings;
+            auto &layer = form.layer.empty() ? form.draft.defaults : form.draft.profiles.at(form.layer);
+            try {
+                const auto parsed = value ? std::optional(utf8(*value)) : std::nullopt;
+                scene::edit_render_setting(layer, setting, parsed ? std::optional<std::string_view>(*parsed) : std::nullopt);
+                modal->error.clear();
+            } catch (const std::exception &error) {
+                modal->error = wide(error.what());
+            }
+            request();
+        });
+        y += row;
+    }
+    scrollbar(dialog, "project.settings.scroll", {w - 24, bounds.y, 9, bounds.height}, form.scroll_y, extent);
+}
+
 void Workspace::State::build_modal(Item &root) {
     if (!modal) return;
     const auto inactivate = [&](auto &&self, Item &item) -> void {
@@ -918,16 +1089,20 @@ void Workspace::State::build_modal(Item &root) {
     root.add(std::move(backdrop));
     const bool options = static_cast<bool>(modal->apply);
     const bool cache_preferences = modal->cache_preferences.has_value();
+    const bool project_settings = modal->project_settings.has_value();
     const bool pick = static_cast<bool>(modal->apply_color);
     const bool text_prompt = static_cast<bool>(modal->apply_text);
     const bool confirm = !modal->confirm_button.empty();
-    const auto w = std::min(490.0f, width - 24);
-    const auto h = cache_preferences ? 400.0f : options ? 322.0f : pick ? 208.0f : 170.0f;
+    const auto w = std::min(project_settings ? 560.f : 490.f, width - 24);
+    const auto h = project_settings ? std::min(555.f, height - 24) :
+        cache_preferences ? 400.f : options ? 322.f : pick ? 208.f : 170.f;
     auto &dialog = region(root, "modal", Role::Dialog, {(width - w) * .5f, (height - h) * .5f, w, h}, modal->title);
     dialog.block_input = true;
     label(dialog, "modal.title", {16, 10, w - 32, 28}, modal->title, accent, true);
     float y = 48;
-    if (cache_preferences) {
+    if (project_settings) {
+        build_project_settings(dialog, w, h);
+    } else if (cache_preferences) {
         build_cache_preferences(dialog, w);
     } else if (options) {
         const auto toggle = [&](std::string id, std::wstring name, bool EditorPreferences::*member) {
@@ -1009,7 +1184,7 @@ void Workspace::State::build_modal(Item &root) {
     if (confirm) {
         button(dialog, "modal.confirm", {w - 169, button_y, 74, 27}, modal->confirm_button,
                [this] { finish_modal(0); }, true, true);
-    } else if (!options && !cache_preferences && !pick && !text_prompt) {
+    } else if (!options && !cache_preferences && !project_settings && !pick && !text_prompt) {
         button(dialog, "modal.save", {w - 247, button_y, 70, 27}, L"Save", [this] { finish_modal(0); }, true, true);
         button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, L"Discard", [this] { finish_modal(1); });
     } else {

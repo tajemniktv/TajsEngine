@@ -151,8 +151,8 @@ void check_payload(const AssetPayload &payload) {
             }
         } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
             if (asset.encoded.empty()) throw std::invalid_argument("An environment texture needs HDR image data.");
-        } else if constexpr (std::is_same_v<T, PrefabAsset>) {
-            if (asset.scene.empty()) throw std::invalid_argument("A prefab must contain a scene payload.");
+        } else if constexpr (std::is_same_v<T, CompositionAsset>) {
+            if (asset.graph.empty()) throw std::invalid_argument("A composition must contain a scene payload.");
         }
     }, payload);
 }
@@ -332,7 +332,7 @@ bool AssetRecord::shares_payload(const AssetRecord &other) const {
 
 std::optional<CompositionRole> AssetRecord::composition_role() const {
     if (is_deferred()) return deferred_payload->role;
-    if (const auto *composition = get<PrefabAsset>()) return composition->role;
+    if (const auto *composition = get<CompositionAsset>()) return composition->role;
     return std::nullopt;
 }
 
@@ -351,8 +351,8 @@ std::vector<AssetId> AssetRecord::dependencies() const {
     } else if (const auto *instance = get<MaterialInstanceAsset>()) {
         ids.push_back(instance->parent);
         textures(instance->overrides, instance->overridden);
-    } else if (const auto *prefab = get<PrefabAsset>()) {
-        ids = prefab->references;
+    } else if (const auto *composition = get<CompositionAsset>()) {
+        ids = composition->references;
     }
     std::erase(ids, AssetId{});
     std::ranges::sort(ids);

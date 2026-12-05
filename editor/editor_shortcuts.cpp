@@ -32,6 +32,9 @@ constexpr std::array workspace_bindings{
 constexpr std::array viewport_bindings{
     ViewportShortcut{SelectTool, 'V', L"V"},
     ViewportShortcut{MoveTool, 'G', L"G"},
+    ViewportShortcut{RotateTool, 'R', L"R"},
+    ViewportShortcut{ScaleTool, 'T', L"T"},
+    ViewportShortcut{ToggleTransformSnap, 'X', L"X"},
     ViewportShortcut{FrameSelection, 'F', L"F"},
     ViewportShortcut{DeleteObject, VK_DELETE, L"Delete"},
     ViewportShortcut{ToggleObjectVisibility, 'H', L"H"},

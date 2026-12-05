@@ -40,7 +40,7 @@ struct EvaluatedWorld {
     Bounds bounds{{-1, -1, -1}, {1, 1, 1}};
 };
 
-EvaluatedWorld evaluate_world(const SceneDocument &document, const assets::AssetDatabase &database = {});
+EvaluatedWorld evaluate_world(const LevelDocument &document, const assets::AssetDatabase &database = {});
 Bounds evaluated_bounds(const EvaluatedWorld &world, EntityId entity, DirectX::XMFLOAT3 position);
 
 } // namespace tajs::scene

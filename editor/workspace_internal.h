@@ -57,6 +57,14 @@ struct Workspace::State {
         std::wstring status;
         std::uint64_t used_bytes = 0;
     };
+    struct ProjectSettingsForm {
+        scene::ProjectRenderSettings draft;
+        std::function<void(scene::ProjectRenderSettings)> apply;
+        std::string layer;
+        std::wstring profile_name;
+        float scroll_y = 0;
+        unsigned group = 0;
+    };
     struct Modal {
         Modal();
         std::wstring title;
@@ -70,6 +78,7 @@ struct Workspace::State {
         std::wstring confirm_button;
         EditorPreferences draft;
         std::optional<CachePreferencesForm> cache_preferences;
+        std::optional<ProjectSettingsForm> project_settings;
         DirectX::XMFLOAT3 color{};
     };
     struct OutlinerRow {
@@ -81,7 +90,7 @@ struct Workspace::State {
         bool hidden = false;
     };
     enum class OutlinerFilter { All, Visible, Hidden };
-    enum class AssetFilter { All, Meshes, Materials, Textures, Prefabs, Levels };
+    enum class AssetFilter { All, Meshes, Materials, Textures, Compositions, Levels };
     enum class Category { Lighting, Indirect, Display, Geometry, Reference, Camera };
     enum class Splitter { LeftDock, RightDock, Drawer };
     enum LogLevel { All, Debug, Info, Warning, Error };
@@ -136,6 +145,10 @@ struct Workspace::State {
     void build_menu(Item &root);
     void build_modal(Item &root);
     void build_cache_preferences(Item &dialog, float width);
+    void build_project_settings(Item &dialog, float width, float height);
+    void render_setting_row(Item &list, std::string id, float y, float width, std::size_t index,
+                            const scene::EffectiveRenderSettings &settings, bool overridden,
+                            std::function<void(std::optional<std::wstring>)> commit);
     void finish_modal(unsigned choice);
     void build_header(Item &root);
     void build_viewport(Item &root);
@@ -188,14 +201,17 @@ struct Workspace::State {
     std::optional<bool> asset_grid;
     Panel page = Panel::Inspector;
     Category category = Category::Lighting;
-    std::array<bool, 6> sections{false, false, true, true, false, true};
+    std::array<bool, 6> sections{true, false, true, true, false, true};
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
+    void set_transform_fields(const scene::SceneObject &object);
     std::optional<scene::SceneObject> object;
     int selection = no_selection;
     std::uint64_t session = 0;
-    bool move_tool = false, dirty = false, can_undo = false, can_redo = false, local = false, gpu_timings = true;
+    TransformTool transform_tool = TransformTool::Select;
+    bool dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
     bool meters = false, assets_busy = false;
-    bool indirect_probes = false;
+    bool project_open = false;
+    scene::EffectiveRenderSettings authored_render;
     std::wstring scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     platform::SystemLoad system_load;
     renderer::FrameOptions frame;
@@ -214,7 +230,7 @@ struct Workspace::State {
     unsigned image_width = 0, image_height = 0;
     std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash> asset_thumbnails;
     ui::TextureId next_asset_thumbnail = 1ull << 61;
-    std::vector<std::pair<assets::AssetId, scene::EntityId>> asset_references;
+    std::optional<std::vector<scene::ProjectReference>> project_references;
     std::vector<OutlinerRow> outliner;
     std::vector<scene::NativeLevelEntry> project_levels;
     std::vector<std::size_t> visible_objects, visible_logs;

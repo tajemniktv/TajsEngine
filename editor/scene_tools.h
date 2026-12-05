@@ -13,25 +13,23 @@ struct OutlinerEntry {
     unsigned depth;
 };
 
-std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document);
+std::vector<OutlinerEntry> scene_outliner(const scene::LevelDocument &document);
 
 struct ViewportScene {
-    std::optional<scene::SceneDocument> preview;
+    std::optional<scene::LevelDocument> preview;
     std::vector<std::uint8_t> hidden;
 
     bool is_hidden(std::size_t object) const { return !hidden.empty() && hidden[object] != 0; }
-    const scene::SceneDocument &document(const scene::SceneDocument &authored) const {
+    const scene::LevelDocument &document(const scene::LevelDocument &authored) const {
         return preview ? *preview : authored;
     }
 };
 
-ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden);
+ViewportScene viewport_scene(const scene::LevelDocument &authored, const std::unordered_set<scene::EntityId> &hidden);
 
 scene::EntityId pick_object(const scene::EvaluatedWorld &world, const scene::Camera &camera,
                             float x, float y, float width, float height);
 scene::Bounds entity_bounds(const scene::EvaluatedWorld &world, scene::EntityId entity, DirectX::FXMMATRIX transform);
-std::optional<DirectX::XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y,
-                                            float width, float height, float elevation);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(const scene::Camera &camera, DirectX::XMFLOAT2 pixel,
                                                      DirectX::XMFLOAT2 viewport, DirectX::XMFLOAT3 point,
                                                      DirectX::XMFLOAT3 normal);

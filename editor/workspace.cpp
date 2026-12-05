@@ -588,7 +588,8 @@ void Workspace::State::build_header(Item &root) {
         if (const auto *anchor = tree.find("title.preferences")) {
             open_menu("menu.preferences", anchor->bounds, {
                 {"preferences.editor", L"Editor preferences", [this] { send({Action::EditorSettings}); }},
-                {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }}
+                {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }},
+                {"preferences.project", L"Project settings", [this] { send({Action::ProjectSettings}); }, project_open}
             });
         }
     }), Icon::Settings, false, true, true);
@@ -677,14 +678,17 @@ void Workspace::State::build_viewport(Item &root) {
     const float available = right - left;
     if (available < 148 || v.height < 2 * band + 2 * inset) return;
     const float middle = v.x + v.width * .5f;
-    const float tools_width = move_tool ? 154.0f : 72.0f;
+    const bool transforming = transform_tool != TransformTool::Select;
+    const bool stacked_tools = transforming && available < 269;
+    const float tools_width = transforming && !stacked_tools ? 269.0f : 138.0f;
+    const float tools_height = stacked_tools ? 2 * band : band;
     const bool tools_on_top = available >= 156 + gap + tools_width;
     const float output_width = std::min(214.0f, tools_on_top ? available - gap - tools_width : available);
     const bool performance_on_top = available >= output_width + tools_width + performance_width + 2 * gap;
     const float tools_left = tools_on_top ? std::clamp(middle - tools_width * .5f, left + output_width + gap,
         right - tools_width - (performance_on_top ? performance_width + gap : 0)) : left;
     const float tools_top = tools_on_top ? top_row : top_row + band + gap;
-    const float performance_top = performance_on_top ? top_row : tools_top + band + gap;
+    const float performance_top = performance_on_top ? top_row : tools_top + tools_height + gap;
     const auto group = [&](std::string id, Box bounds, std::wstring title) -> Item & {
         auto &item = region(root, std::move(id), Role::Group, bounds, std::move(title), viewport_overlay);
         item.block_input = true;
@@ -714,13 +718,25 @@ void Workspace::State::build_viewport(Item &root) {
         caption(out, title, display);
     };
 
-    auto &tools = group("viewport.toolbar", {tools_left, tools_top, tools_width, band}, L"Scene tools");
-    icon_button(tools, {3, 3, 33, 29}, Action::SelectTool, Icon::Select, L"Select", L"Select tool (V)", true, !move_tool);
-    icon_button(tools, {36, 3, 33, 29}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)", true, move_tool);
-    if (move_tool) {
-        auto &space = command(tools, {72, 3, 79, 29}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
+    auto &tools = group("viewport.toolbar", {tools_left, tools_top, tools_width, tools_height}, L"Transform tools");
+    icon_button(tools, {3, 3, 33, 29}, Action::SelectTool, Icon::Select, L"Select", L"Select tool (V)", true,
+                transform_tool == TransformTool::Select);
+    icon_button(tools, {36, 3, 33, 29}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)", true,
+                transform_tool == TransformTool::Move);
+    icon_button(tools, {69, 3, 33, 29}, Action::RotateTool, Icon::Reset, L"Rotate", L"Rotate tool (R)", true,
+                transform_tool == TransformTool::Rotate);
+    icon_button(tools, {102, 3, 33, 29}, Action::ScaleTool, Icon::Frame, L"Scale", L"Scale tool (T)", true,
+                transform_tool == TransformTool::Scale);
+    if (transforming) {
+        const float x = stacked_tools ? 3.0f : 138.0f;
+        const float y = stacked_tools ? band + 3 : 3.0f;
+        auto &space = command(tools, {x, y, 74, 29}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
         style_button(space, Icon::Globe, false, false, true);
         tooltips[space.id] = L"Switch between local and world transform axes (L)";
+        auto &snapping = command(tools, {x + 77, y, 51, 29}, L"Snap", Action::ToggleTransformSnap, true, snap);
+        style_button(snapping, Icon::None, snap, false, true);
+        snapping.value = snap ? L"On" : L"Off";
+        tooltips[snapping.id] = L"Snap in 0.25 m, 15°, and 10% steps (X)";
     }
 
     auto badge = node("viewport.metrics", Role::Group,
@@ -910,11 +926,8 @@ void Workspace::State::arrange_workspace() {
     if (const auto b = box(regions_.output_log); b.width > 0) build_log(root, b);
     if (const auto b = box(regions_.diagnostics); b.width > 0) build_diagnostics(root, b);
     build_chrome(root);
-    build_menu(root);
-    if (modal) {
-        for (auto &child : root.children) child->enabled = false;
-    }
     build_modal(root);
+    build_menu(root);
     tree.replace(std::move(root));
     tree.arrange({0, 0, width, height});
     ++profile.rebuilds;
@@ -1003,12 +1016,12 @@ bool Workspace::consume_present_dirty() {
 bool Workspace::input(const InputEvent &event) {
     auto &s = *state_;
     s.arrange_workspace();
-    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.modal) {
-        s.finish_modal(2);
-        return true;
-    }
     if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && !s.menu_id.empty()) {
         s.close_menu();
+        return true;
+    }
+    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.modal) {
+        s.finish_modal(2);
         return true;
     }
     if (event.type == InputType::KeyDown && !s.menu_id.empty() &&
@@ -1102,9 +1115,9 @@ void Workspace::set_scene_session(std::uint64_t session) {
     state_->close_menu();
 }
 
-void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo,
+void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo,
                          bool can_redo, renderer::FrameOptions frame, const EditorPreferences &preferences,
-                         const scene::SceneDocument &document) {
+                         const scene::LevelDocument &document) {
     auto &s = *state_;
     const bool update_title = s.scene_name != scene_name || s.dirty != dirty;
     if (frame.output != s.frame.output) {
@@ -1116,7 +1129,7 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.scene_name = std::move(scene_name);
     s.project_name = std::move(project_name);
     s.dirty = dirty;
-    s.move_tool = move_tool;
+    s.transform_tool = tool;
     s.can_undo = can_undo;
     s.can_redo = can_redo;
     s.frame = frame;
@@ -1134,8 +1147,9 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.request();
 }
 
-void Workspace::set_transform_space(bool local) {
+void Workspace::set_transform_options(bool local, bool snap) {
     state_->local = local;
+    state_->snap = snap;
     state_->request();
 }
 
@@ -1145,6 +1159,14 @@ void Workspace::set_status(std::wstring value) {
     s.status = std::move(value);
     if (auto *readout = s.tree.find("status.message")) readout->label = s.status;
     s.request(false);
+}
+
+void Workspace::set_render_settings(const scene::LevelDocument &document, const scene::ProjectRenderSettings &project,
+                                   bool project_open) {
+    auto &s = *state_;
+    s.authored_render = scene::resolve_render_settings(project, {document.render_settings, document.render_overrides});
+    s.project_open = project_open;
+    s.request();
 }
 
 void Workspace::set_system_load(platform::SystemLoad value) {
@@ -1279,7 +1301,8 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {171, 8, 72, 28}, {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save),
         entry(Action::SaveAs), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo),
         entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectScenes, L"Project levels\u2026"),
-        entry(Action::Settings, L"Level settings"), entry(Action::UseCamera, L"Set level camera from viewport")});
+        entry(Action::Settings, L"Level settings"), entry(Action::ProjectSettings, {}, s.project_open),
+        entry(Action::UseCamera, L"Set level camera from viewport")});
 }
 
 void Workspace::show_add_menu() {
@@ -1403,7 +1426,7 @@ void Workspace::show_project_scenes(const ProjectLevels &project, const std::fil
     s.open_menu("menu.scenes", browse ? browse->bounds : State::Box{171, 8, 72, 28}, std::move(items));
 }
 
-void Workspace::show_parent_menu(const scene::SceneDocument &document, int selection) {
+void Workspace::show_parent_menu(const scene::LevelDocument &document, int selection) {
     auto &s = *state_;
     if (selection < 0 || static_cast<std::size_t>(selection) >= document.objects.size()) return;
     const auto hierarchy = scene_outliner(document);

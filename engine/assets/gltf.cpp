@@ -609,7 +609,7 @@ void generate_tangents(MeshAsset &mesh, bool has_texture_coordinates, unsigned t
     }
 }
 
-std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialReader &materials) {
+std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, const SurfaceMaterial &material) {
     if (primitive.type != cgltf_primitive_type_triangles || primitive.has_draco_mesh_compression ||
         primitive.targets_count != 0) {
         throw std::runtime_error("Only static, uncompressed glTF triangle primitives are supported.");
@@ -629,8 +629,6 @@ std::shared_ptr<MeshAsset> read_mesh(const cgltf_primitive &primitive, MaterialR
     auto mesh = std::make_shared<MeshAsset>();
     mesh->texcoord_mask = static_cast<std::uint8_t>((uv0 ? 1 : 0) | (uv1 ? 2 : 0));
     mesh->vertices.resize(vertex_count);
-    mesh->material = materials.read(primitive.material);
-    const auto &material = mesh->material;
     for (const auto *binding : {&material.base_color_texture, &material.metallic_roughness_texture, &material.normal_texture,
                                &material.occlusion_texture, &material.emissive_texture, &material.specular_texture,
                                &material.specular_color_texture, &material.coat_texture, &material.coat_roughness_texture,
@@ -743,9 +741,13 @@ bool finite_affine(const XMFLOAT4X4 &matrix) {
     return matrix._14 == 0 && matrix._24 == 0 && matrix._34 == 0 && matrix._44 == 1;
 }
 
+struct SourceIdentity {
+    std::string name, key;
+};
+
 template<class Entry>
-std::vector<GltfMaterialSource> identify_sources(std::span<const Entry> source, std::string_view label) {
-    std::vector<GltfMaterialSource> result;
+std::vector<SourceIdentity> identify_sources(std::span<const Entry> source, std::string_view label) {
+    std::vector<SourceIdentity> result;
     std::unordered_map<std::string, std::size_t> counts;
     result.reserve(source.size());
     for (const auto &entry : source) {
@@ -809,6 +811,7 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
     result.mesh_sources.resize(data.meshes_count);
     const auto mesh_sources = identify_sources(std::span<const cgltf_mesh>(data.meshes, data.meshes_count), "Mesh");
     const auto material_sources = identify_sources(std::span<const cgltf_material>(data.materials, data.materials_count), "Material");
+    std::unordered_map<const cgltf_material *, std::shared_ptr<const SurfaceMaterial>> surfaces;
     std::vector<bool> visited(data.nodes_count);
     std::size_t vertices = 0;
     std::size_t indices = 0;
@@ -862,11 +865,14 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
                 auto &mesh = result.meshes[mesh_index];
                 if (!mesh) {
                     const auto &source_primitive = node->mesh->primitives[index];
-                    auto primitive = read_mesh(source_primitive, materials);
+                    const auto [surface, fresh] = surfaces.try_emplace(source_primitive.material);
+                    if (fresh) surface->second = std::make_shared<const SurfaceMaterial>(materials.read(source_primitive.material));
+                    auto primitive = read_mesh(source_primitive, *surface->second);
                     catalog_mesh.primitives.push_back(mesh_index);
-                    result.material_sources[mesh_index] = source_primitive.material
+                    const auto identity = source_primitive.material
                         ? material_sources[cgltf_material_index(&data, source_primitive.material)]
-                        : GltfMaterialSource{"Default material", "default"};
+                        : SourceIdentity{"Default material", "default"};
+                    result.material_sources[mesh_index] = {identity.name, identity.key, surface->second};
                     primitive->source_mesh_name = mesh_name;
                     primitive->source_primitive_index = index;
                     primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1 &&

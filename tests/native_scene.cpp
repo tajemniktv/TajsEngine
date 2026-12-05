@@ -1,3 +1,5 @@
+#include "engine/scene/authoring.h"
+#include "engine/scene/authoring_history.h"
 #include "engine/scene/component_edit.h"
 #include "engine/scene/evaluated_world.h"
 #include "engine/scene/native_level.h"
@@ -41,7 +43,7 @@ void native_scene() {
     const auto mesh_id = database.create("Chair", assets::StaticMeshAsset{{{seat, 0}, {frame, 1}},
                                                                          {{"Seat", oak_id}, {"Frame", oak_id}}});
 
-    scene::SceneDocument scene_doc;
+    scene::LevelDocument scene_doc;
     const auto first = scene::place_mesh(scene_doc, mesh_id, "Chair 1");
     const auto second = scene::place_mesh(scene_doc, mesh_id, "Chair 2", {5, 0, 0});
     const auto child = scene::place_mesh(scene_doc, mesh_id, "Child", {0, 1, 0}, first);
@@ -95,23 +97,23 @@ void native_scene() {
     expect(close(scene::evaluate_world(restored, database).sections[0].material.roughness, .24f),
            "restored material slots are resolved from the same native assets");
 
-    const auto prefab = scene::capture_prefab(restored, first);
-    const auto roots = scene::instantiate_prefab(restored, prefab, database, second, {8, 0, 0});
+    const auto composition = scene::capture_composition(restored, first);
+    const auto roots = scene::instantiate_composition(restored, composition, database, second, {8, 0, 0});
     expect(roots.size() == 1 && roots.front() != first && restored.objects.size() == 5 &&
            restored.objects[3].id == roots.front() && restored.objects[3].parent == second &&
            restored.objects[4].parent == roots.front() && restored.objects[4].id != child,
-           "prefab placements remap every ID and internal parent, then attach by stable ID");
-    expect(restored.objects[3].components.mesh_renderer->mesh == mesh_id && close(restored.objects[3].position.x, 8),
-           "prefab placements share the same authored mesh and apply the requested root offset");
+           "composition placements remap every ID and internal parent, then attach by stable ID");
+    expect(restored.objects[3].components.static_mesh->mesh == mesh_id && close(restored.objects[3].position.x, 8),
+           "composition placements share the same authored mesh and apply the requested root offset");
 
     scene::edit_entity_component(restored, first, scene::ComponentOperation::Remove, "camera");
     expect(restored.active_camera == 0 && !restored.objects[0].components.camera &&
-               restored.objects[0].components.mesh_renderer.has_value(),
+               restored.objects[0].components.static_mesh.has_value(),
            "removing an active Camera clears the active selector and keeps the entity's other components");
     scene::remove_entity(restored, first);
     expect(restored.active_environment == 0, "deleting the active Environment's owner restores the world default");
 
-    scene::SceneDocument bulk;
+    scene::LevelDocument bulk;
     bulk.objects.reserve(10000);
     for (unsigned i = 0; i < 10000; ++i) scene::place_mesh(bulk, mesh_id, "Chair");
     const auto reused = scene::evaluate_world(bulk, database);
@@ -127,10 +129,75 @@ void native_scene() {
                return section.mesh == (section.primitive == 0 ? new_seat : frame);
            }), "a geometry revision updates every existing placement by stable asset ID");
 }
+
+void shared_authoring() {
+    using namespace scene;
+    auto database = std::make_shared<assets::AssetDatabase>();
+    auto level = create_default_level();
+    const auto camera = level.active_camera;
+    const auto original_name = level.objects.front().name;
+    scene::AuthoringSnapshot current;
+    AuthoringHistory history;
+    history.reset(current, {.document = std::move(level), .selection = {camera}, .database = database});
+    const auto saved_revision = current.revision;
+
+    const std::array invalid{PropertyEdit{camera, "name", "Temporary"}, PropertyEdit{camera, "transform.position.x", "invalid"}};
+    bool rejected = false;
+    try {
+        apply_property_edits(current.document, invalid);
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    expect(rejected && current.document.objects.front().name == original_name && !history.can_undo(),
+           "A rejected property batch must not publish its first edit.");
+
+    auto draft = current;
+    auto changed_assets = std::make_shared<assets::AssetDatabase>(*database);
+    const auto mesh_entity = create_entity(draft.document, *changed_assets, EntityTemplate::Box, {});
+    draft.selection = {mesh_entity};
+    draft.database = changed_assets;
+    history.commit(current, std::move(draft), true);
+    const auto placed_revision = current.revision;
+    const auto next_entity = current.document.next_entity_id;
+    expect(evaluate_world(current.document, *current.database).sections.size() == 1 &&
+               placed_revision != saved_revision, "Authoring must publish a placement and its asset as one edit.");
+
+    rejected = false;
+    try {
+        history.restore(current, HistoryDirection::Undo, [](const auto &) { throw std::runtime_error("Cannot publish."); });
+    } catch (const std::runtime_error &) {
+        rejected = true;
+    }
+    expect(rejected && current.revision == placed_revision && history.can_undo() && !history.can_redo(),
+           "Failure to publish an undo must leave its history and authored state available for retry.");
+    expect(history.restore(current, HistoryDirection::Undo) && current.revision == saved_revision &&
+               current.database == database && current.selection.id == camera &&
+               current.document.next_entity_id == next_entity,
+           "Undo must restore both snapshots and the saved revision while preserving entity ID allocation.");
+    expect(history.restore(current, HistoryDirection::Redo) && current.revision == placed_revision &&
+               current.database == changed_assets && current.selection.id == mesh_entity,
+           "Redo must restore the exact asset and Level revision plus focus.");
+
+    auto before_drag = current;
+    set_world_position(current.document, mesh_entity, {1, 0, 0});
+    set_world_position(current.document, mesh_entity, {2, 0, 0});
+    history.commit_preview(current, std::move(before_drag));
+    expect(history.restore(current, HistoryDirection::Undo) && current.revision == placed_revision &&
+               close(current.document.objects.back().position.x, 0),
+           "Many gesture previews must restore their starting placement in one undo.");
+
+    auto replacement = current;
+    expect(apply_property_edits(replacement.document, std::array{PropertyEdit{mesh_entity, "name", "Fixture"}}),
+           "Valid shared property values must update a draft.");
+    history.commit(current, std::move(replacement), true);
+    expect(!history.can_redo() && current.document.objects.back().name == "Fixture",
+           "A new edit after undo must replace the redo branch.");
+}
 } // namespace
 
 int main() try {
     native_scene();
+    shared_authoring();
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

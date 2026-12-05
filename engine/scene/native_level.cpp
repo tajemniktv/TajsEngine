@@ -230,7 +230,7 @@ Json write_entity(const SceneObject &entity) {
     write_basis(value, "basis", entity.local_basis);
     Json components = Json::object();
     const auto &parts = entity.components;
-    if (parts.mesh_renderer) components["static_mesh"] = write_mesh(*parts.mesh_renderer);
+    if (parts.static_mesh) components["static_mesh"] = write_mesh(*parts.static_mesh);
     if (parts.light) components["light"] = write_light(*parts.light);
     if (parts.camera) components["camera"] = write_camera(*parts.camera);
     if (parts.environment) components["environment"] = write_environment(*parts.environment);
@@ -255,7 +255,7 @@ SceneObject read_entity(const Json &value) {
         require_object(*components);
         auto &parts = entity.components;
         for (const auto &[kind, data] : components->items()) {
-            if (kind == "static_mesh") parts.mesh_renderer = read_mesh(data);
+            if (kind == "static_mesh") parts.static_mesh = read_mesh(data);
             else if (kind == "light") parts.light = read_light(data);
             else if (kind == "camera") parts.camera = read_camera(data);
             else if (kind == "environment") parts.environment = read_environment(data);
@@ -270,55 +270,32 @@ SceneObject read_entity(const Json &value) {
     return entity;
 }
 
-using RenderField = std::variant<bool RenderSettings::*, unsigned RenderSettings::*, float RenderSettings::*>;
-constexpr std::pair<std::string_view, RenderField> render_fields[] = {
-    {"shadow_technique", &RenderSettings::shadow_technique},
-    {"ambient_occlusion", &RenderSettings::ambient_occlusion},
-    {"screen_reflections", &RenderSettings::screen_reflections},
-    {"exposure_ev", &RenderSettings::exposure_ev},
-    {"ao_radius_m", &RenderSettings::ao_radius},
-    {"ao_intensity", &RenderSettings::ao_intensity},
-    {"reflection_range_m", &RenderSettings::reflection_range},
-    {"reflection_strength", &RenderSettings::reflection_strength},
-    {"shadow_filter_scale", &RenderSettings::shadow_filter_scale},
-    {"gpu_frustum_culling", &RenderSettings::gpu_frustum_culling},
-    {"reference_samples", &RenderSettings::reference_samples},
-    {"reference_bounces", &RenderSettings::reference_bounces},
-    {"ray_ambient_occlusion", &RenderSettings::ray_ambient_occlusion},
-    {"hybrid_reflections", &RenderSettings::hybrid_reflections},
-    {"temporal_antialiasing", &RenderSettings::temporal_antialiasing},
-    {"diffuse_probes", &RenderSettings::diffuse_probes},
-    {"probe_spacing_m", &RenderSettings::probe_spacing},
-    {"probe_radius_m", &RenderSettings::probe_radius},
-    {"probe_strength", &RenderSettings::probe_strength},
-};
-static_assert(std::size(render_fields) == render_setting_count);
-
 Json write_render_settings(const RenderSettingsLayer &settings) {
+    const auto &schema = render_setting_schema();
     Json value = Json::object();
-    for (std::size_t index = 0; index < std::size(render_fields); ++index) {
+    for (std::size_t index = 0; index < schema.size(); ++index) {
         if (!settings.fields.test(index)) continue;
-        const auto &[key, field] = render_fields[index];
-        std::visit([&](auto member) { value[key] = settings.values.*member; }, field);
+        std::visit([&](auto member) { value[schema[index].key] = settings.values.*member; }, schema[index].member);
     }
     return value;
 }
 
 RenderSettingsLayer read_render_settings(const Json &value) {
     require_object(value);
+    const auto &schema = render_setting_schema();
     RenderSettingsLayer settings;
     for (auto entry = value.begin(); entry != value.end(); ++entry) {
         const auto &key = entry.key();
-        const auto field = std::ranges::find_if(render_fields, [&](const auto &entry) { return entry.first == key; });
-        if (field == std::end(render_fields)) throw std::invalid_argument("Unknown render setting '" + key + "'.");
-        const auto index = static_cast<std::size_t>(field - std::begin(render_fields));
-        std::visit([&](auto member) { read_field(value, key, settings.values.*member); }, field->second);
+        const auto field = std::ranges::find(schema, key, &RenderSettingDefinition::key);
+        if (field == schema.end()) throw std::invalid_argument("Unknown render setting '" + key + "'.");
+        const auto index = static_cast<std::size_t>(field - schema.begin());
+        std::visit([&](auto member) { read_field(value, key, settings.values.*member); }, field->member);
         settings.fields.set(index);
     }
     return settings;
 }
 
-Json write_graph(const SceneDocument &document) {
+Json write_graph(const LevelDocument &document) {
     Json entities = Json::array();
     for (const auto &entity : document.objects) entities.push_back(write_entity(entity));
     return {{"schema_version", schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
@@ -332,16 +309,16 @@ const Json &graph_entities(const Json &graph) {
     return entities;
 }
 
-SceneDocument read_graph(const Json &graph) {
+LevelDocument read_graph(const Json &graph) {
     const auto &entities = graph_entities(graph);
-    SceneDocument document;
+    LevelDocument document;
     document.next_entity_id = read_unsigned(graph.at("next_entity_id"));
     document.objects.reserve(entities.size());
     for (const auto &entity : entities) document.objects.push_back(read_entity(entity));
     return document;
 }
 
-Json write_level_settings(const SceneDocument &document) {
+Json write_level_settings(const LevelDocument &document) {
     Json value = {{"render", write_render_settings({document.render_settings,
         document.render_overrides})}};
     if (document.active_camera) value["active_camera"] = document.active_camera;
@@ -350,7 +327,7 @@ Json write_level_settings(const SceneDocument &document) {
     return value;
 }
 
-void read_level_settings(const Json &value, SceneDocument &document) {
+void read_level_settings(const Json &value, LevelDocument &document) {
     require_fields(value, {"render", "active_camera", "active_sun", "active_environment"});
     if (const auto render = value.find("render"); render != value.end()) {
         auto layer = read_render_settings(*render);
@@ -367,7 +344,8 @@ void collect_reference(const Json &object, std::string_view key, std::vector<ass
     if (const auto field = object.find(key); field != object.end()) references.push_back(read_id(*field));
 }
 
-void collect_graph_references(const Json &graph, std::vector<assets::AssetId> &references) {
+NativeGraphReferences graph_references(const Json &graph) {
+    NativeGraphReferences result;
     for (const auto &entity : graph_entities(graph)) {
         require_object(entity);
         const auto components = entity.find("components");
@@ -375,34 +353,29 @@ void collect_graph_references(const Json &graph, std::vector<assets::AssetId> &r
         require_object(*components);
         if (const auto mesh = components->find("static_mesh"); mesh != components->end()) {
             require_object(*mesh);
-            references.push_back(read_id(mesh->at("mesh")));
+            const auto mesh_id = read_id(mesh->at("mesh"));
+            result.dependencies.push_back(mesh_id);
             if (const auto materials = mesh->find("materials"); materials != mesh->end()) {
                 require_object(*materials);
-                for (const auto &id : *materials) references.push_back(read_id(id));
+                const auto entity_id = read_unsigned(entity.at("id"));
+                for (const auto &[slot, material] : materials->items()) {
+                    const auto material_id = read_id(material);
+                    result.dependencies.push_back(material_id);
+                    result.mesh_slots.push_back({mesh_id, slot, entity_id, material_id});
+                }
             }
         }
         if (const auto environment = components->find("environment"); environment != components->end()) {
-            collect_reference(*environment, "texture", references);
+            collect_reference(*environment, "texture", result.dependencies);
         }
         if (const auto collider = components->find("collider"); collider != components->end()) {
-            collect_reference(*collider, "mesh", references);
+            collect_reference(*collider, "mesh", result.dependencies);
         }
     }
-}
-
-void sort_references(std::vector<assets::AssetId> &references) {
-    std::ranges::sort(references);
-    const auto duplicates = std::ranges::unique(references);
-    references.erase(duplicates.begin(), duplicates.end());
-}
-
-std::vector<assets::AssetId> level_dependencies(const Json &level) {
-    std::vector<assets::AssetId> references;
-    const auto &settings = level.at("settings");
-    require_fields(settings, {"render", "active_camera", "active_sun", "active_environment"});
-    collect_graph_references(level.at("graph"), references);
-    sort_references(references);
-    return references;
+    std::ranges::sort(result.dependencies);
+    const auto duplicates = std::ranges::unique(result.dependencies);
+    result.dependencies.erase(duplicates.begin(), duplicates.end());
+    return result;
 }
 
 NativeLevelMetadata read_header(const Json &level) {
@@ -413,7 +386,7 @@ NativeLevelMetadata read_header(const Json &level) {
     }
     const auto revision = read_unsigned(level.at("revision"));
     if (!revision) throw std::invalid_argument("A native level needs a positive revision.");
-    return {read_id(level.at("id")), level.at("name").get<std::string>(), revision, {}};
+    return {read_id(level.at("id")), level.at("name").get<std::string>(), revision, {}, {}};
 }
 
 Json parse_json(std::string_view source) {
@@ -423,46 +396,26 @@ Json parse_json(std::string_view source) {
 } // namespace
 
 std::string encode_render_settings(const RenderSettingsLayer &layer) {
-    SceneDocument validated;
-    validated.render_settings = apply_render_settings_layer({}, layer);
-    validate_scene_metadata(validated);
+    validate_render_settings(apply_render_settings_layer({}, layer));
     return write_render_settings(layer).dump();
 }
 
 RenderSettingsLayer decode_render_settings(std::string_view source) {
     auto layer = read_render_settings(parse_json(source));
-    SceneDocument validated;
-    validated.render_settings = layer.values;
-    validate_scene_metadata(validated);
+    validate_render_settings(layer.values);
     return layer;
 }
 
-RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer &layer) {
-    for (std::size_t index = 0; index < std::size(render_fields); ++index) {
-        if (layer.fields.test(index)) {
-            std::visit([&](auto field) { base.*field = layer.values.*field; }, render_fields[index].second);
-        }
-    }
-    return base;
-}
-
-void set_level_render_settings(SceneDocument &document, const RenderSettings &values) {
-    for (std::size_t index = 0; index < std::size(render_fields); ++index) {
+void set_level_render_settings(LevelDocument &document, const RenderSettings &values) {
+    validate_render_settings(values);
+    const auto &schema = render_setting_schema();
+    for (std::size_t index = 0; index < schema.size(); ++index) {
         const bool changed = std::visit([&](auto field) {
             return document.render_settings.*field != values.*field;
-        }, render_fields[index].second);
+        }, schema[index].member);
         if (changed) document.render_overrides.set(index);
     }
     document.render_settings = values;
-}
-
-std::array<RenderSettingValue, render_setting_count> list_render_settings(const RenderSettings &values) {
-    std::array<RenderSettingValue, render_setting_count> result{};
-    for (std::size_t index = 0; index < result.size(); ++index) {
-        const auto &[key, field] = render_fields[index];
-        result[index] = std::visit([&](auto member) { return RenderSettingValue{key, values.*member}; }, field);
-    }
-    return result;
 }
 
 std::string encode_native_level(const NativeLevel &level) {
@@ -486,30 +439,26 @@ NativeLevel decode_native_level(std::string_view source) {
 NativeLevelMetadata inspect_native_level(std::string_view source) {
     const auto level = parse_json(source);
     auto metadata = read_header(level);
-    metadata.dependencies = level_dependencies(level);
+    require_fields(level.at("settings"), {"render", "active_camera", "active_sun", "active_environment"});
+    auto references = graph_references(level.at("graph"));
+    metadata.dependencies = std::move(references.dependencies);
+    metadata.mesh_slots = std::move(references.mesh_slots);
     return metadata;
 }
 
-std::vector<assets::AssetId> inspect_native_level_dependencies(std::string_view source) {
-    return inspect_native_level(source).dependencies;
-}
-
-std::string encode_native_graph(const SceneDocument &document) {
+std::string encode_native_graph(const LevelDocument &document) {
     validate_scene_metadata(document);
     return write_graph(document).dump();
 }
 
-SceneDocument decode_native_graph(std::string_view source) {
+LevelDocument decode_native_graph(std::string_view source) {
     auto document = read_graph(parse_json(source));
     validate_scene_metadata(document);
     return document;
 }
 
-std::vector<assets::AssetId> inspect_native_graph_dependencies(std::string_view source) {
-    std::vector<assets::AssetId> references;
-    collect_graph_references(parse_json(source), references);
-    sort_references(references);
-    return references;
+NativeGraphReferences inspect_native_graph_references(std::string_view source) {
+    return graph_references(parse_json(source));
 }
 
 } // namespace tajs::scene

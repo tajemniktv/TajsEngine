@@ -62,6 +62,71 @@ std::size_t entity_index(const SceneTransforms &transforms, EntityId entity) {
     return *index;
 }
 
+XMMATRIX without_position(FXMMATRIX transform) {
+    auto basis = transform;
+    basis.r[0] = XMVectorSetW(basis.r[0], 0);
+    basis.r[1] = XMVectorSetW(basis.r[1], 0);
+    basis.r[2] = XMVectorSetW(basis.r[2], 0);
+    basis.r[3] = XMVectorSet(0, 0, 0, 1);
+    return basis;
+}
+
+// An orthonormal, right-handed basis with a deterministic sign convention.
+// Its inverse gives the triangular stretch (including shear). Reflections live on Z.
+XMMATRIX orientation(FXMMATRIX affine) {
+    XMFLOAT3 a, b;
+    XMStoreFloat3(&a, affine.r[0]);
+    XMStoreFloat3(&b, affine.r[1]);
+    const auto length_a = std::hypot(static_cast<double>(a.x), a.y, a.z);
+    const auto x = XMVectorSet(static_cast<float>(a.x / length_a), static_cast<float>(a.y / length_a),
+                               static_cast<float>(a.z / length_a), 0);
+    const auto zx = static_cast<double>(a.y) * b.z - static_cast<double>(a.z) * b.y;
+    const auto zy = static_cast<double>(a.z) * b.x - static_cast<double>(a.x) * b.z;
+    const auto zz = static_cast<double>(a.x) * b.y - static_cast<double>(a.y) * b.x;
+    const auto length_z = std::hypot(zx, zy, zz);
+    const auto z = XMVectorSet(static_cast<float>(zx / length_z), static_cast<float>(zy / length_z),
+                               static_cast<float>(zz / length_z), 0);
+    const auto y = XMVector3Cross(z, x);
+    return {x, y, z, XMVectorSet(0, 0, 0, 1)};
+}
+
+XMFLOAT3 degrees_from_rotation(FXMMATRIX rotation) {
+    XMFLOAT4X4 rows;
+    XMStoreFloat4x4(&rows, rotation);
+    const auto cos_y = std::hypot(rows._11, rows._12);
+    const auto y = std::atan2(-rows._13, cos_y);
+    if (cos_y < 0.000001f) {
+        return {XMConvertToDegrees(std::atan2(-rows._32, rows._22)), XMConvertToDegrees(y), 0};
+    }
+    return {XMConvertToDegrees(std::atan2(rows._23, rows._33)), XMConvertToDegrees(y),
+            XMConvertToDegrees(std::atan2(rows._12, rows._11))};
+}
+
+XMMATRIX rotation_from_degrees(XMFLOAT3 angles) {
+    return XMMatrixRotationX(XMConvertToRadians(angles.x)) *
+           XMMatrixRotationY(XMConvertToRadians(angles.y)) *
+           XMMatrixRotationZ(XMConvertToRadians(angles.z));
+}
+
+XMMATRIX axis_rotation(unsigned axis, float degrees) {
+    if (axis > 2 || !std::isfinite(degrees)) throw std::invalid_argument("A rotation needs a valid axis and finite angle.");
+    const auto basis = XMMatrixIdentity();
+    return XMMatrixRotationNormal(basis.r[axis], XMConvertToRadians(degrees));
+}
+
+void set_local_basis(LevelDocument &document, std::size_t row, FXMMATRIX value) {
+    if (!invertible(value)) throw std::invalid_argument("The transform must be finite with nonzero scale.");
+    auto &basis = document.objects[row].local_basis;
+    const auto previous = basis;
+    XMStoreFloat4x4(&basis, without_position(value));
+    try {
+        static_cast<void>(SceneTransforms(document));
+    } catch (...) {
+        basis = previous;
+        throw;
+    }
+}
+
 Bounds bounds_from_center(XMVECTOR center, XMVECTOR extents) {
     Bounds bounds;
     XMStoreFloat3(&bounds.min, center - extents);
@@ -70,7 +135,7 @@ Bounds bounds_from_center(XMVECTOR center, XMVECTOR extents) {
 }
 } // namespace
 
-SceneTransforms::SceneTransforms(const SceneDocument &document) : world_(document.objects.size()) {
+SceneTransforms::SceneTransforms(const LevelDocument &document) : world_(document.objects.size()) {
     const auto &objects = document.objects;
     indices_.reserve(objects.size());
     for (std::size_t row = 0; row < objects.size(); ++row) {
@@ -137,7 +202,7 @@ XMFLOAT3 SceneTransforms::position(std::size_t index) const {
     return {transform._41, transform._42, transform._43};
 }
 
-void reparent(SceneDocument &document, EntityId entity, EntityId parent) {
+void reparent(LevelDocument &document, EntityId entity, EntityId parent) {
     const SceneTransforms transforms(document);
     const auto row = entity_index(transforms, entity);
     auto &object = document.objects[row];
@@ -159,7 +224,7 @@ void reparent(SceneDocument &document, EntityId entity, EntityId parent) {
     object.parent = parent;
 }
 
-void remove_entity(SceneDocument &document, EntityId entity) {
+void remove_entity(LevelDocument &document, EntityId entity) {
     const SceneTransforms transforms(document);
     const auto row = entity_index(transforms, entity);
     const auto parent = document.objects[row].parent;
@@ -186,7 +251,7 @@ void remove_entity(SceneDocument &document, EntityId entity) {
     if (document.active_sun == entity) document.active_sun = 0;
 }
 
-void set_world_position(SceneDocument &document, EntityId entity, XMFLOAT3 position) {
+void set_world_position(LevelDocument &document, EntityId entity, XMFLOAT3 position) {
     const SceneTransforms transforms(document);
     auto &object = document.objects[entity_index(transforms, entity)];
     const auto local = XMVector3TransformCoord(XMLoadFloat3(&position),
@@ -199,12 +264,83 @@ void set_world_position(SceneDocument &document, EntityId entity, XMFLOAT3 posit
     object.position = next;
 }
 
+TransformValues local_transform_values(const SceneObject &object) {
+    const auto local = XMLoadFloat4x4(&object.local_basis);
+    const auto rotation = orientation(local);
+    const auto length = [&](unsigned row) {
+        return XMVectorGetX(XMVector3Dot(local.r[row], rotation.r[row]));
+    };
+    return {degrees_from_rotation(rotation), {length(0), length(1), length(2)}};
+}
+
+bool set_local_rotation_axis(LevelDocument &document, EntityId entity, unsigned axis, float degrees) {
+    if (axis > 2 || !std::isfinite(degrees)) throw std::invalid_argument("Enter a finite angle in degrees.");
+    const SceneTransforms transforms(document);
+    const auto row = entity_index(transforms, entity);
+    const auto basis = XMLoadFloat4x4(&document.objects[row].local_basis);
+    const auto rotation = orientation(basis);
+    auto [x, y, z] = degrees_from_rotation(rotation);
+    auto &angle = axis == 0 ? x : axis == 1 ? y : z;
+    const auto delta = std::remainder(degrees - angle, 360.f);
+    if (std::abs(delta) < 0.00001f) return false;
+    angle += delta;
+    const auto stretch = basis * XMMatrixTranspose(rotation);
+    set_local_basis(document, row, stretch * rotation_from_degrees({x, y, z}));
+    return true;
+}
+
+bool set_local_scale_axis(LevelDocument &document, EntityId entity, unsigned axis, float scale) {
+    if (axis > 2 || !std::isfinite(scale) || scale == 0 || (axis < 2 && scale < 0)) {
+        throw std::invalid_argument("Scale must be nonzero. Use negative Z scale to mirror the entity.");
+    }
+    const SceneTransforms transforms(document);
+    const auto row = entity_index(transforms, entity);
+    auto basis = XMLoadFloat4x4(&document.objects[row].local_basis);
+    const auto previous = XMVectorGetX(XMVector3Dot(basis.r[axis], orientation(basis).r[axis]));
+    if (scale == previous) return false;
+    basis.r[axis] *= scale / previous;
+    set_local_basis(document, row, basis);
+    return true;
+}
+
+void rotate_entity(LevelDocument &document, EntityId entity, unsigned axis, float degrees, TransformSpace space) {
+    const auto delta = axis_rotation(axis, degrees);
+    const SceneTransforms transforms(document);
+    const auto row = entity_index(transforms, entity);
+    const auto &object = document.objects[row];
+    if (space == TransformSpace::World) {
+        const auto parent = without_position(parent_world(transforms, object.parent));
+        set_local_basis(document, row, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
+    } else {
+        const auto basis = XMLoadFloat4x4(&object.local_basis);
+        const auto rotation = orientation(basis);
+        set_local_basis(document, row, basis * XMMatrixTranspose(rotation) * delta * rotation);
+    }
+}
+
+void scale_entity(LevelDocument &document, EntityId entity, XMFLOAT3 factors, TransformSpace space) {
+    const auto delta = XMMatrixScalingFromVector(XMLoadFloat3(&factors));
+    const SceneTransforms transforms(document);
+    const auto row = entity_index(transforms, entity);
+    const auto &object = document.objects[row];
+    if (space == TransformSpace::World) {
+        const auto parent = without_position(parent_world(transforms, object.parent));
+        set_local_basis(document, row, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
+    } else {
+        set_local_basis(document, row, delta * XMLoadFloat4x4(&object.local_basis));
+    }
+}
+
+XMMATRIX transform_orientation(FXMMATRIX affine) {
+    return orientation(affine);
+}
+
 XMMATRIX geometry_transform(const StaticMeshComponent &component, FXMMATRIX node_world) {
     return XMLoadFloat4x4(&component.basis) * XMMatrixScalingFromVector(XMLoadFloat3(&component.scale)) * node_world;
 }
 
 XMMATRIX geometry_transform(const SceneObject &object, FXMMATRIX node_world) {
-    return object.components.mesh_renderer ? geometry_transform(*object.components.mesh_renderer, node_world) : node_world;
+    return object.components.static_mesh ? geometry_transform(*object.components.static_mesh, node_world) : node_world;
 }
 
 namespace {

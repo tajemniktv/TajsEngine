@@ -75,20 +75,31 @@ NativeProjectDescriptor decode_project(std::string_view text) {
         throw std::runtime_error("A project requires an identity, name, and startup level.");
     }
     if (const auto defaults = json.find("render_defaults"); defaults != json.end()) {
-        descriptor.render_defaults = decode_render_settings(defaults->dump());
+        descriptor.render_settings.defaults = decode_render_settings(defaults->dump());
     }
     if (const auto profiles = json.find("quality_profiles"); profiles != json.end()) {
         if (!profiles->is_object()) throw std::runtime_error("Project quality profiles must be an object.");
         for (const auto &[name, settings] : profiles->items()) {
-            if (name.empty()) throw std::runtime_error("A quality profile needs a name.");
-            descriptor.quality_profiles.emplace(name, decode_render_settings(settings.dump()));
+            descriptor.render_settings.profiles.emplace(name, decode_render_settings(settings.dump()));
         }
     }
-    descriptor.quality_profile = json.value("quality_profile", "");
-    if (!descriptor.quality_profile.empty() && !descriptor.quality_profiles.contains(descriptor.quality_profile)) {
-        throw std::runtime_error("The project's selected quality profile does not exist.");
-    }
+    descriptor.render_settings.selected_profile = json.value("quality_profile", "");
+    validate_project_render_settings(descriptor.render_settings);
     return descriptor;
+}
+
+void write_render_settings(Json &json, const ProjectRenderSettings &settings) {
+    validate_project_render_settings(settings);
+    json.erase("render_defaults");
+    json.erase("quality_profiles");
+    json.erase("quality_profile");
+    if (settings.defaults.fields.any()) {
+        json["render_defaults"] = Json::parse(encode_render_settings(settings.defaults));
+    }
+    for (const auto &[name, layer] : settings.profiles) {
+        json["quality_profiles"][name] = Json::parse(encode_render_settings(layer));
+    }
+    if (!settings.selected_profile.empty()) json["quality_profile"] = settings.selected_profile;
 }
 
 std::string encode_project(const NativeProjectDescriptor &descriptor) {
@@ -99,13 +110,7 @@ std::string encode_project(const NativeProjectDescriptor &descriptor) {
         {"name", descriptor.name},
         {"startup_level", assets::asset_id_string(descriptor.startup_level)},
     };
-    if (descriptor.render_defaults.fields.any()) {
-        json["render_defaults"] = Json::parse(encode_render_settings(descriptor.render_defaults));
-    }
-    for (const auto &[name, settings] : descriptor.quality_profiles) {
-        json["quality_profiles"][name] = Json::parse(encode_render_settings(settings));
-    }
-    if (!descriptor.quality_profile.empty()) json["quality_profile"] = descriptor.quality_profile;
+    write_render_settings(json, descriptor.render_settings);
     const auto text = json.dump(2) + '\n';
     static_cast<void>(decode_project(text));
     return text;
@@ -140,7 +145,10 @@ std::optional<fs::path> find_native_project(const fs::path &level) {
 NativeProject::NativeProject(const fs::path &descriptor_path)
     : path_(fs::weakly_canonical(fs::absolute(descriptor_path))), assets_(path_.parent_path(), {L"Content"}) {
     if (!is_native_project(path_)) throw std::invalid_argument("Expected a .tproject descriptor.");
-    assets_.with_read_lock([&] { descriptor_ = decode_project(read_document(path_)); });
+    assets_.with_read_lock([&] {
+        descriptor_contents_ = read_document(path_);
+        descriptor_ = decode_project(descriptor_contents_);
+    });
 }
 
 fs::path NativeProject::levels_directory() const { return path_.parent_path() / native_levels_path; }
@@ -179,11 +187,18 @@ fs::path NativeProject::startup_level() const {
 }
 
 RenderSettings NativeProject::level_render_defaults() const {
-    auto settings = apply_render_settings_layer({}, descriptor_.render_defaults);
-    if (!descriptor_.quality_profile.empty()) {
-        settings = apply_render_settings_layer(settings, descriptor_.quality_profiles.at(descriptor_.quality_profile));
-    }
-    return settings;
+    return resolve_render_settings(descriptor_.render_settings).values;
+}
+
+assets::NativeDocumentWrite NativeProject::settings_write(const ProjectRenderSettings &settings) const {
+    auto json = Json::parse(descriptor_contents_);
+    write_render_settings(json, settings);
+    return {path_, descriptor_contents_, json.dump(2) + '\n'};
+}
+
+void NativeProject::accept_settings_write(ProjectRenderSettings settings, std::string contents) {
+    descriptor_.render_settings = std::move(settings);
+    descriptor_contents_ = std::move(contents);
 }
 
 NativeLevelSnapshot NativeProject::read_level(const fs::path &source) const {
@@ -191,8 +206,7 @@ NativeLevelSnapshot NativeProject::read_level(const fs::path &source) const {
     std::string text;
     assets_.with_read_lock([&] { text = read_document(path); });
     auto level = decode_native_level(text);
-    level.document.render_settings = apply_render_settings_layer(level_render_defaults(),
-        {level.document.render_settings, level.document.render_overrides});
+    inherit_level_render_settings(level.document, descriptor_.render_settings);
     validate_scene_metadata(level.document);
     return {std::move(level), std::move(path), std::move(text)};
 }
@@ -205,7 +219,7 @@ assets::NativeDocumentWrite NativeProject::level_write(const fs::path &path, con
         throw std::invalid_argument("A level update must keep its identity and advance its revision at the open path.");
     }
     return {std::move(destination), expected ? std::optional(expected->contents) : std::nullopt,
-            encode_native_level(level), scene_asset_references(level.document)};
+            encode_native_level(level)};
 }
 
 void NativeProject::check_level_references(assets::AssetId asset, const fs::path &ignored_level) const {
@@ -227,8 +241,7 @@ void create_native_project(const fs::path &destination, std::string name, Native
     std::vector<assets::NativeAssetWrite> writes;
     for (const auto &asset : database.records()) writes.push_back({asset, std::nullopt, {}});
     publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id}, writes,
-                        {{fs::path(native_levels_path) / L"Main.tlevel", std::nullopt,
-                          encode_native_level(level), scene_asset_references(level.document)}});
+                        {{fs::path(native_levels_path) / L"Main.tlevel", std::nullopt, encode_native_level(level)}});
 }
 
 namespace {
@@ -236,9 +249,9 @@ namespace {
 OpenedLevel open_source_model(const fs::path &source) {
     using namespace DirectX;
     OpenedLevel opened{create_default_level(), {}};
-    const auto blueprint = assets::import_gltf_prefab(opened.assets, source, assets::load_gltf(source));
-    const auto &composition = *opened.assets.find(blueprint)->get<assets::PrefabAsset>();
-    instantiate_prefab(opened.document, composition, opened.assets);
+    const auto blueprint = assets::import_gltf_composition(opened.assets, source, assets::load_gltf(source));
+    const auto &composition = *opened.assets.find(blueprint)->get<assets::CompositionAsset>();
+    instantiate_composition(opened.document, composition, opened.assets);
     const auto world = evaluate_world(opened.document, opened.assets);
     if (world.sections.empty()) throw std::runtime_error("The selected glTF has no mesh placements.");
     const auto minimum = XMLoadFloat3(&world.bounds.min);

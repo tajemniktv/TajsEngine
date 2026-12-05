@@ -20,7 +20,7 @@ void update_selection(EntityId &active, EntityId entity, ComponentOperation oper
 
 } // namespace
 
-void edit_entity_component(SceneDocument &document, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(LevelDocument &document, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference, const std::filesystem::path &source) {
     const auto found = std::ranges::find(document.objects, entity, &SceneObject::id);
     if (found == document.objects.end() || entity == 0) throw std::invalid_argument("Select a scene entity.");
@@ -45,13 +45,13 @@ void edit_entity_component(SceneDocument &document, EntityId entity, ComponentOp
         if (operation == ComponentOperation::Activate || (operation == ComponentOperation::Attach && !reference)) {
             throw std::invalid_argument("Attaching a Static Mesh component requires a Static Mesh asset.");
         }
-        if (operation == ComponentOperation::Remove && !parts.mesh_renderer) return;
-        if (operation == ComponentOperation::Attach && parts.mesh_renderer && parts.mesh_renderer->mesh == reference) return;
-        if (operation == ComponentOperation::Attach && parts.mesh_renderer) {
-            parts.mesh_renderer->mesh = reference;
-            parts.mesh_renderer->materials.clear();
+        if (operation == ComponentOperation::Remove && !parts.static_mesh) return;
+        if (operation == ComponentOperation::Attach && parts.static_mesh && parts.static_mesh->mesh == reference) return;
+        if (operation == ComponentOperation::Attach && parts.static_mesh) {
+            parts.static_mesh->mesh = reference;
+            parts.static_mesh->materials.clear();
         } else {
-            apply(parts.mesh_renderer, operation, StaticMeshComponent{reference, {}});
+            apply(parts.static_mesh, operation, StaticMeshComponent{reference, {}});
         }
     } else if (kind == "point-light" || kind == "spot-light" || kind == "directional-light") {
         const auto type = kind == "point-light" ? LightKind::Point : kind == "spot-light" ? LightKind::Spot : LightKind::Directional;

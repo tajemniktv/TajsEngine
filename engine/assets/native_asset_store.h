@@ -27,8 +27,6 @@ struct NativeDocumentWrite {
     // Omit for create. An empty existing file must be specified as an empty string.
     std::optional<std::string> expected_contents;
     std::string contents;
-    // Callers provide the typed dependencies of the staged level.
-    std::vector<AssetId> asset_dependencies;
 };
 
 struct NativeAssetDelete {
@@ -55,7 +53,8 @@ public:
     // Check saved documents outside the batch under the same lock used to publish the batch.
     void write(std::span<const NativeAssetWrite> assets, std::span<const NativeDocumentWrite> documents = {},
                std::span<const NativeAssetDelete> deletions = {},
-               const std::function<void(AssetId)> &check_external_references = {});
+               const std::function<void(AssetId)> &check_external_references = {},
+               const std::function<void(AssetId, std::string_view)> &check_external_slots = {});
     void rename(AssetId id, std::uint64_t expected_revision, std::string name);
     void move(AssetId id, std::uint64_t expected_revision, const std::filesystem::path &destination_folder);
     AssetId duplicate(AssetId id, std::uint64_t expected_revision, std::string name);
@@ -75,7 +74,8 @@ private:
     AssetRecord defer_entry(const NativeAssetEntry &entry) const;
     void write_locked(std::span<const NativeAssetWrite> assets, std::span<const NativeDocumentWrite> documents,
                       std::span<const NativeAssetDelete> deletions = {},
-                      const std::function<void(AssetId)> &check_external_references = {});
+                      const std::function<void(AssetId)> &check_external_references = {},
+                      const std::function<void(AssetId, std::string_view)> &check_external_slots = {});
 
     std::filesystem::path root_;
     std::vector<std::filesystem::path> content_roots_;

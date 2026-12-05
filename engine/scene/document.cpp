@@ -1,5 +1,6 @@
 #include "engine/scene/document.h"
 #include "engine/scene/components.h"
+#include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,37 +18,9 @@ using Point = XMFLOAT3;
 
 constexpr EntityId exhausted_entity_id = std::numeric_limits<EntityId>::max();
 
-struct RenderNumber {
-    std::string_view name;
-    float RenderSettings::*member;
-    float minimum;
-    float maximum;
-};
-
-constexpr RenderNumber render_numbers[] = {
-    {"exposure_ev", &RenderSettings::exposure_ev, RenderSettings::min_exposure_ev, RenderSettings::max_exposure_ev},
-    {"ao_radius", &RenderSettings::ao_radius, RenderSettings::min_ao_radius, RenderSettings::max_ao_radius},
-    {"ao_intensity", &RenderSettings::ao_intensity, RenderSettings::min_ao_intensity, RenderSettings::max_ao_intensity},
-    {"reflection_range", &RenderSettings::reflection_range,
-     RenderSettings::min_reflection_range, RenderSettings::max_reflection_range},
-    {"reflection_strength", &RenderSettings::reflection_strength,
-     RenderSettings::min_reflection_strength, RenderSettings::max_reflection_strength},
-    {"shadow_filter_scale", &RenderSettings::shadow_filter_scale,
-     RenderSettings::min_shadow_filter_scale, RenderSettings::max_shadow_filter_scale},
-    {"probe_spacing", &RenderSettings::probe_spacing, RenderSettings::min_probe_spacing, RenderSettings::max_probe_spacing},
-    {"probe_radius", &RenderSettings::probe_radius, RenderSettings::min_probe_radius, RenderSettings::max_probe_radius},
-    {"probe_strength", &RenderSettings::probe_strength, RenderSettings::min_probe_strength, RenderSettings::max_probe_strength}
-};
-
 bool has_direction(Point direction) {
     const auto length_sq = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction)));
     return std::isfinite(length_sq) && length_sq >= 0.000001f;
-}
-
-void validate_render_number(const RenderNumber &number, float value) {
-    if (!std::isfinite(value) || value < number.minimum || value > number.maximum) {
-        throw std::runtime_error(std::format("{} must be between {} and {}.", number.name, number.minimum, number.maximum));
-    }
 }
 
 std::wstring normalized_extension(const std::filesystem::path &path) {
@@ -115,7 +88,7 @@ void Camera::turn(float yaw_delta, float pitch_delta) {
     pitch = std::clamp(pitch + pitch_delta, -1.55f, 1.55f);
 }
 
-EntityId allocate_entity_id(SceneDocument &document) {
+EntityId allocate_entity_id(LevelDocument &document) {
     if (document.next_entity_id == 0 || document.next_entity_id == exhausted_entity_id) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
@@ -175,8 +148,8 @@ bool is_gltf(const std::filesystem::path &path) {
     return extension == L".gltf" || extension == L".glb";
 }
 
-SceneDocument create_default_level(Camera camera) {
-    SceneDocument document;
+LevelDocument create_default_level(Camera camera) {
+    LevelDocument document;
     SceneObject camera_entity;
     camera_entity.id = allocate_entity_id(document);
     camera_entity.name = "Camera";
@@ -197,7 +170,7 @@ SceneDocument create_default_level(Camera camera) {
     return document;
 }
 
-SceneTransforms validate_scene_metadata(const SceneDocument &document) {
+SceneTransforms validate_scene_metadata(const LevelDocument &document) {
     validate_components(document);
     std::unordered_set<EntityId> ids;
     for (const auto &object : document.objects) {
@@ -208,18 +181,7 @@ SceneTransforms validate_scene_metadata(const SceneDocument &document) {
     if (document.next_entity_id == 0) {
         throw std::runtime_error("Expected a positive next entity ID.");
     }
-    if (document.render_settings.shadow_technique > RenderSettings::max_shadow_technique) {
-        throw std::runtime_error("Shadow technique must be between 0 and 3.");
-    }
-    if (document.render_settings.reference_samples == 0 ||
-        document.render_settings.reference_samples > RenderSettings::max_reference_samples ||
-        document.render_settings.reference_bounces == 0 ||
-        document.render_settings.reference_bounces > RenderSettings::max_reference_bounces) {
-        throw std::runtime_error("Path reference settings are outside their supported ranges.");
-    }
-    for (const auto &number : render_numbers) {
-        validate_render_number(number, document.render_settings.*number.member);
-    }
+    validate_render_settings(document.render_settings);
     return SceneTransforms(document);
 }
 

@@ -44,6 +44,7 @@ add_library(tajs_engine STATIC
     renderer/transport/ray_scene.cpp
     renderer/visibility/frustum_culling.cpp
     scene/authoring.cpp
+    scene/authoring_history.cpp
     scene/component_edit.cpp
     scene/components.cpp
     scene/document.cpp
@@ -53,6 +54,7 @@ add_library(tajs_engine STATIC
     scene/native_level.cpp
     scene/native_project.cpp
     scene/project_authoring.cpp
+    scene/render_settings.cpp
     scene/transforms.cpp
     ui/tajs_ui.cpp
     ui/d3d12_compositor.cpp

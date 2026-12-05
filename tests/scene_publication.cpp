@@ -34,7 +34,7 @@ void check_roundtrip() {
     require(!document.objects.empty() && document.objects.front().id != 0, "Authored entities need nonzero IDs.");
 
     std::ranges::reverse(document.objects);
-    const auto geometry = std::ranges::find_if(document.objects, [](const auto &entity) { return entity.components.mesh_renderer.has_value(); });
+    const auto geometry = std::ranges::find_if(document.objects, [](const auto &entity) { return entity.components.static_mesh.has_value(); });
     scene::remove_entity(document, geometry->id);
     const auto unused = scene::allocate_entity_id(document);
     document.render_settings.ao_radius = 1.7f;

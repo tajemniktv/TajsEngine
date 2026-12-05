@@ -1,4 +1,4 @@
-#include "editor/translate_gizmo.h"
+#include "editor/transform_gizmo.h"
 
 #include "editor/scene_tools.h"
 
@@ -54,6 +54,7 @@ public:
     void stroke(XMFLOAT2 from, XMFLOAT2 to, float radius, std::uint32_t color) {
         const auto line = difference(to, from);
         const float length = std::hypot(line.x, line.y);
+        if (length < 0.001f) return;
         const XMFLOAT2 normal{-line.y / length, line.x / length};
         const auto a = offset(from, normal, radius);
         const auto b = offset(from, normal, -radius);
@@ -98,10 +99,21 @@ float distance_to_axis(XMFLOAT3 origin, XMFLOAT3 point, XMFLOAT3 axis) {
     return XMVectorGetX(XMVector3Dot(XMLoadFloat3(&point) - XMLoadFloat3(&origin), XMLoadFloat3(&axis)));
 }
 
+std::optional<XMFLOAT3> direction_in_plane(const scene::Camera &camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
+                                         XMFLOAT3 origin, XMFLOAT3 normal) {
+    const auto hit = viewport_plane_point(camera, pixel, viewport, origin, normal);
+    if (!hit) return std::nullopt;
+    const auto delta = XMLoadFloat3(&*hit) - XMLoadFloat3(&origin);
+    if (XMVectorGetX(XMVector3LengthSq(delta)) <= 1e-10f) return std::nullopt;
+    XMFLOAT3 direction;
+    XMStoreFloat3(&direction, XMVector3Normalize(delta));
+    return direction;
+}
+
 } // namespace
 
-std::optional<TranslateGizmo> make_translate_gizmo(const scene::Camera &camera, FXMMATRIX world, XMFLOAT2 viewport,
-                                                    bool use_local_axes) {
+std::optional<TransformGizmo> make_transform_gizmo(const scene::Camera &camera, FXMMATRIX world, XMFLOAT2 viewport,
+                                                  TransformTool tool, bool use_local_axes) {
     if (viewport.x <= 0 || viewport.y <= 0) {
         return std::nullopt;
     }
@@ -114,15 +126,23 @@ std::optional<TranslateGizmo> make_translate_gizmo(const scene::Camera &camera, 
     }
     const auto depth = XMVectorGetZ(XMVector4Transform(world.r[3], view));
     const float size = (2 * depth / (viewport.y * XMVectorGetY(projection.r[1]))) * axis_pixels;
-    TranslateGizmo result{};
+    TransformGizmo result{};
     XMStoreFloat3(&result.origin, world.r[3]);
     result.center = *center;
-    const auto axes = use_local_axes ? world : XMMatrixIdentity();
+    result.span_m = size;
+    const auto axes = use_local_axes ? scene::transform_orientation(world) : XMMatrixIdentity();
     for (unsigned axis = 0; axis < result.axes.size(); ++axis) {
-        const auto direction = XMVector3Normalize(axes.r[axis]);
+        const auto direction = axes.r[axis];
         auto &handle = result.axes[axis];
         XMStoreFloat3(&handle.direction, direction);
-        if (const auto tip = project(world.r[3] + direction * size, view_projection, viewport)) {
+        if (tool == TransformTool::Rotate) {
+            const auto u = axes.r[(axis + 1) % 3] * size;
+            const auto v = axes.r[(axis + 2) % 3] * size;
+            for (unsigned i = 0; i < handle.ring.size(); ++i) {
+                const float angle = XM_2PI * static_cast<float>(i) / static_cast<float>(handle.ring.size());
+                handle.ring[i] = project(world.r[3] + u * std::cos(angle) + v * std::sin(angle), view_projection, viewport);
+            }
+        } else if (const auto tip = project(world.r[3] + direction * size, view_projection, viewport)) {
             const auto delta = difference(*tip, *center);
             const auto length = std::hypot(delta.x, delta.y);
             if (length >= minimum_axis_pixels) {
@@ -134,13 +154,13 @@ std::optional<TranslateGizmo> make_translate_gizmo(const scene::Camera &camera, 
     return result;
 }
 
-bool hit_gizmo_center(const TranslateGizmo &gizmo, XMFLOAT2 pixel) {
+bool hit_gizmo_center(const TransformGizmo &gizmo, XMFLOAT2 pixel) {
     const auto delta = difference(pixel, gizmo.center);
     return std::hypot(delta.x, delta.y) <= center_radius;
 }
 
-std::optional<TranslateConstraint> begin_axis_drag(const TranslateGizmo &gizmo, const scene::Camera &camera,
-                                                   XMFLOAT2 pixel, XMFLOAT2 viewport) {
+std::optional<AxisDrag> begin_axis_drag(const TransformGizmo &gizmo, const scene::Camera &camera,
+                                       XMFLOAT2 pixel, XMFLOAT2 viewport) {
     if (hit_gizmo_center(gizmo, pixel)) {
         return std::nullopt;
     }
@@ -170,30 +190,89 @@ std::optional<TranslateConstraint> begin_axis_drag(const TranslateGizmo &gizmo, 
     XMFLOAT3 normal;
     XMStoreFloat3(&normal, XMVector3Normalize(from_origin - axis * XMVector3Dot(from_origin, axis)));
     if (const auto start = viewport_plane_point(camera, pixel, viewport, gizmo.origin, normal)) {
-        return TranslateConstraint{*picked, direction, normal, distance_to_axis(gizmo.origin, *start, direction)};
+        return AxisDrag{*picked, direction, normal, distance_to_axis(gizmo.origin, *start, direction)};
     }
     return std::nullopt;
 }
 
-std::optional<XMFLOAT3> translate_on_axis(const TranslateConstraint &constraint, XMFLOAT3 origin,
+std::optional<float> axis_drag_distance(const AxisDrag &constraint, XMFLOAT3 origin,
                                         const scene::Camera &camera, XMFLOAT2 pixel, XMFLOAT2 viewport) {
     const auto hit = viewport_plane_point(camera, pixel, viewport, origin, constraint.normal);
     if (!hit) {
         return std::nullopt;
     }
-    const auto distance = distance_to_axis(origin, *hit, constraint.direction) - constraint.start_distance;
-    XMFLOAT3 result;
-    XMStoreFloat3(&result, XMLoadFloat3(&origin) + XMLoadFloat3(&constraint.direction) * distance);
-    return result;
+    return distance_to_axis(origin, *hit, constraint.direction) - constraint.start_distance;
 }
 
-void draw_translate_gizmo(const TranslateGizmo &gizmo, XMFLOAT2 viewport, std::optional<unsigned> active_axis,
-                          std::vector<renderer::OverlayTriangle> &triangles) {
+std::optional<RotationDrag> begin_rotation_drag(const TransformGizmo &gizmo, const scene::Camera &camera,
+                                               XMFLOAT2 pixel, XMFLOAT2 viewport) {
+    if (hit_gizmo_center(gizmo, pixel)) return std::nullopt;
+    std::optional<RotationDrag> closest;
+    float nearest = hit_radius;
+    for (unsigned axis = 0; axis < gizmo.axes.size(); ++axis) {
+        const auto &handle = gizmo.axes[axis];
+        for (std::size_t i = 0; i < handle.ring.size(); ++i) {
+            const auto a = handle.ring[i];
+            const auto b = handle.ring[(i + 1) % handle.ring.size()];
+            if (!a || !b) continue;
+            const auto edge = difference(*b, *a);
+            const auto len = std::hypot(edge.x, edge.y);
+            if (len < 0.25f) continue;
+            const XMFLOAT2 tangent{edge.x / len, edge.y / len};
+            const auto delta = difference(pixel, *a);
+            const auto along = std::clamp(delta.x * tangent.x + delta.y * tangent.y, 0.f, len);
+            const auto off = difference(pixel, offset(*a, tangent, along));
+            const auto distance = std::hypot(off.x, off.y);
+            if (distance > nearest) continue;
+            nearest = distance;
+            closest = RotationDrag{axis, handle.direction, std::nullopt, pixel, tangent};
+        }
+    }
+    if (closest) {
+        const auto from_camera = XMVector3Normalize(XMLoadFloat3(&gizmo.origin) - XMLoadFloat3(&camera.position));
+        const auto face = XMVectorGetX(XMVector3Dot(from_camera, XMLoadFloat3(&closest->normal)));
+        // An edge-on ring uses the screen tangent because its plane is poorly conditioned.
+        if (std::abs(face) > 0.18f) {
+            closest->start_direction = direction_in_plane(camera, pixel, viewport, gizmo.origin, closest->normal);
+        }
+    }
+    return closest;
+}
+
+std::optional<float> rotation_drag_angle(const RotationDrag &constraint, XMFLOAT3 origin,
+                                         const scene::Camera &camera, XMFLOAT2 pixel, XMFLOAT2 viewport) {
+    if (!constraint.start_direction) {
+        const auto delta = difference(pixel, constraint.start_pixel);
+        const auto distance = delta.x * constraint.screen_tangent.x + delta.y * constraint.screen_tangent.y;
+        return XMConvertToDegrees(distance / axis_pixels);
+    }
+    const auto hit = direction_in_plane(camera, pixel, viewport, origin, constraint.normal);
+    if (!hit) return std::nullopt;
+    const auto start = XMLoadFloat3(&*constraint.start_direction);
+    const auto end = XMLoadFloat3(&*hit);
+    const auto cross = XMVector3Cross(start, end);
+    const float sin_angle = XMVectorGetX(XMVector3Dot(cross, XMLoadFloat3(&constraint.normal)));
+    const float cos_angle = XMVectorGetX(XMVector3Dot(start, end));
+    return XMConvertToDegrees(std::atan2(sin_angle, cos_angle));
+}
+
+void draw_transform_gizmo(const TransformGizmo &gizmo, XMFLOAT2 viewport, TransformTool tool,
+                          std::optional<unsigned> active_axis, std::vector<renderer::OverlayTriangle> &triangles) {
     GizmoDrawing shape(viewport, triangles);
     for (unsigned axis = 0; axis < gizmo.axes.size(); ++axis) {
-        if ((active_axis && *active_axis != axis) || !gizmo.axes[axis].tip) {
+        if (active_axis && *active_axis != axis) continue;
+        const auto color = active_axis ? highlight : axis_colors[axis];
+        if (tool == TransformTool::Rotate) {
+            const auto &ring = gizmo.axes[axis].ring;
+            for (std::size_t i = 0; i < ring.size(); ++i) {
+                if (const auto next = ring[(i + 1) % ring.size()]; ring[i] && next) {
+                    shape.stroke(*ring[i], *next, 2.7f, outline);
+                    shape.stroke(*ring[i], *next, 1.3f, color);
+                }
+            }
             continue;
         }
+        if (!gizmo.axes[axis].tip) continue;
         const auto tip = *gizmo.axes[axis].tip;
         const auto line = difference(tip, gizmo.center);
         const auto length = std::hypot(line.x, line.y);
@@ -201,17 +280,23 @@ void draw_translate_gizmo(const TranslateGizmo &gizmo, XMFLOAT2 viewport, std::o
         const XMFLOAT2 normal{-along.y, along.x};
         const auto stem_end = offset(tip, along, -8);
         const auto arrow_base = offset(tip, along, -11);
-        const auto color = active_axis ? highlight : axis_colors[axis];
         const auto label = offset(tip, along, label_offset);
         shape.stroke(gizmo.center, stem_end, 3, outline);
-        shape.triangle(offset(tip, along, 2), offset(arrow_base, normal, -6), offset(arrow_base, normal, 6), outline);
         shape.stroke(gizmo.center, stem_end, 1.5f, color);
-        shape.triangle(tip, offset(arrow_base, normal, -4), offset(arrow_base, normal, 4), color);
+        if (tool == TransformTool::Scale) {
+            shape.diamond(tip, 7, outline);
+            shape.diamond(tip, 5, color);
+        } else {
+            shape.triangle(offset(tip, along, 2), offset(arrow_base, normal, -6), offset(arrow_base, normal, 6), outline);
+            shape.triangle(tip, offset(arrow_base, normal, -4), offset(arrow_base, normal, 4), color);
+        }
         shape.axis_label(axis, label, 2, outline);
         shape.axis_label(axis, label, 0.85f, color);
     }
-    shape.diamond(gizmo.center, 6, outline);
-    shape.diamond(gizmo.center, 4, center_color);
+    if (tool != TransformTool::Rotate) {
+        shape.diamond(gizmo.center, 6, outline);
+        shape.diamond(gizmo.center, 4, center_color);
+    }
 }
 
 void draw_view_orientation(const scene::Camera &camera, XMFLOAT2 viewport,

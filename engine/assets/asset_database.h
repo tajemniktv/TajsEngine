@@ -2,6 +2,7 @@
 
 #include "engine/assets/asset_id.h"
 #include "engine/assets/mesh_asset.h"
+#include "engine/assets/surface_material.h"
 #include "engine/scene/material_property_types.h"
 
 #include <array>
@@ -21,7 +22,7 @@
 
 namespace tajs::assets {
 
-enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Prefab };
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition };
 std::string_view asset_kind_name(AssetKind kind);
 
 struct MaterialSlot {
@@ -82,14 +83,14 @@ struct EnvironmentTextureAsset {
 
 enum class CompositionRole { Blueprint, Scene };
 
-struct PrefabAsset {
-    std::string scene;
+struct CompositionAsset {
+    std::string graph;
     std::vector<AssetId> references;
     CompositionRole role = CompositionRole::Blueprint;
 };
 
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset,
-                                  EnvironmentTextureAsset, PrefabAsset>;
+                                  EnvironmentTextureAsset, CompositionAsset>;
 
 class DeferredAssetPayload {
 public:

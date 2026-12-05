@@ -4,6 +4,7 @@
 #include "engine/assets/native_import.h"
 
 #include <optional>
+#include <span>
 #include <string>
 #include <string_view>
 
@@ -18,6 +19,12 @@ struct PropertyEdit {
 
 inline constexpr std::array<std::string_view, 3> local_position_properties{
     "transform.position.x", "transform.position.y", "transform.position.z"
+};
+inline constexpr std::array<std::string_view, 3> local_rotation_properties{
+    "transform.rotation.x", "transform.rotation.y", "transform.rotation.z"
+};
+inline constexpr std::array<std::string_view, 3> local_scale_properties{
+    "transform.scale.x", "transform.scale.y", "transform.scale.z"
 };
 inline constexpr std::array<std::string_view, 3> mesh_scale_properties{
     "static_mesh.scale.x", "static_mesh.scale.y", "static_mesh.scale.z"
@@ -42,19 +49,20 @@ inline constexpr std::array static_mesh_properties{
     StaticMeshProperty{"static_mesh.collision_enabled", "Use shared collision", &StaticMeshComponent::collision_enabled, true},
 };
 
-bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit);
+bool apply_property_edit(LevelDocument &document, const PropertyEdit &edit);
+bool apply_property_edits(LevelDocument &document, std::span<const PropertyEdit> edits);
 MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value);
-bool set_entity_name(SceneDocument &document, EntityId entity, std::string_view name);
-bool set_local_position_component(SceneDocument &document, EntityId entity, unsigned component, std::string_view distance);
+bool set_entity_name(LevelDocument &document, EntityId entity, std::string_view name);
+bool set_local_position_component(LevelDocument &document, EntityId entity, unsigned component, std::string_view distance);
 enum class EntityTemplate { Group, Box, Column, PointLight, SpotLight };
-EntityId create_entity(SceneDocument &document, assets::AssetDatabase &database, EntityTemplate kind,
+EntityId create_entity(LevelDocument &document, assets::AssetDatabase &database, EntityTemplate kind,
                        DirectX::XMFLOAT3 position);
-EntityId place_asset(SceneDocument &document, const assets::AssetDatabase &database, assets::AssetId asset,
+EntityId place_asset(LevelDocument &document, const assets::AssetDatabase &database, assets::AssetId asset,
                      DirectX::XMFLOAT3 position = {});
-void set_level_camera(SceneDocument &document, Camera camera);
-void set_level_environment(SceneDocument &document, const assets::AssetDatabase &database, Environment environment);
-void set_camera_clip(SceneDocument &document, bool near_plane, float meters);
-void reset_level_settings(SceneDocument &document, const RenderSettings &defaults);
+void set_level_camera(LevelDocument &document, Camera camera);
+void set_level_environment(LevelDocument &document, const assets::AssetDatabase &database, Environment environment);
+void set_camera_clip(LevelDocument &document, bool near_plane, float meters);
+void reset_level_settings(LevelDocument &document, const RenderSettings &defaults);
 
 using ImportPayload = std::variant<assets::GltfAsset, assets::AssetPayload>;
 ImportPayload read_import_source(const std::filesystem::path &source, assets::AssetKind kind);
@@ -86,6 +94,6 @@ struct AssetEditResult {
     bool level_changed = false;
 };
 
-AssetEditResult apply_asset_edit(SceneDocument &document, assets::AssetDatabase &database, const AssetEdit &edit);
+AssetEditResult apply_asset_edit(LevelDocument &document, assets::AssetDatabase &database, const AssetEdit &edit);
 
 } // namespace tajs::scene

@@ -1,4 +1,5 @@
 #include "engine/renderer/emitters/lights.h"
+#include "engine/scene/authoring.h"
 #include "engine/scene/evaluated_world.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/primitive_authoring.h"
@@ -33,7 +34,7 @@ void set_basis(SceneObject &object, FXMMATRIX matrix) {
     XMStoreFloat4x4(&object.local_basis, matrix);
 }
 
-SceneObject &add(SceneDocument &document, XMFLOAT3 position, EntityId parent = 0) {
+SceneObject &add(LevelDocument &document, XMFLOAT3 position, EntityId parent = 0) {
     auto &object = document.objects.emplace_back();
     object.id = allocate_entity_id(document);
     object.position = position;
@@ -43,14 +44,14 @@ SceneObject &add(SceneDocument &document, XMFLOAT3 position, EntityId parent = 0
 
 void verify_publication() {
     using namespace tajs::renderer;
-    SceneDocument document;
+    LevelDocument document;
     auto &group = add(document, {10, 20, 30});
     const auto group_id = group.id;
     set_basis(group, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
 
     tajs::assets::AssetDatabase assets;
     auto &box = add(document, {2, 1, -1}, group_id);
-    box.components.mesh_renderer = StaticMeshComponent{
+    box.components.static_mesh = StaticMeshComponent{
         .mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box),
         .scale = {1, 2, 4},
     };
@@ -109,7 +110,7 @@ void verify_publication() {
 }
 
 void verify_level_io() {
-    SceneDocument document;
+    LevelDocument document;
     document.objects = {{.name = "Child", .position = {1, 2, 3}, .id = 42, .parent = 17},
                         {.name = "Root", .position = {2, 3, 4}, .id = 17}};
     document.next_entity_id = 43;
@@ -125,7 +126,7 @@ void verify_level_io() {
     near_matrix(SceneTransforms(reopened.document).world(0), transforms.world(0),
                 "Hierarchy transforms must survive save and reopen.");
 
-    const auto reject = [&](SceneDocument invalid) {
+    const auto reject = [&](LevelDocument invalid) {
         bool rejected = false;
         try {
             static_cast<void>(encode_native_level({id, "Invalid", 1, std::move(invalid)}));
@@ -148,8 +149,67 @@ void verify_level_io() {
     reject(invalid);
 }
 
+void verify_transform_authoring() {
+    LevelDocument document;
+    const auto parent = add(document, {10, 1, 0}).id;
+    const auto child = add(document, {1, 1, 0}, parent).id;
+    add(document, {0, 0, 2}, child);
+
+    require(apply_property_edit(document, {parent, "transform.scale.x", "2"}) &&
+            apply_property_edit(document, {parent, "transform.rotation.z", "90"}),
+            "Authoring must expose independent local rotation and scale.");
+    auto transforms = SceneTransforms(document);
+    near(transforms.position(1), {9, 3, 0}, "Children inherit the full entity rotation and scale.");
+    near(local_transform_values(document.objects.front()).scale, {2, 1, 1}, "Rotation must preserve local scale.");
+    require(!apply_property_edit(document, {parent, "transform.rotation.z", "450"}),
+            "An equivalent rotation must preserve the exact existing basis.");
+
+    rotate_entity(document, child, 2, 90, TransformSpace::World);
+    transforms = SceneTransforms(document);
+    near(transforms.position(1), {9, 3, 0}, "World rotation must keep the entity pivot under a nonuniform parent.");
+    XMFLOAT3 world_x, world_y;
+    XMStoreFloat3(&world_x, transforms.world(1).r[0]);
+    XMStoreFloat3(&world_y, transforms.world(1).r[1]);
+    near(world_x, {-2, 0, 0}, "World rotation must preserve stretch along the rotated axis.");
+    near(world_y, {0, -1, 0}, "World rotation must respect the selected world axis.");
+
+    rotate_entity(document, child, 1, 90, TransformSpace::Local);
+    transforms = SceneTransforms(document);
+    near(transforms.position(1), {9, 3, 0}, "Local rotation must also keep the parented pivot.");
+    require(std::abs(transforms.position(2).z) < 0.0001f, "Local rotation must carry the child offset.");
+
+    scale_entity(document, child, {1, 1, 3}, TransformSpace::Local);
+    transforms = SceneTransforms(document);
+    auto offset = transforms.position(2);
+    near(offset, {3, 3, 0}, "Local scaling must carry descendant distances along the scaled axis.");
+    scale_entity(document, child, {.5f, 1, 1}, TransformSpace::World);
+    transforms = SceneTransforms(document);
+    near(transforms.position(2), {6, 3, 0}, "World-axis scaling must convert through the nonuniform parent.");
+
+    auto &grandchild = document.objects.back();
+    set_basis(grandchild, XMMatrixSet(2, 0, 0, 0, 1, 3, 0, 0, .5f, .75f, -4, 0, 0, 0, 0, 1));
+    const auto shear = XMLoadFloat4x4(&grandchild.local_basis);
+    near(local_transform_values(grandchild).scale, {2, 3, -4}, "Mirrored shear must retain a signed scale.");
+    set_local_rotation_axis(document, grandchild.id, 2, 90);
+    near_matrix(XMLoadFloat4x4(&grandchild.local_basis), shear * XMMatrixRotationZ(XM_PIDIV2),
+                "Editing rotation must retain the affine shear and reflection.");
+    const auto valid = grandchild.local_basis;
+    bool rejected = false;
+    try {
+        static_cast<void>(apply_property_edit(document, {grandchild.id, "transform.scale.z", "0"}));
+    } catch (const std::invalid_argument &) {
+        rejected = true;
+    }
+    require(rejected, "Zero scale must be rejected before the graph becomes singular.");
+    near_matrix(XMLoadFloat4x4(&grandchild.local_basis), XMLoadFloat4x4(&valid),
+                "An invalid scale edit must leave the original basis unchanged.");
+    const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Transforms", 1, document});
+    near_matrix(SceneTransforms(decode_native_level(saved).document).world(2), SceneTransforms(document).world(2),
+                "The edited affine hierarchy must survive a native Level round trip.");
+}
+
 void verify_depth() {
-    SceneDocument document;
+    LevelDocument document;
     constexpr unsigned depth = 8192;
     for (unsigned row = 0; row < depth; ++row) {
         add(document, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
@@ -163,6 +223,7 @@ int main() {
     try {
         verify_publication();
         verify_level_io();
+        verify_transform_authoring();
         verify_depth();
         return 0;
     } catch (const std::exception &error) {

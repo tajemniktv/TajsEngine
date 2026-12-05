@@ -110,7 +110,7 @@ NativeAssetMetadata read_metadata(const Json &document) {
         metadata.source_key = source->at("object").get<std::string>();
         if (metadata.source.empty()) throw std::runtime_error("An import provenance needs a source path.");
     }
-    if (metadata.kind == AssetKind::Prefab) {
+    if (metadata.kind == AssetKind::Composition) {
         metadata.composition_role = read_enum<CompositionRole>(document.at("role"), composition_roles);
     }
     return metadata;
@@ -279,17 +279,38 @@ MaterialAsset read_material(const Json &serialized, MaterialMask &present) {
     return result;
 }
 
-std::vector<AssetId> inspect_dependencies(AssetKind kind, const Json &payload) {
-    std::vector<AssetId> dependencies;
+std::vector<MaterialSlot> read_material_slots(const Json &payload) {
+    std::vector<MaterialSlot> result;
+    std::unordered_set<std::string> slot_names;
+    std::unordered_set<std::string> slot_ids;
+    for (const auto &slot : read_array(payload.at("material_slots"))) {
+        const auto name = slot.at("name").get<std::string>();
+        if (name.find_first_not_of(" \t") == name.npos || name.find_first_of("\r\n") != name.npos ||
+            name.find('\0') != name.npos || !slot_names.insert(name).second) {
+            throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
+        }
+        result.push_back({name, read_optional_id(slot.at("material")), slot.value("id", name),
+                          slot.value("source_key", std::string{})});
+        const auto &id = result.back().identifier();
+        if (!slot_ids.insert(id).second || id.find_first_not_of(" \t\r\n") == id.npos || id.find('\0') != id.npos) {
+            throw std::runtime_error("A native mesh needs distinct material slot IDs.");
+        }
+    }
+    return result;
+}
+
+void inspect_dependencies(NativeAssetMetadata &metadata, const Json &payload) {
+    auto &dependencies = metadata.dependencies;
     const auto include_textures = [&](const Json &parameters) {
         MaterialMask present;
         const auto material = read_material(parameters, present);
         for (const auto &binding : material.textures) dependencies.push_back(binding.texture);
     };
-    switch (kind) {
+    switch (metadata.kind) {
         case AssetKind::StaticMesh:
-            for (const auto &slot : read_array(payload.at("material_slots"))) {
-                dependencies.push_back(read_optional_id(slot.at("material")));
+            for (const auto &slot : read_material_slots(payload)) {
+                dependencies.push_back(slot.material);
+                metadata.mesh_slots.push_back(slot.identifier());
             }
             break;
         case AssetKind::Material:
@@ -299,8 +320,12 @@ std::vector<AssetId> inspect_dependencies(AssetKind kind, const Json &payload) {
             dependencies.push_back(read_id(payload.at("parent")));
             include_textures(payload.at("overrides"));
             break;
-        case AssetKind::Prefab:
-            return scene::inspect_native_graph_dependencies(payload.at("graph").dump());
+        case AssetKind::Composition: {
+            auto graph = scene::inspect_native_graph_references(payload.at("graph").dump());
+            dependencies = std::move(graph.dependencies);
+            metadata.slot_references = std::move(graph.mesh_slots);
+            return;
+        }
         case AssetKind::Texture2D:
         case AssetKind::EnvironmentTexture:
             break;
@@ -309,7 +334,6 @@ std::vector<AssetId> inspect_dependencies(AssetKind kind, const Json &payload) {
     std::ranges::sort(dependencies);
     const auto duplicate = std::ranges::unique(dependencies);
     dependencies.erase(duplicate.begin(), duplicate.end());
-    return dependencies;
 }
 
 Json write_mesh(const StaticMeshAsset &asset, const std::filesystem::path &project_root) {
@@ -343,21 +367,7 @@ StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &proj
     if (const auto entry = payload.find("collision"); entry != payload.end()) {
         asset.collision = read_enum<SharedCollision>(*entry, collisions);
     }
-    std::unordered_set<std::string> slot_names;
-    std::unordered_set<std::string> slot_ids;
-    for (const auto &slot : read_array(payload.at("material_slots"))) {
-        const auto name = slot.at("name").get<std::string>();
-        if (name.find_first_not_of(" \t") == name.npos || name.find_first_of("\r\n") != name.npos ||
-            name.find('\0') != name.npos || !slot_names.insert(name).second) {
-            throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
-        }
-        asset.slots.push_back({name, read_optional_id(slot.at("material")), slot.value("id", name),
-                               slot.value("source_key", std::string{})});
-        const auto &id = asset.slots.back().identifier();
-        if (!slot_ids.insert(id).second || id.find_first_not_of(" \t\r\n") == id.npos || id.find('\0') != id.npos) {
-            throw std::runtime_error("A native mesh needs distinct material slot IDs.");
-        }
-    }
+    asset.slots = read_material_slots(payload);
     const auto sections = payload.find("sections");
     const auto &section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
     if (asset.slots.empty() || section_data.empty()) throw std::runtime_error("A native mesh needs geometry and material slots.");
@@ -381,8 +391,8 @@ StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &proj
     return asset;
 }
 
-Json write_composition(const PrefabAsset &asset) {
-    const auto composition = scene::decode_native_graph(asset.scene);
+Json write_composition(const CompositionAsset &asset) {
+    const auto composition = scene::decode_native_graph(asset.graph);
     auto references = asset.references;
     std::ranges::sort(references);
     if (scene::scene_asset_references(composition) != references) {
@@ -412,10 +422,10 @@ AssetPayload read_payload(const Json &payload, const NativeAssetMetadata &metada
                 payload.at("generate_mips").get<bool>()};
         case AssetKind::EnvironmentTexture:
             return EnvironmentTextureAsset{load_bulk(root, payload.at("image"))};
-        case AssetKind::Prefab: {
+        case AssetKind::Composition: {
             auto graph = payload.at("graph").dump();
             auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
-            return PrefabAsset{std::move(graph), std::move(references), metadata.composition_role.value()};
+            return CompositionAsset{std::move(graph), std::move(references), metadata.composition_role.value()};
         }
     }
     throw std::runtime_error("Unknown native asset kind.");
@@ -437,7 +447,7 @@ Json write_payload(const AssetPayload &payload, const std::filesystem::path &pro
                     {"generate_mips", asset.generate_mips}, {"image", publish_bulk(project_root, asset.image->encoded)}};
         } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
             return {{"image", publish_bulk(project_root, asset.encoded)}};
-        } else if constexpr (std::is_same_v<T, PrefabAsset>) {
+        } else if constexpr (std::is_same_v<T, CompositionAsset>) {
             return {{"graph", write_composition(asset)}};
         } else {
             throw std::runtime_error("A level is an independent .tlevel document.");
@@ -450,7 +460,7 @@ Json write_payload(const AssetPayload &payload, const std::filesystem::path &pro
 NativeAssetMetadata inspect_native_asset(std::string_view json) {
     const auto document = Json::parse(json);
     auto metadata = read_metadata(document);
-    metadata.dependencies = inspect_dependencies(metadata.kind, read_object(document.at("payload")));
+    inspect_dependencies(metadata, read_object(document.at("payload")));
     return metadata;
 }
 
@@ -479,7 +489,7 @@ std::string encode_native_asset(const AssetRecord &record, const std::filesystem
         const auto &source_path = relative.empty() || *relative.begin() == L".." ? record.source : relative;
         document["source"] = {{"path", path_string(source_path)}, {"object", record.source_key}};
     }
-    if (const auto *composition = record.get<PrefabAsset>()) {
+    if (const auto *composition = record.get<CompositionAsset>()) {
         document["role"] = composition_roles.at(static_cast<std::size_t>(composition->role));
     }
     static_cast<void>(read_metadata(document));

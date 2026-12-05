@@ -362,9 +362,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
                 !unchanged.ray_tlas_rebuilt, "Unchanged material instances should reuse their GPU resources.");
 
     const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::SceneObject::id);
-    require(first_entity != imported.document.objects.end() && first_entity->components.mesh_renderer,
+    require(first_entity != imported.document.objects.end() && first_entity->components.static_mesh,
             "The first evaluated surface must reference its authored placement.");
-    const auto mesh = imported.assets.find(first_entity->components.mesh_renderer->mesh)->get<assets::StaticMeshAsset>();
+    const auto mesh = imported.assets.find(first_entity->components.static_mesh->mesh)->get<assets::StaticMeshAsset>();
     const auto &slot = mesh->slots.at(mesh->primitives.front().slot);
     assets::MaterialInstanceAsset painted;
     painted.parent = slot.material;

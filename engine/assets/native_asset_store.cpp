@@ -555,7 +555,8 @@ fs::path NativeAssetStore::edited_path(AssetId id, std::string_view name, const 
 
 void NativeAssetStore::write(std::span<const NativeAssetWrite> assets, std::span<const NativeDocumentWrite> documents,
                              std::span<const NativeAssetDelete> deletions,
-                             const std::function<void(AssetId)> &check_external_references) {
+                             const std::function<void(AssetId)> &check_external_references,
+                             const std::function<void(AssetId, std::string_view)> &check_external_slots) {
     if (assets.empty() && documents.empty() && deletions.empty()) return;
     const ProjectLock lock(root_);
     recover_transaction(root_);
@@ -564,13 +565,14 @@ void NativeAssetStore::write(std::span<const NativeAssetWrite> assets, std::span
     }
     for (const auto &edit : deletions) check_unchanged(edit.id, edit.expected_revision);
     scan();
-    write_locked(assets, documents, deletions, check_external_references);
+    write_locked(assets, documents, deletions, check_external_references, check_external_slots);
 }
 
 void NativeAssetStore::write_locked(std::span<const NativeAssetWrite> assets,
                                     std::span<const NativeDocumentWrite> documents,
                                     std::span<const NativeAssetDelete> deletions,
-                                    const std::function<void(AssetId)> &check_external_references) {
+                                    const std::function<void(AssetId)> &check_external_references,
+                                    const std::function<void(AssetId, std::string_view)> &check_external_slots) {
     std::unordered_set<AssetId, AssetIdHash> removed;
     for (const auto &edit : deletions) {
         if (!removed.insert(edit.id).second) throw std::invalid_argument("An asset can only be deleted once per transaction.");
@@ -628,6 +630,52 @@ void NativeAssetStore::write_locked(std::span<const NativeAssetWrite> assets,
         files.push_back({.previous = original ? original->path : fs::path{}, .destination = std::move(destination), .contents = {}});
     }
 
+    const auto has_slot = [&](AssetId mesh, std::string_view slot) {
+        if (const auto edit = pending.find(mesh); edit != pending.end()) {
+            const auto *record = staged[edit->second].get<StaticMeshAsset>();
+            return record && std::ranges::contains(record->slots, slot, &MaterialSlot::identifier);
+        }
+        const auto *entry = find(mesh);
+        return entry && !removed.contains(mesh) && std::ranges::contains(entry->metadata.mesh_slots, slot);
+    };
+    const auto reject_slot_use = [](const scene::MeshSlotReference &reference, const fs::path &path) {
+        throw std::invalid_argument(std::format("Material slot '{}' on mesh {} is missing for entity {} in {}.",
+            reference.slot, asset_id_string(reference.mesh), reference.entity, path_text(path)));
+    };
+    const auto check_slots = [&](std::span<const scene::MeshSlotReference> references, const fs::path &path) {
+        for (const auto &reference : references) {
+            if (!has_slot(reference.mesh, reference.slot)) reject_slot_use(reference, path);
+            const auto edit = pending.find(reference.material);
+            const auto *entry = find(reference.material);
+            const auto kind = edit != pending.end() ? std::optional(staged[edit->second].kind()) :
+                entry && !removed.contains(reference.material) ? std::optional(entry->metadata.kind) : std::nullopt;
+            if (kind != AssetKind::Material && kind != AssetKind::MaterialInstance) {
+                throw std::invalid_argument(std::format("Material slot '{}' for entity {} in {} needs a Material or Material Instance.",
+                    reference.slot, reference.entity, path_text(path)));
+            }
+        }
+    };
+    for (std::size_t i = 0; i < staged.size(); ++i) {
+        const auto &record = staged[i];
+        if (const auto *composition = record.get<CompositionAsset>()) {
+            const auto graph = scene::inspect_native_graph_references(composition->graph);
+            check_slots(graph.mesh_slots, files[i].destination);
+        }
+        const auto *original = find(record.id);
+        if (!original || record.kind() != AssetKind::StaticMesh) continue;
+        for (const auto &slot : original->metadata.mesh_slots) {
+            if (has_slot(record.id, slot)) continue;
+            for (const auto referrer : references_to(record.id)) {
+                if (pending.contains(referrer) || removed.contains(referrer)) continue;
+                const auto &entry = require(referrer);
+                for (const auto &reference : entry.metadata.slot_references) {
+                    if (reference.mesh == record.id && reference.slot == slot) reject_slot_use(reference, entry.path);
+                }
+            }
+            if (check_external_slots) check_external_slots(record.id, slot);
+        }
+    }
+
     for (const auto &document : documents) {
         const auto path = project_path(root_, document.path);
         const auto suffix = path.extension();
@@ -638,11 +686,15 @@ void NativeAssetStore::write_locked(std::span<const NativeAssetWrite> assets,
             (document.expected_contents && read_text(path) != *document.expected_contents)) {
             throw std::runtime_error("The project document changed since editing began: " + path_text(path));
         }
-        for (const auto dependency : document.asset_dependencies) {
-            if (removed.contains(dependency)) {
-                throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(path));
+        if (same_path(suffix, L".tlevel")) {
+            const auto level = scene::inspect_native_level(document.contents);
+            for (const auto dependency : level.dependencies) {
+                if (removed.contains(dependency)) {
+                    throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(path));
+                }
+                if (!pending.contains(dependency)) static_cast<void>(require(dependency));
             }
-            if (dependency && !pending.contains(dependency)) static_cast<void>(require(dependency));
+            check_slots(level.mesh_slots, path);
         }
         files.push_back({.previous = document.expected_contents ? path : fs::path{},
                          .destination = path, .contents = document.contents});

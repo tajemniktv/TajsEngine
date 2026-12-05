@@ -45,7 +45,7 @@ add_executable(TajsEngine
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
-    editor/translate_gizmo.cpp
+    editor/transform_gizmo.cpp
     editor/tajsengine.manifest
     editor/ui_script.cpp
     editor/workspace.cpp

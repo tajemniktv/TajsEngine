@@ -27,13 +27,15 @@ The Outliner and viewport share one entity selection. Entity IDs identify the ta
 
 While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Undo and Redo are also available under **File**.
 
-The axis marker in the lower left shows the camera's orientation in world space. In **Move**, drag a labeled X, Y, or Z handle to translate along that axis. **World / Local** or **L** switches the gizmo orientation. The center handle moves in the ground plane. Parented entities still show parent-local fields in Details, and the drag readout shows the resulting world position. The marker and gizmo are viewport overlays and stay out of PNG and offscreen captures.
+The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), or **Scale** (**T**) and drag an axis or ring. In Move, the center handle translates in the selected XZ plane. In Scale, the center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
+
+Details exposes parent-local position, XYZ rotation in degrees, and entity scale. These transforms affect descendants. The mesh-local scale control affects only a Static Mesh Component's geometry. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
 
 ## Property editing and transactions
 
 `engine/scene/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the scene authoring functions.
 
-Details shows **Transform**, **Dimensions** or **Scale**, and **Lighting** according to the selection. A selected surface exposes its material sections below the transform fields. Opening or closing a group is local UI state and leaves scene history intact.
+Details shows entity transforms, attached components, and material slot assignments. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a group is local UI state and leaves Level history intact.
 
 **Surface**, **Optics**, and **Textures** share a scrollable inspector. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides. Texture bindings have direct **Choose**, **Clear**, and **Reset** controls.
 
@@ -41,13 +43,13 @@ Color fields expose linear RGB numbers and a display-space swatch. Click the swa
 
 Numeric and color channel fields commit on Enter or focus loss and restore their last accepted value with Escape. Invalid values leave the document untouched and report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same scene publication and history path.
 
-Inspector edits carry the scene session and, for entity fields, the target ID. A queued edit from a previous scene or stale selection is dropped. The editing session validates a staged document, publishes it when the renderer needs new scene data, and records one history entry for an accepted edit. A viewport drag previews movement, commits once when released, and rolls back on Escape or canceled capture. The saved revision identifies the history state on disk, so undoing back to that state clears the unsaved marker.
+Inspector edits carry the Level session and, for entity fields, the target ID. The editing session stages authored changes, publishes them to the renderer as needed, and records accepted edits in shared engine history. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Undoing back to the saved revision clears the Level's unsaved marker. Switching Levels starts a new undo history.
 
 ### File-based authoring
 
 `scene::PropertyEdit` addresses an entity and a stable property key. `--list-properties` prints supported keys, types, units, and reset availability as tab-separated columns. Use `--set-property ENTITY KEY VALUE` to edit a level entity. Enter boolean values as `true` or `false`. Use `--reset-property ENTITY KEY` for resettable fields. Edit the material assigned to a mesh slot with the asset inspector or `--set-asset-property ASSET_ID KEY VALUE`.
 
-Both edit flags can appear in the same batch, and edits apply in command-line order. If any edit fails, the destination is left untouched. Use `--scene` for the source and `--save-scene` for the destination.
+Both edit flags can appear in the same batch, and edits apply in command-line order. If any edit fails, the destination is left untouched. Use `--open` for the source and `--save-level` for the destination.
 
 ## Workspace docking
 

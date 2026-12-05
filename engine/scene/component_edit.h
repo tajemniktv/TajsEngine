@@ -6,7 +6,7 @@ namespace tajs::scene {
 
 enum class ComponentOperation { Attach, Remove, Activate };
 
-void edit_entity_component(SceneDocument &document, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(LevelDocument &document, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, const std::filesystem::path &source = {});
 
 } // namespace tajs::scene

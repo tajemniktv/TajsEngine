@@ -78,7 +78,7 @@ void check_capture_paths(const CaptureOptions &options, const std::filesystem::p
             throw std::invalid_argument("The capture report must use a separate path from the input and image artifacts.");
         }
     };
-    check_distinct(options.scene);
+    check_distinct(options.input);
     const auto frames = capture_frames(options, {});
     const auto file_less = [](const std::wstring &left, const std::wstring &right) {
         return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE) == CSTR_LESS_THAN;
@@ -169,11 +169,11 @@ FrameReport capture_frame(Renderer &renderer, const scene::Camera &camera, Frame
 } // namespace
 
 CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem::path &assets, std::wostream *progress) {
-    if (options.scene.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
+    if (options.input.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
         throw std::invalid_argument("Capture requires an input, a directory, and nonzero dimensions.");
     }
     const auto destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
-    const auto &input = options.scene;
+    const auto &input = options.input;
     std::vector<CaptureLevel> levels;
     if (scene::is_native_project(input)) {
         const scene::NativeProject project(input);

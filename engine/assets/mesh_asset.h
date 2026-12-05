@@ -1,9 +1,11 @@
 #pragma once
 
-#include "engine/assets/surface_material.h"
+#include <DirectXMath.h>
 
 #include <cstddef>
+#include <cstdint>
 #include <string>
+#include <vector>
 
 namespace tajs::assets {
 
@@ -18,7 +20,6 @@ struct MeshVertex {
 struct MeshAsset {
     std::vector<MeshVertex> vertices;
     std::vector<std::uint32_t> indices;
-    SurfaceMaterial material;
     DirectX::XMFLOAT3 min{}, max{};
     std::string source_mesh_name;
     std::size_t source_primitive_index = 0;
