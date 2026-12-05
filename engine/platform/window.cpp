@@ -15,625 +15,808 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tajs::platform {
-namespace {
-constexpr wchar_t class_name[] = L"TajsEngineEditor";
-constexpr wchar_t native_level_filter[] = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
-constexpr wchar_t native_project_filter[] = L"TajsEngine project (*.tproject)\0*.tproject\0";
-constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.gltf;*.glb\0"
-                                  L"TajsEngine projects\0*.tproject\0"
-                                  L"TajsEngine levels\0*.tlevel\0"
-                                  L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
-constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
-constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
-constexpr wchar_t mesh_asset_filter[] = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
-constexpr wchar_t texture_filter[] = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
+namespace tajs::platform
+    {
+    namespace
+        {
+        constexpr wchar_t class_name[]            = L"TajsEngineEditor";
+        constexpr wchar_t native_level_filter[]   = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
+        constexpr wchar_t native_project_filter[] = L"TajsEngine project (*.tproject)\0*.tproject\0";
+        constexpr wchar_t open_filter[]           = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.gltf;*.glb\0"
+                L"TajsEngine projects\0*.tproject\0"
+                L"TajsEngine levels\0*.tlevel\0"
+                L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
+        constexpr wchar_t capture_filter[]     = L"PNG image (*.png)\0*.png\0";
+        constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
+        constexpr wchar_t mesh_asset_filter[]  = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
+        constexpr wchar_t texture_filter[]     = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
 
-POINT raw_mouse_position(const RAWMOUSE &mouse) {
-    const bool virtual_desktop = (mouse.usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
-    const int width = GetSystemMetrics(virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
-    const int height = GetSystemMetrics(virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
-    const int x = virtual_desktop ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
-    const int y = virtual_desktop ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
-    return {x + MulDiv(mouse.lLastX, std::max(0, width - 1), 65535),
-            y + MulDiv(mouse.lLastY, std::max(0, height - 1), 65535)};
-}
-}
-
-Window::Window(HMENU menu) {
-    const auto instance = GetModuleHandleW(nullptr);
-    const WNDCLASSW window_class{
-        .style = CS_DBLCLKS,
-        .lpfnWndProc = procedure,
-        .hInstance = instance,
-        .hCursor = LoadCursorW(nullptr, IDC_ARROW),
-        .lpszClassName = class_name
-    };
-    if (!RegisterClassW(&window_class)) {
-        DestroyMenu(menu);
-        throw std::runtime_error("Could not register the viewer window.");
-    }
-    constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    RECT desired{0, 0, 1440, 840};
-    AdjustWindowRect(&desired, style, menu != nullptr);
-    window_ = CreateWindowExW(0, class_name, L"TajsEngine", style, CW_USEDEFAULT, CW_USEDEFAULT,
-                              desired.right - desired.left, desired.bottom - desired.top,
-                              nullptr, menu, instance, this);
-    if (!window_) {
-        DestroyMenu(menu);
-        throw std::runtime_error("Could not create the viewer window.");
-    }
-    const BOOL dark_title = TRUE;
-    DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title));
-}
-
-Window::~Window() {
-    handler_ = {};
-    ui_input_ = {};
-    scene_hit_ = {};
-    caption_drag_ = {};
-    caption_maximize_ = {};
-    if (shortcuts_) {
-        DestroyAcceleratorTable(shortcuts_);
-    }
-    if (window_) {
-        DestroyWindow(window_);
-    }
-}
-
-void Window::show(bool activate) const {
-    if (!activate) {
-        const auto style = GetWindowLongPtrW(window_, GWL_EXSTYLE);
-        SetWindowLongPtrW(window_, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
-    }
-    ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
-    if (activate) SetFocus(window_);
-}
-
-void Window::set_handler(Handler handler) {
-    handler_ = std::move(handler);
-}
-
-void Window::use_client_caption(PointTest draggable, PointTest maximize_button) {
-    caption_drag_ = std::move(draggable);
-    caption_maximize_ = std::move(maximize_button);
-    const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
-    SetWindowLongPtrW(window_, GWL_STYLE, style & ~WS_CAPTION);
-    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
-    DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-    SetWindowPos(window_, nullptr, 0, 0, 0, 0,
-                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
-}
-
-void Window::set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret) {
-    ui_input_ = std::move(input);
-    scene_hit_ = std::move(scene_hit);
-    caret_ = std::move(caret);
-}
-
-void Window::set_ui_capture(bool capture) {
-    if (capture == ui_capture_) return;
-    ui_capture_ = capture;
-    if (capture) {
-        if (GetForegroundWindow() == window_) SetCapture(window_);
-    } else if (!looking_ && !dragging_ && GetCapture() == window_) {
-        ReleaseCapture();
-    }
-}
-
-void Window::set_shortcuts(std::span<ACCEL> shortcuts) {
-    if (shortcuts_) {
-        DestroyAcceleratorTable(shortcuts_);
-    }
-    shortcuts_ = CreateAcceleratorTableW(shortcuts.data(), static_cast<int>(shortcuts.size()));
-}
-
-bool Window::poll() const {
-    MSG message;
-    while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE)) {
-        if (message.message == WM_QUIT) {
-            return false;
-        }
-        const auto root = message.hwnd ? GetAncestor(message.hwnd, GA_ROOT) : nullptr;
-        if (root && root != window_ && GetWindow(root, GW_OWNER) == window_) {
-            if (IsDialogMessageW(root, &message)) {
-                continue;
-            }
-        } else {
-            if (shortcuts_ && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
-                continue;
+        POINT raw_mouse_position(const RAWMOUSE & mouse)
+            {
+            const bool virtual_desktop = (mouse . usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+            const int  width           = GetSystemMetrics(virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
+            const int  height          = GetSystemMetrics(virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
+            const int  x               = virtual_desktop ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
+            const int  y               = virtual_desktop ? GetSystemMetrics(SM_YVIRTUALSCREEN) : 0;
+            return {
+                    x + MulDiv(mouse . lLastX, std::max(0, width - 1), 65535),
+                    y + MulDiv(mouse . lLastY, std::max(0, height - 1), 65535)
+                    };
             }
         }
-        TranslateMessage(&message);
-        DispatchMessageW(&message);
-    }
-    return true;
-}
 
-bool Window::take_key(unsigned key) {
-    return std::exchange(pressed_[key], false);
-}
-
-bool Window::take_redraw() {
-    return std::exchange(redraw_, false);
-}
-
-bool Window::down(int key) const {
-    return scene_focused_ && GetForegroundWindow() == window_ && GetFocus() == window_ && GetKeyState(key) < 0;
-}
-
-POINT Window::take_mouse_delta() {
-    return std::exchange(mouse_delta_, POINT{});
-}
-
-std::vector<PointerEvent> Window::take_pointer_events() {
-    return std::exchange(pointer_events_, {});
-}
-
-SIZE Window::viewport_size() const {
-    return {scene_region_.right - scene_region_.left, scene_region_.bottom - scene_region_.top};
-}
-
-SIZE Window::client_size() const {
-    RECT rect{};
-    if (!IsIconic(window_)) {
-        GetClientRect(window_, &rect);
-    }
-    return {rect.right, rect.bottom};
-}
-
-float Window::dpi_scale() const {
-    return static_cast<float>(GetDpiForWindow(window_)) / 96.0f;
-}
-
-void Window::title(const std::wstring &text) const {
-    SetWindowTextW(window_, text.c_str());
-}
-
-std::filesystem::path Window::select_scene() const {
-    return file_dialog(false, open_filter, nullptr, {});
-}
-
-std::filesystem::path Window::select_mesh_asset() const {
-    return file_dialog(false, mesh_asset_filter, L"gltf", {});
-}
-
-std::filesystem::path Window::select_material_texture() const {
-    return file_dialog(false, texture_filter, nullptr, {});
-}
-
-void Window::wait_for_events(DWORD timeout) const {
-    MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
-}
-
-std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {
-    return file_dialog(true, native_level_filter, L"tlevel", filename);
-}
-
-std::filesystem::path Window::select_project_destination(const std::wstring &filename) const {
-    return file_dialog(true, native_project_filter, L"tproject", filename);
-}
-
-std::filesystem::path Window::select_environment() const {
-    return file_dialog(false, environment_filter, L"hdr", {});
-}
-
-std::filesystem::path Window::select_capture(const std::wstring &filename) const {
-    return file_dialog(true, capture_filter, L"png", filename);
-}
-
-std::filesystem::path Window::file_dialog(bool save, const wchar_t *filter, const wchar_t *extension,
-                                         const std::wstring &filename) const {
-    std::array<wchar_t, 32'768> buffer{};
-    std::copy_n(filename.begin(), std::min(filename.size(), buffer.size() - 1), buffer.begin());
-    OPENFILENAMEW options{};
-    options.lStructSize = sizeof(options);
-    options.hwndOwner = window_;
-    options.lpstrFilter = filter;
-    options.nFilterIndex = 1;
-    options.lpstrFile = buffer.data();
-    options.nMaxFile = static_cast<DWORD>(buffer.size());
-    options.lpstrDefExt = extension;
-    options.Flags = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
-                    (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-    if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options)) {
-        return buffer.data();
-    }
-    if (const auto error = CommDlgExtendedError(); error != 0) {
-        core::log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
-        throw std::runtime_error("Could not open the file picker.");
-    }
-    return {};
-}
-
-LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam) {
-    if (message == WM_NCCREATE) {
-        auto *window = static_cast<Window *>(reinterpret_cast<CREATESTRUCTW *>(lparam)->lpCreateParams);
-        window->window_ = hwnd;
-        SetPropW(hwnd, native_appearance_property, reinterpret_cast<HANDLE>(1));
-        SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast<LONG_PTR>(window));
-    }
-    auto *window = reinterpret_cast<Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-    return window ? window->on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
-}
-
-LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
-    if (caption_drag_ && message == WM_NCHITTEST) {
-        const auto result = DefWindowProcW(window_, message, wparam, lparam);
-        if (result != HTCLIENT) {
-            return result;
-        }
-        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        ScreenToClient(window_, &point);
-        if (caption_maximize_ && caption_maximize_(point)) {
-            return HTMAXBUTTON;
-        }
-        if (caption_drag_(point)) {
-            return HTCAPTION;
-        }
-        return HTCLIENT;
-    }
-    if (caption_maximize_ && wparam == HTMAXBUTTON &&
-        (message == WM_NCMOUSEMOVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP ||
-         message == WM_NCLBUTTONDBLCLK)) {
-        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        ScreenToClient(window_, &point);
-        const auto client_point = MAKELPARAM(point.x, point.y);
-        if (message == WM_NCMOUSEMOVE) {
-            input_message(WM_MOUSEMOVE, 0, client_point);
-            // Windows tracks the nonclient maximize hit to show Snap Layouts.
-            return DefWindowProcW(window_, message, wparam, lparam);
-        }
-        const auto client_message = message == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN;
-        input_message(client_message, client_message == WM_LBUTTONDOWN ? MK_LBUTTON : 0, client_point);
-        return 0;
-    }
-    if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_) {
-        ui_input_({ui::InputType::PointerLeave, {}});
-    }
-    if (handler_) {
-        if (const auto result = handler_(message, wparam, lparam)) {
-            return *result;
-        }
-    }
-    if (const auto result = input_message(message, wparam, lparam)) {
-        return *result;
-    }
-    switch (message) {
-        case WM_ACTIVATE:
-            if (LOWORD(wparam) == WA_INACTIVE) {
-                cancel_pointer_interaction();
+    Window::Window(HMENU menu)
+        {
+        const auto      instance = GetModuleHandleW(nullptr);
+        const WNDCLASSW window_class{
+                .style         = CS_DBLCLKS,
+                .lpfnWndProc   = procedure,
+                .hInstance     = instance,
+                .hCursor       = LoadCursorW(nullptr, IDC_ARROW),
+                .lpszClassName = class_name
+                };
+        if (!RegisterClassW(&window_class))
+            {
+            DestroyMenu(menu);
+            throw std::runtime_error("Could not register the viewer window.");
             }
-            return DefWindowProcW(window_, message, wparam, lparam);
-        case WM_CANCELMODE:
-            cancel_pointer_interaction();
-            return DefWindowProcW(window_, message, wparam, lparam);
-        case WM_DPICHANGED: {
-            const auto &bounds = *reinterpret_cast<RECT *>(lparam);
-            SetWindowPos(window_, nullptr, bounds.left, bounds.top, bounds.right - bounds.left, bounds.bottom - bounds.top,
-                         SWP_NOACTIVATE | SWP_NOZORDER);
-            redraw_ = true;
-            return 0;
+        constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
+        RECT            desired{0, 0, 1440, 840};
+        AdjustWindowRect(&desired, style, menu != nullptr);
+        window_ = CreateWindowExW(
+                                  0,
+                                  class_name,
+                                  L"TajsEngine",
+                                  style,
+                                  CW_USEDEFAULT,
+                                  CW_USEDEFAULT,
+                                  desired . right - desired . left,
+                                  desired . bottom - desired . top,
+                                  nullptr,
+                                  menu,
+                                  instance,
+                                  this
+                                 );
+        if (!window_)
+            {
+            DestroyMenu(menu);
+            throw std::runtime_error("Could not create the viewer window.");
+            }
+        const BOOL dark_title = TRUE;
+        DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title));
         }
-        case WM_CLOSE:
+
+    Window::~Window()
+        {
+        handler_          = {};
+        ui_input_         = {};
+        scene_hit_        = {};
+        caption_drag_     = {};
+        caption_maximize_ = {};
+        if (shortcuts_)
+            {
+            DestroyAcceleratorTable(shortcuts_);
+            }
+        if (window_)
+            {
             DestroyWindow(window_);
-            return 0;
-        case WM_DESTROY:
-            PostQuitMessage(0);
-            return 0;
-        case WM_NCDESTROY: {
-            const auto handle = std::exchange(window_, nullptr);
-            RemovePropW(handle, native_appearance_property);
-            SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
-            return DefWindowProcW(handle, message, wparam, lparam);
+            }
         }
-        case WM_GETMINMAXINFO: {
-            auto &limits = *reinterpret_cast<MINMAXINFO *>(lparam);
-            const UINT window_dpi = GetDpiForWindow(window_);
-            const UINT dpi = window_dpi ? window_dpi : USER_DEFAULT_SCREEN_DPI;
-            limits.ptMinTrackSize = {MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
-            MONITORINFO monitor{sizeof(monitor)};
-            if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
-                const auto &work = monitor.rcWork;
-                RECT outer = work;
-                if (caption_drag_) {
-                    // Windows still insets the client area by the resize frame with a custom caption.
-                    // Maximize those invisible margins beyond the work area so the client reaches its edges.
-                    const auto style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
-                    const auto extended_style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
-                    AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, dpi);
+
+    void Window::show(bool activate) const
+        {
+        if (!activate)
+            {
+            const auto style = GetWindowLongPtrW(window_, GWL_EXSTYLE);
+            SetWindowLongPtrW(window_, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
+            }
+        ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
+        if (activate)
+            SetFocus(window_);
+        }
+
+    void Window::set_handler(Handler handler)
+        {
+        handler_ = std::move(handler);
+        }
+
+    void Window::use_client_caption(PointTest draggable, PointTest maximize_button)
+        {
+        caption_drag_     = std::move(draggable);
+        caption_maximize_ = std::move(maximize_button);
+        const auto style  = GetWindowLongPtrW(window_, GWL_STYLE);
+        SetWindowLongPtrW(window_, GWL_STYLE, style & ~WS_CAPTION);
+        const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+        DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+        SetWindowPos(
+                     window_,
+                     nullptr,
+                     0,
+                     0,
+                     0,
+                     0,
+                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
+                    );
+        }
+
+    void Window::set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret)
+        {
+        ui_input_  = std::move(input);
+        scene_hit_ = std::move(scene_hit);
+        caret_     = std::move(caret);
+        }
+
+    void Window::set_ui_capture(bool capture)
+        {
+        if (capture == ui_capture_)
+            return;
+        ui_capture_ = capture;
+        if (capture)
+            {
+            if (GetForegroundWindow() == window_)
+                SetCapture(window_);
+            }
+        else if (!looking_ && !dragging_ && GetCapture() == window_)
+            {
+            ReleaseCapture();
+            }
+        }
+
+    void Window::set_shortcuts(std::span <ACCEL> shortcuts)
+        {
+        if (shortcuts_)
+            {
+            DestroyAcceleratorTable(shortcuts_);
+            }
+        shortcuts_ = CreateAcceleratorTableW(shortcuts . data(), static_cast <int>(shortcuts . size()));
+        }
+
+    bool Window::poll() const
+        {
+        MSG message;
+        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+            {
+            if (message . message == WM_QUIT)
+                {
+                return false;
                 }
-                limits.ptMaxPosition = {outer.left - monitor.rcMonitor.left, outer.top - monitor.rcMonitor.top};
-                limits.ptMaxSize = {outer.right - outer.left, outer.bottom - outer.top};
-                limits.ptMinTrackSize.x = std::min(limits.ptMinTrackSize.x, (work.right - work.left) / 2);
-                limits.ptMinTrackSize.y = std::min(limits.ptMinTrackSize.y, (work.bottom - work.top) / 2);
+            const auto root = message . hwnd ? GetAncestor(message . hwnd, GA_ROOT) : nullptr;
+            if (root && root != window_ && GetWindow(root, GW_OWNER) == window_)
+                {
+                if (IsDialogMessageW(root, &message))
+                    {
+                    continue;
+                    }
+                }
+            else
+                {
+                if (shortcuts_ && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message))
+                    {
+                    continue;
+                    }
+                }
+            TranslateMessage(&message);
+            DispatchMessageW(&message);
             }
-            return 0;
-        }
-        case WM_PAINT: {
-            PAINTSTRUCT paint{};
-            BeginPaint(window_, &paint);
-            EndPaint(window_, &paint);
-            redraw_ = true;
-            return 0;
-        }
-        case WM_MOVE:
-        case WM_SIZE:
-            redraw_ = true;
-            return 0;
-        default:
-            return DefWindowProcW(window_, message, wparam, lparam);
-    }
-}
-
-void Window::begin_mouse_look(POINT position) {
-    INPUT_MESSAGE_SOURCE source{};
-    const bool hardware_mouse = GetCurrentInputMessageSource(&source) && source.originId == IMO_HARDWARE;
-    if (GetForegroundWindow() == window_) SetFocus(window_);
-    SetCapture(window_);
-    if (GetCapture() != window_) {
-        return;
-    }
-    looking_ = true;
-    mouse_ = position;
-    // Injected mouse input can move the system cursor without supplying raw motion.
-    if (!hardware_mouse) {
-        return;
-    }
-    const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0, window_};
-    raw_mouse_registered_ = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
-    if (!raw_mouse_registered_) {
-        core::log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
-    }
-}
-
-void Window::end_mouse_look() {
-    looking_ = false;
-    absolute_mouse_.reset();
-    if (std::exchange(raw_mouse_registered_, false)) {
-        const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_REMOVE, nullptr};
-        RegisterRawInputDevices(&device, 1, sizeof(device));
-    }
-}
-
-void Window::read_raw_mouse(HRAWINPUT handle) {
-    RAWINPUT data{};
-    UINT size = sizeof(data);
-    const UINT copied = GetRawInputData(handle, RID_INPUT, &data, &size, sizeof(RAWINPUTHEADER));
-    if (copied == static_cast<UINT>(-1) || copied < offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) ||
-        data.header.dwType != RIM_TYPEMOUSE) {
-        return;
-    }
-    const auto &mouse = data.data.mouse;
-    if ((mouse.usFlags & MOUSE_MOVE_ABSOLUTE) == 0) {
-        add_mouse_delta({mouse.lLastX, mouse.lLastY});
-        absolute_mouse_.reset();
-        return;
-    }
-    const POINT position = raw_mouse_position(mouse);
-    if (absolute_mouse_ && absolute_mouse_->device == data.header.hDevice) {
-        const POINT previous = absolute_mouse_->position;
-        add_mouse_delta({position.x - previous.x, position.y - previous.y});
-    }
-    absolute_mouse_ = AbsoluteMouseSample{data.header.hDevice, position};
-}
-
-void Window::add_mouse_delta(POINT delta) {
-    const auto add = [](LONG current, LONG movement) {
-        constexpr auto low = static_cast<long long>(std::numeric_limits<LONG>::min());
-        constexpr auto high = static_cast<long long>(std::numeric_limits<LONG>::max());
-        return static_cast<LONG>(std::clamp(static_cast<long long>(current) + movement, low, high));
-    };
-    mouse_delta_.x = add(mouse_delta_.x, delta.x);
-    mouse_delta_.y = add(mouse_delta_.y, delta.y);
-}
-
-void Window::cancel_pointer_interaction() {
-    if (looking_) {
-        end_mouse_look();
-    }
-    mouse_delta_ = {};
-    if (std::exchange(dragging_, false)) {
-        pointer_events_.push_back({PointerPhase::Cancel, {}});
-    }
-    const bool ui_captured = std::exchange(ui_capture_, false);
-    if (ui_captured && ui_input_) {
-        ui_input_({ui::InputType::PointerCancel, {}});
-    }
-    if (window_ && GetCapture() == window_) {
-        ReleaseCapture();
-    }
-}
-
-std::optional<LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM lparam) {
-    POINT window_point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-    if (message == WM_MOUSEWHEEL) ScreenToClient(window_, &window_point);
-    const POINT point{window_point.x - scene_region_.left, window_point.y - scene_region_.top};
-    const bool shift = GetKeyState(VK_SHIFT) < 0;
-    const bool control = GetKeyState(VK_CONTROL) < 0;
-    const bool alt = GetKeyState(VK_MENU) < 0;
-    const auto route = [&](ui::InputType type, ui::PointerButton button = ui::PointerButton::None, unsigned clicks = 1) {
-        if (!ui_input_) return false;
-        const float scale = dpi_scale();
-        ui::InputEvent event{type, {window_point.x / scale, window_point.y / scale}, button};
-        event.shift = shift;
-        event.control = control;
-        event.alt = alt;
-        event.clicks = clicks;
-        if (type == ui::InputType::Wheel) event.wheel = float(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
-        if (type == ui::InputType::KeyDown || type == ui::InputType::KeyUp) event.key = static_cast<unsigned>(wparam);
-        if (type == ui::InputType::Text) event.character = static_cast<wchar_t>(wparam);
-        return ui_input_(event);
-    };
-    using enum ui::InputType;
-    using enum ui::PointerButton;
-    const auto over_scene = [&] { return scene_hit_ && scene_hit_(window_point); };
-    const auto ime_update = [&](LPARAM flags) {
-        if (!ui_input_ || !caret_) return false;
-        const auto caret = caret_();
-        if (!caret) return false;
-        const auto context = ImmGetContext(window_);
-        if (!context) return false;
-        struct Release {
-            HWND window;
-            HIMC context;
-            ~Release() { ImmReleaseContext(window, context); }
-        } release{window_, context};
-        const auto composition = [context](DWORD kind) {
-            const auto bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
-            std::wstring value(bytes > 0 ? static_cast<std::size_t>(bytes) / sizeof(wchar_t) : 0, L'\0');
-            if (!value.empty()) {
-                const auto read = ImmGetCompositionStringW(context, kind, value.data(), static_cast<DWORD>(bytes));
-                value.resize(read > 0 ? static_cast<std::size_t>(read) / sizeof(wchar_t) : 0);
-            }
-            return value;
-        };
-        if (flags & GCS_RESULTSTR) {
-            const auto value = composition(GCS_RESULTSTR);
-            if (!value.empty()) ui_input_({.type = CompositionCommit, .position = {}, .text = value});
-        }
-        if (flags & (GCS_COMPSTR | GCS_CURSORPOS)) {
-            const auto value = composition(GCS_COMPSTR);
-            const auto position = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
-            ui_input_({.type = CompositionUpdate, .position = {}, .text = value,
-                       .composition_caret = static_cast<std::size_t>(std::max(0L, position))});
-        }
-        const auto bounds = caret_().value_or(*caret);
-        const float scale = dpi_scale();
-        const POINT insertion{std::lround(bounds.x * scale), std::lround(bounds.bottom() * scale)};
-        CANDIDATEFORM candidate{0, CFS_EXCLUDE, insertion,
-            {insertion.x, std::lround(bounds.y * scale), insertion.x + 1, insertion.y}};
-        ImmSetCandidateWindow(context, &candidate);
         return true;
-    };
-    const auto route_text = [&](std::wstring_view value) {
-        if (ui_input_ && !value.empty()) ui_input_({.type = Text, .position = {}, .text = value});
-    };
-    switch (message) {
-        case WM_KEYDOWN:
-            if (wparam == VK_PROCESSKEY || (ime_composing_ &&
-                (wparam == VK_RETURN || wparam == VK_ESCAPE || wparam == VK_TAB ||
-                 wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_UP || wparam == VK_DOWN))) {
+        }
+
+    bool Window::take_key(unsigned key)
+        {
+        return std::exchange(pressed_[key], false);
+        }
+
+    bool Window::take_redraw()
+        {
+        return std::exchange(redraw_, false);
+        }
+
+    bool Window::down(int key) const
+        {
+        return scene_focused_ && GetForegroundWindow() == window_ && GetFocus() == window_ && GetKeyState(key) < 0;
+        }
+
+    POINT Window::take_mouse_delta()
+        {
+        return std::exchange(mouse_delta_, POINT{});
+        }
+
+    std::vector <PointerEvent> Window::take_pointer_events()
+        {
+        return std::exchange(pointer_events_, {});
+        }
+
+    SIZE Window::viewport_size() const
+        {
+        return {scene_region_ . right - scene_region_ . left, scene_region_ . bottom - scene_region_ . top};
+        }
+
+    SIZE Window::client_size() const
+        {
+        RECT rect{};
+        if (!IsIconic(window_))
+            {
+            GetClientRect(window_, &rect);
+            }
+        return {rect . right, rect . bottom};
+        }
+
+    float Window::dpi_scale() const
+        {
+        return static_cast <float>(GetDpiForWindow(window_)) / 96.0f;
+        }
+
+    void Window::title(const std::wstring & text) const
+        {
+        SetWindowTextW(window_, text . c_str());
+        }
+
+    std::filesystem::path Window::select_scene() const
+        {
+        return file_dialog(false, open_filter, nullptr, {});
+        }
+
+    std::filesystem::path Window::select_mesh_asset() const
+        {
+        return file_dialog(false, mesh_asset_filter, L"gltf", {});
+        }
+
+    std::filesystem::path Window::select_material_texture() const
+        {
+        return file_dialog(false, texture_filter, nullptr, {});
+        }
+
+    void Window::wait_for_events(DWORD timeout) const
+        {
+        MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        }
+
+    std::filesystem::path Window::select_scene_destination(const std::wstring & filename) const
+        {
+        return file_dialog(true, native_level_filter, L"tlevel", filename);
+        }
+
+    std::filesystem::path Window::select_project_destination(const std::wstring & filename) const
+        {
+        return file_dialog(true, native_project_filter, L"tproject", filename);
+        }
+
+    std::filesystem::path Window::select_environment() const
+        {
+        return file_dialog(false, environment_filter, L"hdr", {});
+        }
+
+    std::filesystem::path Window::select_capture(const std::wstring & filename) const
+        {
+        return file_dialog(true, capture_filter, L"png", filename);
+        }
+
+    std::filesystem::path Window::file_dialog(
+            bool                 save,
+            const wchar_t *      filter,
+            const wchar_t *      extension,
+            const std::wstring & filename
+            ) const
+        {
+        std::array < wchar_t, 32'768 > buffer{};
+        std::copy_n(filename . begin(), std::min(filename . size(), buffer . size() - 1), buffer . begin());
+        OPENFILENAMEW options{};
+        options . lStructSize  = sizeof(options);
+        options . hwndOwner    = window_;
+        options . lpstrFilter  = filter;
+        options . nFilterIndex = 1;
+        options . lpstrFile    = buffer . data();
+        options . nMaxFile     = static_cast <DWORD>(buffer . size());
+        options . lpstrDefExt  = extension;
+        options . Flags        = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
+                          (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
+        if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options))
+            {
+            return buffer . data();
+            }
+        if (const auto error = CommDlgExtendedError(); error != 0)
+            {
+            core::log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
+            throw std::runtime_error("Could not open the file picker.");
+            }
+        return {};
+        }
+
+LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam)
+        {
+        if (message == WM_NCCREATE)
+            {
+            auto * window     = static_cast <Window *>(reinterpret_cast <CREATESTRUCTW *>(lparam) -> lpCreateParams);
+            window -> window_ = hwnd;
+            SetPropW(hwnd, native_appearance_property, reinterpret_cast <HANDLE>(1));
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast <LONG_PTR>(window));
+            }
+        auto * window = reinterpret_cast <Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
+        return window ? window -> on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
+        }
+
+    LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam)
+        {
+        if (caption_drag_ && message == WM_NCHITTEST)
+        {
+            const auto result = DefWindowProcW(window_, message, wparam, lparam);
+            if (result != HTCLIENT)
+                {
+                return result;
+                }
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(window_, &point);
+            if (caption_maximize_ && caption_maximize_(point))
+                {
+                return HTMAXBUTTON;
+                }
+            if (caption_drag_(point))
+                {
+                return HTCAPTION;
+                }
+            return HTCLIENT;
+        }
+        if (caption_maximize_ && wparam == HTMAXBUTTON &&
+                                           (message == WM_NCMOUSEMOVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP ||
+                                            message == WM_NCLBUTTONDBLCLK))
+        {
+            POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            ScreenToClient(window_, &point);
+            const auto client_point = MAKELPARAM(point . x, point . y);
+            if (message == WM_NCMOUSEMOVE)
+                {
+                input_message(WM_MOUSEMOVE, 0, client_point);
+                // Windows tracks the nonclient maximize hit to show Snap Layouts.
+                return DefWindowProcW(window_, message, wparam, lparam);
+                }
+            const auto client_message = message == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN;
+            input_message(client_message, client_message == WM_LBUTTONDOWN ? MK_LBUTTON : 0, client_point);
+            return 0;
+        }
+        if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_)
+        {
+            ui_input_({ui::InputType::PointerLeave, {}});
+        }
+        if (handler_)
+            {
+            if (const auto result = handler_(message, wparam, lparam))
+                {
+                return *result;
+                }
+            }
+        if (const auto result = input_message(message, wparam, lparam))
+            {
+            return *result;
+            }
+        switch (message)
+            {
+            case WM_ACTIVATE:
+                if (LOWORD(wparam) == WA_INACTIVE)
+                    {
+                    cancel_pointer_interaction();
+                    }
+                return DefWindowProcW(window_, message, wparam, lparam);
+            case WM_CANCELMODE:
+                cancel_pointer_interaction();
+                return DefWindowProcW(window_, message, wparam, lparam);
+            case WM_DPICHANGED:
+                {
+                const auto & bounds = *reinterpret_cast <RECT *>(lparam);
+                SetWindowPos(
+                             window_,
+                             nullptr,
+                             bounds . left,
+                             bounds . top,
+                             bounds . right - bounds . left,
+                             bounds . bottom - bounds . top,
+                             SWP_NOACTIVATE | SWP_NOZORDER
+                            );
+                redraw_ = true;
+                return 0;
+                }
+            case WM_CLOSE:
+                DestroyWindow(window_);
+                return 0;
+            case WM_DESTROY:
+                PostQuitMessage(0);
+                return 0;
+            case WM_NCDESTROY:
+                {
+                const auto handle = std::exchange(window_, nullptr);
+                RemovePropW(handle, native_appearance_property);
+                SetWindowLongPtrW(handle, GWLP_USERDATA, 0);
+                return DefWindowProcW(handle, message, wparam, lparam);
+                }
+            case WM_GETMINMAXINFO:
+                {
+                auto &     limits       = *reinterpret_cast <MINMAXINFO *>(lparam);
+                const UINT window_dpi   = GetDpiForWindow(window_);
+                const UINT dpi          = window_dpi ? window_dpi : USER_DEFAULT_SCREEN_DPI;
+                limits . ptMinTrackSize = {MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
+                MONITORINFO monitor{sizeof(monitor)};
+                if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor))
+                    {
+                    const auto & work  = monitor . rcWork;
+                    RECT         outer = work;
+                    if (caption_drag_)
+                        {
+                        // Windows still insets the client area by the resize frame with a custom caption.
+                        // Maximize those invisible margins beyond the work area so the client reaches its edges.
+                        const auto style          = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
+                        const auto extended_style = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
+                        AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, dpi);
+                        }
+                    limits . ptMaxPosition      = {outer . left - monitor . rcMonitor . left, outer . top - monitor . rcMonitor . top};
+                    limits . ptMaxSize          = {outer . right - outer . left, outer . bottom - outer . top};
+                    limits . ptMinTrackSize . x = std::min(limits . ptMinTrackSize . x, (work . right - work . left) / 2);
+                    limits . ptMinTrackSize . y = std::min(limits . ptMinTrackSize . y, (work . bottom - work . top) / 2);
+                    }
+                return 0;
+                }
+            case WM_PAINT:
+                {
+                PAINTSTRUCT paint{};
+                BeginPaint(window_, &paint);
+                EndPaint(window_, &paint);
+                redraw_ = true;
+                return 0;
+                }
+            case WM_MOVE:
+            case WM_SIZE:
+                redraw_ = true;
+                return 0;
+            default:
+                return DefWindowProcW(window_, message, wparam, lparam);
+            }
+        }
+
+    void Window::begin_mouse_look(POINT position)
+        {
+        INPUT_MESSAGE_SOURCE source{};
+        const bool           hardware_mouse = GetCurrentInputMessageSource(&source) && source . originId == IMO_HARDWARE;
+        if (GetForegroundWindow() == window_)
+            SetFocus(window_);
+        SetCapture(window_);
+        if (GetCapture() != window_)
+            {
+            return;
+            }
+        looking_ = true;
+        mouse_   = position;
+        // Injected mouse input can move the system cursor without supplying raw motion.
+        if (!hardware_mouse)
+            {
+            return;
+            }
+        const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0, window_};
+        raw_mouse_registered_ = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+        if (!raw_mouse_registered_)
+            {
+            core::log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
+            }
+        }
+
+    void Window::end_mouse_look()
+        {
+        looking_ = false;
+        absolute_mouse_ . reset();
+        if (std::exchange(raw_mouse_registered_, false))
+            {
+            const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_REMOVE, nullptr};
+            RegisterRawInputDevices(&device, 1, sizeof(device));
+            }
+        }
+
+    void Window::read_raw_mouse(HRAWINPUT handle)
+        {
+        RAWINPUT   data{};
+        UINT       size   = sizeof(data);
+        const UINT copied = GetRawInputData(handle, RID_INPUT, &data, &size, sizeof(RAWINPUTHEADER));
+        if (copied == static_cast <UINT>(-1) || copied < offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) ||
+            data . header . dwType != RIM_TYPEMOUSE)
+            {
+            return;
+            }
+        const auto & mouse = data . data . mouse;
+        if ((mouse . usFlags & MOUSE_MOVE_ABSOLUTE) == 0)
+            {
+            add_mouse_delta({mouse . lLastX, mouse . lLastY});
+            absolute_mouse_ . reset();
+            return;
+            }
+        const POINT position = raw_mouse_position(mouse);
+        if (absolute_mouse_ && absolute_mouse_->device == data . header . hDevice)
+        {
+            const POINT previous = absolute_mouse_ -> position;
+            add_mouse_delta({position . x - previous . x, position . y - previous . y});
+        }
+        absolute_mouse_ = AbsoluteMouseSample{data . header . hDevice, position};
+        }
+
+    void Window::add_mouse_delta(POINT delta)
+        {
+        const auto add = [](LONG current, LONG movement)
+            {
+            constexpr auto low  = static_cast <long long>(std::numeric_limits <LONG>::min());
+            constexpr auto high = static_cast <long long>(std::numeric_limits <LONG>::max());
+            return static_cast <LONG>(std::clamp(static_cast <long long>(current) + movement, low, high));
+            };
+        mouse_delta_ . x = add(mouse_delta_ . x, delta . x);
+        mouse_delta_ . y = add(mouse_delta_ . y, delta . y);
+        }
+
+    void Window::cancel_pointer_interaction()
+        {
+        if (looking_)
+            {
+            end_mouse_look();
+            }
+        mouse_delta_ = {};
+        if (std::exchange(dragging_, false))
+            {
+            pointer_events_ . push_back({PointerPhase::Cancel, {}});
+            }
+        const bool ui_captured = std::exchange(ui_capture_, false);
+        if (ui_captured && ui_input_)
+            {
+            ui_input_({ui::InputType::PointerCancel, {}});
+            }
+        if (window_ && GetCapture() == window_)
+        {
+            ReleaseCapture();
+        }
+        }
+
+    std::optional <LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM lparam)
+        {
+        POINT window_point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        if (message == WM_MOUSEWHEEL)
+            ScreenToClient(window_, &window_point);
+        const POINT point{window_point . x - scene_region_ . left, window_point . y - scene_region_ . top};
+        const bool  shift   = GetKeyState(VK_SHIFT) < 0;
+        const bool  control = GetKeyState(VK_CONTROL) < 0;
+        const bool  alt     = GetKeyState(VK_MENU) < 0;
+        const auto  route   = [&](ui::InputType type, ui::PointerButton button = ui::PointerButton::None, unsigned clicks = 1)
+            {
+            if (!ui_input_)
+                return false;
+            const float    scale = dpi_scale();
+            ui::InputEvent event{type, {window_point . x / scale, window_point . y / scale}, button};
+            event . shift   = shift;
+            event . control = control;
+            event . alt     = alt;
+            event . clicks  = clicks;
+            if (type == ui::InputType::Wheel)
+                event . wheel = float(GET_WHEEL_DELTA_WPARAM(wparam)) / WHEEL_DELTA;
+            if (type == ui::InputType::KeyDown || type == ui::InputType::KeyUp)
+                event . key = static_cast <unsigned>(wparam);
+            if (type == ui::InputType::Text)
+                event . character = static_cast <wchar_t>(wparam);
+            return ui_input_(event);
+            };
+        using enum ui::InputType;
+        using enum ui::PointerButton;
+        const auto over_scene = [&] { return scene_hit_ && scene_hit_(window_point); };
+        const auto ime_update = [&](LPARAM flags)
+            {
+            if (!ui_input_ || !caret_)
+                return false;
+            const auto caret = caret_();
+            if (!caret)
+                return false;
+            const auto context = ImmGetContext(window_);
+            if (!context)
+                return false;
+            struct Release
+                {
+                HWND window;
+                HIMC context;
+                ~Release() { ImmReleaseContext(window, context); }
+                }      release{window_, context};
+            const auto composition = [context](DWORD kind)
+                {
+                const auto   bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
+                std::wstring value(bytes > 0 ? static_cast <std::size_t>(bytes) / sizeof(wchar_t) : 0, L'\0');
+                if (!value . empty())
+                    {
+                    const auto read = ImmGetCompositionStringW(context, kind, value . data(), static_cast <DWORD>(bytes));
+                    value . resize(read > 0 ? static_cast <std::size_t>(read) / sizeof(wchar_t) : 0);
+                    }
+                return value;
+                };
+            if (flags & GCS_RESULTSTR)
+                {
+                const auto value = composition(GCS_RESULTSTR);
+                if (!value . empty())
+                    ui_input_({.type = CompositionCommit, .position = {}, .text = value});
+                }
+            if (flags & (GCS_COMPSTR | GCS_CURSORPOS))
+                {
+                const auto value    = composition(GCS_COMPSTR);
+                const auto position = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
+                ui_input_(
+                          {
+                          .type              = CompositionUpdate,
+                          .position          = {},
+                          .text              = value,
+                          .composition_caret = static_cast <std::size_t>(std::max(0L, position))
+                          }
+                         );
+                }
+            const auto    bounds = caret_() . value_or(*caret);
+            const float   scale  = dpi_scale();
+            const POINT   insertion{std::lround(bounds . x * scale), std::lround(bounds . bottom() * scale)};
+            CANDIDATEFORM candidate{
+                    0,
+                    CFS_EXCLUDE,
+                    insertion,
+                    {insertion . x, std::lround(bounds . y * scale), insertion . x + 1, insertion . y}
+                    };
+            ImmSetCandidateWindow(context, &candidate);
+            return true;
+            };
+        const auto route_text = [&](std::wstring_view value)
+            {
+            if (ui_input_ && !value . empty())
+                ui_input_({.type = Text, .position = {}, .text = value});
+            };
+        switch (message)
+            {
+            case WM_KEYDOWN:
+                if (wparam == VK_PROCESSKEY || (ime_composing_ &&
+                                                (wparam == VK_RETURN || wparam == VK_ESCAPE || wparam == VK_TAB ||
+                                                 wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_UP || wparam == VK_DOWN)))
+                    {
+                    return std::nullopt;
+                    }
+                if (!route(KeyDown) && scene_focused_ && !shift && !control && !alt &&
+                    wparam < pressed_ . size() && !(lparam & (1LL << 30)))
+                    {
+                    pressed_[wparam] = true;
+                    }
+                return 0;
+            case WM_KEYUP:
+                route(KeyUp);
+                return 0;
+            case WM_CHAR:
+                {
+                const auto code = static_cast <wchar_t>(wparam);
+                if (code >= 0xd800 && code <= 0xdbff)
+                    {
+                    lead_surrogate_ = code;
+                    }
+                else
+                    {
+                    const auto lead = std::exchange(lead_surrogate_, wchar_t{});
+                    if (code >= 0xdc00 && code <= 0xdfff)
+                        {
+                        if (lead)
+                            {
+                            const wchar_t pair[]{lead, code};
+                            route_text({pair, 2});
+                            }
+                        }
+                    else if (code >= L' ' && code != 0x7f)
+                        {
+                        route_text({&code, 1});
+                        }
+                    }
+                return 0;
+                }
+            case WM_IME_SETCONTEXT:
+                return DefWindowProcW(window_, message, wparam, lparam & ~ISC_SHOWUICOMPOSITIONWINDOW);
+            case WM_IME_STARTCOMPOSITION:
+                ime_composing_ = ime_update(0);
+                return ime_composing_ ? std::optional <LRESULT>{0} : std::nullopt;
+            case WM_IME_COMPOSITION:
+                return ime_update(lparam) ? std::optional <LRESULT>{0} : std::nullopt;
+            case WM_IME_ENDCOMPOSITION:
+                ime_composing_ = false;
+                return ui_input_ && ui_input_({CompositionEnd, {}}) ? std::optional <LRESULT>{0} : std::nullopt;
+            case WM_MOUSEWHEEL:
+                route(Wheel);
+                return 0;
+            case WM_MOUSELEAVE:
+                track_mouse_ = false;
+                route(PointerLeave);
+                return 0;
+            case WM_RBUTTONDOWN:
+                if (!dragging_ && !looking_ && !route(PointerDown, Right) && over_scene())
+                    {
+                    focus_scene();
+                    begin_mouse_look(point);
+                    }
+                return 0;
+            case WM_INPUT:
+                if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam)== RIM_INPUT)
+                {
+                    read_raw_mouse(reinterpret_cast <HRAWINPUT>(lparam));
+                }
+                // Foreground raw messages need the normal window-procedure cleanup.
+                return DefWindowProcW(window_, message, wparam, lparam);
+            case WM_MOUSEMOVE:
+                if (!track_mouse_)
+                    {
+                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window_, 0};
+                    track_mouse_ = TrackMouseEvent(&track) != FALSE;
+                    }
+                if (!looking_ && !dragging_)
+                    route(PointerMove);
+                if (looking_ && !raw_mouse_registered_)
+                    {
+                    add_mouse_delta({point . x - mouse_ . x, point . y - mouse_ . y});
+                    mouse_ = point;
+                    }
+                if (dragging_)
+                    {
+                    if (!pointer_events_ . empty() && pointer_events_ . back() . phase == PointerPhase::Drag)
+                        {
+                        pointer_events_ . back() . point = point;
+                        }
+                    else
+                        {
+                        pointer_events_ . push_back({PointerPhase::Drag, point});
+                        }
+                    }
+                return 0;
+            case WM_RBUTTONUP:
+                if (looking_)
+                    {
+                    end_mouse_look();
+                    if (GetCapture() == window_)
+                        {
+                        ReleaseCapture();
+                        }
+                    }
+                else
+                    route(PointerUp, Right);
+                return 0;
+            case WM_LBUTTONDBLCLK:
+            case WM_LBUTTONDOWN:
+                if (looking_)
+                    {
+                    return 0;
+                    }
+                if (GetForegroundWindow() == window_)
+                    SetFocus(window_);
+                if (route(PointerDown, Left, message == WM_LBUTTONDBLCLK ? 2u : 1u) || !over_scene())
+                    {
+                    scene_focused_ = false;
+                    return 0;
+                    }
+                focus_scene();
+                dragging_ = true;
+                pointer_events_ . push_back({PointerPhase::Press, point});
+                if (GetForegroundWindow() == window_)
+                    SetCapture(window_);
+                return 0;
+            case WM_LBUTTONUP:
+                if (std::exchange(dragging_, false))
+                    {
+                    pointer_events_ . push_back({PointerPhase::Release, point});
+                    if (GetCapture() == window_)
+                        ReleaseCapture();
+                    }
+                else
+                    route(PointerUp, Left);
+                return 0;
+            case WM_CAPTURECHANGED:
+                if (looking_ || dragging_ || ui_capture_)
+                    {
+                    cancel_pointer_interaction();
+                    }
+                return 0;
+            case WM_KILLFOCUS:
+                ime_composing_ = false;
+                lead_surrogate_ = 0;
+                cancel_pointer_interaction();
+                route(FocusLost);
+                return std::nullopt;
+            case WM_SETFOCUS:
+                route(FocusGained);
+                return std::nullopt;
+            default:
                 return std::nullopt;
             }
-            if (!route(KeyDown) && scene_focused_ && !shift && !control && !alt &&
-                wparam < pressed_.size() && !(lparam & (1LL << 30))) {
-                pressed_[wparam] = true;
-            }
-            return 0;
-        case WM_KEYUP:
-            route(KeyUp);
-            return 0;
-        case WM_CHAR: {
-            const auto code = static_cast<wchar_t>(wparam);
-            if (code >= 0xd800 && code <= 0xdbff) {
-                lead_surrogate_ = code;
-            } else {
-                const auto lead = std::exchange(lead_surrogate_, wchar_t{});
-                if (code >= 0xdc00 && code <= 0xdfff) {
-                    if (lead) {
-                        const wchar_t pair[]{lead, code};
-                        route_text({pair, 2});
-                    }
-                } else if (code >= L' ' && code != 0x7f) {
-                    route_text({&code, 1});
-                }
-            }
-            return 0;
         }
-        case WM_IME_SETCONTEXT:
-            return DefWindowProcW(window_, message, wparam, lparam & ~ISC_SHOWUICOMPOSITIONWINDOW);
-        case WM_IME_STARTCOMPOSITION:
-            ime_composing_ = ime_update(0);
-            return ime_composing_ ? std::optional<LRESULT>{0} : std::nullopt;
-        case WM_IME_COMPOSITION:
-            return ime_update(lparam) ? std::optional<LRESULT>{0} : std::nullopt;
-        case WM_IME_ENDCOMPOSITION:
-            ime_composing_ = false;
-            return ui_input_ && ui_input_({CompositionEnd, {}}) ? std::optional<LRESULT>{0} : std::nullopt;
-        case WM_MOUSEWHEEL:
-            route(Wheel);
-            return 0;
-        case WM_MOUSELEAVE:
-            track_mouse_ = false;
-            route(PointerLeave);
-            return 0;
-        case WM_RBUTTONDOWN:
-            if (!dragging_ && !looking_ && !route(PointerDown, Right) && over_scene()) {
-                focus_scene();
-                begin_mouse_look(point);
-            }
-            return 0;
-        case WM_INPUT:
-            if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT) {
-                read_raw_mouse(reinterpret_cast<HRAWINPUT>(lparam));
-            }
-            // Foreground raw messages need the normal window-procedure cleanup.
-            return DefWindowProcW(window_, message, wparam, lparam);
-        case WM_MOUSEMOVE:
-            if (!track_mouse_) {
-                TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window_, 0};
-                track_mouse_ = TrackMouseEvent(&track) != FALSE;
-            }
-            if (!looking_ && !dragging_) route(PointerMove);
-            if (looking_ && !raw_mouse_registered_) {
-                add_mouse_delta({point.x - mouse_.x, point.y - mouse_.y});
-                mouse_ = point;
-            }
-            if (dragging_) {
-                if (!pointer_events_.empty() && pointer_events_.back().phase == PointerPhase::Drag) {
-                    pointer_events_.back().point = point;
-                } else {
-                    pointer_events_.push_back({PointerPhase::Drag, point});
-                }
-            }
-            return 0;
-        case WM_RBUTTONUP:
-            if (looking_) {
-                end_mouse_look();
-                if (GetCapture() == window_) {
-                    ReleaseCapture();
-                }
-            } else route(PointerUp, Right);
-            return 0;
-        case WM_LBUTTONDBLCLK:
-        case WM_LBUTTONDOWN:
-            if (looking_) {
-                return 0;
-            }
-            if (GetForegroundWindow() == window_) SetFocus(window_);
-            if (route(PointerDown, Left, message == WM_LBUTTONDBLCLK ? 2u : 1u) || !over_scene()) {
-                scene_focused_ = false;
-                return 0;
-            }
-            focus_scene();
-            dragging_ = true;
-            pointer_events_.push_back({PointerPhase::Press, point});
-            if (GetForegroundWindow() == window_) SetCapture(window_);
-            return 0;
-        case WM_LBUTTONUP:
-            if (std::exchange(dragging_, false)) {
-                pointer_events_.push_back({PointerPhase::Release, point});
-                if (GetCapture() == window_) ReleaseCapture();
-            } else route(PointerUp, Left);
-            return 0;
-        case WM_CAPTURECHANGED:
-            if (looking_ || dragging_ || ui_capture_) {
-                cancel_pointer_interaction();
-            }
-            return 0;
-        case WM_KILLFOCUS:
-            ime_composing_ = false;
-            lead_surrogate_ = 0;
-            cancel_pointer_interaction();
-            route(FocusLost);
-            return std::nullopt;
-        case WM_SETFOCUS:
-            route(FocusGained);
-            return std::nullopt;
-        default:
-            return std::nullopt;
-    }
-}
-
-} // namespace tajs::platform
+    } // namespace tajs::platform

@@ -26,476 +26,712 @@
 #include <algorithm>
 #include <limits>
 
-namespace {
-namespace core = tajs::core;
-namespace assets = tajs::assets;
-using namespace tajs::renderer;
+namespace
+    {
+    namespace core = tajs::core;
+    namespace assets = tajs::assets;
+    using namespace tajs::renderer;
 
-void open_application_log(bool validation) noexcept {
-    try {
-        const auto time = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        const auto name = std::format(L"TajsEngine-{:%Y%m%dT%H%M%S}Z-{}.log", time, GetCurrentProcessId());
-        const auto destination = tajs::editor::editor_preferences_path().parent_path() / L"logs" / name;
-        core::open_log(destination, validation ? core::LogLevel::Debug : core::LogLevel::Info);
-    } catch (...) {
-        // The editor and command line remain usable without a writable log.
-    }
-}
+    void open_application_log(bool validation) noexcept
+        {
+        try
+            {
+            const auto time        = std::chrono::floor <std::chrono::milliseconds>(std::chrono::system_clock::now());
+            const auto name        = std::format(L"TajsEngine-{:%Y%m%dT%H%M%S}Z-{}.log", time, GetCurrentProcessId());
+            const auto destination = tajs::editor::editor_preferences_path() . parent_path() / L"logs" / name;
+            core::open_log(destination, validation ? core::LogLevel::Debug : core::LogLevel::Info);
+            }
+        catch (...)
+            {
+            // The editor and command line remain usable without a writable log.
+            }
+        }
 
-struct Options {
-    tajs::capture::CaptureOptions capture;
-    std::vector<tajs::scene::PropertyEdit> edits;
-    std::filesystem::path save_level;
-    std::filesystem::path ui_script;
-    bool help = false;
-    bool list_properties = false;
-    bool list_render_settings = false;
-    bool list_setting_schema = false;
-    std::filesystem::path import_asset;
-    std::optional<assets::AssetId> import_target;
-    bool relink_source = false;
-    bool managed_source = false;
-    bool allow_index_matches = false;
-    bool replace_imported_hierarchy = false;
-    std::filesystem::path native_project;
-    std::optional<std::string> initialize_project;
-    std::vector<std::filesystem::path> content_roots;
-    std::filesystem::path levels_root;
-    std::optional<assets::AssetId> place_asset;
-    std::optional<assets::AssetId> find_references;
-    struct AssetPropertyEdit {
-        assets::AssetId id;
-        std::string property;
-        std::optional<std::string> value;
-    };
-    std::vector<AssetPropertyEdit> asset_edits;
-    struct RenderEdit {
-        std::string property;
-        std::optional<std::string> value;
-    };
-    std::vector<RenderEdit> render_edits;
-    bool list_assets = false;
-};
+    struct Options
+        {
+        tajs::capture::CaptureOptions           capture;
+        std::vector <tajs::scene::PropertyEdit> edits;
+        std::filesystem::path                   save_level;
+        std::filesystem::path                   ui_script;
+        bool                                    help                 = false;
+        bool                                    list_properties      = false;
+        bool                                    list_render_settings = false;
+        bool                                    list_setting_schema  = false;
+        std::filesystem::path                   import_asset;
+        std::optional <assets::AssetId>         import_target;
+        bool                                    relink_source              = false;
+        bool                                    managed_source             = false;
+        bool                                    allow_index_matches        = false;
+        bool                                    replace_imported_hierarchy = false;
+        std::filesystem::path                   native_project;
+        std::optional <std::string>             initialize_project;
+        std::vector <std::filesystem::path>     content_roots;
+        std::filesystem::path                   levels_root;
+        std::optional <assets::AssetId>         place_asset;
+        std::optional <assets::AssetId>         find_references;
 
-template<class Number>
-Number parse_ascii_number(std::wstring_view value, const char *error) {
-    if (value.starts_with(L'+')) {
-        value.remove_prefix(1);
-    }
-    if (value.empty() || value.find_first_not_of(L"0123456789.-+eE") != std::wstring_view::npos) {
-        throw std::runtime_error(error);
-    }
-    std::string text;
-    text.reserve(value.size());
-    for (const wchar_t character : value) {
-        text.push_back(static_cast<char>(character));
-    }
-    Number number{};
-    const auto end = text.data() + text.size();
-    const auto result = std::from_chars(text.data(), end, number);
-    if (result.ec != std::errc{} || result.ptr != end) {
-        throw std::runtime_error(error);
-    }
-    return number;
-}
+        struct AssetPropertyEdit
+            {
+            assets::AssetId             id;
+            std::string                 property;
+            std::optional <std::string> value;
+            };
 
-unsigned positive_number(std::wstring_view value, unsigned maximum, const char *name) {
-    if (value.empty() || value.find_first_not_of(L"0123456789") != std::wstring_view::npos) {
-        throw std::runtime_error(std::format("{} must be a positive integer.", name));
-    }
-    const std::wstring number(value);
-    const auto result = std::wcstoul(number.c_str(), nullptr, 10);
-    if (result == 0 || result > maximum) {
-        throw std::runtime_error(std::format("{} must be between 1 and {}.", name, maximum));
-    }
-    return static_cast<unsigned>(result);
-}
+        std::vector <AssetPropertyEdit> asset_edits;
 
-tajs::scene::EntityId entity_id(std::wstring_view value) {
-    const auto id = parse_ascii_number<tajs::scene::EntityId>(value, "Entity ID must be a nonzero decimal integer.");
-    if (id == 0) {
-        throw std::runtime_error("Entity ID must be a nonzero decimal integer.");
-    }
-    return id;
-}
+        struct RenderEdit
+            {
+            std::string                 property;
+            std::optional <std::string> value;
+            };
 
-Options parse_options(int argc, wchar_t **argv) {
-    Options options;
-    auto &capture = options.capture;
-    for (int index = 1; index < argc; ++index) {
-        const std::wstring_view option(argv[index]);
-        auto flag = option;
-        if (option == L"--scene") flag = L"--open";
-        if (option == L"--save-scene") flag = L"--save-level";
-        if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" ||
-            flag == L"--save-level" || flag == L"--ui-script" || flag == L"--import-asset" ||
-            flag == L"--project") {
-            if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
-                throw std::runtime_error("Expected a path after a file or directory option.");
+        std::vector <RenderEdit> render_edits;
+        bool                     list_assets = false;
+        };
+
+    template <class Number> Number parse_ascii_number(std::wstring_view value, const char * error)
+        {
+        if (value . starts_with(L'+'))
+            {
+            value . remove_prefix(1);
             }
-            if (flag == L"--open") {
-                capture.input = argv[index];
-            } else if (flag == L"--capture-dir") {
-                capture.capture_directory = argv[index];
-            } else if (flag == L"--capture-report") {
-                capture.report_path = argv[index];
-            } else if (flag == L"--ui-script") {
-                options.ui_script = argv[index];
-            } else if (flag == L"--import-asset") {
-                options.import_asset = argv[index];
-            } else if (flag == L"--project") {
-                options.native_project = argv[index];
-            } else {
-                options.save_level = argv[index];
+        if (value . empty() || value . find_first_not_of(L"0123456789.-+eE") != std::wstring_view::npos)
+            {
+            throw std::runtime_error(error);
             }
-        } else if (flag == L"--init-project") {
-            if (++index == argc) throw std::runtime_error("--init-project requires a project name.");
-            options.initialize_project = tajs::editor::utf8(argv[index]);
-        } else if (flag == L"--content-root" || flag == L"--levels-root") {
-            if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
-                throw std::runtime_error("Expected a relative directory after the project layout option.");
+        std::string text;
+        text . reserve(value . size());
+        for (const wchar_t character : value)
+            {
+            text . push_back(static_cast <char>(character));
             }
-            if (flag == L"--content-root") options.content_roots.emplace_back(argv[index]);
-            else if (options.levels_root.empty()) options.levels_root = argv[index];
-            else throw std::invalid_argument("Specify one Levels root.");
-        } else if (flag == L"--reimport-asset" || flag == L"--relink-source") {
-            const bool relink = flag == L"--relink-source";
-            if (argc - index <= (relink ? 2 : 1) || options.import_target) {
-                throw std::runtime_error("Expected one --reimport-asset ID or --relink-source ID FILE.");
+        Number     number{};
+        const auto end    = text . data() + text . size();
+        const auto result = std::from_chars(text . data(), end, number);
+        if (result . ec != std::errc{} || result . ptr != end)
+            {
+            throw std::runtime_error(error);
             }
-            options.import_target = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
-            options.relink_source = relink;
-            if (relink) {
-                const std::wstring_view path(argv[++index]);
-                if (path.empty() || path.starts_with(L"--")) throw std::runtime_error("Relinking requires a source file.");
-                options.import_asset = path;
+        return number;
+        }
+
+    unsigned positive_number(std::wstring_view value, unsigned maximum, const char * name)
+        {
+        if (value . empty() || value . find_first_not_of(L"0123456789") != std::wstring_view::npos)
+            {
+            throw std::runtime_error(std::format("{} must be a positive integer.", name));
             }
-        } else if (flag == L"--managed-source") {
-            options.managed_source = true;
-        } else if (flag == L"--allow-index-matches") {
-            options.allow_index_matches = true;
-        } else if (flag == L"--replace-imported-hierarchy") {
-            options.replace_imported_hierarchy = true;
-        } else if (flag == L"--set-property" || flag == L"--reset-property") {
-            const bool set = flag == L"--set-property";
-            if (argc - index <= (set ? 3 : 2)) {
-                throw std::runtime_error(set ? "--set-property expects ENTITY PROPERTY VALUE."
-                                             : "--reset-property expects ENTITY PROPERTY.");
+        const std::wstring number(value);
+        const auto         result = std::wcstoul(number . c_str(), nullptr, 10);
+        if (result == 0 || result > maximum)
+            {
+            throw std::runtime_error(std::format("{} must be between 1 and {}.", name, maximum));
             }
-            const auto entity = entity_id(argv[++index]);
-            auto property = tajs::editor::utf8(argv[++index]);
-            auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.edits.push_back({entity, std::move(property), std::move(value)});
-        } else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property") {
-            const bool set = flag == L"--set-asset-property";
-            if (argc - index <= (set ? 3 : 2)) throw std::runtime_error("Expected ASSET_ID PROPERTY [VALUE].");
-            const auto id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
-            auto property = tajs::editor::utf8(argv[++index]);
-            auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.asset_edits.push_back({id, std::move(property), std::move(value)});
-        } else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting") {
-            const bool set = flag == L"--set-render-setting";
-            if (argc - index <= (set ? 2 : 1)) throw std::runtime_error("Expected render setting KEY [VALUE].");
-            auto property = tajs::editor::utf8(argv[++index]);
-            auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.render_edits.push_back({std::move(property), std::move(value)});
-        } else if (flag == L"--place-asset") {
-            if (++index == argc) throw std::runtime_error("Expected an asset ID after --place-asset.");
-            options.place_asset = assets::parse_asset_id(tajs::editor::utf8(argv[index]));
-        } else if (flag == L"--find-references") {
-            if (++index == argc) throw std::runtime_error("Expected an asset ID after --find-references.");
-            options.find_references = assets::parse_asset_id(tajs::editor::utf8(argv[index]));
-        } else if (flag == L"--list-assets") {
-            options.list_assets = true;
-        } else if (flag == L"--list-properties") {
-            options.list_properties = true;
-        } else if (flag == L"--list-render-settings") {
-            options.list_render_settings = true;
-        } else if (flag == L"--list-setting-schema") {
-            options.list_setting_schema = true;
-        } else if (flag == L"--all-levels") {
-            capture.all_levels = true;
-        } else if (flag == L"--warp") {
-            capture.warp = true;
-        } else if (flag == L"--validate") {
-            capture.validation = true;
-        } else if (flag == L"--no-ao") {
-            capture.ambient_occlusion = false;
-        } else if (flag == L"--no-gpu-culling") {
-            capture.gpu_frustum_culling = false;
-        } else if (flag == L"--reflections") {
-            capture.screen_reflections = true;
-        } else if (flag == L"--linear") {
-            capture.linear_capture = true;
-        } else if (flag == L"--path-samples" || flag == L"--size" ||
-                   flag == L"--output" || flag == L"--technique") {
-            if (++index == argc) {
-                throw std::runtime_error("Expected a value after a capture option.");
+        return static_cast <unsigned>(result);
+        }
+
+    tajs::scene::EntityId entity_id(std::wstring_view value)
+        {
+        const auto id = parse_ascii_number <tajs::scene::EntityId>(value, "Entity ID must be a nonzero decimal integer.");
+        if (id == 0)
+            {
+            throw std::runtime_error("Entity ID must be a nonzero decimal integer.");
             }
-            const std::wstring_view value(argv[index]);
-            if (flag == L"--path-samples") {
-                capture.path_samples = positive_number(value, tajs::scene::RenderSettings::max_reference_samples,
-                                                       "Path sample count");
-            } else if (flag == L"--size") {
-                const auto separator = value.find(L'x');
-                if (separator == std::wstring_view::npos) {
-                    throw std::runtime_error("Capture size must use WIDTHxHEIGHT.");
+        return id;
+        }
+
+    Options parse_options(int argc, wchar_t ** argv)
+        {
+        Options options;
+        auto &  capture = options . capture;
+        for (int index = 1; index < argc; ++index)
+            {
+            const std::wstring_view option(argv[index]);
+            auto                    flag = option;
+            if (option == L"--scene")
+                flag = L"--open";
+            if (option == L"--save-scene")
+                flag = L"--save-level";
+            if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" ||
+                flag == L"--save-level" || flag == L"--ui-script" || flag == L"--import-asset" ||
+                flag == L"--project")
+                {
+                if (++index == argc || std::wstring_view(argv[index]) . starts_with(L"--") || !argv[index][0])
+                    {
+                    throw std::runtime_error("Expected a path after a file or directory option.");
+                    }
+                if (flag == L"--open")
+                    {
+                    capture . input = argv[index];
+                    }
+                else if (flag == L"--capture-dir")
+                    {
+                    capture . capture_directory = argv[index];
+                    }
+                else if (flag == L"--capture-report")
+                    {
+                    capture . report_path = argv[index];
+                    }
+                else if (flag == L"--ui-script")
+                    {
+                    options . ui_script = argv[index];
+                    }
+                else if (flag == L"--import-asset")
+                    {
+                    options . import_asset = argv[index];
+                    }
+                else if (flag == L"--project")
+                    {
+                    options . native_project = argv[index];
+                    }
+                else
+                    {
+                    options . save_level = argv[index];
+                    }
                 }
-                const auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
-                capture.width = positive_number(value.substr(0, separator), limit, "Width");
-                capture.height = positive_number(value.substr(separator + 1), limit, "Height");
-            } else if (flag == L"--output") {
-                const auto output = std::ranges::find_if(outputs, [&](const auto &item) { return value == item.file_stem; });
-                if (output == outputs.end() || output->stage == Stage::Reference) {
-                    throw std::runtime_error("Unknown raster output. Use --path-samples for the path reference.");
+            else if (flag == L"--init-project")
+                {
+                if (++index == argc)
+                    throw std::runtime_error("--init-project requires a project name.");
+                options . initialize_project = tajs::editor::utf8(argv[index]);
                 }
-                capture.output = static_cast<Output>(output - outputs.begin());
-            } else {
-                const auto technique = std::ranges::find_if(techniques, [&](const auto &item) { return value == item.file_stem; });
-                if (technique == techniques.end()) {
-                    throw std::runtime_error("Expected hard, filtered, soft, or ray after --technique.");
+            else if (flag == L"--content-root" || flag == L"--levels-root")
+                {
+                if (++index == argc || std::wstring_view(argv[index]) . starts_with(L"--") || !argv[index][0])
+                    {
+                    throw std::runtime_error("Expected a relative directory after the project layout option.");
+                    }
+                if (flag == L"--content-root")
+                    options . content_roots . emplace_back(argv[index]);
+                else if (options . levels_root . empty())
+                    options . levels_root = argv[index];
+                else
+                    throw std::invalid_argument("Specify one Levels root.");
                 }
-                capture.technique = static_cast<Technique>(technique - techniques.begin());
+            else if (flag == L"--reimport-asset" || flag == L"--relink-source")
+                {
+                const bool relink = flag == L"--relink-source";
+                if (argc - index <= (relink ? 2 : 1) || options . import_target)
+                    {
+                    throw std::runtime_error("Expected one --reimport-asset ID or --relink-source ID FILE.");
+                    }
+                options . import_target = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
+                options . relink_source = relink;
+                if (relink)
+                    {
+                    const std::wstring_view path(argv[++index]);
+                    if (path . empty() || path . starts_with(L"--"))
+                        throw std::runtime_error("Relinking requires a source file.");
+                    options . import_asset = path;
+                    }
+                }
+            else if (flag == L"--managed-source")
+                {
+                options . managed_source = true;
+                }
+            else if (flag == L"--allow-index-matches")
+                {
+                options . allow_index_matches = true;
+                }
+            else if (flag == L"--replace-imported-hierarchy")
+                {
+                options . replace_imported_hierarchy = true;
+                }
+            else if (flag == L"--set-property" || flag == L"--reset-property")
+                {
+                const bool set = flag == L"--set-property";
+                if (argc - index <= (set ? 3 : 2))
+                    {
+                    throw std::runtime_error(
+                                             set ?
+                                                 "--set-property expects ENTITY PROPERTY VALUE." :
+                                                 "--reset-property expects ENTITY PROPERTY."
+                                            );
+                    }
+                const auto entity   = entity_id(argv[++index]);
+                auto       property = tajs::editor::utf8(argv[++index]);
+                auto       value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
+                options . edits . push_back({entity, std::move(property), std::move(value)});
+                }
+            else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property")
+                {
+                const bool set = flag == L"--set-asset-property";
+                if (argc - index <= (set ? 3 : 2))
+                    throw std::runtime_error("Expected ASSET_ID PROPERTY [VALUE].");
+                const auto id       = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
+                auto       property = tajs::editor::utf8(argv[++index]);
+                auto       value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
+                options . asset_edits . push_back({id, std::move(property), std::move(value)});
+                }
+            else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting")
+                {
+                const bool set = flag == L"--set-render-setting";
+                if (argc - index <= (set ? 2 : 1))
+                    throw std::runtime_error("Expected render setting KEY [VALUE].");
+                auto property = tajs::editor::utf8(argv[++index]);
+                auto value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
+                options . render_edits . push_back({std::move(property), std::move(value)});
+                }
+            else if (flag == L"--place-asset")
+                {
+                if (++index == argc)
+                    throw std::runtime_error("Expected an asset ID after --place-asset.");
+                options . place_asset = assets::parse_asset_id(tajs::editor::utf8(argv[index]));
+                }
+            else if (flag == L"--find-references")
+                {
+                if (++index == argc)
+                    throw std::runtime_error("Expected an asset ID after --find-references.");
+                options . find_references = assets::parse_asset_id(tajs::editor::utf8(argv[index]));
+                }
+            else if (flag == L"--list-assets")
+                {
+                options . list_assets = true;
+                }
+            else if (flag == L"--list-properties")
+                {
+                options . list_properties = true;
+                }
+            else if (flag == L"--list-render-settings")
+                {
+                options . list_render_settings = true;
+                }
+            else if (flag == L"--list-setting-schema")
+                {
+                options . list_setting_schema = true;
+                }
+            else if (flag == L"--all-levels")
+                {
+                capture . all_levels = true;
+                }
+            else if (flag == L"--warp")
+                {
+                capture . warp = true;
+                }
+            else if (flag == L"--validate")
+                {
+                capture . validation = true;
+                }
+            else if (flag == L"--no-ao")
+                {
+                capture . ambient_occlusion = false;
+                }
+            else if (flag == L"--no-gpu-culling")
+                {
+                capture . gpu_frustum_culling = false;
+                }
+            else if (flag == L"--reflections")
+                {
+                capture . screen_reflections = true;
+                }
+            else if (flag == L"--linear")
+                {
+                capture . linear_capture = true;
+                }
+            else if (flag == L"--path-samples" || flag == L"--size" ||
+                     flag == L"--output" || flag == L"--technique")
+                {
+                if (++index == argc)
+                    {
+                    throw std::runtime_error("Expected a value after a capture option.");
+                    }
+                const std::wstring_view value(argv[index]);
+                if (flag == L"--path-samples")
+                    {
+                    capture . path_samples = positive_number(
+                                                             value,
+                                                             tajs::scene::RenderSettings::max_reference_samples,
+                                                             "Path sample count"
+                                                            );
+                    }
+                else if (flag == L"--size")
+                    {
+                    const auto separator = value . find(L'x');
+                    if (separator == std::wstring_view::npos)
+                        {
+                        throw std::runtime_error("Capture size must use WIDTHxHEIGHT.");
+                        }
+                    const auto limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+                    capture . width  = positive_number(value . substr(0, separator), limit, "Width");
+                    capture . height = positive_number(value . substr(separator + 1), limit, "Height");
+                    }
+                else if (flag == L"--output")
+                    {
+                    const auto output = std::ranges::find_if(outputs, [&](const auto & item) { return value == item . file_stem; });
+                    if (output == outputs . end() || output -> stage == Stage::Reference)
+                        {
+                        throw std::runtime_error("Unknown raster output. Use --path-samples for the path reference.");
+                        }
+                    capture . output = static_cast <Output>(output - outputs . begin());
+                    }
+                else
+                    {
+                    const auto technique = std::ranges::find_if(techniques, [&](const auto & item) { return value == item . file_stem; });
+                    if (technique == techniques . end())
+                        {
+                        throw std::runtime_error("Expected hard, filtered, soft, or ray after --technique.");
+                        }
+                    capture . technique = static_cast <Technique>(technique - techniques . begin());
+                    }
+                }
+            else if (flag == L"--timings")
+                {
+                capture . timings = true;
+                }
+            else if (flag == L"--help")
+                {
+                options . help = true;
+                }
+            else
+                {
+                throw std::runtime_error("Unknown argument. Run TajsEngine --help.");
+                }
             }
-        } else if (flag == L"--timings") {
-            capture.timings = true;
-        } else if (flag == L"--help") {
-            options.help = true;
-        } else {
-            throw std::runtime_error("Unknown argument. Run TajsEngine --help.");
+        return options;
         }
-    }
-    return options;
-}
 
-std::filesystem::path assets_directory() {
-    std::wstring executable(32'768, L'\0');
-    const DWORD length = GetModuleFileNameW(nullptr, executable.data(), static_cast<DWORD>(executable.size()));
-    if (length == 0 || length >= executable.size()) {
-        throw std::runtime_error("Could not locate the viewer assets.");
-    }
-    executable.resize(length);
-    return std::filesystem::path(executable).parent_path() / L"assets";
-}
-
-void write_property_list(std::ostream &out) {
-    using namespace tajs::scene;
-    constexpr std::array kinds{"number", "linear_rgb", "boolean", "path"};
-    constexpr std::array units{"-", "m", "cd/m2"};
-    out << "property\ttype\tunit\treset\nname\tstring\t-\tfalse\n";
-    for (const auto property : local_position_properties) {
-        out << property << "\tnumber\tm\tfalse\n";
-    }
-    for (const auto &property : static_mesh_properties) {
-        out << property.key << "\tboolean\t-\ttrue\n";
-    }
-    for (const auto key : local_rotation_properties) out << key << "\tnumber\tdegrees\tfalse\n";
-    for (const auto &group : {local_scale_properties, mesh_scale_properties, light_color_properties, light_direction_properties}) {
-        for (const auto key : group) out << key << "\tnumber\t-\tfalse\n";
-    }
-    out << "light.intensity\tnumber\tcd or lx\tfalse\n"
-           "light.range\tnumber\tm\tfalse\n"
-           "light.inner_angle\tnumber\tdegrees\tfalse\n"
-           "light.outer_angle\tnumber\tdegrees\tfalse\n"
-           "light.casts_shadows\tboolean\t-\tfalse\n";
-    for (const auto &material : material_properties) {
-        out << "material." << material.name << '\t' << kinds[static_cast<unsigned>(material.kind)]
-            << '\t' << units[static_cast<unsigned>(material.unit)] << "\ttrue\n";
-    }
-}
-
-void write_setting_schema() {
-    std::cout << "key\tscopes\ttype\tdefault\tunit\tconstraint\trestart_required\tdescription\n" << std::boolalpha;
-    const auto row = [](const core::SettingDefinition &value) {
-        std::cout << value.key << '\t' << core::format_setting_scopes(value.scopes) << '\t'
-                  << core::setting_value_type(value) << '\t' << core::format_setting_value(value.default_value) << '\t'
-                  << value.unit << '\t' << core::format_setting_constraint(value) << '\t'
-                  << value.restart_required << '\t' << value.description << '\n';
-    };
-    for (const auto &value : tajs::editor::editor_setting_schema()) row(value);
-    for (const auto &value : assets::derived_data_setting_schema()) row(value);
-    for (const auto &value : tajs::scene::render_setting_schema()) row(value);
-}
-
-void write_render_settings_list(const std::filesystem::path &source) {
-    namespace scene = tajs::scene;
-    const auto descriptor_path = scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
-    if (!descriptor_path) throw std::runtime_error("List render settings with --open FILE.tproject or FILE.tlevel in a project.");
-    const scene::NativeProject project(*descriptor_path);
-    const auto opened = project.read_level(scene::is_native_project(source) ? project.startup_level() : source);
-    const auto &document = opened.level.document;
-    const auto settings = scene::resolve_render_settings(project.descriptor().render_settings,
-                                                         {document.render_settings, document.render_overrides});
-    const auto &schema = scene::render_setting_schema();
-    std::cout << "setting\teffective_value\tscope\n" << std::boolalpha;
-    for (std::size_t index = 0; index < schema.size(); ++index) {
-        std::cout << schema[index].key << '\t';
-        std::visit([](auto value) { std::cout << value; }, scene::render_setting_value(settings.values, index));
-        std::cout << '\t' << scene::render_setting_scope_name(settings.scopes[index]) << '\n';
-    }
-}
-
-void apply_edits(const Options &options) {
-    namespace scene = tajs::scene;
-    const auto &input = options.capture.input;
-    const auto &output = options.save_level;
-    if (input.empty() || output.empty() || (options.edits.empty() && options.render_edits.empty())) {
-        throw std::runtime_error("Level authoring requires --open, at least one edit, and --save-level.");
-    }
-    if (!scene::is_native_project(input) && !scene::is_native_level(input)) throw std::runtime_error("Open a native project or level.");
-    const auto descriptor = scene::is_native_project(input) ? std::optional(input) : scene::find_native_project(input);
-    if (!descriptor) throw std::runtime_error("A native level edit needs its owning .tproject.");
-    scene::NativeProject project(*descriptor);
-    const auto opened = project.read_level(scene::is_native_project(input) ? project.startup_level() : input);
-    auto level = opened.level;
-    const auto references = scene::scene_asset_references(level.document);
-    const auto database = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
-    scene::apply_property_edits(level.document, options.edits);
-    for (const auto &edit : options.render_edits) {
-        scene::edit_level_render_setting(level.document, project.descriptor().render_settings, edit.property,
-            edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
-    }
-    static_cast<void>(scene::evaluate_world(level.document, database));
-    auto revisions = scene::project_asset_revisions(project);
-    scene::save_project_level(project, output, std::move(level.document), &opened, database, database, revisions);
-}
-
-void apply_project_render_edits(const Options &options) {
-    namespace scene = tajs::scene;
-    scene::NativeProject project(options.native_project);
-    auto settings = project.descriptor().render_settings;
-    for (const auto &edit : options.render_edits) {
-        scene::edit_render_setting(settings.defaults, edit.property,
-            edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
-    }
-    if (settings == project.descriptor().render_settings) return;
-    const auto write = project.settings_write(settings);
-    const assets::AssetDatabase unchanged;
-    auto revisions = scene::project_asset_revisions(project);
-    scene::write_project_changes(project, unchanged, unchanged, revisions, std::span(&write, 1));
-}
-
-void write_asset_row(assets::AssetId id, std::string_view kind, std::string_view name, std::uint64_t revision,
-                     std::span<const assets::AssetId> dependencies) {
-    std::cout << assets::asset_id_string(id) << '\t' << kind << '\t' << name << '\t' << revision << '\t';
-    std::string_view separator;
-    for (const auto dependency : dependencies) {
-        std::cout << separator << assets::asset_id_string(dependency);
-        separator = ",";
-    }
-    std::cout << '\n';
-}
-
-void author_native_assets(const Options &options) {
-    namespace scene = tajs::scene;
-    scene::NativeProject project(options.native_project);
-    auto &store = project.asset_store();
-    const bool importing = !options.import_asset.empty() || options.import_target.has_value();
-    std::vector<assets::AssetId> needed;
-    for (const auto &edit : options.asset_edits) needed.push_back(edit.id);
-    std::optional<scene::NativeLevelSnapshot> opened;
-    if (options.place_asset) {
-        if (importing || !options.asset_edits.empty() || options.save_level.empty()) {
-            throw std::runtime_error("Place an existing asset with --place-asset and --save-level FILE.tlevel.");
+    std::filesystem::path assets_directory()
+        {
+        std::wstring executable(32'768, L'\0');
+        const DWORD  length = GetModuleFileNameW(nullptr, executable . data(), static_cast <DWORD>(executable . size()));
+        if (length == 0 || length >= executable . size())
+            {
+            throw std::runtime_error("Could not locate the viewer assets.");
+            }
+        executable . resize(length);
+        return std::filesystem::path(executable) . parent_path() / L"assets";
         }
-        needed.push_back(*options.place_asset);
-        if (!options.capture.input.empty()) {
-            opened = project.read_level(options.capture.input);
-            const auto references = scene::scene_asset_references(opened->level.document);
-            needed.insert(needed.end(), references.begin(), references.end());
-        }
-    }
-    auto database = importing ? store.load_catalog() : assets::AssetDatabase::from_records(store.load_closure(needed));
-    const auto before = database;
-    auto revisions = scene::project_asset_revisions(project);
-    assets::NativeImportResult imported;
-    if (importing) {
-        const auto *target = options.import_target ? database.find(*options.import_target) : nullptr;
-        if (options.import_target && (!target || target->source.empty())) throw std::invalid_argument("Select an asset with an import source.");
-        const auto source = !options.import_asset.empty() ? options.import_asset : target->source;
-        const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
-        const bool managed = options.managed_source || std::ranges::any_of(database.records(), [&](const auto &record) {
-            return record.import_provenance && record.import_provenance->mode == assets::ImportSourceMode::Managed &&
-                   ((target && record.id == target->id) || _wcsicmp(record.source.c_str(), path.c_str()) == 0 ||
-                    _wcsicmp(record.import_provenance->original_source.c_str(), path.c_str()) == 0);
-        });
-        imported = assets::apply_native_import(database, assets::read_native_import(source,
-            target ? target->kind() : assets::AssetKind::StaticMesh, managed), {
-            .project_root = project.path().parent_path(),
-            .existing = options.import_target.value_or(assets::AssetId{}),
-            .mode = options.managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
-            .refresh = true,
-            .relink = options.relink_source,
-            .allow_index_matches = options.allow_index_matches,
-        });
-        if (imported.replace_hierarchy) {
-            if (options.replace_imported_hierarchy) {
-                assets::replace_imported_hierarchy(database, std::move(*imported.replace_hierarchy));
-            } else {
-                imported.diagnostics.emplace_back("Kept the existing Blueprint hierarchy. Use --replace-imported-hierarchy to replace it.");
+
+    void write_property_list(std::ostream & out)
+        {
+        using namespace tajs::scene;
+        constexpr std::array kinds{"number", "linear_rgb", "boolean", "path"};
+        constexpr std::array units{"-", "m", "cd/m2"};
+        out << "property\ttype\tunit\treset\nname\tstring\t-\tfalse\n";
+        for (const auto property : local_position_properties)
+            {
+            out << property << "\tnumber\tm\tfalse\n";
+            }
+        for (const auto & property : static_mesh_properties)
+            {
+            out << property . key << "\tboolean\t-\ttrue\n";
+            }
+        for (const auto key : local_rotation_properties)
+            out << key << "\tnumber\tdegrees\tfalse\n";
+        for (const auto & group : {local_scale_properties, mesh_scale_properties, light_color_properties, light_direction_properties})
+            {
+            for (const auto key : group)
+                out << key << "\tnumber\t-\tfalse\n";
+            }
+        out << "light.intensity\tnumber\tcd or lx\tfalse\n"
+                "light.range\tnumber\tm\tfalse\n"
+                "light.inner_angle\tnumber\tdegrees\tfalse\n"
+                "light.outer_angle\tnumber\tdegrees\tfalse\n"
+                "light.casts_shadows\tboolean\t-\tfalse\n";
+        for (const auto & material : material_properties)
+            {
+            out << "material." << material . name << '\t' << kinds[static_cast <unsigned>(material . kind)]
+                    << '\t' << units[static_cast <unsigned>(material . unit)] << "\ttrue\n";
             }
         }
-    }
-    for (const auto &edit : options.asset_edits) {
-        scene::LevelDocument unused;
-        const auto operation = edit.property == "geometry.weld_vertices" || edit.property == "collision.bounds_padding_m"
-            ? scene::AssetOperation::SetMeshBuildSetting : scene::AssetOperation::SetMaterialParameter;
-        scene::apply_asset_edit(unused, database, {.operation = operation,
-            .asset = edit.id, .property = edit.property, .value = edit.value});
-    }
-    if (importing || !options.asset_edits.empty()) {
-        scene::write_project_changes(project, before, database, revisions);
-    }
-    for (const auto &note : imported.diagnostics) std::cerr << note << '\n';
-    if (imported.asset) std::cout << "imported\t" << assets::asset_id_string(imported.asset) << '\n';
 
-    if (options.place_asset) {
-        auto level = opened ? opened->level.document : scene::create_default_level();
-        scene::place_asset(level, database, *options.place_asset);
-        static_cast<void>(scene::evaluate_world(level, database));
-        scene::save_project_level(project, options.save_level, std::move(level), opened ? &*opened : nullptr,
-                                  database, database, revisions);
-    }
-    if (options.find_references) {
-        std::cout << "kind\tid\tname\tpath\n";
-        for (const auto &reference : scene::find_project_references(&project, *options.find_references)) {
-            const auto kind = reference.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
-            std::cout << kind << '\t' << assets::asset_id_string(reference.owner) << '\t' << reference.name
-                      << '\t' << tajs::editor::utf8(reference.path.generic_wstring()) << '\n';
+    void write_setting_schema()
+        {
+        std::cout << "key\tscopes\ttype\tdefault\tunit\tconstraint\trestart_required\tdescription\n" << std::boolalpha;
+        const auto row = [](const core::SettingDefinition & value)
+            {
+            std::cout << value . key << '\t' << core::format_setting_scopes(value . scopes) << '\t'
+                    << core::setting_value_type(value) << '\t' << core::format_setting_value(value . default_value) << '\t'
+                    << value . unit << '\t' << core::format_setting_constraint(value) << '\t'
+                    << value . restart_required << '\t' << value . description << '\n';
+            };
+        for (const auto & value : tajs::editor::editor_setting_schema())
+            row(value);
+        for (const auto & value : assets::derived_data_setting_schema())
+            row(value);
+        for (const auto & value : tajs::scene::render_setting_schema())
+            row(value);
         }
-    }
-    if (!options.list_assets) return;
-    std::cout << "id\tkind\tname\trevision\tdependencies\n";
-    for (const auto &entry : store.entries()) {
-        const auto &metadata = entry.metadata;
-        const auto label = metadata.composition_role
-            ? (*metadata.composition_role == assets::CompositionRole::Scene ? "Scene" : "Blueprint")
-            : assets::asset_kind_name(metadata.kind);
-        write_asset_row(metadata.id, label, metadata.name,
-                        metadata.revision, metadata.dependencies);
-    }
-}
 
-} // namespace
+    void write_render_settings_list(const std::filesystem::path & source)
+        {
+        namespace scene = tajs::scene;
+        const auto descriptor_path = scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
+        if (!descriptor_path)
+            throw std::runtime_error("List render settings with --open FILE.tproject or FILE.tlevel in a project.");
+        const scene::NativeProject project(*descriptor_path);
+        const auto                 opened   = project . read_level(scene::is_native_project(source) ? project . startup_level() : source);
+        const auto &               document = opened . level . document;
+        const auto                 settings = scene::resolve_render_settings(
+                                                             project . descriptor() . render_settings,
+                                                             {document . render_settings, document . render_overrides}
+                                                            );
+        const auto & schema = scene::render_setting_schema();
+        std::cout << "setting\teffective_value\tscope\n" << std::boolalpha;
+        for (std::size_t index = 0; index < schema . size(); ++index)
+            {
+            std::cout << schema[index] . key << '\t';
+            std::visit([](auto value) { std::cout << value; }, scene::render_setting_value(settings . values, index));
+            std::cout << '\t' << scene::render_setting_scope_name(settings . scopes[index]) << '\n';
+            }
+        }
 
-int wmain(int argc, wchar_t **argv) {
-    bool interactive = false;
-    bool scripted = false;
+    void apply_edits(const Options & options)
+        {
+        namespace scene = tajs::scene;
+        const auto & input  = options . capture . input;
+        const auto & output = options . save_level;
+        if (input . empty() || output . empty() || (options . edits . empty() && options . render_edits . empty()))
+            {
+            throw std::runtime_error("Level authoring requires --open, at least one edit, and --save-level.");
+            }
+        if (!scene::is_native_project(input) && !scene::is_native_level(input))
+            throw std::runtime_error("Open a native project or level.");
+        const auto descriptor = scene::is_native_project(input) ? std::optional(input) : scene::find_native_project(input);
+        if (!descriptor)
+            throw std::runtime_error("A native level edit needs its owning .tproject.");
+        scene::NativeProject project(*descriptor);
+        const auto           opened     = project . read_level(scene::is_native_project(input) ? project . startup_level() : input);
+        auto                 level      = opened . level;
+        const auto           references = scene::scene_asset_references(level . document);
+        const auto           database   = assets::AssetDatabase::from_records(project . asset_store() . load_closure(references));
+        scene::apply_property_edits(level . document, options . edits);
+        for (const auto & edit : options . render_edits)
+            {
+            scene::edit_level_render_setting(
+                                             level . document,
+                                             project . descriptor() . render_settings,
+                                             edit . property,
+                                             edit . value ? std::optional <std::string_view>(*edit . value) : std::nullopt
+                                            );
+            }
+        static_cast <void>(scene::evaluate_world(level . document, database));
+        auto revisions = scene::project_asset_revisions(project);
+        scene::save_project_level(project, output, std::move(level . document), &opened, database, database, revisions);
+        }
+
+    void apply_project_render_edits(const Options & options)
+        {
+        namespace scene = tajs::scene;
+        scene::NativeProject project(options . native_project);
+        auto                 settings = project . descriptor() . render_settings;
+        for (const auto & edit : options . render_edits)
+            {
+            scene::edit_render_setting(
+                                       settings . defaults,
+                                       edit . property,
+                                       edit . value ? std::optional <std::string_view>(*edit . value) : std::nullopt
+                                      );
+            }
+        if (settings == project . descriptor() . render_settings)
+            return;
+        const auto                  write = project . settings_write(settings);
+        const assets::AssetDatabase unchanged;
+        auto                        revisions = scene::project_asset_revisions(project);
+        scene::write_project_changes(project, unchanged, unchanged, revisions, std::span(&write, 1));
+        }
+
+    void write_asset_row(
+            assets::AssetId                   id,
+            std::string_view                  kind,
+            std::string_view                  name,
+            std::uint64_t                     revision,
+            std::span <const assets::AssetId> dependencies
+            )
+        {
+        std::cout << assets::asset_id_string(id) << '\t' << kind << '\t' << name << '\t' << revision << '\t';
+        std::string_view separator;
+        for (const auto dependency : dependencies)
+            {
+            std::cout << separator << assets::asset_id_string(dependency);
+            separator = ",";
+            }
+        std::cout << '\n';
+        }
+
+    void author_native_assets(const Options & options)
+        {
+        namespace scene = tajs::scene;
+        scene::NativeProject          project(options . native_project);
+        auto &                        store     = project . asset_store();
+        const bool                    importing = !options . import_asset . empty() || options . import_target . has_value();
+        std::vector <assets::AssetId> needed;
+        for (const auto & edit : options . asset_edits)
+            needed . push_back(edit . id);
+        std::optional <scene::NativeLevelSnapshot> opened;
+        if (options . place_asset)
+            {
+            if (importing || !options . asset_edits . empty() || options . save_level . empty())
+                {
+                throw std::runtime_error("Place an existing asset with --place-asset and --save-level FILE.tlevel.");
+                }
+            needed . push_back(*options . place_asset);
+            if (!options . capture . input . empty())
+                {
+                opened                = project . read_level(options . capture . input);
+                const auto references = scene::scene_asset_references(opened -> level . document);
+                needed . insert(needed . end(), references . begin(), references . end());
+                }
+            }
+        auto database = importing ? store . load_catalog() : assets::AssetDatabase::from_records(store . load_closure(needed));
+        const auto before = database;
+        auto revisions = scene::project_asset_revisions(project);
+        assets::NativeImportResult imported;
+        if (importing)
+            {
+            const auto * target = options . import_target ? database . find(*options . import_target) : nullptr;
+            if (options . import_target && (!target || target -> source . empty()))
+                throw std::invalid_argument("Select an asset with an import source.");
+            const auto source  = !options . import_asset . empty() ? options . import_asset : target -> source;
+            const auto path    = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
+            const bool managed = options . managed_source || std::ranges::any_of(
+                                                                                 database . records(),
+                                                                                 [&](const auto & record)
+                                                                                     {
+                                                                                     return record . import_provenance && record .
+                                                                                            import_provenance -> mode ==
+                                                                                            assets::ImportSourceMode::Managed &&
+                                                                                            ((target && record . id == target -> id) ||
+                                                                                                _wcsicmp(
+                                                                                                     record . source . c_str(),
+                                                                                                     path . c_str()
+                                                                                                    ) == 0 ||
+                                                                                                _wcsicmp(
+                                                                                                     record . import_provenance ->
+                                                                                                     original_source . c_str(),
+                                                                                                     path . c_str()
+                                                                                                    ) == 0);
+                                                                                     }
+                                                                                );
+            imported = assets::apply_native_import(
+                                                   database,
+                                                   assets::read_native_import(
+                                                                              source,
+                                                                              target ? target -> kind() : assets::AssetKind::StaticMesh,
+                                                                              managed
+                                                                             ),
+                                                   {
+                                                   .project_root = project . path() . parent_path(),
+                                                   .existing     = options . import_target . value_or(assets::AssetId{}),
+                                                   .mode         = options . managed_source ?
+                                                               std::optional(assets::ImportSourceMode::Managed) :
+                                                               std::nullopt,
+                                                   .refresh             = true,
+                                                   .relink              = options . relink_source,
+                                                   .allow_index_matches = options . allow_index_matches,
+                                                   }
+                                                  );
+            if (imported . replace_hierarchy)
+                {
+                if (options . replace_imported_hierarchy)
+                    {
+                    assets::replace_imported_hierarchy(database, std::move(*imported . replace_hierarchy));
+                    }
+                else
+                    {
+                    imported . diagnostics . emplace_back(
+                                                          "Kept the existing Blueprint hierarchy. Use --replace-imported-hierarchy to replace it."
+                                                         );
+                    }
+                }
+            }
+        for (const auto & edit : options . asset_edits)
+            {
+            scene::LevelDocument unused;
+            const auto operation = edit . property == "geometry.weld_vertices" || edit . property == "collision.bounds_padding_m" ?
+                                       scene::AssetOperation::SetMeshBuildSetting :
+                                       scene::AssetOperation::SetMaterialParameter;
+            scene::apply_asset_edit(
+                                    unused,
+                                    database,
+                                    {
+                                    .operation = operation,
+                                    .asset     = edit . id,
+                                    .property  = edit . property,
+                                    .value     = edit . value
+                                    }
+                                   );
+            }
+        if (importing || !options . asset_edits . empty())
+            {
+            scene::write_project_changes(project, before, database, revisions);
+            }
+        for (const auto & note : imported . diagnostics)
+            std::cerr << note << '\n';
+        if (imported . asset)
+            std::cout << "imported\t" << assets::asset_id_string(imported . asset) << '\n';
+
+        if (options . place_asset)
+            {
+            auto level = opened ? opened -> level . document : scene::create_default_level();
+            scene::place_asset(level, database, *options . place_asset);
+            static_cast <void>(scene::evaluate_world(level, database));
+            scene::save_project_level(
+                                      project,
+                                      options . save_level,
+                                      std::move(level),
+                                      opened ? &*opened : nullptr,
+                                      database,
+                                      database,
+                                      revisions
+                                     );
+            }
+        if (options . find_references)
+            {
+            std::cout << "kind\tid\tname\tpath\n";
+            for (const auto & reference : scene::find_project_references(&project, *options . find_references))
+                {
+                const auto kind = reference . kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
+                std::cout << kind << '\t' << assets::asset_id_string(reference . owner) << '\t' << reference . name
+                        << '\t' << tajs::editor::utf8(reference . path . generic_wstring()) << '\n';
+                }
+            }
+        if (!options . list_assets)
+            return;
+        std::cout << "id\tkind\tname\trevision\tdependencies\n";
+        for (const auto & entry : store . entries())
+            {
+            const auto & metadata = entry . metadata;
+            const auto   label    = metadata . composition_role ?
+                                   (*metadata . composition_role == assets::CompositionRole::Scene ? "Scene" : "Blueprint") :
+                                   assets::asset_kind_name(metadata . kind);
+            write_asset_row(
+                            metadata . id,
+                            label,
+                            metadata . name,
+                            metadata . revision,
+                            metadata . dependencies
+                           );
+            }
+        }
+    } // namespace
+
+int wmain(int argc, wchar_t ** argv)
+    {
+    bool interactive       = false;
+    bool scripted          = false;
     bool logging_attempted = false;
-    try {
-        const auto options = parse_options(argc, argv);
-        const auto &capture = options.capture;
-        if (options.help) {
-            std::cout << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
-            std::cout << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
+    try
+        {
+        const auto   options = parse_options(argc, argv);
+        const auto & capture = options . capture;
+        if (options . help)
+            {
+            std::cout <<
+                    "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+            std::cout <<
+                    "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
             std::cout << "TajsEngine --list-properties\n";
             std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
             std::cout << "TajsEngine --list-setting-schema\n";
             std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
-            std::cout << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
+            std::cout <<
+                    "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
             std::cout << "TajsEngine --project FILE.tproject --import-asset FILE [--managed-source]\n";
-            std::cout << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches]\n";
-            std::cout << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches]\n";
+            std::cout <<
+                    "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches]\n";
+            std::cout <<
+                    "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches]\n";
             std::cout << "TajsEngine --project FILE.tproject --find-references ASSET_ID\n";
             std::cout << "TajsEngine --project FILE.tproject --set-render-setting KEY VALUE [--reset-render-setting KEY]\n";
             std::cout << "TajsEngine --open FILE.tlevel --set-render-setting KEY VALUE --save-level FILE.tlevel\n";
@@ -503,131 +739,176 @@ int wmain(int argc, wchar_t **argv) {
             std::cout << "TajsEngine --ui-script FILE [--open FILE] [--warp] [--validate]\n";
             std::cout << "Open a .tproject or .tlevel. Import glTF/GLB as project assets. Save levels inside Content/Levels.\n";
             return 0;
-        }
-        if (options.list_properties) {
-            if (argc != 2) {
-                throw std::runtime_error("--list-properties is a standalone command.");
             }
+        if (options . list_properties)
+            {
+            if (argc != 2)
+                {
+                throw std::runtime_error("--list-properties is a standalone command.");
+                }
             write_property_list(std::cout);
             return 0;
-        }
-        if (options.list_setting_schema) {
-            if (argc != 2) throw std::runtime_error("--list-setting-schema is a standalone command.");
+            }
+        if (options . list_setting_schema)
+            {
+            if (argc != 2)
+                throw std::runtime_error("--list-setting-schema is a standalone command.");
             write_setting_schema();
             return 0;
-        }
-        if (options.list_render_settings) {
-            if (argc != 4 || options.capture.input.empty()) {
-                throw std::runtime_error("--list-render-settings requires only --open FILE.tproject or FILE.tlevel.");
             }
-            write_render_settings_list(options.capture.input);
+        if (options . list_render_settings)
+            {
+            if (argc != 4 || options . capture . input . empty())
+                {
+                throw std::runtime_error("--list-render-settings requires only --open FILE.tproject or FILE.tlevel.");
+                }
+            write_render_settings_list(options . capture . input);
             return 0;
-        }
-        open_application_log(capture.validation);
+            }
+        open_application_log(capture . validation);
         logging_attempted = true;
         assets::initialize_derived_data_preferences();
-        const bool has_capture_options = capture.all_levels || !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
-            capture.technique || capture.output || capture.width != 1280 || capture.height != 720;
-        const bool rendering = has_capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
-            !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.warp || capture.validation;
-        scripted = !options.ui_script.empty();
-        const bool importing = !options.import_asset.empty() || options.import_target.has_value();
-        if ((!importing && (options.managed_source || options.allow_index_matches || options.replace_imported_hierarchy)) ||
-            (options.import_target && !options.relink_source && !options.import_asset.empty())) {
+        const bool has_capture_options = capture . all_levels || !capture . report_path . empty() || capture . linear_capture || capture .
+                                         path_samples != 0 ||
+                                         capture . technique || capture . output || capture . width != 1280 || capture . height != 720;
+        const bool rendering = has_capture_options || !capture . capture_directory . empty() || !capture . gpu_frustum_culling ||
+                               !capture . ambient_occlusion || capture . screen_reflections || capture . timings || capture . warp ||
+                               capture . validation;
+        scripted             = !options . ui_script . empty();
+        const bool importing = !options . import_asset . empty() || options . import_target . has_value();
+        if ((!importing && (options . managed_source || options . allow_index_matches || options . replace_imported_hierarchy)) ||
+            (options . import_target && !options . relink_source && !options . import_asset . empty()))
+            {
             throw std::runtime_error("Source options require one import, reimport, or relink operation.");
-        }
-        if (!options.initialize_project && (!options.content_roots.empty() || !options.levels_root.empty())) {
+            }
+        if (!options . initialize_project && (!options . content_roots . empty() || !options . levels_root . empty()))
+            {
             throw std::invalid_argument("Project layout options require --init-project.");
-        }
-        if (options.initialize_project) {
-            if (options.native_project.empty() || importing || options.place_asset ||
-                options.list_assets || options.find_references || !options.asset_edits.empty() || !options.edits.empty() ||
-                !options.render_edits.empty() || !capture.input.empty() ||
-                !capture.capture_directory.empty() || !options.save_level.empty() || scripted || has_capture_options) {
+            }
+        if (options . initialize_project)
+            {
+            if (options . native_project . empty() || importing || options . place_asset ||
+                options . list_assets || options . find_references || !options . asset_edits . empty() || !options . edits . empty() ||
+                !options . render_edits . empty() || !capture . input . empty() ||
+                !capture . capture_directory . empty() || !options . save_level . empty() || scripted || has_capture_options)
+                {
                 throw std::runtime_error("Use --project FILE.tproject --init-project NAME on its own.");
-            }
+                }
             tajs::scene::ProjectContentLayout layout;
-            if (!options.content_roots.empty()) layout.content_roots = options.content_roots;
-            layout.levels_root = options.levels_root;
-            tajs::scene::create_native_project(options.native_project, *options.initialize_project, std::move(layout));
+            if (!options . content_roots . empty())
+                layout . content_roots = options . content_roots;
+            layout . levels_root = options . levels_root;
+            tajs::scene::create_native_project(options . native_project, *options . initialize_project, std::move(layout));
             return 0;
-        }
-        if (!options.native_project.empty() && !options.render_edits.empty()) {
-            if (options.list_assets || options.find_references || options.place_asset || !options.asset_edits.empty() ||
-                importing || !options.edits.empty() || !capture.input.empty() ||
-                !options.save_level.empty() || scripted || rendering) {
-                throw std::runtime_error("Edit project render defaults with --project FILE.tproject and render setting edits.");
             }
+        if (!options . native_project . empty() && !options . render_edits . empty())
+            {
+            if (options . list_assets || options . find_references || options . place_asset || !options . asset_edits . empty() ||
+                importing || !options . edits . empty() || !capture . input . empty() ||
+                !options . save_level . empty() || scripted || rendering)
+                {
+                throw std::runtime_error("Edit project render defaults with --project FILE.tproject and render setting edits.");
+                }
             apply_project_render_edits(options);
             return 0;
-        }
-        if (options.list_assets || options.find_references || importing || options.place_asset || !options.asset_edits.empty() ||
-            !options.native_project.empty()) {
-            if (options.native_project.empty() || scripted || has_capture_options || !capture.capture_directory.empty() ||
-                !options.edits.empty() || (!options.place_asset && (!options.save_level.empty() || !capture.input.empty())) ||
-                (!options.list_assets && !options.find_references && !importing &&
-                 !options.place_asset && options.asset_edits.empty())) {
-                throw std::runtime_error("Use --project FILE.tproject with asset import, listing, edits, placement, or reference lookup.");
             }
+        if (options . list_assets || options . find_references || importing || options . place_asset || !options . asset_edits . empty() ||
+            !options . native_project . empty())
+            {
+            if (options . native_project . empty() || scripted || has_capture_options || !capture . capture_directory . empty() ||
+                !options . edits . empty() || (!options . place_asset && (!options . save_level . empty() || !capture . input . empty())) ||
+                (!options . list_assets && !options . find_references && !importing &&
+                 !options . place_asset && options . asset_edits . empty()))
+                {
+                throw std::runtime_error("Use --project FILE.tproject with asset import, listing, edits, placement, or reference lookup.");
+                }
             author_native_assets(options);
             return 0;
-        }
-        if (scripted && (!capture.capture_directory.empty() || has_capture_options ||
-                         !options.edits.empty() || !options.render_edits.empty() || !options.save_level.empty())) {
-            throw std::runtime_error("--ui-script runs the editor and requires an interactive session.");
-        }
-        if (!options.edits.empty() || !options.render_edits.empty() || !options.save_level.empty()) {
-            if (rendering) {
-                throw std::runtime_error("Property edits must be used without rendering or viewport options.");
             }
+        if (scripted && (!capture . capture_directory . empty() || has_capture_options ||
+                         !options . edits . empty() || !options . render_edits . empty() || !options . save_level . empty()))
+            {
+            throw std::runtime_error("--ui-script runs the editor and requires an interactive session.");
+            }
+        if (!options . edits . empty() || !options . render_edits . empty() || !options . save_level . empty())
+            {
+            if (rendering)
+                {
+                throw std::runtime_error("Property edits must be used without rendering or viewport options.");
+                }
             apply_edits(options);
             return 0;
-        }
-        if (capture.capture_directory.empty() && !capture.gpu_frustum_culling) {
+            }
+        if (capture . capture_directory . empty() && !capture . gpu_frustum_culling)
+            {
             throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Level settings in the editor.");
-        }
-        if (capture.capture_directory.empty() && capture.screen_reflections) {
+            }
+        if (capture . capture_directory . empty() && capture . screen_reflections)
+            {
             throw std::runtime_error("--reflections is for offscreen captures. Use Render settings in the editor.");
-        }
-        if (capture.path_samples != 0 && (capture.technique || capture.output)) {
+            }
+        if (capture . path_samples != 0 && (capture . technique || capture . output))
+            {
             throw std::runtime_error("--path-samples selects its own reference technique and output.");
-        }
-        if (capture.capture_directory.empty() && has_capture_options) {
+            }
+        if (capture . capture_directory . empty() && has_capture_options)
+            {
             throw std::runtime_error("Capture options require --capture-dir.");
-        }
+            }
         const auto assets = assets_directory();
-        interactive = capture.capture_directory.empty();
-        if (interactive) {
+        interactive       = capture . capture_directory . empty();
+        if (interactive)
+            {
             core::enable_log_history();
-        }
+            }
         core::log(core::LogLevel::Info, "host", interactive ? "Starting native editor" : "Starting offscreen capture");
         core::log_path(core::LogLevel::Debug, "host", "Runtime asset directory", assets);
-        if (interactive) {
+        if (interactive)
+            {
             DWORD console_processes[2]{};
-            if (GetConsoleProcessList(console_processes, 2) == 1) {
+            if (GetConsoleProcessList(console_processes, 2) == 1)
+                {
                 ShowWindow(GetConsoleWindow(), SW_HIDE);
+                }
+            tajs::editor::run(
+                              assets,
+                              capture . input,
+                              capture . warp,
+                              capture . validation,
+                              capture . ambient_occlusion,
+                              options . ui_script
+                             );
             }
-            tajs::editor::run(assets, capture.input, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script);
-        } else {
+        else
+            {
             const auto report = tajs::capture::capture_batch(capture, assets, &std::wcout);
-            if (!capture.report_path.empty()) {
-                tajs::platform::write_atomic_file(capture.report_path, [&](std::ostream &out) {
-                    tajs::capture::write_capture_report(out, report);
-                });
+            if (!capture . report_path . empty())
+                {
+                tajs::platform::write_atomic_file(
+                                                  capture . report_path,
+                                                  [&](std::ostream & out)
+                                                      {
+                                                      tajs::capture::write_capture_report(out, report);
+                                                      }
+                                                 );
+                }
+            core::log_path(core::LogLevel::Info, "host", "Capture batch finished", capture . capture_directory);
             }
-            core::log_path(core::LogLevel::Info, "host", "Capture batch finished", capture.capture_directory);
-        }
         core::log(core::LogLevel::Info, "host", "Session finished");
         return 0;
-    } catch (const std::exception &error) {
-        if (!logging_attempted) {
+        }
+    catch (const std::exception & error)
+        {
+        if (!logging_attempted)
+            {
             open_application_log(false);
-        }
-        core::log(core::LogLevel::Error, "host", error.what());
-        std::cerr << "TajsEngine: " << error.what() << '\n';
-        if (interactive && !scripted) {
-            MessageBoxA(nullptr, error.what(), "TajsEngine", MB_OK | MB_ICONERROR);
-        }
+            }
+        core::log(core::LogLevel::Error, "host", error . what());
+        std::cerr << "TajsEngine: " << error . what() << '\n';
+        if (interactive && !scripted)
+            {
+            MessageBoxA(nullptr, error . what(), "TajsEngine", MB_OK | MB_ICONERROR);
+            }
         return 1;
+        }
     }
-}

@@ -16,342 +16,514 @@
 #include <stdexcept>
 #include <utility>
 
-namespace tajs::ui {
-using graphics::check;
-using Microsoft::WRL::ComPtr;
-namespace {
+namespace tajs::ui
+    {
+    using graphics::check;
+    using Microsoft::WRL::ComPtr;
 
-constexpr unsigned descriptors_per_frame = 512;
-constexpr std::uint32_t image_mode = 1;
-constexpr std::uint32_t glyph_mode = 2;
-constexpr std::uint32_t rounded_mode = 4;
+    namespace
+        {
+        constexpr unsigned      descriptors_per_frame = 512;
+        constexpr std::uint32_t image_mode            = 1;
+        constexpr std::uint32_t glyph_mode            = 2;
+        constexpr std::uint32_t rounded_mode          = 4;
 
-struct Vertex {
-    float x, y, u, v;
-    Color color;
-    std::uint32_t mode;
-    float half_width, half_height, radius;
-    Color stroke;
-    float corner_x, corner_y;
-};
+        struct Vertex
+            {
+            float         x, y, u, v;
+            Color         color;
+            std::uint32_t mode;
+            float         half_width, half_height, radius;
+            Color         stroke;
+            float         corner_x, corner_y;
+            };
 
-struct Batch {
-    D3D12_RECT clip;
-    unsigned descriptor;
-    unsigned first, count;
-};
+        struct Batch
+            {
+            D3D12_RECT clip;
+            unsigned   descriptor;
+            unsigned   first, count;
+            };
 
-bool same_rect(D3D12_RECT lhs, D3D12_RECT rhs) {
-    return lhs.left == rhs.left && lhs.top == rhs.top && lhs.right == rhs.right && lhs.bottom == rhs.bottom;
-}
-
-D3D12_RECT scissors(Rect area, float scale, unsigned width, unsigned height) {
-    const auto edge = [scale](float value, unsigned limit, bool trailing) {
-        const float pixel = value * scale;
-        return static_cast<LONG>(std::clamp(trailing ? std::ceil(pixel) : std::floor(pixel), 0.0f, float(limit)));
-    };
-    return {edge(area.x, width, false), edge(area.y, height, false),
-            edge(area.x + area.width, width, true), edge(area.y + area.height, height, true)};
-}
-
-Rect intersection(Rect lhs, Rect rhs) {
-    const auto x = std::max(lhs.x, rhs.x);
-    const auto y = std::max(lhs.y, rhs.y);
-    return {x, y, std::max(0.0f, std::min(lhs.x + lhs.width, rhs.x + rhs.width) - x),
-            std::max(0.0f, std::min(lhs.y + lhs.height, rhs.y + rhs.height) - y)};
-}
-
-} // namespace
-
-struct D3D12Compositor::Impl {
-    graphics::Device &device;
-    GlyphAtlas atlas;
-    ComPtr<ID3D12RootSignature> root;
-    ComPtr<ID3D12PipelineState> pipeline;
-    ComPtr<ID3D12DescriptorHeap> descriptors;
-    unsigned descriptor_size = 0;
-    struct GpuAtlas {
-        ComPtr<ID3D12Resource> texture;
-        unsigned generation = 0;
-    };
-    struct VertexUpload {
-        ComPtr<ID3D12Resource> buffer;
-        std::size_t capacity = 0;
-    };
-    std::array<VertexUpload, graphics::CommandQueue::slot_count> vertex_uploads;
-    std::array<std::optional<graphics::GpuTimestamps>, graphics::CommandQueue::slot_count> timers;
-    std::array<bool, graphics::CommandQueue::slot_count> timer_submitted{};
-    CompositionStats totals;
-    bool profiling = false;
-    std::vector<GpuAtlas> pages;
-    std::vector<Vertex> vertices;
-    std::vector<Batch> batches;
-    std::vector<GlyphAtlas::GlyphQuad> quads;
-
-    Impl(graphics::Device &gpu, const std::filesystem::path &shaders) : device(gpu) {
-        auto &native = device.native();
-        const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
-        D3D12_ROOT_PARAMETER parameter{};
-        parameter.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        parameter.DescriptorTable = {1, &range};
-        parameter.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_STATIC_SAMPLER_DESC sampler{};
-        sampler.Filter = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
-        sampler.AddressU = sampler.AddressV = sampler.AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
-        sampler.ComparisonFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-        sampler.MaxAnisotropy = 1;
-        sampler.MaxLOD = D3D12_FLOAT32_MAX;
-        sampler.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        const D3D12_ROOT_SIGNATURE_DESC signature{1, &parameter, 1, &sampler,
-                                                  D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
-        ComPtr<ID3DBlob> bytes;
-        check(D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, bytes.GetAddressOf(), nullptr),
-              "Serialize TajsUI root signature");
-        check(native.CreateRootSignature(0, bytes->GetBufferPointer(), bytes->GetBufferSize(), IID_PPV_ARGS(&root)),
-              "Create TajsUI root signature");
-        const D3D12_INPUT_ELEMENT_DESC elements[]{
-            {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, offsetof(Vertex, mode), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, half_width), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, stroke), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, corner_x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
-        };
-        const auto vs = graphics::load_shader(shaders / L"UiCompositeVertex.dxil");
-        const auto ps = graphics::load_shader(shaders / L"UiCompositePixel.dxil");
-        D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
-        state.pRootSignature = root.Get();
-        state.VS = {vs.data(), vs.size()};
-        state.PS = {ps.data(), ps.size()};
-        state.InputLayout = {elements, static_cast<UINT>(std::size(elements))};
-        state.SampleMask = UINT_MAX;
-        state.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-        state.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-        state.RasterizerState.DepthClipEnable = TRUE;
-        state.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
-        state.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        state.NumRenderTargets = 1;
-        state.RTVFormats[0] = graphics::Device::color_format;
-        state.SampleDesc.Count = 1;
-        auto &blend = state.BlendState.RenderTarget[0];
-        blend.BlendEnable = TRUE;
-        blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
-        blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
-        blend.BlendOp = D3D12_BLEND_OP_ADD;
-        blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-        blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-        blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-        blend.LogicOp = D3D12_LOGIC_OP_NOOP;
-        blend.RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL;
-        check(native.CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "Create TajsUI composition pipeline");
-        const D3D12_DESCRIPTOR_HEAP_DESC heap{D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                                              descriptors_per_frame * graphics::CommandQueue::slot_count,
-                                              D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, 0};
-        check(native.CreateDescriptorHeap(&heap, IID_PPV_ARGS(&descriptors)), "Create TajsUI descriptor heap");
-        descriptor_size = native.GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
-    }
-
-    void emit(Rect dest, Rect uv, Color color, std::uint32_t mode,
-              unsigned descriptor, D3D12_RECT clip, float x_scale, float y_scale, float radius = 0,
-              Color stroke = {0, 0, 0, 0}) {
-        if (dest.width <= 0 || dest.height <= 0 || clip.left >= clip.right || clip.top >= clip.bottom) return;
-        const auto first = static_cast<unsigned>(vertices.size());
-        const float l = dest.x * x_scale - 1;
-        const float t = 1 - dest.y * y_scale;
-        const float r = l + dest.width * x_scale;
-        const float b = t - dest.height * y_scale;
-        const float u = uv.x + uv.width;
-        const float v = uv.y + uv.height;
-        const auto vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y) {
-            return Vertex{x, y, u, v, color, mode, dest.width * .5f, dest.height * .5f, radius, stroke, corner_x, corner_y};
-        };
-        const auto tl = vertex(l, t, uv.x, uv.y, -1, -1);
-        const auto tr = vertex(r, t, u, uv.y, 1, -1);
-        const auto bl = vertex(l, b, uv.x, v, -1, 1);
-        const auto br = vertex(r, b, u, v, 1, 1);
-        vertices.insert(vertices.end(), {tl, tr, br, tl, br, bl});
-        if (!batches.empty() && batches.back().descriptor == descriptor && same_rect(batches.back().clip, clip)) {
-            batches.back().count += 6;
-        } else {
-            batches.push_back({clip, descriptor, first, 6});
-        }
-    }
-
-    std::vector<ComPtr<ID3D12Resource>> upload_atlas(ID3D12GraphicsCommandList &commands) {
-        const auto cpu_pages = atlas.pages();
-        pages.resize(cpu_pages.size());
-        std::vector<ComPtr<ID3D12Resource>> uploads;
-        for (std::size_t i = 0; i < pages.size(); ++i) {
-            auto &gpu = pages[i];
-            const auto &cpu = cpu_pages[i];
-            if (gpu.generation == cpu.generation) continue;
-            if (!gpu.texture) {
-                gpu.texture = graphics::create_texture_2d(device.native(), GlyphAtlas::side, GlyphAtlas::side,
-                    DXGI_FORMAT_R8_UNORM, D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
-                    nullptr, L"TajsUI glyph atlas");
+        bool same_rect(D3D12_RECT lhs, D3D12_RECT rhs)
+            {
+            return lhs . left == rhs . left && lhs . top == rhs . top && lhs . right == rhs . right && lhs . bottom == rhs . bottom;
             }
-            // Include previously used rows because the current row can gain glyphs
-            // without changing the occupied height of the page.
-            const auto row_count = cpu.bottom;
-            const auto data = std::as_bytes(std::span(cpu.coverage).first(row_count * GlyphAtlas::side));
-            auto upload = device.upload(data);
-            D3D12_TEXTURE_COPY_LOCATION source{};
-            source.pResource = upload.Get();
-            source.Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            source.PlacedFootprint.Footprint = {DXGI_FORMAT_R8_UNORM, GlyphAtlas::side, row_count, 1, GlyphAtlas::side};
-            D3D12_TEXTURE_COPY_LOCATION target{};
-            target.pResource = gpu.texture.Get();
-            target.Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            graphics::Device::transition(commands,*gpu.texture.Get(),D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,D3D12_RESOURCE_STATE_COPY_DEST);
-            commands.CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
-            graphics::Device::transition(commands,*gpu.texture.Get(),D3D12_RESOURCE_STATE_COPY_DEST,D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
-            gpu.generation = cpu.generation;
-            uploads.push_back(std::move(upload));
-        }
-        return uploads;
-    }
 
-    void record(ID3D12GraphicsCommandList &commands, D3D12_CPU_DESCRIPTOR_HANDLE dest,
-                unsigned width, unsigned height, float scale, const DrawList &list, std::span<const ImageBinding> images) {
-        if (!width || !height || scale <= 0) return;
-        const auto begin = std::chrono::steady_clock::now();
-        const auto slot = device.command_slot();
-        auto &timer = timers[slot];
-        if (profiling && !timer) timer.emplace(device, 1);
-        if (timer && timer_submitted[slot]) {
-            std::array<double, 1> elapsed{};
-            std::array<bool, 1> available{};
-            timer->read(elapsed, available);
-            if (available.front()) {
-                ++totals.gpu_samples;
-                totals.gpu_ms += elapsed.front();
+        D3D12_RECT scissors(Rect area, float scale, unsigned width, unsigned height)
+            {
+            const auto edge = [scale](float value, unsigned limit, bool trailing)
+                {
+                const float pixel = value * scale;
+                return static_cast <LONG>(std::clamp(trailing ? std::ceil(pixel) : std::floor(pixel), 0.0f, float(limit)));
+                };
+            return {
+                    edge(area . x, width, false),
+                    edge(area . y, height, false),
+                    edge(area . x + area . width, width, true),
+                    edge(area . y + area . height, height, true)
+                    };
             }
-        }
-        if (timer) timer->stamp(commands, 0);
-        constexpr float clear[]{0.10f, 0.10f, 0.157f, 1.0f};
-        commands.ClearRenderTargetView(dest, clear, 0, nullptr);
-        vertices.clear();
-        batches.clear();
-        const auto x_scale = 2 * scale / width;
-        const auto y_scale = 2 * scale / height;
-        if (images.size() >= descriptors_per_frame) throw std::length_error("Too many TajsUI images in a frame.");
-        for (const auto &draw : list.commands()) {
-            if (draw.type == DrawType::Text) {
-                const auto clip = scissors(intersection(draw.clip, draw.bounds), scale, width, height);
-                if (clip.left >= clip.right || clip.top >= clip.bottom) continue;
-                atlas.shape(draw, scale, quads);
-                for (const auto &quad : quads) {
-                    emit(quad.bounds, quad.uv, draw.color, glyph_mode, 1 + static_cast<unsigned>(images.size()) + quad.page,
-                         clip, x_scale, y_scale);
+
+        Rect intersection(Rect lhs, Rect rhs)
+            {
+            const auto x = std::max(lhs . x, rhs . x);
+            const auto y = std::max(lhs . y, rhs . y);
+            return {
+                    x,
+                    y,
+                    std::max(0.0f, std::min(lhs . x + lhs . width, rhs . x + rhs . width) - x),
+                    std::max(0.0f, std::min(lhs . y + lhs . height, rhs . y + rhs . height) - y)
+                    };
+            }
+        } // namespace
+
+    struct D3D12Compositor::Impl
+        {
+        graphics::Device &            device;
+        GlyphAtlas                    atlas;
+        ComPtr <ID3D12RootSignature>  root;
+        ComPtr <ID3D12PipelineState>  pipeline;
+        ComPtr <ID3D12DescriptorHeap> descriptors;
+        unsigned                      descriptor_size = 0;
+
+        struct GpuAtlas
+            {
+            ComPtr <ID3D12Resource> texture;
+            unsigned                generation = 0;
+            };
+
+        struct VertexUpload
+            {
+            ComPtr <ID3D12Resource> buffer;
+            std::size_t             capacity = 0;
+            };
+
+        std::array <VertexUpload, graphics::CommandQueue::slot_count>                            vertex_uploads;
+        std::array <std::optional <graphics::GpuTimestamps>, graphics::CommandQueue::slot_count> timers;
+        std::array <bool, graphics::CommandQueue::slot_count>                                    timer_submitted{};
+        CompositionStats                                                                         totals;
+        bool                                                                                     profiling = false;
+        std::vector <GpuAtlas>                                                                   pages;
+        std::vector <Vertex>                                                                     vertices;
+        std::vector <Batch>                                                                      batches;
+        std::vector <GlyphAtlas::GlyphQuad>                                                      quads;
+
+        Impl(graphics::Device & gpu, const std::filesystem::path & shaders) : device(gpu)
+            {
+            auto &                       native = device . native();
+            const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1, 0, 0, 0};
+            D3D12_ROOT_PARAMETER         parameter{};
+            parameter . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
+            parameter . DescriptorTable  = {1, &range};
+            parameter . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            D3D12_STATIC_SAMPLER_DESC sampler{};
+            sampler . Filter           = D3D12_FILTER_MIN_MAG_LINEAR_MIP_POINT;
+            sampler . AddressU         = sampler . AddressV = sampler . AddressW = D3D12_TEXTURE_ADDRESS_MODE_CLAMP;
+            sampler . ComparisonFunc   = D3D12_COMPARISON_FUNC_ALWAYS;
+            sampler . MaxAnisotropy    = 1;
+            sampler . MaxLOD           = D3D12_FLOAT32_MAX;
+            sampler . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+            const D3D12_ROOT_SIGNATURE_DESC signature{
+                    1,
+                    &parameter,
+                    1,
+                    &sampler,
+                    D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+                    };
+            ComPtr <ID3DBlob> bytes;
+            check(
+                  D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, bytes . GetAddressOf(), nullptr),
+                  "Serialize TajsUI root signature"
+                 );
+            check(
+                  native . CreateRootSignature(0, bytes -> GetBufferPointer(), bytes -> GetBufferSize(), IID_PPV_ARGS(&root)),
+                  "Create TajsUI root signature"
+                 );
+            const D3D12_INPUT_ELEMENT_DESC elements[]{
+                    {"POSITION", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                    {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                    {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                    {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, offsetof(Vertex, mode), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+                    {
+                    "TEXCOORD",
+                    2,
+                    DXGI_FORMAT_R32G32B32_FLOAT,
+                    0,
+                    offsetof(Vertex, half_width),
+                    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                    0
+                    },
+                    {
+                    "COLOR",
+                    1,
+                    DXGI_FORMAT_R32G32B32A32_FLOAT,
+                    0,
+                    offsetof(Vertex, stroke),
+                    D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA,
+                    0
+                    },
+                    {"TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, corner_x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+                    };
+            const auto                         vs = graphics::load_shader(shaders / L"UiCompositeVertex.dxil");
+            const auto                         ps = graphics::load_shader(shaders / L"UiCompositePixel.dxil");
+            D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
+            state . pRootSignature                    = root . Get();
+            state . VS                                = {vs . data(), vs . size()};
+            state . PS                                = {ps . data(), ps . size()};
+            state . InputLayout                       = {elements, static_cast <UINT>(std::size(elements))};
+            state . SampleMask                        = UINT_MAX;
+            state . RasterizerState . FillMode        = D3D12_FILL_MODE_SOLID;
+            state . RasterizerState . CullMode        = D3D12_CULL_MODE_NONE;
+            state . RasterizerState . DepthClipEnable = TRUE;
+            state . DepthStencilState . DepthFunc     = D3D12_COMPARISON_FUNC_ALWAYS;
+            state . PrimitiveTopologyType             = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+            state . NumRenderTargets                  = 1;
+            state . RTVFormats[0]                     = graphics::Device::color_format;
+            state . SampleDesc . Count                = 1;
+            auto & blend                              = state . BlendState . RenderTarget[0];
+            blend . BlendEnable                       = TRUE;
+            blend . SrcBlend                          = D3D12_BLEND_SRC_ALPHA;
+            blend . DestBlend                         = D3D12_BLEND_INV_SRC_ALPHA;
+            blend . BlendOp                           = D3D12_BLEND_OP_ADD;
+            blend . SrcBlendAlpha                     = D3D12_BLEND_ONE;
+            blend . DestBlendAlpha                    = D3D12_BLEND_INV_SRC_ALPHA;
+            blend . BlendOpAlpha                      = D3D12_BLEND_OP_ADD;
+            blend . LogicOp                           = D3D12_LOGIC_OP_NOOP;
+            blend . RenderTargetWriteMask             = D3D12_COLOR_WRITE_ENABLE_ALL;
+            check(native . CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "Create TajsUI composition pipeline");
+            const D3D12_DESCRIPTOR_HEAP_DESC heap{
+                    D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
+                    descriptors_per_frame * graphics::CommandQueue::slot_count,
+                    D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                    0
+                    };
+            check(native . CreateDescriptorHeap(&heap, IID_PPV_ARGS(&descriptors)), "Create TajsUI descriptor heap");
+            descriptor_size = native . GetDescriptorHandleIncrementSize(D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV);
+            }
+
+        void emit(
+                Rect          dest,
+                Rect          uv,
+                Color         color,
+                std::uint32_t mode,
+                unsigned      descriptor,
+                D3D12_RECT    clip,
+                float         x_scale,
+                float         y_scale,
+                float         radius = 0,
+                Color         stroke = {0, 0, 0, 0}
+                )
+            {
+            if (dest . width <= 0 || dest . height <= 0 || clip . left >= clip . right || clip . top >= clip . bottom)
+                return;
+            const auto  first  = static_cast <unsigned>(vertices . size());
+            const float l      = dest . x * x_scale - 1;
+            const float t      = 1 - dest . y * y_scale;
+            const float r      = l + dest . width * x_scale;
+            const float b      = t - dest . height * y_scale;
+            const float u      = uv . x + uv . width;
+            const float v      = uv . y + uv . height;
+            const auto  vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y)
+                {
+                return Vertex{x, y, u, v, color, mode, dest . width * .5f, dest . height * .5f, radius, stroke, corner_x, corner_y};
+                };
+            const auto tl = vertex(l, t, uv . x, uv . y, -1, -1);
+            const auto tr = vertex(r, t, u, uv . y, 1, -1);
+            const auto bl = vertex(l, b, uv . x, v, -1, 1);
+            const auto br = vertex(r, b, u, v, 1, 1);
+            vertices . insert(vertices . end(), {tl, tr, br, tl, br, bl});
+            if (!batches . empty() && batches . back() . descriptor == descriptor && same_rect(batches . back() . clip, clip))
+                {
+                batches . back() . count += 6;
                 }
-            } else if (draw.type == DrawType::Image) {
-                const auto binding = std::ranges::find(images, draw.texture, &ImageBinding::id);
-                if (binding != images.end() && binding->resource) {
-                    const auto mode = binding->format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3u : image_mode;
-                    // Keep sampled subrect UVs independent of the rectangle's corner shape.
-                    emit(draw.bounds, draw.uv, draw.color, mode, 1 + static_cast<unsigned>(binding - images.begin()),
-                         scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius);
+            else
+                {
+                batches . push_back({clip, descriptor, first, 6});
                 }
-            } else {
-                emit(draw.bounds, {0, 0, 1, 1}, draw.color, draw.radius > 0 || draw.stroke.a > 0 ? rounded_mode : 0, 0,
-                     scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius, draw.stroke);
+            }
+
+        std::vector <ComPtr <ID3D12Resource>> upload_atlas(ID3D12GraphicsCommandList & commands)
+            {
+            const auto cpu_pages = atlas . pages();
+            pages . resize(cpu_pages . size());
+            std::vector <ComPtr <ID3D12Resource>> uploads;
+            for (std::size_t i = 0; i < pages . size(); ++i)
+                {
+                auto &       gpu = pages[i];
+                const auto & cpu = cpu_pages[i];
+                if (gpu . generation == cpu . generation)
+                    continue;
+                if (!gpu . texture)
+                    {
+                    gpu . texture = graphics::create_texture_2d(
+                                                                device . native(),
+                                                                GlyphAtlas::side,
+                                                                GlyphAtlas::side,
+                                                                DXGI_FORMAT_R8_UNORM,
+                                                                D3D12_RESOURCE_FLAG_NONE,
+                                                                D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                                                nullptr,
+                                                                L"TajsUI glyph atlas"
+                                                               );
+                    }
+                // Include previously used rows because the current row can gain glyphs
+                // without changing the occupied height of the page.
+                const auto                  row_count = cpu . bottom;
+                const auto                  data      = std::as_bytes(std::span(cpu . coverage) . first(row_count * GlyphAtlas::side));
+                auto                        upload    = device . upload(data);
+                D3D12_TEXTURE_COPY_LOCATION source{};
+                source . pResource                   = upload . Get();
+                source . Type                        = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
+                source . PlacedFootprint . Footprint = {DXGI_FORMAT_R8_UNORM, GlyphAtlas::side, row_count, 1, GlyphAtlas::side};
+                D3D12_TEXTURE_COPY_LOCATION target{};
+                target . pResource = gpu . texture . Get();
+                target . Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
+                graphics::Device::transition(
+                                             commands,
+                                             *gpu . texture . Get(),
+                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                                             D3D12_RESOURCE_STATE_COPY_DEST
+                                            );
+                commands . CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+                graphics::Device::transition(
+                                             commands,
+                                             *gpu . texture . Get(),
+                                             D3D12_RESOURCE_STATE_COPY_DEST,
+                                             D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE
+                                            );
+                gpu . generation = cpu . generation;
+                uploads . push_back(std::move(upload));
+                }
+            return uploads;
+            }
+
+        void record(
+                ID3D12GraphicsCommandList &    commands,
+                D3D12_CPU_DESCRIPTOR_HANDLE    dest,
+                unsigned                       width,
+                unsigned                       height,
+                float                          scale,
+                const DrawList &               list,
+                std::span <const ImageBinding> images
+                )
+            {
+            if (!width || !height || scale <= 0)
+                return;
+            const auto begin = std::chrono::steady_clock::now();
+            const auto slot  = device . command_slot();
+            auto &     timer = timers[slot];
+            if (profiling && !timer)
+                timer . emplace(device, 1);
+            if (timer && timer_submitted[slot])
+                {
+                std::array < double, 1 > elapsed{};
+                std::array < bool, 1 > available{};
+                timer -> read(elapsed, available);
+                if (available . front())
+                    {
+                    ++totals . gpu_samples;
+                    totals . gpu_ms += elapsed . front();
+                    }
+                }
+            if (timer)
+                timer -> stamp(commands, 0);
+            constexpr float clear[]{0.10f, 0.10f, 0.157f, 1.0f};
+            commands . ClearRenderTargetView(dest, clear, 0, nullptr);
+            vertices . clear();
+            batches . clear();
+            const auto x_scale = 2 * scale / width;
+            const auto y_scale = 2 * scale / height;
+            if (images . size() >= descriptors_per_frame)
+                throw std::length_error("Too many TajsUI images in a frame.");
+            for (const auto & draw : list . commands())
+                {
+                if (draw . type == DrawType::Text)
+                    {
+                    const auto clip = scissors(intersection(draw . clip, draw . bounds), scale, width, height);
+                    if (clip . left >= clip . right || clip . top >= clip . bottom)
+                        continue;
+                    atlas . shape(draw, scale, quads);
+                    for (const auto & quad : quads)
+                        {
+                        emit(
+                             quad . bounds,
+                             quad . uv,
+                             draw . color,
+                             glyph_mode,
+                             1 + static_cast <unsigned>(images . size()) + quad . page,
+                             clip,
+                             x_scale,
+                             y_scale
+                            );
+                        }
+                    }
+                else if (draw . type == DrawType::Image)
+                    {
+                    const auto binding = std::ranges::find(images, draw . texture, &ImageBinding::id);
+                    if (binding != images . end() && binding -> resource)
+                        {
+                        const auto mode = binding -> format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3u : image_mode;
+                        // Keep sampled subrect UVs independent of the rectangle's corner shape.
+                        emit(
+                             draw . bounds,
+                             draw . uv,
+                             draw . color,
+                             mode,
+                             1 + static_cast <unsigned>(binding - images . begin()),
+                             scissors(draw . clip, scale, width, height),
+                             x_scale,
+                             y_scale,
+                             draw . radius
+                            );
+                        }
+                    }
+                else
+                    {
+                    emit(
+                         draw . bounds,
+                         {0, 0, 1, 1},
+                         draw . color,
+                         draw . radius > 0 || draw . stroke . a > 0 ? rounded_mode : 0,
+                         0,
+                         scissors(draw . clip, scale, width, height),
+                         x_scale,
+                         y_scale,
+                         draw . radius,
+                         draw . stroke
+                        );
+                    }
+                }
+            if (vertices . empty())
+                {
+                if (timer)
+                    finish_stats(commands, *timer, slot, begin);
+                return;
+                }
+            if (1 + images . size() + atlas . pages() . size() > descriptors_per_frame)
+                {
+                throw std::length_error("TajsUI descriptor capacity exceeded.");
+                }
+            auto       uploads       = upload_atlas(commands);
+            const auto data          = std::as_bytes(std::span(vertices));
+            auto &     vertex_upload = vertex_uploads[slot];
+            if (vertex_upload . capacity < data . size())
+                {
+                const auto capacity    = std::bit_ceil(std::max <std::size_t>(64 * 1024, data . size()));
+                vertex_upload . buffer = graphics::create_buffer(
+                                                                 device . native(),
+                                                                 capacity,
+                                                                 D3D12_HEAP_TYPE_UPLOAD,
+                                                                 D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                                 L"TajsUI vertices"
+                                                                );
+                vertex_upload . capacity = capacity;
+                }
+            const D3D12_RANGE read_range{0, 0};
+            void *            mapped = nullptr;
+            check(vertex_upload . buffer -> Map(0, &read_range, &mapped), "Map TajsUI vertices");
+            std::memcpy(mapped, data . data(), data . size());
+            const D3D12_RANGE write_range{0, data . size()};
+            vertex_upload . buffer -> Unmap(0, &write_range);
+            const auto base       = slot * descriptors_per_frame;
+            const auto cpu        = descriptors -> GetCPUDescriptorHandleForHeapStart();
+            const auto gpu        = descriptors -> GetGPUDescriptorHandleForHeapStart();
+            const auto descriptor = [&](unsigned index, ID3D12Resource * resource, DXGI_FORMAT format)
+                {
+                D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
+                srv . Format                  = format;
+                srv . ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D;
+                srv . Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
+                srv . Texture2D . MipLevels   = 1;
+                device . native() . CreateShaderResourceView(resource, &srv, {cpu . ptr + (base + index) * SIZE_T(descriptor_size)});
+                };
+            std::vector <ID3D12Resource *> keep{vertex_upload . buffer . Get()};
+            for (auto & upload : uploads)
+                keep . push_back(upload . Get());
+            descriptor(0, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
+            unsigned index = 1;
+            for (const auto & image : images)
+                {
+                descriptor(index++, image . resource, image . format);
+                if (image . resource)
+                    keep . push_back(image . resource);
+                }
+            for (const auto & page : pages)
+                descriptor(index++, page . texture . Get(), DXGI_FORMAT_R8_UNORM);
+            device . retain_upload_targets(keep);
+
+            const D3D12_VIEWPORT           viewport{0, 0, float(width), float(height), 0, 1};
+            const D3D12_VERTEX_BUFFER_VIEW buffer{
+                    vertex_upload . buffer -> GetGPUVirtualAddress(),
+                    static_cast <UINT>(data . size()),
+                    sizeof(Vertex)
+                    };
+            ID3D12DescriptorHeap * heap = descriptors . Get();
+            commands . SetDescriptorHeaps(1, &heap);
+            commands . SetGraphicsRootSignature(root . Get());
+            commands . SetPipelineState(pipeline . Get());
+            commands . OMSetRenderTargets(1, &dest, FALSE, nullptr);
+            commands . RSSetViewports(1, &viewport);
+            commands . IASetVertexBuffers(0, 1, &buffer);
+            commands . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+            for (const auto & batch : batches)
+                {
+                commands . RSSetScissorRects(1, &batch . clip);
+                commands . SetGraphicsRootDescriptorTable(0, {gpu . ptr + (base + batch . descriptor) * UINT64(descriptor_size)});
+                commands . DrawInstanced(batch . count, 1, batch . first, 0);
+                }
+            if (timer)
+                finish_stats(commands, *timer, slot, begin);
+            }
+
+        void finish_stats(
+                ID3D12GraphicsCommandList &           commands,
+                graphics::GpuTimestamps &             timer,
+                unsigned                              slot,
+                std::chrono::steady_clock::time_point begin
+                )
+            {
+            timer . stamp(commands, 1);
+            timer . resolve(commands);
+            timer_submitted[slot] = true;
+            ++totals . frames;
+            totals . cpu_ms      += std::chrono::duration <double, std::milli>(std::chrono::steady_clock::now() - begin) . count();
+            totals . atlas_pages = atlas . pages() . size();
+            totals . glyphs      = atlas . glyph_count();
+            totals . batches     = batches . size();
+            }
+        };
+
+    D3D12Compositor::D3D12Compositor(graphics::Device & device, const std::filesystem::path & shaders)
+        : impl_(std::make_unique <Impl>(device, shaders)) {}
+
+    D3D12Compositor::~D3D12Compositor()
+        {
+        auto & device = impl_ -> device;
+        try
+            {
+            if (!device . submission_complete(device . last_submission()))
+                device . wait_idle();
+            }
+        catch (...)
+            {
+            // Explicit shutdown reports graphics errors.
             }
         }
-        if (vertices.empty()) {
-            if (timer) finish_stats(commands, *timer, slot, begin);
-            return;
+
+    void D3D12Compositor::record(
+            ID3D12GraphicsCommandList &    commands,
+            D3D12_CPU_DESCRIPTOR_HANDLE    destination,
+            unsigned                       width,
+            unsigned                       height,
+            float                          dpi_scale,
+            const DrawList &               draw_list,
+            std::span <const ImageBinding> images
+            )
+        {
+        impl_ -> record(commands, destination, width, height, dpi_scale, draw_list, images);
         }
-        if (1 + images.size() + atlas.pages().size() > descriptors_per_frame) {
-            throw std::length_error("TajsUI descriptor capacity exceeded.");
-        }
-        auto uploads = upload_atlas(commands);
-        const auto data = std::as_bytes(std::span(vertices));
-        auto &vertex_upload = vertex_uploads[slot];
-        if (vertex_upload.capacity < data.size()) {
-            const auto capacity = std::bit_ceil(std::max<std::size_t>(64 * 1024, data.size()));
-            vertex_upload.buffer = graphics::create_buffer(device.native(), capacity, D3D12_HEAP_TYPE_UPLOAD,
-                D3D12_RESOURCE_STATE_GENERIC_READ, L"TajsUI vertices");
-            vertex_upload.capacity = capacity;
-        }
-        const D3D12_RANGE read_range{0, 0};
-        void *mapped = nullptr;
-        check(vertex_upload.buffer->Map(0, &read_range, &mapped), "Map TajsUI vertices");
-        std::memcpy(mapped, data.data(), data.size());
-        const D3D12_RANGE write_range{0, data.size()};
-        vertex_upload.buffer->Unmap(0, &write_range);
-        const auto base = slot * descriptors_per_frame;
-        const auto cpu = descriptors->GetCPUDescriptorHandleForHeapStart();
-        const auto gpu = descriptors->GetGPUDescriptorHandleForHeapStart();
-        const auto descriptor = [&](unsigned index, ID3D12Resource *resource, DXGI_FORMAT format) {
-            D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
-            srv.Format = format;
-            srv.ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D;
-            srv.Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING;
-            srv.Texture2D.MipLevels = 1;
-            device.native().CreateShaderResourceView(resource, &srv, {cpu.ptr + (base + index) * SIZE_T(descriptor_size)});
-        };
-        std::vector<ID3D12Resource *> keep{vertex_upload.buffer.Get()};
-        for (auto &upload : uploads) keep.push_back(upload.Get());
-        descriptor(0, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
-        unsigned index = 1;
-        for (const auto &image : images) {
-            descriptor(index++, image.resource, image.format);
-            if (image.resource) keep.push_back(image.resource);
-        }
-        for (const auto &page : pages) descriptor(index++, page.texture.Get(), DXGI_FORMAT_R8_UNORM);
-        device.retain_upload_targets(keep);
 
-        const D3D12_VIEWPORT viewport{0, 0, float(width), float(height), 0, 1};
-        const D3D12_VERTEX_BUFFER_VIEW buffer{vertex_upload.buffer->GetGPUVirtualAddress(),
-                                              static_cast<UINT>(data.size()), sizeof(Vertex)};
-        ID3D12DescriptorHeap *heap = descriptors.Get();
-        commands.SetDescriptorHeaps(1, &heap);
-        commands.SetGraphicsRootSignature(root.Get());
-        commands.SetPipelineState(pipeline.Get());
-        commands.OMSetRenderTargets(1, &dest, FALSE, nullptr);
-        commands.RSSetViewports(1, &viewport);
-        commands.IASetVertexBuffers(0, 1, &buffer);
-        commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-        for (const auto &batch : batches) {
-            commands.RSSetScissorRects(1, &batch.clip);
-            commands.SetGraphicsRootDescriptorTable(0, {gpu.ptr + (base + batch.descriptor) * UINT64(descriptor_size)});
-            commands.DrawInstanced(batch.count, 1, batch.first, 0);
-        }
-        if (timer) finish_stats(commands, *timer, slot, begin);
-    }
-
-    void finish_stats(ID3D12GraphicsCommandList &commands, graphics::GpuTimestamps &timer, unsigned slot,
-                      std::chrono::steady_clock::time_point begin) {
-        timer.stamp(commands, 1);
-        timer.resolve(commands);
-        timer_submitted[slot] = true;
-        ++totals.frames;
-        totals.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-        totals.atlas_pages = atlas.pages().size();
-        totals.glyphs = atlas.glyph_count();
-        totals.batches = batches.size();
-    }
-};
-
-D3D12Compositor::D3D12Compositor(graphics::Device &device, const std::filesystem::path &shaders)
-    : impl_(std::make_unique<Impl>(device, shaders)) {}
-D3D12Compositor::~D3D12Compositor() {
-    auto &device = impl_->device;
-    try {
-        if (!device.submission_complete(device.last_submission())) device.wait_idle();
-    } catch (...) {
-        // Explicit shutdown reports graphics errors.
-    }
-}
-
-void D3D12Compositor::record(ID3D12GraphicsCommandList &commands, D3D12_CPU_DESCRIPTOR_HANDLE destination,
-                             unsigned width, unsigned height, float dpi_scale, const DrawList &draw_list,
-                             std::span<const ImageBinding> images) {
-    impl_->record(commands, destination, width, height, dpi_scale, draw_list, images);
-}
-
-CompositionStats D3D12Compositor::stats() const { return impl_->totals; }
-void D3D12Compositor::enable_profiling() { impl_->profiling = true; }
-
-} // namespace tajs::ui
+    CompositionStats D3D12Compositor::stats() const { return impl_ -> totals; }
+    void             D3D12Compositor::enable_profiling() { impl_ -> profiling = true; }
+    } // namespace tajs::ui

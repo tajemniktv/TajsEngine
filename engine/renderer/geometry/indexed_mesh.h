@@ -6,14 +6,14 @@
 #include <span>
 #include <vector>
 
-namespace tajs::renderer {
+namespace tajs::renderer
+    {
+    struct IndexedMesh
+        {
+        std::vector <Vertex>        vertices;
+        std::vector <std::uint32_t> indices;
+        };
 
-struct IndexedMesh {
-    std::vector<Vertex> vertices;
-    std::vector<std::uint32_t> indices;
-};
-
-// Reuse bit-identical vertices and keep the original corner order.
-IndexedMesh index_mesh(std::span<const Vertex> source);
-
-} // namespace tajs::renderer
+    // Reuse bit-identical vertices and keep the original corner order.
+    IndexedMesh index_mesh(std::span <const Vertex> source);
+    } // namespace tajs::renderer

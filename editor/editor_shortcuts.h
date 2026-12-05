@@ -6,16 +6,16 @@
 
 #include <vector>
 
-namespace tajs::editor {
+namespace tajs::editor
+    {
+    struct ViewportShortcut
+        {
+        Action            action;
+        unsigned          key;
+        std::wstring_view label;
+        };
 
-struct ViewportShortcut {
-    Action action;
-    unsigned key;
-    std::wstring_view label;
-};
-
-std::span<const ViewportShortcut> viewport_shortcuts();
-std::vector<ACCEL> editor_accelerators();
-std::wstring_view shortcut_label(Action action);
-
-} // namespace tajs::editor
+    std::span <const ViewportShortcut> viewport_shortcuts();
+    std::vector <ACCEL>                editor_accelerators();
+    std::wstring_view                  shortcut_label(Action action);
+    } // namespace tajs::editor

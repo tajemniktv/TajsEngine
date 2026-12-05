@@ -4,11 +4,10 @@
 
 #include <memory>
 
-namespace tajs::assets {
+namespace tajs::assets
+    {
+    enum class PrimitiveKind { Box, Column };
 
-enum class PrimitiveKind { Box, Column };
-
-std::vector<MeshVertex> primitive_vertices(PrimitiveKind kind);
-std::shared_ptr<const MeshAsset> primitive_mesh(PrimitiveKind kind);
-
-} // namespace tajs::assets
+    std::vector <MeshVertex>          primitive_vertices(PrimitiveKind kind);
+    std::shared_ptr <const MeshAsset> primitive_mesh(PrimitiveKind kind);
+    } // namespace tajs::assets

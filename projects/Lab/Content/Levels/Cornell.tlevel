@@ -3,7 +3,7 @@
   "schema_version": 1,
   "id": "c6296998-8f79-4b65-a14a-8852b2eb4957",
   "name": "cornell",
-  "revision": 2,
+  "revision": 4,
   "settings": {
     "render": {
       "shadow_technique": 0,
@@ -170,16 +170,16 @@
         "name": "Tall conductor",
         "position": [
           0.7799999713897705,
-          0.9200000166893005,
+          0.992979884147644,
           1.0299999713897705
         ],
         "components": {
           "static_mesh": {
             "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
             "scale": [
-              0.9800000190734863,
-              1.840000033378601,
-              1.0399999618530273
+              1.0,
+              2.0,
+              1.0
             ],
             "materials": {
               "surface": "fdb8a43b-dae6-4faf-94c8-521758525abf"

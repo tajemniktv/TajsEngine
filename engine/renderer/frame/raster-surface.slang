@@ -3,7 +3,8 @@ module raster_surface;
 import frame.frame_data;
 import materials.material_layers;
 
-public struct Vertex {
+public struct Vertex
+{
     public float3 position : POSITION;
     public float3 normal : NORMAL0;
     public float2 uv : TEXCOORD0;
@@ -33,7 +34,8 @@ public struct Vertex {
     public uint4 maps2 : MATERIAL12;
 };
 
-public struct Surface {
+public struct Surface
+{
     public float4 position : SV_Position;
     public float3 world : TEXCOORD0;
     public float3 normal : TEXCOORD1;
@@ -56,24 +58,31 @@ public struct Surface {
     public nointerpolation uint4 maps2 : MATERIAL12;
 };
 
-public GpuMaterialLayers surface_layers(Surface input) {
-    return {input.dielectric, input.coat, input.sheen, input.transmission, input.attenuation,
-            input.diffuse_transmission, input.maps0, input.maps1, input.maps2};
+public GpuMaterialLayers surface_layers(Surface input)
+{
+    return
+    {
+        input.dielectric, input.coat, input.sheen, input.transmission, input.attenuation,
+        input.diffuse_transmission, input.maps0, input.maps1, input.maps2
+    };
 }
 
-float3 instance_direction(Vertex input, float3 vector) {
+float3 instance_direction(Vertex input, float3 vector)
+{
     return vector.x * input.axis_x + vector.y * input.axis_y + vector.z * input.axis_z;
 }
 
-public Surface instance_surface(Vertex input) {
+public Surface instance_surface(Vertex input)
+{
     Surface output;
     output.world = instance_direction(input, input.position) + input.origin;
     output.position = mul(float4(output.world, 1.0), view_projection);
     output.normal = normalize(input.normal.x * input.normal_x + input.normal.y * input.normal_y +
-                              input.normal.z * input.normal_z);
+        input.normal.z * input.normal_z);
     output.uv = float4(input.uv, input.uv1);
-    output.orientation = (input.source_row_orientation & 0x80000000u) != 0u ? -1.0 : 1.0;
-    output.tangent = float4(instance_direction(input, input.tangent.xyz), input.tangent.w * output.orientation);
+    output.orientation =(input.source_row_orientation & 0x80000000u) != 0u ? -1.0 : 1.0;
+    output.tangent = float4(instance_direction(input, input.tangent.xyz),
+        input.tangent.w * output.orientation);
     output.color_opacity = input.color_opacity;
     output.material_factors = input.material_factors;
     output.emission_cutoff = input.emission_cutoff;

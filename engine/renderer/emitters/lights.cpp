@@ -2,52 +2,56 @@
 #include <algorithm>
 #include <cmath>
 
-namespace tajs::renderer {
-using namespace DirectX;
+namespace tajs::renderer
+    {
+    using namespace DirectX;
 
-namespace {
+    namespace
+        {
+        XMFLOAT3 photometric_rgb(const XMFLOAT3 & color, float magnitude)
+            {
+            // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
+            // authored lux or candela does not change when the emitter is tinted.
+            const float maximum = std::max({color . x, color . y, color . z});
+            if (maximum <= 0 || magnitude == 0)
+                {
+                return {};
+                }
+            const XMFLOAT3 hue{color . x / maximum, color . y / maximum, color . z / maximum};
+            const float    luminance = scene::rec709_luminance(hue);
+            const float    scale     = magnitude / luminance;
+            return {hue . x * scale, hue . y * scale, hue . z * scale};
+            }
+        } // namespace
 
-XMFLOAT3 photometric_rgb(const XMFLOAT3 &color, float magnitude) {
-    // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
-    // authored lux or candela does not change when the emitter is tinted.
-    const float maximum = std::max({color.x, color.y, color.z});
-    if (maximum <= 0 || magnitude == 0) {
-        return {};
-    }
-    const XMFLOAT3 hue{color.x / maximum, color.y / maximum, color.z / maximum};
-    const float luminance = scene::rec709_luminance(hue);
-    const float scale = magnitude / luminance;
-    return {hue.x * scale, hue.y * scale, hue.z * scale};
-}
+    std::vector <AnalyticLight> build_lights(const scene::EvaluatedWorld & world)
+        {
+        std::vector <AnalyticLight> lights;
+        lights . reserve(1 + world . local_lights . size());
+        auto &       sun         = lights . emplace_back();
+        const auto & directional = world . sun;
+        sun . direction          = directional . direction_to_light;
+        sun . radiance           = photometric_rgb(directional . color, directional . illuminance);
+        sun . shadows            = directional . shadows ? 1U : 0U;
 
-} // namespace
-
-std::vector<AnalyticLight> build_lights(const scene::EvaluatedWorld &world) {
-    std::vector<AnalyticLight> lights;
-    lights.reserve(1 + world.local_lights.size());
-    auto &sun = lights.emplace_back();
-    const auto &directional = world.sun;
-    sun.direction = directional.direction_to_light;
-    sun.radiance = photometric_rgb(directional.color, directional.illuminance);
-    sun.shadows = directional.shadows ? 1U : 0U;
-
-    for (const auto &evaluated : world.local_lights) {
-        const auto &source = evaluated.properties;
-        auto &light = lights.emplace_back();
-        light.position = evaluated.position;
-        light.range = source.range;
-        light.radiance = photometric_rgb(source.color, source.intensity);
-        light.shadows = source.shadows ? 1U : 0U;
-        light.kind = evaluated.kind == scene::LightKind::Spot ? 2U : 1U;
-        if (light.kind == 2U) {
-            light.direction = source.direction;
-            light.outer_cosine = std::cos(XMConvertToRadians(source.outer_degrees));
-            light.inner_cosine = std::cos(XMConvertToRadians(source.inner_degrees));
+        for (const auto & evaluated : world . local_lights)
+            {
+            const auto & source = evaluated . properties;
+            auto &       light  = lights . emplace_back();
+            light . position    = evaluated . position;
+            light . range       = source . range;
+            light . radiance    = photometric_rgb(source . color, source . intensity);
+            light . shadows     = source . shadows ? 1U : 0U;
+            light . kind        = evaluated . kind == scene::LightKind::Spot ? 2U : 1U;
+            if (light . kind == 2U)
+                {
+                light . direction    = source . direction;
+                light . outer_cosine = std::cos(XMConvertToRadians(source . outer_degrees));
+                light . inner_cosine = std::cos(XMConvertToRadians(source . inner_degrees));
+                }
+            }
+        return lights;
         }
-    }
-    return lights;
-}
 
-static_assert(sizeof(AnalyticLight) == 64);
-
-} // namespace tajs::renderer
+    static_assert(sizeof(AnalyticLight) == 64);
+    } // namespace tajs::renderer

@@ -4,73 +4,106 @@
 
 #include <stdexcept>
 
-namespace tajs::graphics {
-namespace {
+namespace tajs::graphics
+    {
+    namespace
+        {
+        Microsoft::WRL::ComPtr <ID3D12Resource> create_committed(
+                ID3D12Device &              device,
+                const D3D12_RESOURCE_DESC & desc,
+                D3D12_HEAP_TYPE             heap,
+                D3D12_RESOURCE_STATES       state,
+                const D3D12_CLEAR_VALUE *   clear,
+                const wchar_t *             name,
+                const char *                operation
+                )
+            {
+            const D3D12_HEAP_PROPERTIES             properties{.Type = heap, .CreationNodeMask = 1, .VisibleNodeMask = 1};
+            Microsoft::WRL::ComPtr <ID3D12Resource> resource;
+            check(
+                  device . CreateCommittedResource(
+                                                   &properties,
+                                                   D3D12_HEAP_FLAG_NONE,
+                                                   &desc,
+                                                   state,
+                                                   clear,
+                                                   IID_PPV_ARGS(&resource)
+                                                  ),
+                  operation
+                 );
+            if (name)
+                {
+                check(resource -> SetName(name), "Name GPU resource");
+                }
+            return resource;
+            }
+        } // namespace
 
-Microsoft::WRL::ComPtr<ID3D12Resource> create_committed(ID3D12Device &device, const D3D12_RESOURCE_DESC &desc,
-                                                        D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
-                                                        const D3D12_CLEAR_VALUE *clear, const wchar_t *name,
-                                                        const char *operation) {
-    const D3D12_HEAP_PROPERTIES properties{.Type = heap, .CreationNodeMask = 1, .VisibleNodeMask = 1};
-    Microsoft::WRL::ComPtr<ID3D12Resource> resource;
-    check(device.CreateCommittedResource(&properties, D3D12_HEAP_FLAG_NONE, &desc, state, clear,
-                                         IID_PPV_ARGS(&resource)), operation);
-    if (name) {
-        check(resource->SetName(name), "Name GPU resource");
-    }
-    return resource;
-}
+    Microsoft::WRL::ComPtr <ID3D12Resource> create_buffer(
+            ID3D12Device &        device,
+            std::uint64_t         size,
+            D3D12_HEAP_TYPE       heap,
+            D3D12_RESOURCE_STATES state,
+            const wchar_t *       name,
+            D3D12_RESOURCE_FLAGS  flags
+            )
+        {
+        if (!size)
+            {
+            throw std::invalid_argument("A GPU buffer must contain at least one byte.");
+            }
+        if (heap == D3D12_HEAP_TYPE_DEFAULT && state != D3D12_RESOURCE_STATE_COMMON)
+            {
+            throw std::invalid_argument("DEFAULT buffers must be created in the COMMON state.");
+            }
+        if (heap == D3D12_HEAP_TYPE_UPLOAD && state != D3D12_RESOURCE_STATE_GENERIC_READ)
+            {
+            throw std::invalid_argument("Upload buffers require the GENERIC_READ state.");
+            }
+        if (heap == D3D12_HEAP_TYPE_READBACK && state != D3D12_RESOURCE_STATE_COPY_DEST)
+            {
+            throw std::invalid_argument("Readback buffers require the COPY_DEST state.");
+            }
+        const D3D12_RESOURCE_DESC desc{
+                .Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER,
+                .Width            = size,
+                .Height           = 1,
+                .DepthOrArraySize = 1,
+                .MipLevels        = 1,
+                .SampleDesc       = {1, 0},
+                .Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
+                .Flags            = flags
+                };
+        return create_committed(device, desc, heap, state, nullptr, name, "Create GPU buffer");
+        }
 
-} // namespace
-
-Microsoft::WRL::ComPtr<ID3D12Resource> create_buffer(ID3D12Device &device, std::uint64_t size,
-                                                    D3D12_HEAP_TYPE heap, D3D12_RESOURCE_STATES state,
-                                                    const wchar_t *name, D3D12_RESOURCE_FLAGS flags) {
-    if (!size) {
-        throw std::invalid_argument("A GPU buffer must contain at least one byte.");
-    }
-    if (heap == D3D12_HEAP_TYPE_DEFAULT && state != D3D12_RESOURCE_STATE_COMMON) {
-        throw std::invalid_argument("DEFAULT buffers must be created in the COMMON state.");
-    }
-    if (heap == D3D12_HEAP_TYPE_UPLOAD && state != D3D12_RESOURCE_STATE_GENERIC_READ) {
-        throw std::invalid_argument("Upload buffers require the GENERIC_READ state.");
-    }
-    if (heap == D3D12_HEAP_TYPE_READBACK && state != D3D12_RESOURCE_STATE_COPY_DEST) {
-        throw std::invalid_argument("Readback buffers require the COPY_DEST state.");
-    }
-    const D3D12_RESOURCE_DESC desc{
-        .Dimension = D3D12_RESOURCE_DIMENSION_BUFFER,
-        .Width = size,
-        .Height = 1,
-        .DepthOrArraySize = 1,
-        .MipLevels = 1,
-        .SampleDesc = {1, 0},
-        .Layout = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
-        .Flags = flags
-    };
-    return create_committed(device, desc, heap, state, nullptr, name, "Create GPU buffer");
-}
-
-Microsoft::WRL::ComPtr<ID3D12Resource> create_texture_2d(ID3D12Device &device, unsigned width, unsigned height,
-                                                        DXGI_FORMAT format, D3D12_RESOURCE_FLAGS flags,
-                                                        D3D12_RESOURCE_STATES state,
-                                                        const D3D12_CLEAR_VALUE *clear, const wchar_t *name,
-                                                        unsigned mip_levels) {
-    if (!width || !height || !mip_levels || mip_levels > D3D12_REQ_MIP_LEVELS) {
-        throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
-    }
-    const D3D12_RESOURCE_DESC desc{
-        .Dimension = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-        .Width = width,
-        .Height = height,
-        .DepthOrArraySize = 1,
-        .MipLevels = static_cast<UINT16>(mip_levels),
-        .Format = format,
-        .SampleDesc = {1, 0},
-        .Layout = D3D12_TEXTURE_LAYOUT_UNKNOWN,
-        .Flags = flags
-    };
-    return create_committed(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, "Create 2D texture");
-}
-
-} // namespace tajs::graphics
+    Microsoft::WRL::ComPtr <ID3D12Resource> create_texture_2d(
+            ID3D12Device &            device,
+            unsigned                  width,
+            unsigned                  height,
+            DXGI_FORMAT               format,
+            D3D12_RESOURCE_FLAGS      flags,
+            D3D12_RESOURCE_STATES     state,
+            const D3D12_CLEAR_VALUE * clear,
+            const wchar_t *           name,
+            unsigned                  mip_levels
+            )
+        {
+        if (!width || !height || !mip_levels || mip_levels > D3D12_REQ_MIP_LEVELS)
+            {
+            throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
+            }
+        const D3D12_RESOURCE_DESC desc{
+                .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                .Width            = width,
+                .Height           = height,
+                .DepthOrArraySize = 1,
+                .MipLevels        = static_cast <UINT16>(mip_levels),
+                .Format           = format,
+                .SampleDesc       = {1, 0},
+                .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
+                .Flags            = flags
+                };
+        return create_committed(device, desc, D3D12_HEAP_TYPE_DEFAULT, state, clear, name, "Create 2D texture");
+        }
+    } // namespace tajs::graphics

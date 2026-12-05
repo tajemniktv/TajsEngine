@@ -11,343 +11,477 @@
 #include <format>
 #include <stdexcept>
 
-namespace tajs::graphics {
-namespace {
-using Microsoft::WRL::ComPtr;
-}
-
-void check(HRESULT result, const char *operation) {
-    if (FAILED(result)) {
-        auto message = std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast<unsigned>(result));
-        core::log(core::LogLevel::Error, "d3d12", message);
-        throw std::runtime_error(message);
-    }
-}
-
-Device::Device(HWND window, bool warp, bool validation) {
-    bool debug_layer = false;
-    bool request_debug_layer = validation;
-#ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
-    request_debug_layer = true;
-#endif
-    if (request_debug_layer) {
-        ComPtr<ID3D12Debug1> debug;
-        const HRESULT result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
-        if (validation) {
-            check(result, "Enable D3D12 Graphics Tools");
+namespace tajs::graphics
+    {
+    namespace
+        {
+        using Microsoft::WRL::ComPtr;
         }
-        if (SUCCEEDED(result)) {
-            debug->EnableDebugLayer();
-            debug_layer = true;
-            if (validation) {
-                debug->SetEnableGPUBasedValidation(TRUE);
-                enable_device_removed_diagnostics();
+
+    void check(HRESULT result, const char * operation)
+        {
+        if (FAILED(result))
+            {
+            auto message = std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast <unsigned>(result));
+            core::log(core::LogLevel::Error, "d3d12", message);
+            throw std::runtime_error(message);
             }
-        } else {
-            core::log(core::LogLevel::Warning, "d3d12", "Debug layer unavailable. Install Windows Graphics Tools to enable it.");
         }
-    }
 
-    ComPtr<IDXGIFactory6> factory;
-    check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "Create DXGI factory");
-    if (warp) {
-        ComPtr<IDXGIAdapter> adapter;
-        check(factory->EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "Find WARP adapter");
-        check(D3D12CreateDevice(adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
-              "Create WARP device");
-        adapter.As(&adapter_);
-    } else {
-        check(D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
-              "Create D3D12 device");
-        factory->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
-    }
-    if (validation) {
-        check(device_.As(&info_), "Get D3D12 debug messages");
-    }
+    Device::Device(HWND window, bool warp, bool validation)
+        {
+        bool debug_layer         = false;
+        bool request_debug_layer = validation;
+#ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
+        request_debug_layer = true;
+#endif
+        if (request_debug_layer)
+            {
+            ComPtr <ID3D12Debug1> debug;
+            const HRESULT         result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+            if (validation)
+                {
+                check(result, "Enable D3D12 Graphics Tools");
+                }
+            if (SUCCEEDED(result))
+                {
+                debug -> EnableDebugLayer();
+                debug_layer = true;
+                if (validation)
+                    {
+                    debug -> SetEnableGPUBasedValidation(TRUE);
+                    enable_device_removed_diagnostics();
+                    }
+                }
+            else
+                {
+                core::log(core::LogLevel::Warning, "d3d12", "Debug layer unavailable. Install Windows Graphics Tools to enable it.");
+                }
+            }
 
-    commands_.emplace(*device_.Get());
-    if (window) {
-        swap_chain_.emplace(native(), *factory.Get(), commands_->native(), window, color_format);
-    }
-    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | debug layer {} | GPU validation {}",
-                     warp ? "WARP" : "Hardware", window ? "windowed" : "offscreen",
-                     debug_layer ? "on" : "off", validation ? "on" : "off");
-    DXGI_ADAPTER_DESC description{};
-    if (adapter_ && SUCCEEDED(adapter_->GetDesc(&description))) {
-        constexpr unsigned mib = 1024 * 1024;
-        core::log_format(core::LogLevel::Info, "d3d12", "Adapter vendor 0x{:04X}, device 0x{:04X}, {} MiB dedicated video memory",
-                         description.VendorId, description.DeviceId, description.DedicatedVideoMemory / mib);
-    }
-}
+        ComPtr <IDXGIFactory6> factory;
+        check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "Create DXGI factory");
+        if (warp)
+            {
+            ComPtr <IDXGIAdapter> adapter;
+            check(factory -> EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "Find WARP adapter");
+            check(
+                  D3D12CreateDevice(adapter . Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
+                  "Create WARP device"
+                 );
+            adapter . As(&adapter_);
+            }
+        else
+            {
+            check(
+                  D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
+                  "Create D3D12 device"
+                 );
+            factory -> EnumAdapterByLuid(device_ -> GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
+            }
+        if (validation)
+            {
+            check(device_ . As(&info_), "Get D3D12 debug messages");
+            }
 
-Device::~Device() {
-    if (commands_) {
-        try {
-            commands_->wait_idle();
-        } catch (...) {
-            // GPU removal has already invalidated the queued work.
+        commands_ . emplace(*device_ . Get());
+        if (window)
+            {
+            swap_chain_ . emplace(native(), *factory . Get(), commands_ -> native(), window, color_format);
+            }
+        core::log_format(
+                         core::LogLevel::Info,
+                         "d3d12",
+                         "{} device ready | {} | debug layer {} | GPU validation {}",
+                         warp ? "WARP" : "Hardware",
+                         window ? "windowed" : "offscreen",
+                         debug_layer ? "on" : "off",
+                         validation ? "on" : "off"
+                        );
+        DXGI_ADAPTER_DESC description{};
+        if (adapter_ && SUCCEEDED(adapter_ -> GetDesc(&description)))
+            {
+            constexpr unsigned mib = 1024 * 1024;
+            core::log_format(
+                             core::LogLevel::Info,
+                             "d3d12",
+                             "Adapter vendor 0x{:04X}, device 0x{:04X}, {} MiB dedicated video memory",
+                             description . VendorId,
+                             description . DeviceId,
+                             description . DedicatedVideoMemory / mib
+                            );
+            }
         }
-    }
-}
 
-std::uint64_t Device::timestamp_frequency() const {
-    return commands_->timestamp_frequency();
-}
+    Device::~Device()
+        {
+        if (commands_)
+            {
+            try
+                {
+                commands_ -> wait_idle();
+                }
+            catch (...)
+                {
+                // GPU removal has already invalidated the queued work.
+                }
+            }
+        }
 
-std::optional<VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment) const {
-    DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-    if (!adapter_ || FAILED(adapter_->QueryVideoMemoryInfo(0, segment, &info))) {
-        return std::nullopt;
-    }
-    return VideoMemoryBudget{info.Budget, info.CurrentUsage, info.AvailableForReservation, info.CurrentReservation};
-}
+    std::uint64_t Device::timestamp_frequency() const
+        {
+        return commands_ -> timestamp_frequency();
+        }
 
-ID3D12GraphicsCommandList &Device::begin() try {
-    return commands_->begin();
-} catch (...) {
-    check_device_removed(native(), "Begin graphics commands");
-    throw;
-}
+    std::optional <VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment) const
+        {
+        DXGI_QUERY_VIDEO_MEMORY_INFO info{};
+        if (!adapter_ || FAILED(adapter_ -> QueryVideoMemoryInfo(0, segment, &info)))
+            {
+            return std::nullopt;
+            }
+        return VideoMemoryBudget{info . Budget, info . CurrentUsage, info . AvailableForReservation, info . CurrentReservation};
+        }
 
-ID3D12GraphicsCommandList *Device::try_begin_frame() try {
-    return commands_->try_begin();
-} catch (...) {
-    check_device_removed(native(), "Begin graphics commands");
-    throw;
-}
-
-void Device::submit(bool present_frame, bool wait) {
-    if (back_buffer_recording_) {
-        throw std::logic_error("End back-buffer composition before submitting graphics commands.");
-    }
-    try {
-        commands_->execute();
-    } catch (...) {
-        check_device_removed(native(), "Submit graphics commands");
+    ID3D12GraphicsCommandList & Device::begin() try
+        {
+        return commands_ -> begin();
+        }
+    catch (...)
+        {
+        check_device_removed(native(), "Begin graphics commands");
         throw;
-    }
-    const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present(vsync_) : S_OK;
-    commands_->retire(wait);
-    if (FAILED(present_result)) {
-        check_device_removed(native(), "Present window frame");
-        check(present_result, "Present window frame");
-    }
-    validate(wait);
-}
-
-void Device::wait_idle() {
-    commands_->wait_idle();
-    validate(true);
-}
-
-void Device::enqueue_wait(ID3D12Fence &fence, std::uint64_t value) {
-    check(commands_->native().Wait(&fence, value), "Queue graphics dependency");
-}
-
-void Device::validate(bool clear) {
-    if (!info_) {
-        return;
-    }
-    const UINT64 count = info_->GetNumStoredMessages();
-    for (UINT64 index = validation_cursor_; index < count; ++index) {
-        SIZE_T size = 0;
-        check(info_->GetMessage(index, nullptr, &size), "Read D3D12 message size");
-        std::vector<std::byte> storage(size);
-        auto *message = reinterpret_cast<D3D12_MESSAGE *>(storage.data());
-        check(info_->GetMessage(index, message, &size), "Read D3D12 debug message");
-        if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
-            auto report = std::format("D3D12 validation #{}: {}", static_cast<int>(message->ID), message->pDescription);
-            const auto level = message->Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
-            core::log(level, "d3d12", report);
-            throw std::runtime_error(report);
         }
-    }
-    validation_cursor_ = count;
-    if (clear) {
-        info_->ClearStoredMessages();
-        validation_cursor_ = 0;
-    }
-}
 
-void Device::resize_swap_chain(unsigned width, unsigned height) try {
-    if (swap_chain_ && swap_chain_->needs_resize(width, height)) {
-        if (!commands_->all_complete()) {
-            wait_idle();
+    ID3D12GraphicsCommandList * Device::try_begin_frame() try
+        {
+        return commands_ -> try_begin();
         }
-        swap_chain_->resize(width, height);
-    }
-} catch (...) {
-    check_device_removed(native(), "Resize swap chain");
-    throw;
-}
+    catch (...)
+        {
+        check_device_removed(native(), "Begin graphics commands");
+        throw;
+        }
 
-bool Device::try_resize_swap_chain(unsigned width, unsigned height) try {
-    if (!swap_chain_ || !swap_chain_->needs_resize(width, height)) {
+    void Device::submit(bool present_frame, bool wait)
+        {
+        if (back_buffer_recording_)
+            {
+            throw std::logic_error("End back-buffer composition before submitting graphics commands.");
+            }
+        try
+            {
+            commands_ -> execute();
+            }
+        catch (...)
+            {
+            check_device_removed(native(), "Submit graphics commands");
+            throw;
+            }
+        const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_ -> present(vsync_) : S_OK;
+        commands_ -> retire(wait);
+        if (FAILED(present_result))
+            {
+            check_device_removed(native(), "Present window frame");
+            check(present_result, "Present window frame");
+            }
+        validate(wait);
+        }
+
+    void Device::wait_idle()
+        {
+        commands_ -> wait_idle();
+        validate(true);
+        }
+
+    void Device::enqueue_wait(ID3D12Fence & fence, std::uint64_t value)
+        {
+        check(commands_ -> native() . Wait(&fence, value), "Queue graphics dependency");
+        }
+
+    void Device::validate(bool clear)
+        {
+        if (!info_)
+            {
+            return;
+            }
+        const UINT64 count = info_ -> GetNumStoredMessages();
+        for (UINT64 index = validation_cursor_; index < count; ++index)
+            {
+            SIZE_T size = 0;
+            check(info_ -> GetMessage(index, nullptr, &size), "Read D3D12 message size");
+            std::vector <std::byte> storage(size);
+            auto *                  message = reinterpret_cast <D3D12_MESSAGE *>(storage . data());
+            check(info_ -> GetMessage(index, message, &size), "Read D3D12 debug message");
+            if (message -> Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
+                {
+                auto       report = std::format("D3D12 validation #{}: {}", static_cast <int>(message -> ID), message -> pDescription);
+                const auto level  = message -> Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
+                core::log(level, "d3d12", report);
+                throw std::runtime_error(report);
+                }
+            }
+        validation_cursor_ = count;
+        if (clear)
+            {
+            info_ -> ClearStoredMessages();
+            validation_cursor_ = 0;
+            }
+        }
+
+    void Device::resize_swap_chain(unsigned width, unsigned height) try
+        {
+        if (swap_chain_ && swap_chain_->needs_resize(width, height))
+        {
+            if (!commands_ -> all_complete())
+                {
+                wait_idle();
+                }
+            swap_chain_ -> resize(width, height);
+        }
+        }
+    catch (...)
+        {
+        check_device_removed(native(), "Resize swap chain");
+        throw;
+        }
+
+    bool Device::try_resize_swap_chain(unsigned width, unsigned height) try
+        {
+        if (!swap_chain_ || !swap_chain_ -> needs_resize(width, height))
+            {
+            return true;
+            }
+        if (!commands_ -> all_complete())
+            {
+            return false;
+            }
+        swap_chain_ -> resize(width, height);
         return true;
-    }
-    if (!commands_->all_complete()) {
-        return false;
-    }
-    swap_chain_->resize(width, height);
-    return true;
-} catch (...) {
-    check_device_removed(native(), "Resize swap chain");
-    throw;
-}
-
-HANDLE Device::frame_ready_event() const {
-    return swap_chain_ ? swap_chain_->frame_ready_event() : nullptr;
-}
-
-D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer() {
-    if (!swap_chain_ || back_buffer_recording_) {
-        throw std::logic_error("A window back buffer is unavailable for composition.");
-    }
-    transition(recording_list(), swap_chain_->back_buffer(), D3D12_RESOURCE_STATE_PRESENT,
-               D3D12_RESOURCE_STATE_RENDER_TARGET);
-    back_buffer_recording_ = true;
-    return swap_chain_->back_buffer_rtv();
-}
-
-void Device::end_back_buffer() {
-    if (!back_buffer_recording_) {
-        throw std::logic_error("No window back buffer is open for composition.");
-    }
-    transition(recording_list(), swap_chain_->back_buffer(), D3D12_RESOURCE_STATE_RENDER_TARGET,
-               D3D12_RESOURCE_STATE_PRESENT);
-    back_buffer_recording_ = false;
-}
-
-void Device::copy_to_back_buffer(ID3D12Resource &image) {
-    if (!swap_chain_) {
-        return;
-    }
-    if (back_buffer_recording_) {
-        throw std::logic_error("Finish back-buffer composition before copying to the window.");
-    }
-    auto &list = recording_list();
-    auto &back_buffer = swap_chain_->back_buffer();
-    const auto source = image.GetDesc();
-    const auto destination = back_buffer.GetDesc();
-    if (source.Width != destination.Width || source.Height != destination.Height || source.Format != destination.Format) {
-        throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
-    }
-    transition(list, back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    list.CopyResource(&back_buffer, &image);
-    transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
-}
-
-ComPtr<ID3D12Resource> Device::upload(std::span<const std::byte> bytes) const {
-    auto resource = create_buffer(native(), bytes.size(), D3D12_HEAP_TYPE_UPLOAD,
-                                  D3D12_RESOURCE_STATE_GENERIC_READ, L"CPU staging");
-    const D3D12_RANGE no_read{0, 0};
-    void *mapped = nullptr;
-    check(resource->Map(0, &no_read, &mapped), "Map upload buffer");
-    std::memcpy(mapped, bytes.data(), bytes.size());
-    const D3D12_RANGE written{0, bytes.size()};
-    resource->Unmap(0, &written);
-    return resource;
-}
-
-ComPtr<ID3D12Resource> Device::stage_upload(std::uint64_t bytes) {
-    if (!bytes) {
-        throw std::invalid_argument("An upload submission requires a nonempty staging arena.");
-    }
-    commands_->prepare_slot();
-    constexpr std::uint64_t max_pooled_bytes = 16 * 1024 * 1024;
-    auto &pooled = staging_[command_slot()];
-    ComPtr<ID3D12Resource> resource;
-    if (bytes > max_pooled_bytes) {
-        resource = create_buffer(native(), bytes, D3D12_HEAP_TYPE_UPLOAD,
-                                 D3D12_RESOURCE_STATE_GENERIC_READ, L"Large upload staging");
-        ++staging_stats_.transient_allocations;
-    } else {
-        const auto old_capacity = pooled ? pooled->GetDesc().Width : 0;
-        if (bytes > old_capacity) {
-            const auto capacity = std::bit_ceil(std::max<std::uint64_t>(bytes, 64 * 1024));
-            pooled = create_buffer(native(), capacity, D3D12_HEAP_TYPE_UPLOAD,
-                                   D3D12_RESOURCE_STATE_GENERIC_READ, L"Reusable upload staging");
-            staging_stats_.reusable_capacity_bytes += capacity - old_capacity;
-            ++staging_stats_.reusable_allocations;
-        } else {
-            ++staging_stats_.reuses;
         }
-        resource = pooled;
-    }
-    staging_stats_.staged_bytes += bytes;
-    return resource;
-}
+    catch (...)
+        {
+        check_device_removed(native(), "Resize swap chain");
+        throw;
+        }
 
-void Device::retain_upload_targets(std::span<ID3D12Resource *const> resources) {
-    commands_->keep_alive(resources);
-}
+    HANDLE Device::frame_ready_event() const
+        {
+        return swap_chain_ ? swap_chain_ -> frame_ready_event() : nullptr;
+        }
 
-void Device::defer_release(std::span<ID3D12Resource *const> resources) {
-    commands_->defer_release(resources);
-}
+    D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer()
+        {
+        if (!swap_chain_ || back_buffer_recording_)
+            {
+            throw std::logic_error("A window back buffer is unavailable for composition.");
+            }
+        transition(
+                   recording_list(),
+                   swap_chain_ -> back_buffer(),
+                   D3D12_RESOURCE_STATE_PRESENT,
+                   D3D12_RESOURCE_STATE_RENDER_TARGET
+                  );
+        back_buffer_recording_ = true;
+        return swap_chain_ -> back_buffer_rtv();
+        }
 
-UploadStagingStats Device::upload_staging_stats() const {
-    auto stats = staging_stats_;
-    stats.deferred_resources = commands_->retired_resource_count();
-    return stats;
-}
+    void Device::end_back_buffer()
+        {
+        if (!back_buffer_recording_)
+            {
+            throw std::logic_error("No window back buffer is open for composition.");
+            }
+        transition(
+                   recording_list(),
+                   swap_chain_ -> back_buffer(),
+                   D3D12_RESOURCE_STATE_RENDER_TARGET,
+                   D3D12_RESOURCE_STATE_PRESENT
+                  );
+        back_buffer_recording_ = false;
+        }
 
-std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state) {
-    if (image.GetDesc().Format != color_format) {
-        throw std::invalid_argument("Preview readback requires an RGBA8 UNORM texture.");
-    }
-    return read_texture_2d(image, current_state);
-}
+    void Device::copy_to_back_buffer(ID3D12Resource & image)
+        {
+        if (!swap_chain_)
+            {
+            return;
+            }
+        if (back_buffer_recording_)
+            {
+            throw std::logic_error("Finish back-buffer composition before copying to the window.");
+            }
+        auto &     list        = recording_list();
+        auto &     back_buffer = swap_chain_ -> back_buffer();
+        const auto source      = image . GetDesc();
+        const auto destination = back_buffer . GetDesc();
+        if (source . Width != destination . Width || source . Height != destination . Height || source . Format != destination . Format)
+            {
+            throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
+            }
+        transition(list, back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
+        list . CopyResource(&back_buffer, &image);
+        transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
+        }
 
-std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state) {
-    const auto desc = image.GetDesc();
-    if (desc.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc.DepthOrArraySize != 1 ||
-        desc.SampleDesc.Count != 1) {
-        throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");
-    }
-    D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-    UINT64 bytes = 0, row_size = 0;
-    unsigned rows = 0;
-    device_->GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &bytes);
-    if (rows != desc.Height || row_size == 0 || bytes == UINT64_MAX) {
-        throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
-    }
-    auto readback = create_buffer(native(), bytes, D3D12_HEAP_TYPE_READBACK,
-                                  D3D12_RESOURCE_STATE_COPY_DEST, L"Texture readback");
-    auto &list = begin();
-    const bool transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
-    if (transition_needed) {
-        transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
-    }
-    D3D12_TEXTURE_COPY_LOCATION source{.pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-    D3D12_TEXTURE_COPY_LOCATION target{.pResource = readback.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-    target.PlacedFootprint = footprint;
-    list.CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
-    if (transition_needed) {
-        transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
-    }
-    submit();
+    ComPtr <ID3D12Resource> Device::upload(std::span <const std::byte> bytes) const
+        {
+        auto resource = create_buffer(
+                                      native(),
+                                      bytes . size(),
+                                      D3D12_HEAP_TYPE_UPLOAD,
+                                      D3D12_RESOURCE_STATE_GENERIC_READ,
+                                      L"CPU staging"
+                                     );
+        const D3D12_RANGE no_read{0, 0};
+        void *            mapped = nullptr;
+        check(resource -> Map(0, &no_read, &mapped), "Map upload buffer");
+        std::memcpy(mapped, bytes . data(), bytes . size());
+        const D3D12_RANGE written{0, bytes . size()};
+        resource -> Unmap(0, &written);
+        return resource;
+        }
 
-    const auto row_bytes = static_cast<std::size_t>(row_size);
-    std::vector<std::uint8_t> pixels(row_bytes * desc.Height);
-    void *mapped = nullptr;
-    const D3D12_RANGE range{0, static_cast<SIZE_T>(bytes)};
-    check(readback->Map(0, &range, &mapped), "Map frame readback");
-    const auto *source_bytes = static_cast<const std::uint8_t *>(mapped) + footprint.Offset;
-    for (unsigned row = 0; row < desc.Height; ++row) {
-        std::memcpy(pixels.data() + row_bytes * row, source_bytes + footprint.Footprint.RowPitch * row,
-                    row_bytes);
-    }
-    const D3D12_RANGE no_write{0, 0};
-    readback->Unmap(0, &no_write);
-    return pixels;
-}
+    ComPtr <ID3D12Resource> Device::stage_upload(std::uint64_t bytes)
+        {
+        if (!bytes)
+            {
+            throw std::invalid_argument("An upload submission requires a nonempty staging arena.");
+            }
+        commands_ -> prepare_slot();
+        constexpr std::uint64_t max_pooled_bytes = 16 * 1024 * 1024;
+        auto &                  pooled           = staging_[command_slot()];
+        ComPtr <ID3D12Resource> resource;
+        if (bytes > max_pooled_bytes)
+            {
+            resource = create_buffer(
+                                     native(),
+                                     bytes,
+                                     D3D12_HEAP_TYPE_UPLOAD,
+                                     D3D12_RESOURCE_STATE_GENERIC_READ,
+                                     L"Large upload staging"
+                                    );
+            ++staging_stats_ . transient_allocations;
+            }
+        else
+            {
+            const auto old_capacity = pooled ? pooled -> GetDesc() . Width : 0;
+            if (bytes > old_capacity)
+                {
+                const auto capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64 * 1024));
+                pooled              = create_buffer(
+                                                    native(),
+                                                    capacity,
+                                                    D3D12_HEAP_TYPE_UPLOAD,
+                                                    D3D12_RESOURCE_STATE_GENERIC_READ,
+                                                    L"Reusable upload staging"
+                                                   );
+                staging_stats_ . reusable_capacity_bytes += capacity - old_capacity;
+                ++staging_stats_ . reusable_allocations;
+                }
+            else
+                {
+                ++staging_stats_ . reuses;
+                }
+            resource = pooled;
+            }
+        staging_stats_ . staged_bytes += bytes;
+        return resource;
+        }
 
-void Device::transition(ID3D12GraphicsCommandList &list, ID3D12Resource &resource,
-                        D3D12_RESOURCE_STATES before, D3D12_RESOURCE_STATES after) {
-    D3D12_RESOURCE_BARRIER barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
-    barrier.Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
-    list.ResourceBarrier(1, &barrier);
-}
+    void Device::retain_upload_targets(std::span <ID3D12Resource *const> resources)
+        {
+        commands_ -> keep_alive(resources);
+        }
 
-} // namespace tajs::graphics
+    void Device::defer_release(std::span <ID3D12Resource *const> resources)
+        {
+        commands_ -> defer_release(resources);
+        }
+
+    UploadStagingStats Device::upload_staging_stats() const
+        {
+        auto stats                 = staging_stats_;
+        stats . deferred_resources = commands_ -> retired_resource_count();
+        return stats;
+        }
+
+    std::vector <std::uint8_t> Device::read_rgba(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
+        {
+        if (image . GetDesc() . Format != color_format)
+            {
+            throw std::invalid_argument("Preview readback requires an RGBA8 UNORM texture.");
+            }
+        return read_texture_2d(image, current_state);
+        }
+
+    std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
+        {
+        const auto desc = image . GetDesc();
+        if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc . DepthOrArraySize != 1 ||
+            desc . SampleDesc . Count != 1)
+            {
+            throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");
+            }
+        D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
+        UINT64                             bytes = 0, row_size = 0;
+        unsigned                           rows  = 0;
+        device_ -> GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &bytes);
+        if (rows != desc . Height || row_size == 0 || bytes == UINT64_MAX)
+            {
+            throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
+            }
+        auto readback = create_buffer(
+                                      native(),
+                                      bytes,
+                                      D3D12_HEAP_TYPE_READBACK,
+                                      D3D12_RESOURCE_STATE_COPY_DEST,
+                                      L"Texture readback"
+                                     );
+        auto &     list              = begin();
+        const bool transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
+        if (transition_needed)
+            {
+            transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+            }
+        D3D12_TEXTURE_COPY_LOCATION source{.pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        D3D12_TEXTURE_COPY_LOCATION target{.pResource = readback . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
+        target . PlacedFootprint = footprint;
+        list . CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+        if (transition_needed)
+            {
+            transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
+            }
+        submit();
+
+        const auto                 row_bytes = static_cast <std::size_t>(row_size);
+        std::vector <std::uint8_t> pixels(row_bytes * desc . Height);
+        void *                     mapped = nullptr;
+        const D3D12_RANGE          range{0, static_cast <SIZE_T>(bytes)};
+        check(readback -> Map(0, &range, &mapped), "Map frame readback");
+        const auto * source_bytes = static_cast <const std::uint8_t *>(mapped) + footprint . Offset;
+        for (unsigned row = 0; row < desc . Height; ++row)
+            {
+            std::memcpy(
+                        pixels . data() + row_bytes * row,
+                        source_bytes + footprint . Footprint . RowPitch * row,
+                        row_bytes
+                       );
+            }
+        const D3D12_RANGE no_write{0, 0};
+        readback -> Unmap(0, &no_write);
+        return pixels;
+        }
+
+    void Device::transition(
+            ID3D12GraphicsCommandList & list,
+            ID3D12Resource &            resource,
+            D3D12_RESOURCE_STATES       before,
+            D3D12_RESOURCE_STATES       after
+            )
+        {
+        D3D12_RESOURCE_BARRIER barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
+        barrier . Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+        list . ResourceBarrier(1, &barrier);
+        }
+    } // namespace tajs::graphics

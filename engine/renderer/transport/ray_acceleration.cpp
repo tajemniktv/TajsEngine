@@ -5,494 +5,649 @@
 #include <stdexcept>
 #include <unordered_set>
 
-namespace tajs::renderer {
-namespace {
-using namespace DirectX;
+namespace tajs::renderer
+    {
+    namespace
+        {
+        using namespace DirectX;
 
-constexpr unsigned max_tree_depth = 31;
-constexpr unsigned blas_leaf_size = 4;
-constexpr auto no_node = std::numeric_limits<std::uint32_t>::max();
-constexpr auto infinity = std::numeric_limits<float>::infinity();
+        constexpr unsigned max_tree_depth = 31;
+        constexpr unsigned blas_leaf_size = 4;
+        constexpr auto     no_node        = std::numeric_limits <std::uint32_t>::max();
+        constexpr auto     infinity       = std::numeric_limits <float>::infinity();
 
-std::uint32_t pack_normal(XMFLOAT3 normal) {
-    const float scale = std::abs(normal.x) + std::abs(normal.y) + std::abs(normal.z);
-    if (!(scale > 0) || !std::isfinite(scale)) {
-        return 0x80008000u; // Reserved value outside the signed normalized range.
-    }
-    float x = normal.x / scale;
-    float y = normal.y / scale;
-    if (normal.z < 0) {
-        const auto folded_x = std::copysign(1.0f - std::abs(y), x < 0 ? -1.0f : 1.0f);
-        y = std::copysign(1.0f - std::abs(x), y < 0 ? -1.0f : 1.0f);
-        x = folded_x;
-    }
-    const auto encode = [](float value) {
-        return static_cast<std::uint16_t>(std::lround(value * 32'767.0f));
-    };
-    return static_cast<std::uint32_t>(encode(x)) | (static_cast<std::uint32_t>(encode(y)) << 16);
-}
+        std::uint32_t pack_normal(XMFLOAT3 normal)
+            {
+            const float scale = std::abs(normal . x) + std::abs(normal . y) + std::abs(normal . z);
+            if (!(scale > 0) || !std::isfinite(scale))
+                {
+                return 0x80008000u; // Reserved value outside the signed normalized range.
+                }
+            float x = normal . x / scale;
+            float y = normal . y / scale;
+            if (normal . z < 0)
+                {
+                const auto folded_x = std::copysign(1.0f - std::abs(y), x < 0 ? -1.0f : 1.0f);
+                y                   = std::copysign(1.0f - std::abs(x), y < 0 ? -1.0f : 1.0f);
+                x                   = folded_x;
+                }
+            const auto encode = [](float value)
+                {
+                return static_cast <std::uint16_t>(std::lround(value * 32'767.0f));
+                };
+            return static_cast <std::uint32_t>(encode(x)) | (static_cast <std::uint32_t>(encode(y)) << 16);
+            }
 
-constexpr bool leaf(const RayBvhNode &node) {
-    return (node.right_or_count & ray_bvh_leaf_flag) != 0;
-}
+        constexpr bool leaf(const RayBvhNode & node)
+            {
+            return (node . right_or_count & ray_bvh_leaf_flag) != 0;
+            }
 
-struct Bounds {
-    XMFLOAT3 low{infinity, infinity, infinity};
-    XMFLOAT3 high{-infinity, -infinity, -infinity};
+        struct Bounds
+            {
+            XMFLOAT3 low{infinity, infinity, infinity};
+            XMFLOAT3 high{-infinity, -infinity, -infinity};
 
-    void extend(const XMFLOAT3 &minimum, const XMFLOAT3 &maximum) {
-        XMStoreFloat3(&low, XMVectorMin(XMLoadFloat3(&low), XMLoadFloat3(&minimum)));
-        XMStoreFloat3(&high, XMVectorMax(XMLoadFloat3(&high), XMLoadFloat3(&maximum)));
-    }
+            void extend(const XMFLOAT3 & minimum, const XMFLOAT3 & maximum)
+                {
+                XMStoreFloat3(&low, XMVectorMin(XMLoadFloat3(&low), XMLoadFloat3(&minimum)));
+                XMStoreFloat3(&high, XMVectorMax(XMLoadFloat3(&high), XMLoadFloat3(&maximum)));
+                }
 
-    XMFLOAT3 center() const {
-        XMFLOAT3 result;
-        XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5f + XMLoadFloat3(&high) * 0.5f);
-        return result;
-    }
-};
+            XMFLOAT3 center() const
+                {
+                XMFLOAT3 result;
+                XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5f + XMLoadFloat3(&high) * 0.5f);
+                return result;
+                }
+            };
 
-struct BuildItem {
-    Bounds bounds;
-    XMFLOAT3 center;
-    std::uint32_t index;
-};
+        struct BuildItem
+            {
+            Bounds        bounds;
+            XMFLOAT3      center;
+            std::uint32_t index;
+            };
 
-struct Tree {
-    std::vector<RayBvhNode> nodes;
-    std::vector<std::uint32_t> leaf_order;
-};
+        struct Tree
+            {
+            std::vector <RayBvhNode>    nodes;
+            std::vector <std::uint32_t> leaf_order;
+            };
 
-std::uint32_t build_node(Tree &tree, std::span<BuildItem> items, unsigned depth, unsigned leaf_size) {
-    Bounds bounds, centers;
-    for (const auto &item : items) {
-        bounds.extend(item.bounds.low, item.bounds.high);
-        centers.extend(item.center, item.center);
-    }
-    const auto node_index = static_cast<std::uint32_t>(tree.nodes.size());
-    tree.nodes.push_back({bounds.low, 0, bounds.high, 0});
-    if (items.size() <= leaf_size) {
-        std::ranges::sort(items, {}, &BuildItem::index);
-        tree.nodes[node_index].left_or_first = static_cast<std::uint32_t>(tree.leaf_order.size());
-        tree.nodes[node_index].right_or_count = ray_bvh_leaf_flag | static_cast<std::uint32_t>(items.size());
-        for (const auto &item : items) {
-            tree.leaf_order.push_back(item.index);
-        }
-        return node_index;
-    }
-    if (depth >= max_tree_depth) {
-        throw std::length_error("Ray acceleration tree exceeds the supported traversal depth.");
-    }
+        std::uint32_t build_node(Tree & tree, std::span <BuildItem> items, unsigned depth, unsigned leaf_size)
+            {
+            Bounds bounds, centers;
+            for (const auto & item : items)
+                {
+                bounds . extend(item . bounds . low, item . bounds . high);
+                centers . extend(item . center, item . center);
+                }
+            const auto node_index = static_cast <std::uint32_t>(tree . nodes . size());
+            tree . nodes . push_back({bounds . low, 0, bounds . high, 0});
+            if (items . size() <= leaf_size)
+                {
+                std::ranges::sort(items, {}, &BuildItem::index);
+                tree . nodes[node_index] . left_or_first  = static_cast <std::uint32_t>(tree . leaf_order . size());
+                tree . nodes[node_index] . right_or_count = ray_bvh_leaf_flag | static_cast <std::uint32_t>(items . size());
+                for (const auto & item : items)
+                    {
+                    tree . leaf_order . push_back(item . index);
+                    }
+                return node_index;
+                }
+            if (depth >= max_tree_depth)
+                {
+                throw std::length_error("Ray acceleration tree exceeds the supported traversal depth.");
+                }
 
-    const std::array extent{centers.high.x - centers.low.x, centers.high.y - centers.low.y,
-                            centers.high.z - centers.low.z};
-    const auto axis = static_cast<std::size_t>(std::ranges::max_element(extent) - extent.begin());
-    const auto key = [axis](const BuildItem &item) {
-        const std::array coordinates{item.center.x, item.center.y, item.center.z};
-        return std::pair{coordinates[axis], item.index};
-    };
-    const auto middle = items.size() / 2;
-    std::ranges::nth_element(items, items.begin() + middle, {}, key);
-    const auto left = build_node(tree, items.first(middle), depth + 1, leaf_size);
-    const auto right = build_node(tree, items.subspan(middle), depth + 1, leaf_size);
-    tree.nodes[node_index].left_or_first = left;
-    tree.nodes[node_index].right_or_count = right;
-    return node_index;
-}
+            const std::array extent{
+                    centers . high . x - centers . low . x,
+                    centers . high . y - centers . low . y,
+                    centers . high . z - centers . low . z
+                    };
+            const auto axis = static_cast <std::size_t>(std::ranges::max_element(extent) - extent . begin());
+            const auto key  = [axis](const BuildItem & item)
+                {
+                const std::array coordinates{item . center . x, item . center . y, item . center . z};
+                return std::pair{coordinates[axis], item . index};
+                };
+            const auto middle = items . size() / 2;
+            std::ranges::nth_element(items, items . begin() + middle, {}, key);
+            const auto left                           = build_node(tree, items . first(middle), depth + 1, leaf_size);
+            const auto right                          = build_node(tree, items . subspan(middle), depth + 1, leaf_size);
+            tree . nodes[node_index] . left_or_first  = left;
+            tree . nodes[node_index] . right_or_count = right;
+            return node_index;
+            }
 
-Tree build_tree(std::span<BuildItem> items, unsigned leaf_size) {
-    Tree tree;
-    if (!items.empty()) {
-        tree.nodes.reserve(leaf_size == 1 ? items.size() * 2 - 1 : items.size() / 2 + 1);
-        tree.leaf_order.reserve(items.size());
-        build_node(tree, items, 0, leaf_size);
-    }
-    return tree;
-}
+        Tree build_tree(std::span <BuildItem> items, unsigned leaf_size)
+            {
+            Tree tree;
+            if (!items . empty())
+                {
+                tree . nodes . reserve(leaf_size == 1 ? items . size() * 2 - 1 : items . size() / 2 + 1);
+                tree . leaf_order . reserve(items . size());
+                build_node(tree, items, 0, leaf_size);
+                }
+            return tree;
+            }
 
-bool finite(XMFLOAT3 value) {
-    return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z);
-}
+        bool finite(XMFLOAT3 value)
+            {
+            return std::isfinite(value . x) && std::isfinite(value . y) && std::isfinite(value . z);
+            }
 
-bool finite(const XMFLOAT4X4 &matrix) {
-    return std::ranges::all_of(matrix.m, [](const auto &row) {
-        return std::ranges::all_of(row, [](float value) { return std::isfinite(value); });
-    });
-}
+        bool finite(const XMFLOAT4X4 & matrix)
+            {
+            return std::ranges::all_of(
+                                       matrix . m,
+                                       [](const auto & row)
+                                           {
+                                           return std::ranges::all_of(row, [](float value) { return std::isfinite(value); });
+                                           }
+                                      );
+            }
 
-bool same_transform(const XMFLOAT4X4 &left, const XMFLOAT4X4 &right) {
-    return std::ranges::equal(left.m, right.m, [](const auto &a, const auto &b) {
-        return std::ranges::equal(a, b);
-    });
-}
+        bool same_transform(const XMFLOAT4X4 & left, const XMFLOAT4X4 & right)
+            {
+            return std::ranges::equal(
+                                      left . m,
+                                      right . m,
+                                      [](const auto & a, const auto & b)
+                                          {
+                                          return std::ranges::equal(a, b);
+                                          }
+                                     );
+            }
 
-struct PreparedInstance {
-    RayGpuInstance record;
-    Bounds bounds;
-};
+        struct PreparedInstance
+            {
+            RayGpuInstance record;
+            Bounds         bounds;
+            };
 
-PreparedInstance prepare_instance(const RayInstanceInput &input, std::uint32_t blas_root) {
-    const auto &matrix = input.local_to_world;
-    if (!finite(matrix) || matrix._14 != 0 || matrix._24 != 0 || matrix._34 != 0 || matrix._44 != 1) {
-        throw std::invalid_argument("A ray instance requires a finite affine transform.");
-    }
-    const auto transform = XMLoadFloat4x4(&matrix);
-    XMVECTOR determinant;
-    const auto inverse = XMMatrixInverse(&determinant, transform);
-    const float determinant_value = XMVectorGetX(determinant);
+        PreparedInstance prepare_instance(const RayInstanceInput & input, std::uint32_t blas_root)
+            {
+            const auto & matrix = input . local_to_world;
+            if (!finite(matrix) || matrix . _14 != 0 || matrix . _24 != 0 || matrix . _34 != 0 || matrix . _44 != 1)
+                {
+                throw std::invalid_argument("A ray instance requires a finite affine transform.");
+                }
+            const auto  transform = XMLoadFloat4x4(&matrix);
+            XMVECTOR    determinant;
+            const auto  inverse           = XMMatrixInverse(&determinant, transform);
+            const float determinant_value = XMVectorGetX(determinant);
 
-    PreparedInstance result{};
-    XMStoreFloat4x4(&result.record.world_to_local, inverse);
-    if (!std::isfinite(determinant_value) || determinant_value == 0 || !finite(result.record.world_to_local)) {
-        throw std::invalid_argument("A ray instance requires an invertible transform.");
-    }
-    result.record.blas_root = blas_root;
-    result.record.orientation_sign = determinant_value > 0 ? 1 : -1;
-    result.record.casts_shadows = input.casts_shadows;
-    const auto &root = input.blas->nodes().front();
-    for (unsigned corner = 0; corner < 8; ++corner) {
-        const auto local = XMVectorSet((corner & 1) ? root.maximum.x : root.minimum.x,
-                                       (corner & 2) ? root.maximum.y : root.minimum.y,
-                                       (corner & 4) ? root.maximum.z : root.minimum.z, 1);
-        XMFLOAT3 world;
-        XMStoreFloat3(&world, XMVector3Transform(local, transform));
-        if (!finite(world)) {
-            throw std::invalid_argument("A ray instance exceeds the finite world bounds.");
-        }
-        result.bounds.extend(world, world);
-    }
-    const auto expand = [](float value, float direction) {
-        const float next = std::nextafter(value, direction);
-        return std::isfinite(next) ? next : value;
-    };
-    auto &low = result.bounds.low;
-    auto &high = result.bounds.high;
-    low = {expand(low.x, -infinity), expand(low.y, -infinity), expand(low.z, -infinity)};
-    high = {expand(high.x, infinity), expand(high.y, infinity), expand(high.z, infinity)};
-    return result;
-}
+            PreparedInstance result{};
+            XMStoreFloat4x4(&result . record . world_to_local, inverse);
+            if (!std::isfinite(determinant_value) || determinant_value == 0 || !finite(result . record . world_to_local))
+                {
+                throw std::invalid_argument("A ray instance requires an invertible transform.");
+                }
+            result . record . blas_root        = blas_root;
+            result . record . orientation_sign = determinant_value > 0 ? 1 : -1;
+            result . record . casts_shadows    = input . casts_shadows;
+            const auto & root                  = input . blas -> nodes() . front();
+            for (unsigned corner = 0; corner < 8; ++corner)
+                {
+                const auto local = XMVectorSet(
+                                               (corner & 1) ? root . maximum . x : root . minimum . x,
+                                               (corner & 2) ? root . maximum . y : root . minimum . y,
+                                               (corner & 4) ? root . maximum . z : root . minimum . z,
+                                               1
+                                              );
+                XMFLOAT3 world;
+                XMStoreFloat3(&world, XMVector3Transform(local, transform));
+                if (!finite(world))
+                    {
+                    throw std::invalid_argument("A ray instance exceeds the finite world bounds.");
+                    }
+                result . bounds . extend(world, world);
+                }
+            const auto expand = [](float value, float direction)
+                {
+                const float next = std::nextafter(value, direction);
+                return std::isfinite(next) ? next : value;
+                };
+            auto & low  = result . bounds . low;
+            auto & high = result . bounds . high;
+            low         = {expand(low . x, -infinity), expand(low . y, -infinity), expand(low . z, -infinity)};
+            high        = {expand(high . x, infinity), expand(high . y, infinity), expand(high . z, infinity)};
+            return result;
+            }
 
-void append_blas(const RayBlas &blas, std::vector<RayBvhNode> &nodes, std::vector<RayGeometryTriangle> &triangles) {
-    const auto mesh_nodes = blas.nodes();
-    const auto mesh_triangles = blas.triangles();
-    if (mesh_nodes.size() >= ray_bvh_leaf_flag - nodes.size() ||
-        mesh_triangles.size() >= ray_bvh_leaf_flag - triangles.size()) {
-        throw std::length_error("The packed mesh BLAS streams exceed the ray acceleration index range.");
-    }
-    const auto node_base = static_cast<std::uint32_t>(nodes.size());
-    const auto triangle_base = static_cast<std::uint32_t>(triangles.size());
-    for (auto node : mesh_nodes) {
-        if (leaf(node)) {
-            node.left_or_first += triangle_base;
-        } else {
-            node.left_or_first += node_base;
-            node.right_or_count += node_base;
-        }
-        nodes.push_back(node);
-    }
-    triangles.insert(triangles.end(), mesh_triangles.begin(), mesh_triangles.end());
-}
+        void append_blas(const RayBlas & blas, std::vector <RayBvhNode> & nodes, std::vector <RayGeometryTriangle> & triangles)
+            {
+            const auto mesh_nodes     = blas . nodes();
+            const auto mesh_triangles = blas . triangles();
+            if (mesh_nodes . size() >= ray_bvh_leaf_flag - nodes . size() ||
+                mesh_triangles . size() >= ray_bvh_leaf_flag - triangles . size())
+                {
+                throw std::length_error("The packed mesh BLAS streams exceed the ray acceleration index range.");
+                }
+            const auto node_base     = static_cast <std::uint32_t>(nodes . size());
+            const auto triangle_base = static_cast <std::uint32_t>(triangles . size());
+            for (auto node : mesh_nodes)
+                {
+                if (leaf(node))
+                    {
+                    node . left_or_first += triangle_base;
+                    }
+                else
+                    {
+                    node . left_or_first  += node_base;
+                    node . right_or_count += node_base;
+                    }
+                nodes . push_back(node);
+                }
+            triangles . insert(triangles . end(), mesh_triangles . begin(), mesh_triangles . end());
+            }
 
-void set_bounds(RayBvhNode &node, const Bounds &bounds) {
-    node.minimum = bounds.low;
-    node.maximum = bounds.high;
-}
+        void set_bounds(RayBvhNode & node, const Bounds & bounds)
+            {
+            node . minimum = bounds . low;
+            node . maximum = bounds . high;
+            }
 
-RayQuery local_ray(const RayQuery &world, const XMFLOAT4X4 &inverse) {
-    const auto matrix = XMLoadFloat4x4(&inverse);
-    auto result = world;
-    XMStoreFloat3(&result.origin, XMVector3Transform(XMLoadFloat3(&world.origin), matrix));
-    // Keep direction unnormalized so the world and local rays share t.
-    XMStoreFloat3(&result.direction, XMVector3TransformNormal(XMLoadFloat3(&world.direction), matrix));
-    return result;
-}
+        RayQuery local_ray(const RayQuery & world, const XMFLOAT4X4 & inverse)
+            {
+            const auto matrix = XMLoadFloat4x4(&inverse);
+            auto       result = world;
+            XMStoreFloat3(&result . origin, XMVector3Transform(XMLoadFloat3(&world . origin), matrix));
+            // Keep direction unnormalized so the world and local rays share t.
+            XMStoreFloat3(&result . direction, XMVector3TransformNormal(XMLoadFloat3(&world . direction), matrix));
+            return result;
+            }
 
-bool intersect_bounds(const RayQuery &ray, const RayBvhNode &node, float maximum, float &entry) {
-    const std::array origins{ray.origin.x, ray.origin.y, ray.origin.z};
-    const std::array directions{ray.direction.x, ray.direction.y, ray.direction.z};
-    const std::array minima{node.minimum.x, node.minimum.y, node.minimum.z};
-    const std::array maxima{node.maximum.x, node.maximum.y, node.maximum.z};
-    entry = ray.minimum;
-    for (unsigned axis = 0; axis < 3; ++axis) {
-        if (directions[axis] == 0) {
-            if (origins[axis] < minima[axis] || origins[axis] > maxima[axis]) {
+        bool intersect_bounds(const RayQuery & ray, const RayBvhNode & node, float maximum, float & entry)
+            {
+            const std::array origins{ray . origin . x, ray . origin . y, ray . origin . z};
+            const std::array directions{ray . direction . x, ray . direction . y, ray . direction . z};
+            const std::array minima{node . minimum . x, node . minimum . y, node . minimum . z};
+            const std::array maxima{node . maximum . x, node . maximum . y, node . maximum . z};
+            entry = ray . minimum;
+            for (unsigned axis = 0; axis < 3; ++axis)
+                {
+                if (directions[axis] == 0)
+                    {
+                    if (origins[axis] < minima[axis] || origins[axis] > maxima[axis])
+                        {
+                        return false;
+                        }
+                    continue;
+                    }
+                const float a = (minima[axis] - origins[axis]) / directions[axis];
+                const float b = (maxima[axis] - origins[axis]) / directions[axis];
+                entry         = std::max(entry, std::min(a, b));
+                maximum       = std::min(maximum, std::max(a, b));
+                if (maximum < entry)
+                    {
+                    return false;
+                    }
+                }
+            return true;
+            }
+
+        bool intersect_triangle(
+                const RayQuery &            ray,
+                const RayGeometryTriangle & triangle,
+                float                       maximum,
+                float &                     distance,
+                XMFLOAT2 &                  barycentrics
+                )
+            {
+            const auto  a             = XMLoadFloat3(&triangle . a);
+            const auto  edge_ab       = XMLoadFloat3(&triangle . b) - a;
+            const auto  edge_ac       = XMLoadFloat3(&triangle . c) - a;
+            const auto  direction     = XMLoadFloat3(&ray . direction);
+            const auto  perpendicular = XMVector3Cross(direction, edge_ac);
+            const float determinant   = XMVectorGetX(XMVector3Dot(edge_ab, perpendicular));
+            if (determinant == 0 || !std::isfinite(determinant))
+                {
                 return false;
+                }
+            const auto  origin       = XMLoadFloat3(&ray . origin) - a;
+            const auto  origin_cross = XMVector3Cross(origin, edge_ab);
+            const float u            = XMVectorGetX(XMVector3Dot(origin, perpendicular)) / determinant;
+            const float v            = XMVectorGetX(XMVector3Dot(direction, origin_cross)) / determinant;
+            const float t            = XMVectorGetX(XMVector3Dot(edge_ac, origin_cross)) / determinant;
+            if (!(u >= 0 && v >= 0 && u + v <= 1 && t >= ray . minimum && t <= maximum) || !std::isfinite(t))
+                {
+                return false;
+                }
+            distance     = t;
+            barycentrics = {u, v};
+            return true;
             }
-            continue;
-        }
-        const float a = (minima[axis] - origins[axis]) / directions[axis];
-        const float b = (maxima[axis] - origins[axis]) / directions[axis];
-        entry = std::max(entry, std::min(a, b));
-        maximum = std::min(maximum, std::max(a, b));
-        if (maximum < entry) {
-            return false;
-        }
-    }
-    return true;
-}
 
-bool intersect_triangle(const RayQuery &ray, const RayGeometryTriangle &triangle, float maximum,
-                        float &distance, XMFLOAT2 &barycentrics) {
-    const auto a = XMLoadFloat3(&triangle.a);
-    const auto edge_ab = XMLoadFloat3(&triangle.b) - a;
-    const auto edge_ac = XMLoadFloat3(&triangle.c) - a;
-    const auto direction = XMLoadFloat3(&ray.direction);
-    const auto perpendicular = XMVector3Cross(direction, edge_ac);
-    const float determinant = XMVectorGetX(XMVector3Dot(edge_ab, perpendicular));
-    if (determinant == 0 || !std::isfinite(determinant)) {
-        return false;
-    }
-    const auto origin = XMLoadFloat3(&ray.origin) - a;
-    const auto origin_cross = XMVector3Cross(origin, edge_ab);
-    const float u = XMVectorGetX(XMVector3Dot(origin, perpendicular)) / determinant;
-    const float v = XMVectorGetX(XMVector3Dot(direction, origin_cross)) / determinant;
-    const float t = XMVectorGetX(XMVector3Dot(edge_ac, origin_cross)) / determinant;
-    if (!(u >= 0 && v >= 0 && u + v <= 1 && t >= ray.minimum && t <= maximum) || !std::isfinite(t)) {
-        return false;
-    }
-    distance = t;
-    barycentrics = {u, v};
-    return true;
-}
-
-template <class VisitLeaf>
-bool walk(const std::span<const RayBvhNode> nodes, std::uint32_t root, const RayQuery &ray, const float &maximum,
-          VisitLeaf visit_leaf) {
-    struct Work {
-        std::uint32_t node;
-        float entry;
-    };
-    float entry;
-    if (!intersect_bounds(ray, nodes[root], maximum, entry)) {
-        return false;
-    }
-    std::array<Work, max_tree_depth + 1> stack{};
-    std::size_t pending = 1;
-    stack[0] = {root, entry};
-    while (pending != 0) {
-        const auto work = stack[--pending];
-        if (work.entry > maximum) {
-            continue;
-        }
-        const auto &node = nodes[work.node];
-        if (leaf(node)) {
-            if (visit_leaf(node.left_or_first, node.right_or_count & ~ray_bvh_leaf_flag)) {
-                return true;
-            }
-            continue;
-        }
-        const auto left = node.left_or_first;
-        const auto right = node.right_or_count;
-        float left_entry, right_entry;
-        const bool intersects_left = intersect_bounds(ray, nodes[left], maximum, left_entry);
-        const bool intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry);
-        if (intersects_left && intersects_right) {
-            const bool first_left = left_entry <= right_entry;
-            stack[pending++] = first_left ? Work{right, right_entry} : Work{left, left_entry};
-            stack[pending++] = first_left ? Work{left, left_entry} : Work{right, right_entry};
-        } else if (intersects_left) {
-            stack[pending++] = {left, left_entry};
-        } else if (intersects_right) {
-            stack[pending++] = {right, right_entry};
-        }
-    }
-    return false;
-}
-} // namespace
-
-std::shared_ptr<const RayBlas> build_ray_blas(std::span<const assets::MeshVertex> vertices,
-                                             std::span<const std::uint32_t> indices) {
-    if (indices.empty() || indices.size() % 3) {
-        throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
-    }
-    const auto triangle_count = indices.size() / 3;
-    if (triangle_count >= ray_bvh_leaf_flag / 2) {
-        throw std::length_error("The triangle stream exceeds the ray acceleration index range.");
-    }
-    std::vector<BuildItem> items;
-    items.reserve(triangle_count);
-    for (std::size_t index = 0; index < triangle_count; ++index) {
-        Bounds bounds;
-        for (std::size_t corner = 0; corner < 3; ++corner) {
-            const auto vertex = indices[index * 3 + corner];
-            if (vertex >= vertices.size() || !finite(vertices[vertex].position)) {
-                throw std::invalid_argument("A ray mesh references an invalid vertex.");
-            }
-            const auto position = vertices[vertex].position;
-            bounds.extend(position, position);
-        }
-        items.push_back({bounds, bounds.center(), static_cast<std::uint32_t>(index)});
-    }
-
-    auto tree = build_tree(items, blas_leaf_size);
-    auto result = std::make_shared<RayBlas>();
-    result->nodes_ = std::move(tree.nodes);
-    result->triangles_.reserve(triangle_count);
-    for (const auto index : tree.leaf_order) {
-        const auto &a = vertices[indices[index * 3]];
-        const auto &b = vertices[indices[index * 3 + 1]];
-        const auto &c = vertices[indices[index * 3 + 2]];
-        result->triangles_.push_back({a.position, index, b.position, pack_normal(a.normal),
-                                      c.position, pack_normal(b.normal), a.uv, b.uv, c.uv,
-                                      a.uv1, b.uv1, c.uv1, pack_normal(c.normal)});
-    }
-    return result;
-}
-
-RayAccelerationUpdate RayAcceleration::set_instances(std::span<const RayInstanceInput> inputs) {
-    if (inputs.size() >= ray_bvh_leaf_flag / 2) {
-        throw std::length_error("The instance stream exceeds the ray acceleration index range.");
-    }
-    const bool topology_changed = !std::ranges::equal(inputs, sources_, [](const auto &a, const auto &b) {
-        return a.blas.get() == b.blas.get() && a.key == b.key;
-    });
-    if (!topology_changed) {
-        struct Change {
-            std::size_t instance;
-            PreparedInstance prepared;
-        };
-        std::vector<Change> changes;
-        std::vector<std::size_t> shadow_changes;
-        for (std::size_t index = 0; index < inputs.size(); ++index) {
-            if (!same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
-                changes.push_back({index, prepare_instance(inputs[index], instances_[index].blas_root)});
-            }
-            if (inputs[index].casts_shadows != sources_[index].casts_shadows) {
-                shadow_changes.push_back(index);
-            }
-        }
-        const auto publish_shadow_flags = [&] {
-            for (const auto index : shadow_changes) {
-                sources_[index].casts_shadows = inputs[index].casts_shadows;
-                instances_[index].casts_shadows = inputs[index].casts_shadows;
-            }
-        };
-        if (changes.empty()) {
-            publish_shadow_flags();
-            return {.instances_changed = !shadow_changes.empty()};
-        }
-
-        std::vector<bool> dirty(tlas_nodes_.size());
-        std::vector<std::uint32_t> parents;
-        for (const auto &entry : changes) {
-            for (auto parent = tlas_parents_[tlas_leaves_[entry.instance]]; parent != no_node && !dirty[parent];
-                 parent = tlas_parents_[parent]) {
-                dirty[parent] = true;
-                parents.push_back(parent);
-            }
-        }
-        std::ranges::sort(parents, std::greater{});
-        for (const auto &entry : changes) {
-            set_bounds(tlas_nodes_[tlas_leaves_[entry.instance]], entry.prepared.bounds);
-            instances_[entry.instance] = entry.prepared.record;
-            sources_[entry.instance].local_to_world = inputs[entry.instance].local_to_world;
-        }
-        // The tree is in preorder, so a changed child always precedes its parent in this update.
-        for (const auto index : parents) {
-            auto &node = tlas_nodes_[index];
-            const auto &left = tlas_nodes_[node.left_or_first];
-            const auto &right = tlas_nodes_[node.right_or_count];
-            Bounds bounds{left.minimum, left.maximum};
-            bounds.extend(right.minimum, right.maximum);
-            set_bounds(node, bounds);
-        }
-        publish_shadow_flags();
-        return {.tlas_refitted = true, .instances_changed = true};
-    }
-
-    std::unordered_set<const RayBlas *> referenced;
-    for (const auto &input : inputs) {
-        if (!input.blas || input.blas->nodes().empty()) {
-            throw std::invalid_argument("A ray instance requires a mesh BLAS.");
-        }
-        referenced.insert(input.blas.get());
-    }
-    const bool repack = referenced.size() != roots_.size() ||
-                        !std::ranges::all_of(referenced, [this](const auto *blas) { return roots_.contains(blas); });
-    std::unordered_map<const RayBlas *, std::uint32_t> next_roots;
-    std::vector<RayBvhNode> next_blas_nodes;
-    std::vector<RayGeometryTriangle> next_triangles;
-    if (repack) {
-        for (const auto &input : inputs) {
-            const auto *blas = input.blas.get();
-            if (next_roots.try_emplace(blas, static_cast<std::uint32_t>(next_blas_nodes.size())).second) {
-                append_blas(*blas, next_blas_nodes, next_triangles);
-            }
-        }
-    }
-
-    const auto &roots = repack ? next_roots : roots_;
-    std::vector<RayGpuInstance> next_instances;
-    std::vector<BuildItem> items;
-    next_instances.reserve(inputs.size());
-    items.reserve(inputs.size());
-    for (std::size_t index = 0; index < inputs.size(); ++index) {
-        const auto prepared = prepare_instance(inputs[index], roots.at(inputs[index].blas.get()));
-        next_instances.push_back(prepared.record);
-        items.push_back({prepared.bounds, prepared.bounds.center(), static_cast<std::uint32_t>(index)});
-    }
-    auto tree = build_tree(items, 1);
-    std::vector<std::uint32_t> next_parents(tree.nodes.size(), no_node);
-    std::vector<std::uint32_t> next_leaves(inputs.size());
-    for (std::uint32_t index = 0; index < tree.nodes.size(); ++index) {
-        auto &node = tree.nodes[index];
-        if (leaf(node)) {
-            node.left_or_first = tree.leaf_order[node.left_or_first];
-            next_leaves[node.left_or_first] = index;
-        } else {
-            next_parents[node.left_or_first] = index;
-            next_parents[node.right_or_count] = index;
-        }
-    }
-    std::vector<RayInstanceInput> next_sources(inputs.begin(), inputs.end());
-    if (repack) {
-        roots_ = std::move(next_roots);
-        blas_nodes_ = std::move(next_blas_nodes);
-        triangles_ = std::move(next_triangles);
-    }
-    sources_ = std::move(next_sources);
-    instances_ = std::move(next_instances);
-    tlas_nodes_ = std::move(tree.nodes);
-    tlas_parents_ = std::move(next_parents);
-    tlas_leaves_ = std::move(next_leaves);
-    return {.blas_changed = repack, .tlas_rebuilt = true, .instances_changed = true};
-}
-
-std::optional<RayHit> RayAcceleration::trace(const RayQuery &ray, bool first_hit) const {
-    if (tlas_nodes_.empty() || !finite(ray.origin) || !finite(ray.direction) ||
-        (ray.direction.x == 0 && ray.direction.y == 0 && ray.direction.z == 0) ||
-        !std::isfinite(ray.minimum) || std::isnan(ray.maximum) || ray.minimum > ray.maximum) {
-        return std::nullopt;
-    }
-    auto maximum = ray.maximum;
-    std::optional<RayHit> hit;
-    walk(tlas_nodes_, 0, ray, maximum, [&](std::uint32_t instance_index, std::uint32_t) {
-        const auto &instance = instances_[instance_index];
-        const auto local = local_ray(ray, instance.world_to_local);
-        return walk(blas_nodes_, instance.blas_root, local, maximum, [&](std::uint32_t first, std::uint32_t count) {
-            for (std::uint32_t index = first; index < first + count; ++index) {
-                float distance;
-                XMFLOAT2 uv;
-                if (intersect_triangle(local, triangles_[index], maximum, distance, uv)) {
-                    hit = RayHit{instance_index, index, distance, uv};
-                    maximum = distance;
-                    if (first_hit) {
+        template <class VisitLeaf> bool walk(
+                const std::span <const RayBvhNode> nodes,
+                std::uint32_t                      root,
+                const RayQuery &                   ray,
+                const float &                      maximum,
+                VisitLeaf                          visit_leaf
+                )
+            {
+            struct Work
+                {
+                std::uint32_t node;
+                float         entry;
+                };
+            float entry;
+            if (!intersect_bounds(ray, nodes[root], maximum, entry))
+                {
+                return false;
+                }
+            std::array <Work, max_tree_depth + 1> stack{};
+            std::size_t                           pending = 1;
+            stack[0]                                      = {root, entry};
+            while (pending != 0)
+                {
+                const auto work = stack[--pending];
+                if (work . entry > maximum)
+                    {
+                    continue;
+                    }
+                const auto & node = nodes[work . node];
+                if (leaf(node))
+                    {
+                    if (visit_leaf(node . left_or_first, node . right_or_count & ~ray_bvh_leaf_flag))
+                        {
                         return true;
+                        }
+                    continue;
+                    }
+                const auto left  = node . left_or_first;
+                const auto right = node . right_or_count;
+                float      left_entry, right_entry;
+                const bool intersects_left  = intersect_bounds(ray, nodes[left], maximum, left_entry);
+                const bool intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry);
+                if (intersects_left && intersects_right)
+                    {
+                    const bool first_left = left_entry <= right_entry;
+                    stack[pending++]      = first_left ? Work{right, right_entry} : Work{left, left_entry};
+                    stack[pending++]      = first_left ? Work{left, left_entry} : Work{right, right_entry};
+                    }
+                else if (intersects_left)
+                    {
+                    stack[pending++] = {left, left_entry};
+                    }
+                else if (intersects_right)
+                    {
+                    stack[pending++] = {right, right_entry};
+                    }
+                }
+            return false;
+            }
+        } // namespace
+
+    std::shared_ptr <const RayBlas> build_ray_blas(
+            std::span <const assets::MeshVertex> vertices,
+            std::span <const std::uint32_t>      indices
+            )
+        {
+        if (indices . empty() || indices . size() % 3)
+            {
+            throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
+            }
+        const auto triangle_count = indices . size() / 3;
+        if (triangle_count >= ray_bvh_leaf_flag / 2)
+            {
+            throw std::length_error("The triangle stream exceeds the ray acceleration index range.");
+            }
+        std::vector <BuildItem> items;
+        items . reserve(triangle_count);
+        for (std::size_t index = 0; index < triangle_count; ++index)
+            {
+            Bounds bounds;
+            for (std::size_t corner = 0; corner < 3; ++corner)
+                {
+                const auto vertex = indices[index * 3 + corner];
+                if (vertex >= vertices . size() || !finite(vertices[vertex] . position))
+                    {
+                    throw std::invalid_argument("A ray mesh references an invalid vertex.");
+                    }
+                const auto position = vertices[vertex] . position;
+                bounds . extend(position, position);
+                }
+            items . push_back({bounds, bounds . center(), static_cast <std::uint32_t>(index)});
+            }
+
+        auto tree        = build_tree(items, blas_leaf_size);
+        auto result      = std::make_shared <RayBlas>();
+        result -> nodes_ = std::move(tree . nodes);
+        result -> triangles_ . reserve(triangle_count);
+        for (const auto index : tree . leaf_order)
+            {
+            const auto & a = vertices[indices[index * 3]];
+            const auto & b = vertices[indices[index * 3 + 1]];
+            const auto & c = vertices[indices[index * 3 + 2]];
+            result -> triangles_ . push_back(
+                                             {
+                                             a . position,
+                                             index,
+                                             b . position,
+                                             pack_normal(a . normal),
+                                             c . position,
+                                             pack_normal(b . normal),
+                                             a . uv,
+                                             b . uv,
+                                             c . uv,
+                                             a . uv1,
+                                             b . uv1,
+                                             c . uv1,
+                                             pack_normal(c . normal)
+                                             }
+                                            );
+            }
+        return result;
+        }
+
+    RayAccelerationUpdate RayAcceleration::set_instances(std::span <const RayInstanceInput> inputs)
+        {
+        if (inputs . size() >= ray_bvh_leaf_flag / 2)
+            {
+            throw std::length_error("The instance stream exceeds the ray acceleration index range.");
+            }
+        const bool topology_changed = !std::ranges::equal(
+                                                          inputs,
+                                                          sources_,
+                                                          [](const auto & a, const auto & b)
+                                                              {
+                                                              return a . blas . get() == b . blas . get() && a . key == b . key;
+                                                              }
+                                                         );
+        if (!topology_changed)
+            {
+            struct Change
+                {
+                std::size_t      instance;
+                PreparedInstance prepared;
+                };
+            std::vector <Change>      changes;
+            std::vector <std::size_t> shadow_changes;
+            for (std::size_t index = 0; index < inputs . size(); ++index)
+                {
+                if (!same_transform(inputs[index] . local_to_world, sources_[index] . local_to_world))
+                    {
+                    changes . push_back({index, prepare_instance(inputs[index], instances_[index] . blas_root)});
+                    }
+                if (inputs[index] . casts_shadows != sources_[index] . casts_shadows)
+                    {
+                    shadow_changes . push_back(index);
+                    }
+                }
+            const auto publish_shadow_flags = [&]
+                {
+                for (const auto index : shadow_changes)
+                    {
+                    sources_[index] . casts_shadows   = inputs[index] . casts_shadows;
+                    instances_[index] . casts_shadows = inputs[index] . casts_shadows;
+                    }
+                };
+            if (changes . empty())
+                {
+                publish_shadow_flags();
+                return {.instances_changed = !shadow_changes . empty()};
+                }
+
+            std::vector <bool>          dirty(tlas_nodes_ . size());
+            std::vector <std::uint32_t> parents;
+            for (const auto & entry : changes)
+                {
+                for (auto parent = tlas_parents_[tlas_leaves_[entry . instance]]; parent != no_node && !dirty[parent];
+                     parent      = tlas_parents_[parent])
+                    {
+                    dirty[parent] = true;
+                    parents . push_back(parent);
+                    }
+                }
+            std::ranges::sort(parents, std::greater{});
+            for (const auto & entry : changes)
+                {
+                set_bounds(tlas_nodes_[tlas_leaves_[entry . instance]], entry . prepared . bounds);
+                instances_[entry . instance]                = entry . prepared . record;
+                sources_[entry . instance] . local_to_world = inputs[entry . instance] . local_to_world;
+                }
+            // The tree is in preorder, so a changed child always precedes its parent in this update.
+            for (const auto index : parents)
+                {
+                auto &       node  = tlas_nodes_[index];
+                const auto & left  = tlas_nodes_[node . left_or_first];
+                const auto & right = tlas_nodes_[node . right_or_count];
+                Bounds       bounds{left . minimum, left . maximum};
+                bounds . extend(right . minimum, right . maximum);
+                set_bounds(node, bounds);
+                }
+            publish_shadow_flags();
+            return {.tlas_refitted = true, .instances_changed = true};
+            }
+
+        std::unordered_set <const RayBlas *> referenced;
+        for (const auto & input : inputs)
+            {
+            if (!input . blas || input . blas -> nodes() . empty())
+                {
+                throw std::invalid_argument("A ray instance requires a mesh BLAS.");
+                }
+            referenced . insert(input . blas . get());
+            }
+        const bool repack = referenced . size() != roots_ . size() ||
+                            !std::ranges::all_of(referenced, [this](const auto * blas) { return roots_ . contains(blas); });
+        std::unordered_map <const RayBlas *, std::uint32_t> next_roots;
+        std::vector <RayBvhNode>                            next_blas_nodes;
+        std::vector <RayGeometryTriangle>                   next_triangles;
+        if (repack)
+            {
+            for (const auto & input : inputs)
+                {
+                const auto * blas = input . blas . get();
+                if (next_roots . try_emplace(blas, static_cast <std::uint32_t>(next_blas_nodes . size())) . second)
+                    {
+                    append_blas(*blas, next_blas_nodes, next_triangles);
                     }
                 }
             }
-            return false;
-        });
-    });
-    return hit;
-}
 
-std::optional<RayHit> RayAcceleration::trace_nearest(const RayQuery &ray) const {
-    return trace(ray, false);
-}
+        const auto &                 roots = repack ? next_roots : roots_;
+        std::vector <RayGpuInstance> next_instances;
+        std::vector <BuildItem>      items;
+        next_instances . reserve(inputs . size());
+        items . reserve(inputs . size());
+        for (std::size_t index = 0; index < inputs . size(); ++index)
+            {
+            const auto prepared = prepare_instance(inputs[index], roots . at(inputs[index] . blas . get()));
+            next_instances . push_back(prepared . record);
+            items . push_back({prepared . bounds, prepared . bounds . center(), static_cast <std::uint32_t>(index)});
+            }
+        auto                        tree = build_tree(items, 1);
+        std::vector <std::uint32_t> next_parents(tree . nodes . size(), no_node);
+        std::vector <std::uint32_t> next_leaves(inputs . size());
+        for (std::uint32_t index = 0; index < tree . nodes . size(); ++index)
+            {
+            auto & node = tree . nodes[index];
+            if (leaf(node))
+                {
+                node . left_or_first              = tree . leaf_order[node . left_or_first];
+                next_leaves[node . left_or_first] = index;
+                }
+            else
+                {
+                next_parents[node . left_or_first]  = index;
+                next_parents[node . right_or_count] = index;
+                }
+            }
+        std::vector <RayInstanceInput> next_sources(inputs . begin(), inputs . end());
+        if (repack)
+            {
+            roots_      = std::move(next_roots);
+            blas_nodes_ = std::move(next_blas_nodes);
+            triangles_  = std::move(next_triangles);
+            }
+        sources_      = std::move(next_sources);
+        instances_    = std::move(next_instances);
+        tlas_nodes_   = std::move(tree . nodes);
+        tlas_parents_ = std::move(next_parents);
+        tlas_leaves_  = std::move(next_leaves);
+        return {.blas_changed = repack, .tlas_rebuilt = true, .instances_changed = true};
+        }
 
-bool RayAcceleration::trace_any(const RayQuery &ray) const {
-    return trace(ray, true).has_value();
-}
+    std::optional <RayHit> RayAcceleration::trace(const RayQuery & ray, bool first_hit) const
+        {
+        if (tlas_nodes_ . empty() || !finite(ray . origin) || !finite(ray . direction) ||
+            (ray . direction . x == 0 && ray . direction . y == 0 && ray . direction . z == 0) ||
+            !std::isfinite(ray . minimum) || std::isnan(ray . maximum) || ray . minimum > ray . maximum)
+            {
+            return std::nullopt;
+            }
+        auto                   maximum = ray . maximum;
+        std::optional <RayHit> hit;
+        walk(
+             tlas_nodes_,
+             0,
+             ray,
+             maximum,
+             [&](std::uint32_t instance_index, std::uint32_t)
+                 {
+                 const auto & instance = instances_[instance_index];
+                 const auto   local    = local_ray(ray, instance . world_to_local);
+                 return walk(
+                             blas_nodes_,
+                             instance . blas_root,
+                             local,
+                             maximum,
+                             [&](std::uint32_t first, std::uint32_t count)
+                                 {
+                                 for (std::uint32_t index = first; index < first + count; ++index)
+                                     {
+                                     float    distance;
+                                     XMFLOAT2 uv;
+                                     if (intersect_triangle(local, triangles_[index], maximum, distance, uv))
+                                         {
+                                         hit     = RayHit{instance_index, index, distance, uv};
+                                         maximum = distance;
+                                         if (first_hit)
+                                             {
+                                             return true;
+                                             }
+                                         }
+                                     }
+                                 return false;
+                                 }
+                            );
+                 }
+            );
+        return hit;
+        }
 
-} // namespace tajs::renderer
+    std::optional <RayHit> RayAcceleration::trace_nearest(const RayQuery & ray) const
+        {
+        return trace(ray, false);
+        }
+
+    bool RayAcceleration::trace_any(const RayQuery & ray) const
+        {
+        return trace(ray, true) . has_value();
+        }
+    } // namespace tajs::renderer

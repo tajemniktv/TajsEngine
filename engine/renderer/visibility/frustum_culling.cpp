@@ -11,192 +11,258 @@
 #include <string>
 #include <utility>
 
-namespace tajs::renderer {
-namespace {
-using graphics::check;
-using graphics::Device;
-using DirectX::XMFLOAT4;
-using DirectX::XMFLOAT4X4;
-using Microsoft::WRL::ComPtr;
+namespace tajs::renderer
+    {
+    namespace
+        {
+        using graphics::check;
+        using graphics::Device;
+        using DirectX::XMFLOAT4;
+        using DirectX::XMFLOAT4X4;
+        using Microsoft::WRL::ComPtr;
 
-constexpr unsigned argument_stride = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
-constexpr auto original_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
-constexpr auto compute_input_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
-constexpr auto compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
-constexpr auto indirect_state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
+        constexpr unsigned argument_stride      = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+        constexpr auto     original_state       = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        constexpr auto     compute_input_state  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+        constexpr auto     compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
+        constexpr auto     indirect_state       = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 
-static_assert(sizeof(CullingBounds) == 24);
-static_assert(sizeof(CullingBatch) == 12);
-static_assert(argument_stride == 20);
+        static_assert(sizeof(CullingBounds) == 24);
+        static_assert(sizeof(CullingBatch) == 12);
+        static_assert(argument_stride == 20);
 
-struct CullConstants {
-    std::array<XMFLOAT4, 6> planes;
-    unsigned stride;
-};
+        struct CullConstants
+            {
+            std::array <XMFLOAT4, 6> planes;
+            unsigned                 stride;
+            };
 
-constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
-static_assert(constant_count == 25);
+        constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
+        static_assert(constant_count == 25);
 
-CullConstants constants(const XMFLOAT4X4 &m, unsigned stride) {
-    // Extract inward clip planes for mul(float4(world, 1), view_projection) and D3D depth [0, w].
-    return {{XMFLOAT4{m._14 + m._11, m._24 + m._21, m._34 + m._31, m._44 + m._41},
-             XMFLOAT4{m._14 - m._11, m._24 - m._21, m._34 - m._31, m._44 - m._41},
-             XMFLOAT4{m._14 + m._12, m._24 + m._22, m._34 + m._32, m._44 + m._42},
-             XMFLOAT4{m._14 - m._12, m._24 - m._22, m._34 - m._32, m._44 - m._42},
-             XMFLOAT4{m._13, m._23, m._33, m._43},
-             XMFLOAT4{m._14 - m._13, m._24 - m._23, m._34 - m._33, m._44 - m._43}}, stride};
-}
+        CullConstants constants(const XMFLOAT4X4 & m, unsigned stride)
+            {
+            // Extract inward clip planes for mul(float4(world, 1), view_projection) and D3D depth [0, w].
+            return {
+                    {
+                    XMFLOAT4{m . _14 + m . _11, m . _24 + m . _21, m . _34 + m . _31, m . _44 + m . _41},
+                    XMFLOAT4{m . _14 - m . _11, m . _24 - m . _21, m . _34 - m . _31, m . _44 - m . _41},
+                    XMFLOAT4{m . _14 + m . _12, m . _24 + m . _22, m . _34 + m . _32, m . _44 + m . _42},
+                    XMFLOAT4{m . _14 - m . _12, m . _24 - m . _22, m . _34 - m . _32, m . _44 - m . _42},
+                    XMFLOAT4{m . _13, m . _23, m . _33, m . _43},
+                    XMFLOAT4{m . _14 - m . _13, m . _24 - m . _23, m . _34 - m . _33, m . _44 - m . _43}
+                    },
+                    stride
+                    };
+            }
 
-bool valid_bounds(const CullingBounds &box) {
-    return std::isfinite(box.min.x) && std::isfinite(box.min.y) && std::isfinite(box.min.z) &&
-           std::isfinite(box.max.x) && std::isfinite(box.max.y) && std::isfinite(box.max.z) &&
-           box.min.x <= box.max.x && box.min.y <= box.max.y && box.min.z <= box.max.z;
-}
+        bool valid_bounds(const CullingBounds & box)
+            {
+            return std::isfinite(box . min . x) && std::isfinite(box . min . y) && std::isfinite(box . min . z) &&
+                   std::isfinite(box . max . x) && std::isfinite(box . max . y) && std::isfinite(box . max . z) &&
+                   box . min . x <= box . max . x && box . min . y <= box . max . y && box . min . z <= box . max . z;
+            }
+        } // namespace
 
-} // namespace
+    FrustumCulling::FrustumCulling(Device & device, const std::filesystem::path & assets, unsigned instance_stride)
+        : device_(device),
+          instance_stride_(instance_stride)
+        {
+        if (!instance_stride_ || instance_stride_ % 4 != 0 || instance_stride_ > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES)
+            {
+            throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
+            }
+        constexpr D3D12_ROOT_PARAMETER parameters[]{
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = constant_count}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 1}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 2}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 1}},
+                };
+        const D3D12_ROOT_SIGNATURE_DESC root_desc{
+                .NumParameters = static_cast <unsigned>(std::size(parameters)),
+                .pParameters   = parameters
+                };
+        ComPtr <ID3DBlob> serialized;
+        ComPtr <ID3DBlob> errors;
+        const auto        serialize = D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
+        if (FAILED(serialize) && errors)
+            {
+            throw std::runtime_error(
+                                     "The frustum culling root signature is invalid: " +
+                                     std::string(static_cast <const char *>(errors -> GetBufferPointer()), errors -> GetBufferSize())
+                                    );
+            }
+        check(serialize, "Serialize frustum culling root signature");
+        auto & native = device_ . native();
+        check(
+              native . CreateRootSignature(0, serialized -> GetBufferPointer(), serialized -> GetBufferSize(), IID_PPV_ARGS(&root_)),
+              "Create frustum culling root signature"
+             );
+        const auto                              shader = graphics::load_shader(assets / "CullInstances.dxil");
+        const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{.pRootSignature = root_ . Get(), .CS = {shader . data(), shader . size()}};
+        check(native . CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)), "Create frustum culling pipeline");
 
-FrustumCulling::FrustumCulling(Device &device, const std::filesystem::path &assets, unsigned instance_stride)
-    : device_(device), instance_stride_(instance_stride) {
-    if (!instance_stride_ || instance_stride_ % 4 != 0 || instance_stride_ > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES) {
-        throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
-    }
-    constexpr D3D12_ROOT_PARAMETER parameters[]{
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = constant_count}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 1}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 2}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0}},
-        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 1}},
-    };
-    const D3D12_ROOT_SIGNATURE_DESC root_desc{.NumParameters = static_cast<unsigned>(std::size(parameters)),
-                                            .pParameters = parameters};
-    ComPtr<ID3DBlob> serialized;
-    ComPtr<ID3DBlob> errors;
-    const auto serialize = D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
-    if (FAILED(serialize) && errors) {
-        throw std::runtime_error("The frustum culling root signature is invalid: " +
-                                 std::string(static_cast<const char *>(errors->GetBufferPointer()), errors->GetBufferSize()));
-    }
-    check(serialize, "Serialize frustum culling root signature");
-    auto &native = device_.native();
-    check(native.CreateRootSignature(0, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
-          "Create frustum culling root signature");
-    const auto shader = graphics::load_shader(assets / "CullInstances.dxil");
-    const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{.pRootSignature = root_.Get(), .CS = {shader.data(), shader.size()}};
-    check(native.CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)), "Create frustum culling pipeline");
-
-    const D3D12_INDIRECT_ARGUMENT_DESC command{.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED};
-    const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1, .pArgumentDescs = &command};
-    check(native.CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
-}
-
-FrustumCulling::Publication FrustumCulling::prepare(std::span<const CullingBounds> bounds, std::span<const CullingBatch> batches) {
-    if (bounds.size() > std::numeric_limits<unsigned>::max() / instance_stride_ ||
-        batches.size() > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION) {
-        throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
-    }
-    std::size_t published = 0;
-    for (const auto &batch : batches) {
-        if (batch.first != published || !batch.count || !batch.index_count || batch.count > bounds.size() - published) {
-            throw std::invalid_argument("Culling batches must cover contiguous nonempty ranges of the instance stream.");
+        const D3D12_INDIRECT_ARGUMENT_DESC command{.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED};
+        const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1, .pArgumentDescs = &command};
+        check(native . CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
         }
-        published += batch.count;
-    }
-    if (published != bounds.size()) {
-        throw std::invalid_argument("Culling batches do not cover all published bounds.");
-    }
-    for (const auto &box : bounds) {
-        if (!valid_bounds(box)) {
-            throw std::invalid_argument("Culling bounds must be finite and ordered.");
+
+    FrustumCulling::Publication FrustumCulling::prepare(std::span <const CullingBounds> bounds, std::span <const CullingBatch> batches)
+        {
+        if (bounds . size() > std::numeric_limits <unsigned>::max() / instance_stride_ ||
+            batches . size() > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION)
+            {
+            throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
+            }
+        std::size_t published = 0;
+        for (const auto & batch : batches)
+            {
+            if (batch . first != published || !batch . count || !batch . index_count || batch . count > bounds . size() - published)
+                {
+                throw std::invalid_argument("Culling batches must cover contiguous nonempty ranges of the instance stream.");
+                }
+            published += batch . count;
+            }
+        if (published != bounds . size())
+            {
+            throw std::invalid_argument("Culling batches do not cover all published bounds.");
+            }
+        for (const auto & box : bounds)
+            {
+            if (!valid_bounds(box))
+                {
+                throw std::invalid_argument("Culling bounds must be finite and ordered.");
+                }
+            }
+
+        const auto              stream_bytes = static_cast <unsigned>(bounds . size() * instance_stride_);
+        const auto              batch_count  = static_cast <unsigned>(batches . size());
+        ComPtr <ID3D12Resource> next_bounds;
+        ComPtr <ID3D12Resource> next_batches;
+        auto                    next_instances = visible_instances_;
+        auto                    next_arguments = draw_arguments_;
+        const bool              resized        = stream_bytes != stream_bytes_ || batch_count != batch_count_;
+        if (bounds . empty())
+            {
+            next_instances . Reset();
+            next_arguments . Reset();
+            }
+        else
+            {
+            // Upload heaps allow the CPU to replace these scene records without a separate graphics submission.
+            next_bounds  = device_ . upload(std::as_bytes(bounds));
+            next_batches = device_ . upload(std::as_bytes(batches));
+            if (resized)
+                {
+                auto &         native              = device_ . native();
+                constexpr auto allow_compute_write = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
+                next_instances                     = graphics::create_buffer(
+                                                         native,
+                                                         stream_bytes,
+                                                         D3D12_HEAP_TYPE_DEFAULT,
+                                                         D3D12_RESOURCE_STATE_COMMON,
+                                                         L"Camera visible instances",
+                                                         allow_compute_write
+                                                        );
+                next_arguments = graphics::create_buffer(
+                                                         native,
+                                                         batch_count * argument_stride,
+                                                         D3D12_HEAP_TYPE_DEFAULT,
+                                                         D3D12_RESOURCE_STATE_COMMON,
+                                                         L"Camera indexed indirect draws",
+                                                         allow_compute_write
+                                                        );
+                }
+            }
+        return {
+                std::move(next_bounds),
+                std::move(next_batches),
+                std::move(next_instances),
+                std::move(next_arguments),
+                stream_bytes,
+                batch_count,
+                resized
+                };
         }
-    }
 
-    const auto stream_bytes = static_cast<unsigned>(bounds.size() * instance_stride_);
-    const auto batch_count = static_cast<unsigned>(batches.size());
-    ComPtr<ID3D12Resource> next_bounds;
-    ComPtr<ID3D12Resource> next_batches;
-    auto next_instances = visible_instances_;
-    auto next_arguments = draw_arguments_;
-    const bool resized = stream_bytes != stream_bytes_ || batch_count != batch_count_;
-    if (bounds.empty()) {
-        next_instances.Reset();
-        next_arguments.Reset();
-    } else {
-        // Upload heaps allow the CPU to replace these scene records without a separate graphics submission.
-        next_bounds = device_.upload(std::as_bytes(bounds));
-        next_batches = device_.upload(std::as_bytes(batches));
-        if (resized) {
-            auto &native = device_.native();
-            constexpr auto allow_compute_write = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
-            next_instances = graphics::create_buffer(native, stream_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
-                                                     L"Camera visible instances", allow_compute_write);
-            next_arguments = graphics::create_buffer(native, batch_count * argument_stride, D3D12_HEAP_TYPE_DEFAULT,
-                                                     D3D12_RESOURCE_STATE_COMMON, L"Camera indexed indirect draws", allow_compute_write);
+    std::array <ID3D12Resource *, 4> FrustumCulling::retired_resources(const Publication & publication) const
+        {
+        return {
+                bounds_ . Get(),
+                batches_ . Get(),
+                publication . resized ? visible_instances_ . Get() : nullptr,
+                publication . resized ? draw_arguments_ . Get() : nullptr
+                };
         }
-    }
-    return {std::move(next_bounds), std::move(next_batches), std::move(next_instances), std::move(next_arguments),
-            stream_bytes, batch_count, resized};
-}
 
-std::array<ID3D12Resource *, 4> FrustumCulling::retired_resources(const Publication &publication) const {
-    return {bounds_.Get(), batches_.Get(),
-            publication.resized ? visible_instances_.Get() : nullptr,
-            publication.resized ? draw_arguments_.Get() : nullptr};
-}
+    void FrustumCulling::publish(Publication publication)
+        {
+        bounds_            = std::move(publication . bounds);
+        batches_           = std::move(publication . batches);
+        visible_instances_ = std::move(publication . visible_instances);
+        draw_arguments_    = std::move(publication . draw_arguments);
+        stream_bytes_      = publication . stream_bytes;
+        batch_count_       = publication . batch_count;
+        if (publication . resized)
+            {
+            recorded_ = false;
+            }
+        }
 
-void FrustumCulling::publish(Publication publication) {
-    bounds_ = std::move(publication.bounds);
-    batches_ = std::move(publication.batches);
-    visible_instances_ = std::move(publication.visible_instances);
-    draw_arguments_ = std::move(publication.draw_arguments);
-    stream_bytes_ = publication.stream_bytes;
-    batch_count_ = publication.batch_count;
-    if (publication.resized) {
-        recorded_ = false;
-    }
-}
+    void FrustumCulling::record(ID3D12GraphicsCommandList & list, const XMFLOAT4X4 & view_projection, ID3D12Resource & instances)
+        {
+        if (!batch_count_)
+            {
+            return;
+            }
+        const auto input = instances . GetDesc();
+        if (input . Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input . Width < stream_bytes_)
+            {
+            throw std::invalid_argument("The GPU instance stream does not contain all published culling bounds.");
+            }
+        Device::transition(list, instances, original_state, compute_input_state);
+        Device::transition(
+                           list,
+                           *visible_instances_ . Get(),
+                           recorded_ ? original_state : D3D12_RESOURCE_STATE_COMMON,
+                           compute_output_state
+                          );
+        Device::transition(list, *draw_arguments_ . Get(), recorded_ ? indirect_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
 
-void FrustumCulling::record(ID3D12GraphicsCommandList &list, const XMFLOAT4X4 &view_projection, ID3D12Resource &instances) {
-    if (!batch_count_) {
-        return;
-    }
-    const auto input = instances.GetDesc();
-    if (input.Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input.Width < stream_bytes_) {
-        throw std::invalid_argument("The GPU instance stream does not contain all published culling bounds.");
-    }
-    Device::transition(list, instances, original_state, compute_input_state);
-    Device::transition(list, *visible_instances_.Get(), recorded_ ? original_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
-    Device::transition(list, *draw_arguments_.Get(), recorded_ ? indirect_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
+        const auto frame = constants(view_projection, instance_stride_);
+        list . SetComputeRootSignature(root_ . Get());
+        list . SetPipelineState(pipeline_ . Get());
+        list . SetComputeRoot32BitConstants(0, constant_count, &frame, 0);
+        list . SetComputeRootShaderResourceView(1, instances . GetGPUVirtualAddress());
+        list . SetComputeRootShaderResourceView(2, bounds_ -> GetGPUVirtualAddress());
+        list . SetComputeRootShaderResourceView(3, batches_ -> GetGPUVirtualAddress());
+        list . SetComputeRootUnorderedAccessView(4, visible_instances_ -> GetGPUVirtualAddress());
+        list . SetComputeRootUnorderedAccessView(5, draw_arguments_ -> GetGPUVirtualAddress());
+        list . Dispatch(batch_count_, 1, 1);
 
-    const auto frame = constants(view_projection, instance_stride_);
-    list.SetComputeRootSignature(root_.Get());
-    list.SetPipelineState(pipeline_.Get());
-    list.SetComputeRoot32BitConstants(0, constant_count, &frame, 0);
-    list.SetComputeRootShaderResourceView(1, instances.GetGPUVirtualAddress());
-    list.SetComputeRootShaderResourceView(2, bounds_->GetGPUVirtualAddress());
-    list.SetComputeRootShaderResourceView(3, batches_->GetGPUVirtualAddress());
-    list.SetComputeRootUnorderedAccessView(4, visible_instances_->GetGPUVirtualAddress());
-    list.SetComputeRootUnorderedAccessView(5, draw_arguments_->GetGPUVirtualAddress());
-    list.Dispatch(batch_count_, 1, 1);
+        Device::transition(list, instances, compute_input_state, original_state);
+        Device::transition(list, *visible_instances_ . Get(), compute_output_state, original_state);
+        Device::transition(list, *draw_arguments_ . Get(), compute_output_state, indirect_state);
+        recorded_ = true;
+        }
 
-    Device::transition(list, instances, compute_input_state, original_state);
-    Device::transition(list, *visible_instances_.Get(), compute_output_state, original_state);
-    Device::transition(list, *draw_arguments_.Get(), compute_output_state, indirect_state);
-    recorded_ = true;
-}
+    D3D12_VERTEX_BUFFER_VIEW FrustumCulling::vertex_view() const
+        {
+        if (!visible_instances_)
+            {
+            return {};
+            }
+        return {visible_instances_ -> GetGPUVirtualAddress(), stream_bytes_, instance_stride_};
+        }
 
-D3D12_VERTEX_BUFFER_VIEW FrustumCulling::vertex_view() const {
-    if (!visible_instances_) {
-        return {};
-    }
-    return {visible_instances_->GetGPUVirtualAddress(), stream_bytes_, instance_stride_};
-}
-
-void FrustumCulling::draw(ID3D12GraphicsCommandList &list, unsigned batch_index) const {
-    if (!recorded_ || batch_index >= batch_count_) {
-        throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
-    }
-    list.ExecuteIndirect(signature_.Get(), 1, draw_arguments_.Get(), batch_index * argument_stride, nullptr, 0);
-}
-
-} // namespace tajs::renderer
+    void FrustumCulling::draw(ID3D12GraphicsCommandList & list, unsigned batch_index) const
+        {
+        if (!recorded_ || batch_index >= batch_count_)
+            {
+            throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
+            }
+        list . ExecuteIndirect(signature_ . Get(), 1, draw_arguments_ . Get(), batch_index * argument_stride, nullptr, 0);
+        }
+    } // namespace tajs::renderer

@@ -26,13 +26,17 @@ SamplerState linearClamp : register(s0);
 [shader("vertex")]
 Varyings UiCompositeVertex(Vertex vertex)
 {
-    return {float4(vertex.position, 0, 1), vertex.uv, vertex.color, vertex.mode, vertex.shape, vertex.stroke, vertex.corner};
+    return
+    {
+        float4(vertex.position, 0,
+            1), vertex.uv, vertex.color, vertex.mode, vertex.shape, vertex.stroke, vertex.corner
+    };
 }
 
 float cornerDistance(Varyings input)
 {
     float radius = input.shape.z;
-    float2 side = abs(input.corner * input.shape.xy) - (input.shape.xy - radius);
+    float2 side = abs(input.corner * input.shape.xy) -(input.shape.xy - radius);
     float2 squared = max(side, 0) * max(side, 0);
     // A superellipse corner eases into each straight edge with continuous curvature.
     return sqrt(sqrt(dot(squared, squared))) + min(max(side.x, side.y), 0) - radius;
@@ -49,7 +53,8 @@ float4 UiCompositePixel(Varyings input) : SV_Target0
         if (input.mode == 3)
         {
             float3 rgb = saturate(texel.rgb);
-            texel.rgb = lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308, rgb));
+            texel.rgb = lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308,
+                    rgb));
         }
         if (input.shape.z > 0)
         {
@@ -63,12 +68,13 @@ float4 UiCompositePixel(Varyings input) : SV_Target0
         float distance = cornerDistance(input);
         float pixelWidth = max(fwidth(distance), 0.001);
         float coverage = saturate(0.5 - distance / pixelWidth);
-        float inner = input.stroke.a > 0 ? saturate(0.5 - (distance + 1) / pixelWidth) : coverage;
+        float inner = input.stroke.a > 0 ? saturate(0.5 -(distance + 1) / pixelWidth) : coverage;
         float fillAlpha = input.color.a * inner;
-        float strokeAlpha = input.stroke.a * (coverage - inner);
+        float strokeAlpha = input.stroke.a *(coverage - inner);
         // Fill and stroke cover separate parts of the same pixel.
         float opacity = fillAlpha + strokeAlpha;
-        return float4((input.color.rgb * fillAlpha + input.stroke.rgb * strokeAlpha) / max(opacity, 0.00001), opacity);
+        return float4((input.color.rgb * fillAlpha + input.stroke.rgb * strokeAlpha) / max(opacity,
+                0.00001), opacity);
     }
     return input.color;
 }

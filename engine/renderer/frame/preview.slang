@@ -1,7 +1,8 @@
 import frame.frame_data;
 import postprocess.display;
 
-cbuffer Preview : register(b1) {
+cbuffer Preview : register(b1)
+{
     uint preview_mode;
     float exposure_ev;
     uint composite_reflections;
@@ -13,65 +14,82 @@ cbuffer Preview : register(b1) {
 Texture2D<float4> reflected_light : register(t1);
 Texture2D<uint2> surface_ids : register(t124);
 
-struct PreviewVertexOutput {
+struct PreviewVertexOutput
+{
     float4 position : SV_Position;
     float2 uv : TEXCOORD0;
 };
 
-PreviewVertexOutput PreviewVertex(uint index : SV_VertexID) {
+PreviewVertexOutput PreviewVertex(uint index : SV_VertexID)
+{
     PreviewVertexOutput output;
     output.uv = float2((index << 1) & 2, index & 2);
     output.position = float4(output.uv * float2(2, -2) + float2(-1, 1), 0, 1);
     return output;
 }
 
-uint hash_id(uint value) {
+uint hash_id(uint value)
+{
     value ^= value >> 16u;
     value *= 0x7feb352du;
     value ^= value >> 15u;
     value *= 0x846ca68bu;
-    return value ^ (value >> 16u);
+    return value ^(value >> 16u);
 }
 
-float4 PreviewPixel(PreviewVertexOutput input) : SV_Target {
-    if (preview_mode == 7u) {
+float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
+{
+    if (preview_mode == 7u)
+    {
         const uint2 id = surface_ids.Load(int3(int2(input.position.xy), 0));
-        if (all(id == 0u)) {
+        if (all(id == 0u))
+        {
             return float4(0, 0, 0, 1);
         }
         const uint color = hash_id(id.x ^ hash_id(id.y));
-        return float4(0.18 + 0.82 * float3(color & 255u, (color >> 8u) & 255u, (color >> 16u) & 255u) / 255.0, 1);
+        return float4(0.18 + 0.82 * float3(color & 255u,(color >> 8u) & 255u,
+                (color >> 16u) & 255u) / 255.0, 1);
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
-    if (preview_mode == 6u) {
+    if (preview_mode == 6u)
+    {
         const float2 signed_motion = clamp(value.xy * 10.0, -0.5, 0.5);
         return value.w > 0.5 ? float4(0.5 + signed_motion, 0.5, 1) : float4(0, 0, 0, 1);
     }
-    if (preview_mode == 1) {
+    if (preview_mode == 1)
+    {
         return float4(value.rrr, 1);
     }
-    if (preview_mode == 2) {
-        if (value.r >= 1.0) {
+    if (preview_mode == 2)
+    {
+        if (value.r >= 1.0)
+        {
             return float4(0.0, 0.0, 0.0, 1.0);
         }
-        const float distance = camera_near * camera_far /
-                               (camera_far - value.r * (camera_far - camera_near));
+        const float distance =
+        camera_near * camera_far /(camera_far - value.r *(camera_far - camera_near));
         const float shade = saturate(1.0 - log2(1.0 + distance) / log2(1.0 + camera_far));
         return float4(shade.xxx, 1.0);
     }
-    if (preview_mode == 3) {
-        const float3 normal_color = dot(value.xyz, value.xyz) > 0.25 ? 0.5 + 0.5 * value.xyz : float3(0.0);
+    if (preview_mode == 3)
+    {
+        const float3 normal_color = dot(value.xyz,
+            value.xyz) > 0.25 ? 0.5 + 0.5 * value.xyz : float3(0.0);
         return float4(normal_color, 1);
     }
-    if (preview_mode == 5) {
+    if (preview_mode == 5)
+    {
         return float4(linear_to_srgb(saturate(value.rgb)), 1);
     }
     float3 light = value.rgb;
-    if (preview_mode == 4) {
+    if (preview_mode == 4)
+    {
         light *= value.a;
-    } else if (composite_reflections != 0) {
+    }
+    else if (composite_reflections != 0)
+    {
         const float4 reflection = reflected_light.Load(int3(int2(input.position.xy), 0));
-        light += reflection.rgb * (reflection.a * reflection_strength);
+        light += reflection.rgb *(reflection.a * reflection_strength);
     }
     return float4(display_rgb(light * exp2(exposure_ev)), 1);
 }

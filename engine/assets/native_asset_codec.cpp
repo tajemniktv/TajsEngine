@@ -20,550 +20,766 @@
 #include <system_error>
 #include <unordered_set>
 
-namespace tajs::assets {
-namespace {
+namespace tajs::assets
+    {
+    namespace
+        {
+        using Json         = nlohmann::json;
+        using MaterialMask = std::bitset <scene::material_property_count>;
+        using scene::MaterialProperty;
+        using scene::MaterialPropertyKind;
 
-using Json = nlohmann::json;
-using MaterialMask = std::bitset<scene::material_property_count>;
-using scene::MaterialProperty;
-using scene::MaterialPropertyKind;
+        constexpr std::uint64_t                    schema_version          = 2;
+        constexpr std::uint64_t                    mesh_bulk_version       = 1;
+        constexpr std::size_t                      first_texture           = static_cast <std::size_t>(MaterialProperty::BaseColorTexture);
+        const auto                                 all_material_properties = ~MaterialMask{};
+        constexpr std::array <std::string_view, 6> asset_kinds{
+                "static_mesh",
+                "material",
+                "material_instance",
+                "texture_2d",
+                "environment_texture",
+                "composition"
+                };
+        constexpr std::array <std::string_view, 2> composition_roles{"blueprint", "scene"};
+        constexpr std::array <std::string_view, 3> color_spaces{"automatic", "srgb", "linear"};
+        constexpr std::array <std::string_view, 5> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
+        constexpr std::array <std::string_view, 3> addresses{"repeat", "clamp", "mirror"};
+        constexpr std::array <std::string_view, 3> collisions{"none", "bounds", "mesh_triangles"};
+        constexpr std::array <std::string_view, 2> import_source_modes{"standalone", "managed"};
+        constexpr std::string_view                 hex_digits = "0123456789abcdef";
 
-constexpr std::uint64_t schema_version = 2;
-constexpr std::uint64_t mesh_bulk_version = 1;
-constexpr std::size_t first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
-const auto all_material_properties = ~MaterialMask{};
-constexpr std::array<std::string_view, 6> asset_kinds{
-    "static_mesh", "material", "material_instance", "texture_2d", "environment_texture", "composition"
-};
-constexpr std::array<std::string_view, 2> composition_roles{"blueprint", "scene"};
-constexpr std::array<std::string_view, 3> color_spaces{"automatic", "srgb", "linear"};
-constexpr std::array<std::string_view, 5> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
-constexpr std::array<std::string_view, 3> addresses{"repeat", "clamp", "mirror"};
-constexpr std::array<std::string_view, 3> collisions{"none", "bounds", "mesh_triangles"};
-constexpr std::array<std::string_view, 2> import_source_modes{"standalone", "managed"};
-constexpr std::string_view hex_digits = "0123456789abcdef";
-
-template<class Enum, std::size_t Count>
-Enum read_enum(const Json &value, const std::array<std::string_view, Count> &options) {
-    const auto name = value.get<std::string>();
-    const auto found = std::ranges::find(options, name);
-    if (found == options.end()) throw std::runtime_error("Unknown native asset option '" + name + "'.");
-    return static_cast<Enum>(found - options.begin());
-}
-
-std::uint64_t read_unsigned(const Json &value, std::uint64_t maximum = (std::numeric_limits<std::uint64_t>::max)()) {
-    if (!value.is_number_unsigned() || value.get<std::uint64_t>() > maximum) {
-        throw std::runtime_error("Invalid unsigned number in a native asset.");
-    }
-    return value.get<std::uint64_t>();
-}
-
-const Json &read_array(const Json &value) {
-    if (!value.is_array()) throw std::runtime_error("Expected an array in a native asset.");
-    return value;
-}
-
-const Json &read_object(const Json &value) {
-    if (!value.is_object()) throw std::runtime_error("Expected an object in a native asset.");
-    return value;
-}
-
-float read_number(const Json &value) {
-    if (!value.is_number()) throw std::runtime_error("Expected a number in a native asset material.");
-    return value.get<float>();
-}
-
-AssetId read_id(const Json &value) {
-    const auto id = parse_asset_id(value.get<std::string>());
-    if (!id) throw std::runtime_error("A native asset identity cannot be zero.");
-    return id;
-}
-
-AssetId read_optional_id(const Json &value) { return value.is_null() ? AssetId{} : read_id(value); }
-Json write_optional_id(AssetId id) { return id ? Json(asset_id_string(id)) : Json(nullptr); }
-
-std::filesystem::path read_path(const Json &value) {
-    const auto utf8 = value.get<std::string>();
-    if (utf8.find('\0') != utf8.npos) throw std::runtime_error("An asset path contains a null character.");
-    return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
-}
-
-std::string path_string(const std::filesystem::path &path) {
-    const auto utf8 = path.generic_u8string();
-    return {reinterpret_cast<const char *>(utf8.data()), utf8.size()};
-}
-
-NativeAssetMetadata read_metadata(const Json &document) {
-    if (!read_unsigned(document.at("schema_version"), schema_version)) {
-        throw std::runtime_error("Unsupported native asset schema version.");
-    }
-    NativeAssetMetadata metadata{
-        .id = read_id(document.at("id")),
-        .kind = read_enum<AssetKind>(document.at("kind"), asset_kinds),
-        .name = document.at("name").get<std::string>(),
-        .revision = read_unsigned(document.at("revision")),
-    };
-    if (!metadata.revision || metadata.name.find_first_not_of(" \t") == metadata.name.npos ||
-        metadata.name.find_first_of("\r\n/\\") != metadata.name.npos || metadata.name.find('\0') != metadata.name.npos) {
-        throw std::runtime_error("Invalid native asset name or revision.");
-    }
-    if (const auto source = document.find("source"); source != document.end()) {
-        metadata.source = read_path(source->at("path"));
-        metadata.source_key = source->at("object").get<std::string>();
-        if (metadata.source.empty()) throw std::runtime_error("An import provenance needs a source path.");
-        if (source->contains("group")) {
-            const auto &options = source->at("options");
-            auto provenance = ImportProvenance{
-                .group = read_id(source->at("group")),
-                .importer = source->at("importer").get<std::string>(),
-                .importer_version = static_cast<std::uint32_t>(read_unsigned(source->at("importer_version"), UINT32_MAX)),
-                .fingerprint = source->at("fingerprint").get<std::string>(),
-                .imported_graph = source->value("imported_graph", std::string{}),
-                .original_source = read_path(source->at("original_path")),
-                .mode = read_enum<ImportSourceMode>(options.at("source_mode"), import_source_modes),
-                .allow_index_matches = options.at("allow_index_matches").get<bool>()
-            };
-            const auto is_hash = [](std::string_view value) {
-                return value.size() == 64 && value.find_first_not_of(hex_digits) == value.npos;
-            };
-            if (!provenance.importer_version || provenance.importer.empty() || provenance.original_source.empty() ||
-                (!provenance.fingerprint.empty() && !is_hash(provenance.fingerprint)) ||
-                (!provenance.imported_graph.empty() && !is_hash(provenance.imported_graph))) {
-                throw std::runtime_error("Invalid native asset import provenance.");
+        template <class Enum, std::size_t Count> Enum read_enum(const Json & value, const std::array <std::string_view, Count> & options)
+            {
+            const auto name  = value . get <std::string>();
+            const auto found = std::ranges::find(options, name);
+            if (found == options . end())
+                throw std::runtime_error("Unknown native asset option '" + name + "'.");
+            return static_cast <Enum>(found - options . begin());
             }
-            metadata.import_provenance = std::move(provenance);
-        }
-    }
-    if (metadata.kind == AssetKind::Composition) {
-        metadata.composition_role = read_enum<CompositionRole>(document.at("role"), composition_roles);
-    }
-    if (const auto payload = document.find("payload"); metadata.kind == AssetKind::Texture2D && payload != document.end()) {
-        if (const auto extent = payload->find("extent"); extent != payload->end()) {
-            if (!extent->is_array() || extent->size() != 2) throw std::runtime_error("A texture extent needs width and height.");
-            const auto width = read_unsigned(extent->at(0), 16'384);
-            const auto height = read_unsigned(extent->at(1), 16'384);
-            if (!width || !height) throw std::runtime_error("A texture extent must be positive.");
-            metadata.texture_extent = {static_cast<unsigned>(width), static_cast<unsigned>(height)};
-        }
-    }
-    return metadata;
-}
 
-std::string digest(std::span<const std::uint8_t> bytes) {
-    struct Algorithm {
-        BCRYPT_ALG_HANDLE handle{};
-        Algorithm() { BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0); }
-        ~Algorithm() { if (handle) BCryptCloseAlgorithmProvider(handle, 0); }
-    };
-    static const Algorithm sha256;
-    std::array<std::uint8_t, 32> hash{};
-    if (bytes.size() > (std::numeric_limits<ULONG>::max)()) throw std::length_error("Native asset bulk exceeds the supported size.");
-    if (!sha256.handle || BCryptHash(sha256.handle, nullptr, 0, const_cast<PUCHAR>(bytes.data()),
-        static_cast<ULONG>(bytes.size()), hash.data(), static_cast<ULONG>(hash.size())) < 0) {
-        throw std::runtime_error("Could not hash native asset bulk.");
-    }
-    std::string result;
-    result.reserve(hash.size() * 2);
-    for (const auto byte : hash) {
-        result.push_back(hex_digits[byte >> 4]);
-        result.push_back(hex_digits[byte & 15]);
-    }
-    return result;
-}
-
-std::optional<DWORD> attributes(const std::filesystem::path &path) {
-    const auto result = GetFileAttributesW(path.c_str());
-    if (result != INVALID_FILE_ATTRIBUTES) {
-        if (result & FILE_ATTRIBUTE_REPARSE_POINT) {
-            throw std::runtime_error("Native asset bulk cannot use a filesystem link or junction.");
-        }
-        return result;
-    }
-    const auto error = GetLastError();
-    if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND) return std::nullopt;
-    throw std::filesystem::filesystem_error("Could not check native asset bulk", path,
-        std::error_code(static_cast<int>(error), std::system_category()));
-}
-
-std::filesystem::path bulk_path(const std::filesystem::path &project_root, std::string_view hash, bool create_directory) {
-    if (project_root.empty() || hash.size() != 64 || hash.find_first_not_of(hex_digits) != hash.npos) {
-        throw std::runtime_error("Invalid native asset bulk location or digest.");
-    }
-    const auto directory = project_root / native_bulk_directory_name;
-    auto type = attributes(directory);
-    if (!type && create_directory) {
-        std::filesystem::create_directory(directory);
-        type = attributes(directory);
-    }
-    if (!type || !(*type & FILE_ATTRIBUTE_DIRECTORY)) {
-        throw std::runtime_error("The project native asset bulk directory is missing or invalid.");
-    }
-    return directory / (std::string(hash) + ".bin");
-}
-
-std::vector<std::uint8_t> load_bulk(const std::filesystem::path &project_root, const Json &reference) {
-    const auto hash = reference.at("sha256").get<std::string>();
-    const auto size = read_unsigned(reference.at("bytes"), (std::numeric_limits<ULONG>::max)());
-    const auto path = bulk_path(project_root, hash, false);
-    const auto type = attributes(path);
-    if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) || !size) {
-        throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
-    }
-    std::ifstream input(path, std::ios::binary | std::ios::ate);
-    if (!input || input.tellg() != static_cast<std::streamoff>(size) || !input.seekg(0)) {
-        throw std::runtime_error("Native asset bulk has the wrong size '" + hash + "'.");
-    }
-    std::vector<std::uint8_t> bytes(static_cast<std::size_t>(size));
-    if (!input.read(reinterpret_cast<char *>(bytes.data()), static_cast<std::streamsize>(size)) ||
-        input.peek() != std::char_traits<char>::eof() || digest(bytes) != hash) {
-        throw std::runtime_error("Native asset bulk is damaged '" + hash + "'.");
-    }
-    return bytes;
-}
-
-bool matching_bulk(const std::filesystem::path &path, std::span<const std::uint8_t> bytes) {
-    std::ifstream source(path, std::ios::binary | std::ios::ate);
-    if (!source || source.tellg() != static_cast<std::streamoff>(bytes.size()) || !source.seekg(0)) return false;
-    std::array<std::uint8_t, 64 * 1024> buffer;
-    while (!bytes.empty()) {
-        const auto count = (std::min)(bytes.size(), buffer.size());
-        if (!source.read(reinterpret_cast<char *>(buffer.data()), static_cast<std::streamsize>(count)) ||
-            !std::ranges::equal(std::span(buffer).first(count), bytes.first(count))) return false;
-        bytes = bytes.subspan(count);
-    }
-    return source.peek() == std::char_traits<char>::eof();
-}
-
-Json publish_bulk(const std::filesystem::path &project_root, std::span<const std::uint8_t> bytes) {
-    if (bytes.empty()) throw std::runtime_error("A native asset bulk payload cannot be empty.");
-    const auto hash = digest(bytes);
-    const auto path = bulk_path(project_root, hash, true);
-    if (const auto type = attributes(path)) {
-        if ((*type & FILE_ATTRIBUTE_DIRECTORY) || !matching_bulk(path, bytes)) {
-            throw std::runtime_error("Existing native asset bulk is damaged '" + hash + "'.");
-        }
-    } else {
-        platform::write_atomic_file(path, [&](std::ostream &output) {
-            output.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
-        });
-    }
-    return {{"sha256", hash}, {"bytes", bytes.size()}};
-}
-
-Json write_binding(const AssetTextureBinding &binding) {
-    if (!binding.texture) return nullptr;
-    return {{"texture", asset_id_string(binding.texture)}, {"texcoord", binding.texcoord},
-            {"address_u", addresses.at(static_cast<std::size_t>(binding.address_u))},
-            {"address_v", addresses.at(static_cast<std::size_t>(binding.address_v))}};
-}
-
-AssetTextureBinding read_binding(const Json &serialized) {
-    if (serialized.is_null()) return {};
-    return {read_id(serialized.at("texture")), static_cast<unsigned>(read_unsigned(serialized.at("texcoord"), 1)),
-            read_enum<TextureAddress>(serialized.at("address_u"), addresses),
-            read_enum<TextureAddress>(serialized.at("address_v"), addresses)};
-}
-
-Json write_material(const MaterialAsset &asset, const MaterialMask &active, bool include_cleared_bindings) {
-    auto result = Json::object();
-    for (std::size_t index = 0; index < scene::material_properties.size(); ++index) {
-        if (!active.test(index)) continue;
-        const auto property = static_cast<MaterialProperty>(index);
-        const auto key = scene::material_properties[index].name;
-        if (index >= first_texture) {
-            const auto &binding = asset.textures[index - first_texture];
-            if (binding.texture || include_cleared_bindings) result[key] = write_binding(binding);
-            continue;
-        }
-        result[key] = std::visit([](const auto &value) -> Json {
-            using T = std::decay_t<decltype(value)>;
-            if constexpr (std::is_same_v<T, DirectX::XMFLOAT3>) return Json::array({value.x, value.y, value.z});
-            else return value;
-        }, scene::material_property_value(asset.surface, property));
-    }
-    return result;
-}
-
-MaterialAsset read_material(const Json &serialized, MaterialMask &present) {
-    MaterialAsset result{};
-    for (const auto &[key, value] : read_object(serialized).items()) {
-        const auto found = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
-        if (found == scene::material_properties.end()) throw std::runtime_error("Unknown native material property '" + key + "'.");
-        const auto index = static_cast<std::size_t>(found - scene::material_properties.begin());
-        const auto property = static_cast<MaterialProperty>(index);
-        present.set(index);
-        switch (found->kind) {
-            case MaterialPropertyKind::Number:
-                scene::material_detail::set_value(result.surface, property, read_number(value));
-                break;
-            case MaterialPropertyKind::Color:
-                if (read_array(value).size() != 3) throw std::runtime_error("A native material color needs three values.");
-                scene::material_detail::set_value(result.surface, property,
-                    DirectX::XMFLOAT3{read_number(value[0]), read_number(value[1]), read_number(value[2])});
-                break;
-            case MaterialPropertyKind::Toggle:
-                scene::material_detail::set_value(result.surface, property, value.get<bool>());
-                break;
-            case MaterialPropertyKind::Texture:
-                result.textures[index - first_texture] = read_binding(value);
-                break;
-        }
-    }
-    return result;
-}
-
-std::vector<MaterialSlot> read_material_slots(const Json &payload) {
-    std::vector<MaterialSlot> result;
-    std::unordered_set<std::string> slot_names;
-    std::unordered_set<std::string> slot_ids;
-    for (const auto &slot : read_array(payload.at("material_slots"))) {
-        const auto name = slot.at("name").get<std::string>();
-        if (name.find_first_not_of(" \t") == name.npos || name.find_first_of("\r\n") != name.npos ||
-            name.find('\0') != name.npos || !slot_names.insert(name).second) {
-            throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
-        }
-        result.push_back({name, read_optional_id(slot.at("material")), slot.value("id", name),
-                          slot.value("source_key", std::string{})});
-        const auto &id = result.back().identifier();
-        if (!slot_ids.insert(id).second || id.find_first_not_of(" \t\r\n") == id.npos || id.find('\0') != id.npos) {
-            throw std::runtime_error("A native mesh needs distinct material slot IDs.");
-        }
-    }
-    return result;
-}
-
-void inspect_dependencies(NativeAssetMetadata &metadata, const Json &payload) {
-    auto &dependencies = metadata.dependencies;
-    const auto include_textures = [&](const Json &parameters) {
-        MaterialMask present;
-        const auto material = read_material(parameters, present);
-        for (const auto &binding : material.textures) dependencies.push_back(binding.texture);
-    };
-    switch (metadata.kind) {
-        case AssetKind::StaticMesh:
-            for (const auto &slot : read_material_slots(payload)) {
-                dependencies.push_back(slot.material);
-                metadata.mesh_slots.push_back(slot.identifier());
+        std::uint64_t read_unsigned(const Json & value, std::uint64_t maximum = (std::numeric_limits <std::uint64_t>::max)())
+            {
+            if (!value . is_number_unsigned() || value . get <std::uint64_t>() > maximum)
+                {
+                throw std::runtime_error("Invalid unsigned number in a native asset.");
+                }
+            return value . get <std::uint64_t>();
             }
-            break;
-        case AssetKind::Material:
-            include_textures(payload.at("parameters"));
-            break;
-        case AssetKind::MaterialInstance:
-            dependencies.push_back(read_id(payload.at("parent")));
-            include_textures(payload.at("overrides"));
-            break;
-        case AssetKind::Composition: {
-            auto graph = scene::inspect_native_graph_references(payload.at("graph").dump());
-            dependencies = std::move(graph.dependencies);
-            metadata.slot_references = std::move(graph.mesh_slots);
-            return;
-        }
-        case AssetKind::Texture2D:
-        case AssetKind::EnvironmentTexture:
-            break;
-    }
-    std::erase(dependencies, AssetId{});
-    std::ranges::sort(dependencies);
-    const auto duplicate = std::ranges::unique(dependencies);
-    dependencies.erase(duplicate.begin(), duplicate.end());
-}
 
-Json write_mesh(const StaticMeshAsset &asset, const std::filesystem::path &project_root) {
-    auto slots = Json::array();
-    for (const auto &slot : asset.slots) {
-        Json authored{{"id", slot.identifier()}, {"name", slot.name}, {"material", write_optional_id(slot.material)}};
-        if (!slot.source_key.empty()) authored["source_key"] = slot.source_key;
-        slots.push_back(std::move(authored));
-    }
-    auto sections = Json::array();
-    for (const auto &primitive : asset.primitives) {
-        Json section{{"slot", asset.slots.at(primitive.slot).identifier()}};
-        if (primitive.authored_outward_normals) section["outward_normals"] = true;
-        if (primitive.cylindrical_bounds) section["unit_cylinder_bounds"] = true;
-        sections.push_back(std::move(section));
-    }
-    std::ostringstream output(std::ios::binary);
-    write_static_mesh_bulk(output, asset);
-    const auto geometry = output.view();
-    auto payload = Json{{"material_slots", std::move(slots)}, {"sections", std::move(sections)},
-            {"collision", collisions.at(static_cast<unsigned>(asset.collision))},
-            {"geometry_version", mesh_bulk_version},
-            {"geometry", publish_bulk(project_root, {reinterpret_cast<const std::uint8_t *>(geometry.data()), geometry.size()})}};
-    if (asset.weld_vertices) payload["geometry_settings"] = {{"weld_vertices", true}};
-    if (asset.collision_padding_m != 0) payload["collision_settings"] = {{"bounds_padding_m", asset.collision_padding_m}};
-    return payload;
-}
+        const Json & read_array(const Json & value)
+            {
+            if (!value . is_array())
+                throw std::runtime_error("Expected an array in a native asset.");
+            return value;
+            }
 
-StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &project_root) {
-    if (read_unsigned(payload.at("geometry_version")) != mesh_bulk_version) {
-        throw std::runtime_error("Unsupported native mesh geometry version.");
-    }
-    StaticMeshAsset asset;
-    if (const auto entry = payload.find("collision"); entry != payload.end()) {
-        asset.collision = read_enum<SharedCollision>(*entry, collisions);
-    }
-    if (const auto settings = payload.find("geometry_settings"); settings != payload.end()) {
-        asset.weld_vertices = settings->value("weld_vertices", false);
-    }
-    if (const auto settings = payload.find("collision_settings"); settings != payload.end()) {
-        asset.collision_padding_m = settings->value("bounds_padding_m", 0.f);
-    }
-    asset.slots = read_material_slots(payload);
-    const auto sections = payload.find("sections");
-    const auto &section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
-    if (asset.slots.empty() || section_data.empty()) throw std::runtime_error("A native mesh needs geometry and material slots.");
-    auto bytes = load_bulk(project_root, payload.at("geometry"));
-    std::ispanstream input(std::span(reinterpret_cast<char *>(bytes.data()), bytes.size()), std::ios::binary);
-    auto geometry = read_static_mesh_bulk(input, bytes.size());
-    if (geometry.size() != section_data.size()) throw std::runtime_error("Native mesh geometry and section counts disagree.");
-    for (std::size_t index = 0; index < geometry.size(); ++index) {
-        const auto &section = section_data[index];
-        if (sections == payload.end()) {
-            const auto slot = static_cast<unsigned>(read_unsigned(section, asset.slots.size() - 1));
-            asset.primitives.push_back({std::move(geometry[index]), slot});
-        } else {
-            const auto id = section.at("slot").get<std::string>();
-            const auto slot = std::ranges::find(asset.slots, id, &MaterialSlot::identifier);
-            if (slot == asset.slots.end()) throw std::runtime_error("The mesh section references an unknown slot.");
-            asset.primitives.push_back({std::move(geometry[index]), static_cast<unsigned>(slot - asset.slots.begin()),
-                                        section.value("outward_normals", false), section.value("unit_cylinder_bounds", false)});
-        }
-    }
-    return asset;
-}
+        const Json & read_object(const Json & value)
+            {
+            if (!value . is_object())
+                throw std::runtime_error("Expected an object in a native asset.");
+            return value;
+            }
 
-Json write_composition(const CompositionAsset &asset) {
-    const auto composition = scene::decode_native_graph(asset.graph);
-    auto references = asset.references;
-    std::ranges::sort(references);
-    if (scene::scene_asset_references(composition) != references) {
-        throw std::runtime_error("Composition dependency metadata does not match its graph.");
-    }
-    return Json::parse(scene::encode_native_graph(composition));
-}
+        float read_number(const Json & value)
+            {
+            if (!value . is_number())
+                throw std::runtime_error("Expected a number in a native asset material.");
+            return value . get <float>();
+            }
 
-AssetPayload read_payload(const Json &payload, const NativeAssetMetadata &metadata, const std::filesystem::path &root) {
-    switch (metadata.kind) {
-        case AssetKind::StaticMesh:
-            return read_mesh(payload, root);
-        case AssetKind::Material: {
-            MaterialMask present;
-            if (payload.value("shading_model", std::string("pbr")) != "pbr") throw std::runtime_error("Unknown shading model.");
-            return read_material(payload.at("parameters"), present);
+        AssetId read_id(const Json & value)
+            {
+            const auto id = parse_asset_id(value . get <std::string>());
+            if (!id)
+                throw std::runtime_error("A native asset identity cannot be zero.");
+            return id;
+            }
+
+        AssetId read_optional_id(const Json & value) { return value . is_null() ? AssetId{} : read_id(value); }
+        Json    write_optional_id(AssetId id) { return id ? Json(asset_id_string(id)) : Json(nullptr); }
+
+        std::filesystem::path read_path(const Json & value)
+            {
+            const auto utf8 = value . get <std::string>();
+            if (utf8 . find('\0') != utf8 . npos)
+                throw std::runtime_error("An asset path contains a null character.");
+            return std::filesystem::path(std::u8string(utf8 . begin(), utf8 . end()));
+            }
+
+        std::string path_string(const std::filesystem::path & path)
+            {
+            const auto utf8 = path . generic_u8string();
+            return {reinterpret_cast <const char *>(utf8 . data()), utf8 . size()};
+            }
+
+        NativeAssetMetadata read_metadata(const Json & document)
+            {
+            if (!read_unsigned(document . at("schema_version"), schema_version))
+                {
+                throw std::runtime_error("Unsupported native asset schema version.");
+                }
+            NativeAssetMetadata metadata{
+                    .id       = read_id(document . at("id")),
+                    .kind     = read_enum <AssetKind>(document . at("kind"), asset_kinds),
+                    .name     = document . at("name") . get <std::string>(),
+                    .revision = read_unsigned(document . at("revision")),
+                    };
+            if (!metadata . revision || metadata . name . find_first_not_of(" \t") == metadata . name . npos ||
+                metadata . name . find_first_of("\r\n/\\") != metadata . name . npos || metadata . name . find('\0') != metadata . name .
+                npos)
+                {
+                throw std::runtime_error("Invalid native asset name or revision.");
+                }
+            if (const auto source = document . find("source"); source != document . end())
+                {
+                metadata . source     = read_path(source -> at("path"));
+                metadata . source_key = source -> at("object") . get <std::string>();
+                if (metadata . source . empty())
+                    throw std::runtime_error("An import provenance needs a source path.");
+                if (source -> contains("group"))
+                    {
+                    const auto & options    = source -> at("options");
+                    auto         provenance = ImportProvenance{
+                            .group               = read_id(source -> at("group")),
+                            .importer            = source -> at("importer") . get <std::string>(),
+                            .importer_version    = static_cast <std::uint32_t>(read_unsigned(source -> at("importer_version"), UINT32_MAX)),
+                            .fingerprint         = source -> at("fingerprint") . get <std::string>(),
+                            .imported_graph      = source -> value("imported_graph", std::string{}),
+                            .original_source     = read_path(source -> at("original_path")),
+                            .mode                = read_enum <ImportSourceMode>(options . at("source_mode"), import_source_modes),
+                            .allow_index_matches = options . at("allow_index_matches") . get <bool>()
+                            };
+                    const auto is_hash = [](std::string_view value)
+                        {
+                        return value . size() == 64 && value . find_first_not_of(hex_digits) == value . npos;
+                        };
+                    if (!provenance . importer_version || provenance . importer . empty() || provenance . original_source . empty() ||
+                        (!provenance . fingerprint . empty() && !is_hash(provenance . fingerprint)) ||
+                        (!provenance . imported_graph . empty() && !is_hash(provenance . imported_graph)))
+                        {
+                        throw std::runtime_error("Invalid native asset import provenance.");
+                        }
+                    metadata . import_provenance = std::move(provenance);
+                    }
+                }
+            if (metadata . kind == AssetKind::Composition)
+                {
+                metadata . composition_role = read_enum <CompositionRole>(document . at("role"), composition_roles);
+                }
+            if (const auto payload = document . find("payload"); metadata . kind == AssetKind::Texture2D && payload != document . end())
+                {
+                if (const auto extent = payload -> find("extent"); extent != payload -> end())
+                    {
+                    if (!extent -> is_array() || extent -> size() != 2)
+                        throw std::runtime_error("A texture extent needs width and height.");
+                    const auto width  = read_unsigned(extent -> at(0), 16'384);
+                    const auto height = read_unsigned(extent -> at(1), 16'384);
+                    if (!width || !height)
+                        throw std::runtime_error("A texture extent must be positive.");
+                    metadata . texture_extent = {static_cast <unsigned>(width), static_cast <unsigned>(height)};
+                    }
+                }
+            return metadata;
+            }
+
+        std::string digest(std::span <const std::uint8_t> bytes)
+            {
+            struct Algorithm
+                {
+                BCRYPT_ALG_HANDLE handle{};
+                Algorithm() { BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0); }
+
+                ~Algorithm()
+                    {
+                    if (handle)
+                        BCryptCloseAlgorithmProvider(handle, 0);
+                    }
+                };
+            static const Algorithm        sha256;
+            std::array <std::uint8_t, 32> hash{};
+            if (bytes . size() > (std::numeric_limits <ULONG>::max)())
+                throw std::length_error("Native asset bulk exceeds the supported size.");
+            if (!sha256 . handle || BCryptHash(
+                                               sha256 . handle,
+                                               nullptr,
+                                               0,
+                                               const_cast <PUCHAR>(bytes . data()),
+                                               static_cast <ULONG>(bytes . size()),
+                                               hash . data(),
+                                               static_cast <ULONG>(hash . size())
+                                              ) < 0)
+                {
+                throw std::runtime_error("Could not hash native asset bulk.");
+                }
+            std::string result;
+            result . reserve(hash . size() * 2);
+            for (const auto byte : hash)
+                {
+                result . push_back(hex_digits[byte >> 4]);
+                result . push_back(hex_digits[byte & 15]);
+                }
+            return result;
+            }
+
+        std::optional <DWORD> attributes(const std::filesystem::path & path)
+            {
+            const auto result = GetFileAttributesW(path . c_str());
+            if (result != INVALID_FILE_ATTRIBUTES)
+                {
+                if (result & FILE_ATTRIBUTE_REPARSE_POINT)
+                    {
+                    throw std::runtime_error("Native asset bulk cannot use a filesystem link or junction.");
+                    }
+                return result;
+                }
+            const auto error = GetLastError();
+            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                return std::nullopt;
+            throw std::filesystem::filesystem_error(
+                                                    "Could not check native asset bulk",
+                                                    path,
+                                                    std::error_code(static_cast <int>(error), std::system_category())
+                                                   );
+            }
+
+        std::filesystem::path bulk_path(const std::filesystem::path & project_root, std::string_view hash, bool create_directory)
+            {
+            if (project_root . empty() || hash . size() != 64 || hash . find_first_not_of(hex_digits) != hash . npos)
+                {
+                throw std::runtime_error("Invalid native asset bulk location or digest.");
+                }
+            const auto directory = project_root / native_bulk_directory_name;
+            auto       type      = attributes(directory);
+            if (!type && create_directory)
+                {
+                std::filesystem::create_directory(directory);
+                type = attributes(directory);
+                }
+            if (!type || !(*type & FILE_ATTRIBUTE_DIRECTORY))
+                {
+                throw std::runtime_error("The project native asset bulk directory is missing or invalid.");
+                }
+            return directory / (std::string(hash) + ".bin");
+            }
+
+        std::vector <std::uint8_t> load_bulk(const std::filesystem::path & project_root, const Json & reference)
+            {
+            const auto hash = reference . at("sha256") . get <std::string>();
+            const auto size = read_unsigned(reference . at("bytes"), (std::numeric_limits <ULONG>::max)());
+            const auto path = bulk_path(project_root, hash, false);
+            const auto type = attributes(path);
+            if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) || !size)
+                {
+                throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
+                }
+            std::ifstream input(path, std::ios::binary | std::ios::ate);
+            if (!input || input . tellg() != static_cast <std::streamoff>(size) || !input . seekg(0))
+                {
+                throw std::runtime_error("Native asset bulk has the wrong size '" + hash + "'.");
+                }
+            std::vector <std::uint8_t> bytes(static_cast <std::size_t>(size));
+            if (!input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(size)) ||
+                input . peek() != std::char_traits <char>::eof() || digest(bytes) != hash)
+                {
+                throw std::runtime_error("Native asset bulk is damaged '" + hash + "'.");
+                }
+            return bytes;
+            }
+
+        bool matching_bulk(const std::filesystem::path & path, std::span <const std::uint8_t> bytes)
+            {
+            std::ifstream source(path, std::ios::binary | std::ios::ate);
+            if (!source || source . tellg() != static_cast <std::streamoff>(bytes . size()) || !source . seekg(0))
+                return false;
+            std::array <std::uint8_t, 64 * 1024> buffer;
+            while (!bytes . empty())
+                {
+                const auto count = (std::min)(bytes . size(), buffer . size());
+                if (!source . read(reinterpret_cast <char *>(buffer . data()), static_cast <std::streamsize>(count)) ||
+                    !std::ranges::equal(std::span(buffer) . first(count), bytes . first(count)))
+                    return false;
+                bytes = bytes . subspan(count);
+                }
+            return source . peek() == std::char_traits <char>::eof();
+            }
+
+        Json publish_bulk(const std::filesystem::path & project_root, std::span <const std::uint8_t> bytes)
+            {
+            if (bytes . empty())
+                throw std::runtime_error("A native asset bulk payload cannot be empty.");
+            const auto hash = digest(bytes);
+            const auto path = bulk_path(project_root, hash, true);
+            if (const auto type = attributes(path))
+                {
+                if ((*type & FILE_ATTRIBUTE_DIRECTORY) || !matching_bulk(path, bytes))
+                    {
+                    throw std::runtime_error("Existing native asset bulk is damaged '" + hash + "'.");
+                    }
+                }
+            else
+                {
+                platform::write_atomic_file(
+                                            path,
+                                            [&](std::ostream & output)
+                                                {
+                                                output . write(
+                                                               reinterpret_cast <const char *>(bytes . data()),
+                                                               static_cast <std::streamsize>(bytes . size())
+                                                              );
+                                                }
+                                           );
+                }
+            return {{"sha256", hash}, {"bytes", bytes . size()}};
+            }
+
+        Json write_binding(const AssetTextureBinding & binding)
+            {
+            if (!binding . texture)
+                return nullptr;
+            return {
+                    {"texture", asset_id_string(binding . texture)},
+                    {"texcoord", binding . texcoord},
+                    {"address_u", addresses . at(static_cast <std::size_t>(binding . address_u))},
+                    {"address_v", addresses . at(static_cast <std::size_t>(binding . address_v))}
+                    };
+            }
+
+        AssetTextureBinding read_binding(const Json & serialized)
+            {
+            if (serialized . is_null())
+                return {};
+            return {
+                    read_id(serialized . at("texture")),
+                    static_cast <unsigned>(read_unsigned(serialized . at("texcoord"), 1)),
+                    read_enum <TextureAddress>(serialized . at("address_u"), addresses),
+                    read_enum <TextureAddress>(serialized . at("address_v"), addresses)
+                    };
+            }
+
+        Json write_material(const MaterialAsset & asset, const MaterialMask & active, bool include_cleared_bindings)
+            {
+            auto result = Json::object();
+            for (std::size_t index = 0; index < scene::material_properties . size(); ++index)
+                {
+                if (!active . test(index))
+                    continue;
+                const auto property = static_cast <MaterialProperty>(index);
+                const auto key      = scene::material_properties[index] . name;
+                if (index >= first_texture)
+                    {
+                    const auto & binding = asset . textures[index - first_texture];
+                    if (binding . texture || include_cleared_bindings)
+                        result[key] = write_binding(binding);
+                    continue;
+                    }
+                result[key] = std::visit(
+                                         [](const auto & value) -> Json
+                                             {
+                                             using T = std::decay_t <decltype(value)>;
+                                             if constexpr (std::is_same_v <T, DirectX::XMFLOAT3>)
+                                                 return Json::array({value . x, value . y, value . z});
+                                             else
+                                                 return value;
+                                             },
+                                         scene::material_property_value(asset . surface, property)
+                                        );
+                }
+            return result;
+            }
+
+        MaterialAsset read_material(const Json & serialized, MaterialMask & present)
+            {
+            MaterialAsset result{};
+            for (const auto & [key, value] : read_object(serialized) . items())
+                {
+                const auto found = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
+                if (found == scene::material_properties . end())
+                    throw std::runtime_error("Unknown native material property '" + key + "'.");
+                const auto index    = static_cast <std::size_t>(found - scene::material_properties . begin());
+                const auto property = static_cast <MaterialProperty>(index);
+                present . set(index);
+                switch (found -> kind)
+                    {
+                    case MaterialPropertyKind::Number:
+                        scene::material_detail::set_value(result . surface, property, read_number(value));
+                        break;
+                    case MaterialPropertyKind::Color:
+                        if (read_array(value) . size() != 3)
+                            throw std::runtime_error("A native material color needs three values.");
+                        scene::material_detail::set_value(
+                                                          result . surface,
+                                                          property,
+                                                          DirectX::XMFLOAT3{
+                                                          read_number(value[0]),
+                                                          read_number(value[1]),
+                                                          read_number(value[2])
+                                                          }
+                                                         );
+                        break;
+                    case MaterialPropertyKind::Toggle:
+                        scene::material_detail::set_value(result . surface, property, value . get <bool>());
+                        break;
+                    case MaterialPropertyKind::Texture:
+                        result . textures[index - first_texture] = read_binding(value);
+                        break;
+                    }
+                }
+            return result;
+            }
+
+        std::vector <MaterialSlot> read_material_slots(const Json & payload)
+            {
+            std::vector <MaterialSlot>       result;
+            std::unordered_set <std::string> slot_names;
+            std::unordered_set <std::string> slot_ids;
+            for (const auto & slot : read_array(payload . at("material_slots")))
+                {
+                const auto name = slot . at("name") . get <std::string>();
+                if (name . find_first_not_of(" \t") == name . npos || name . find_first_of("\r\n") != name . npos ||
+                    name . find('\0') != name . npos || !slot_names . insert(name) . second)
+                    {
+                    throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
+                    }
+                result . push_back(
+                                   {
+                                   name,
+                                   read_optional_id(slot . at("material")),
+                                   slot . value("id", name),
+                                   slot . value("source_key", std::string{})
+                                   }
+                                  );
+                const auto & id = result . back() . identifier();
+                if (!slot_ids . insert(id) . second || id . find_first_not_of(" \t\r\n") == id . npos || id . find('\0') != id . npos)
+                    {
+                    throw std::runtime_error("A native mesh needs distinct material slot IDs.");
+                    }
+                }
+            return result;
+            }
+
+        void inspect_dependencies(NativeAssetMetadata & metadata, const Json & payload)
+            {
+            auto &     dependencies     = metadata . dependencies;
+            const auto include_textures = [&](const Json & parameters)
+                {
+                MaterialMask present;
+                const auto   material = read_material(parameters, present);
+                for (const auto & binding : material . textures)
+                    dependencies . push_back(binding . texture);
+                };
+            switch (metadata . kind)
+                {
+                case AssetKind::StaticMesh:
+                    for (const auto & slot : read_material_slots(payload))
+                        {
+                        dependencies . push_back(slot . material);
+                        metadata . mesh_slots . push_back(slot . identifier());
+                        }
+                    break;
+                case AssetKind::Material:
+                    include_textures(payload . at("parameters"));
+                    break;
+                case AssetKind::MaterialInstance:
+                    dependencies . push_back(read_id(payload . at("parent")));
+                    include_textures(payload . at("overrides"));
+                    break;
+                case AssetKind::Composition:
+                    {
+                    auto graph                 = scene::inspect_native_graph_references(payload . at("graph") . dump());
+                    dependencies               = std::move(graph . dependencies);
+                    metadata . slot_references = std::move(graph . mesh_slots);
+                    return;
+                    }
+                case AssetKind::Texture2D:
+                case AssetKind::EnvironmentTexture:
+                    break;
+                }
+            std::erase(dependencies, AssetId{});
+            std::ranges::sort(dependencies);
+            const auto duplicate = std::ranges::unique(dependencies);
+            dependencies . erase(duplicate . begin(), duplicate . end());
+            }
+
+        Json write_mesh(const StaticMeshAsset & asset, const std::filesystem::path & project_root)
+            {
+            auto slots = Json::array();
+            for (const auto & slot : asset . slots)
+                {
+                Json authored{{"id", slot . identifier()}, {"name", slot . name}, {"material", write_optional_id(slot . material)}};
+                if (!slot . source_key . empty())
+                    authored["source_key"] = slot . source_key;
+                slots . push_back(std::move(authored));
+                }
+            auto sections = Json::array();
+            for (const auto & primitive : asset . primitives)
+                {
+                Json section{{"slot", asset . slots . at(primitive . slot) . identifier()}};
+                if (primitive . authored_outward_normals)
+                    section["outward_normals"] = true;
+                if (primitive . cylindrical_bounds)
+                    section["unit_cylinder_bounds"] = true;
+                sections . push_back(std::move(section));
+                }
+            std::ostringstream output(std::ios::binary);
+            write_static_mesh_bulk(output, asset);
+            const auto geometry = output . view();
+            auto       payload  = Json{
+                    {"material_slots", std::move(slots)},
+                    {"sections", std::move(sections)},
+                    {"collision", collisions . at(static_cast <unsigned>(asset . collision))},
+                    {"geometry_version", mesh_bulk_version},
+                    {
+                    "geometry",
+                    publish_bulk(project_root, {reinterpret_cast <const std::uint8_t *>(geometry . data()), geometry . size()})
+                    }
+                    };
+            if (asset . weld_vertices)
+                payload["geometry_settings"] = {{"weld_vertices", true}};
+            if (asset . collision_padding_m != 0)
+                payload["collision_settings"] = {{"bounds_padding_m", asset . collision_padding_m}};
+            return payload;
+            }
+
+        StaticMeshAsset read_mesh(const Json & payload, const std::filesystem::path & project_root)
+            {
+            if (read_unsigned(payload . at("geometry_version")) != mesh_bulk_version)
+                {
+                throw std::runtime_error("Unsupported native mesh geometry version.");
+                }
+            StaticMeshAsset asset;
+            if (const auto entry = payload . find("collision"); entry != payload . end())
+                {
+                asset . collision = read_enum <SharedCollision>(*entry, collisions);
+                }
+            if (const auto settings = payload . find("geometry_settings"); settings != payload . end())
+                {
+                asset . weld_vertices = settings -> value("weld_vertices", false);
+                }
+            if (const auto settings = payload . find("collision_settings"); settings != payload . end())
+                {
+                asset . collision_padding_m = settings -> value("bounds_padding_m", 0.f);
+                }
+            asset . slots             = read_material_slots(payload);
+            const auto   sections     = payload . find("sections");
+            const auto & section_data = read_array(sections == payload . end() ? payload . at("primitive_slots") : *sections);
+            if (asset . slots . empty() || section_data . empty())
+                throw std::runtime_error("A native mesh needs geometry and material slots.");
+            auto             bytes = load_bulk(project_root, payload . at("geometry"));
+            std::ispanstream input(std::span(reinterpret_cast <char *>(bytes . data()), bytes . size()), std::ios::binary);
+            auto             geometry = read_static_mesh_bulk(input, bytes . size());
+            if (geometry . size() != section_data . size())
+                throw std::runtime_error("Native mesh geometry and section counts disagree.");
+            for (std::size_t index = 0; index < geometry . size(); ++index)
+                {
+                const auto & section = section_data[index];
+                if (sections == payload . end())
+                    {
+                    const auto slot = static_cast <unsigned>(read_unsigned(section, asset . slots . size() - 1));
+                    asset . primitives . push_back({std::move(geometry[index]), slot});
+                    }
+                else
+                    {
+                    const auto id   = section . at("slot") . get <std::string>();
+                    const auto slot = std::ranges::find(asset . slots, id, &MaterialSlot::identifier);
+                    if (slot == asset . slots . end())
+                        throw std::runtime_error("The mesh section references an unknown slot.");
+                    asset . primitives . push_back(
+                                                   {
+                                                   std::move(geometry[index]),
+                                                   static_cast <unsigned>(slot - asset . slots . begin()),
+                                                   section . value("outward_normals", false),
+                                                   section . value("unit_cylinder_bounds", false)
+                                                   }
+                                                  );
+                    }
+                }
+            return asset;
+            }
+
+        Json write_composition(const CompositionAsset & asset)
+            {
+            const auto composition = scene::decode_native_graph(asset . graph);
+            auto       references  = asset . references;
+            std::ranges::sort(references);
+            if (scene::scene_asset_references(composition) != references)
+                {
+                throw std::runtime_error("Composition dependency metadata does not match its graph.");
+                }
+            return Json::parse(scene::encode_native_graph(composition));
+            }
+
+        AssetPayload read_payload(const Json & payload, const NativeAssetMetadata & metadata, const std::filesystem::path & root)
+            {
+            switch (metadata . kind)
+                {
+                case AssetKind::StaticMesh:
+                    return read_mesh(payload, root);
+                case AssetKind::Material:
+                    {
+                    MaterialMask present;
+                    if (payload . value("shading_model", std::string("pbr")) != "pbr")
+                        throw std::runtime_error("Unknown shading model.");
+                    return read_material(payload . at("parameters"), present);
+                    }
+                case AssetKind::MaterialInstance:
+                    {
+                    MaterialMask present;
+                    auto         overrides = read_material(payload . at("overrides"), present);
+                    return MaterialInstanceAsset{read_id(payload . at("parent")), std::move(overrides), present};
+                    }
+                case AssetKind::Texture2D:
+                    {
+                    auto       encoded = load_bulk(root, payload . at("image"));
+                    const auto extent  = metadata . texture_extent;
+                    if (extent . width)
+                        {
+                        const auto actual = platform::texture_image_dimensions(encoded);
+                        if (extent != TextureExtent{actual . width, actual . height})
+                            {
+                            throw std::runtime_error("Texture extent does not match native image data.");
+                            }
+                        }
+                    return Texture2DAsset{
+                            std::make_shared <const ImageAsset>(ImageAsset{std::move(encoded)}),
+                            read_enum <TextureColorSpace>(payload . at("color_space"), color_spaces),
+                            read_enum <TextureCompression>(payload . at("compression"), compressions),
+                            payload . at("generate_mips") . get <bool>(),
+                            extent
+                            };
+                    }
+                case AssetKind::EnvironmentTexture:
+                    return EnvironmentTextureAsset{load_bulk(root, payload . at("image"))};
+                case AssetKind::Composition:
+                    {
+                    auto graph      = payload . at("graph") . dump();
+                    auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
+                    return CompositionAsset{std::move(graph), std::move(references), metadata . composition_role . value()};
+                    }
+                }
+            throw std::runtime_error("Unknown native asset kind.");
+            }
+
+        Json write_payload(const AssetPayload & payload, const std::filesystem::path & project_root)
+            {
+            return std::visit(
+                              [&](const auto & asset) -> Json
+                                  {
+                                  using T = std::decay_t <decltype(asset)>;
+                                  if constexpr (std::is_same_v <T, StaticMeshAsset>)
+                                      {
+                                      return write_mesh(asset, project_root);
+                                      }
+                                  else if constexpr (std::is_same_v <T, MaterialAsset>)
+                                      {
+                                      if (asset . shading_model != ShadingModel::PhysicallyBased)
+                                          throw std::runtime_error("Unknown shading model.");
+                                      return {
+                                              {"shading_model", "pbr"},
+                                              {"parameters", write_material(asset, all_material_properties, false)}
+                                              };
+                                      }
+                                  else if constexpr (std::is_same_v <T, MaterialInstanceAsset>)
+                                      {
+                                      return {
+                                              {"parent", asset_id_string(asset . parent)},
+                                              {"overrides", write_material(asset . overrides, asset . overridden, true)}
+                                              };
+                                      }
+                                  else if constexpr (std::is_same_v <T, Texture2DAsset>)
+                                      {
+                                      if (!asset . image)
+                                          throw std::runtime_error("A native texture needs an image.");
+                                      const auto extent = platform::texture_image_dimensions(asset . image -> encoded);
+                                      return {
+                                              {"color_space", color_spaces . at(static_cast <std::size_t>(asset . color_space))},
+                                              {"compression", compressions . at(static_cast <std::size_t>(asset . compression))},
+                                              {"extent", Json::array({extent . width, extent . height})},
+                                              {"generate_mips", asset . generate_mips},
+                                              {"image", publish_bulk(project_root, asset . image -> encoded)}
+                                              };
+                                      }
+                                  else if constexpr (std::is_same_v <T, EnvironmentTextureAsset>)
+                                      {
+                                      return {{"image", publish_bulk(project_root, asset . encoded)}};
+                                      }
+                                  else if constexpr (std::is_same_v <T, CompositionAsset>)
+                                      {
+                                      return {{"graph", write_composition(asset)}};
+                                      }
+                                  else
+                                      {
+                                      throw std::runtime_error("A level is an independent .tlevel document.");
+                                      }
+                                  },
+                              payload
+                             );
+            }
+        } // namespace
+
+    std::string hash_asset_bytes(std::span <const std::uint8_t> bytes) { return digest(bytes); }
+
+    NativeAssetMetadata inspect_native_asset(std::string_view json)
+        {
+        const auto document = Json::parse(json);
+        auto       metadata = read_metadata(document);
+        inspect_dependencies(metadata, read_object(document . at("payload")));
+        return metadata;
         }
-        case AssetKind::MaterialInstance: {
-            MaterialMask present;
-            auto overrides = read_material(payload.at("overrides"), present);
-            return MaterialInstanceAsset{read_id(payload.at("parent")), std::move(overrides), present};
+
+    AssetRecord decode_native_asset(std::string_view json, const std::filesystem::path & project_root)
+        {
+        const auto document = Json::parse(json);
+        auto       metadata = read_metadata(document);
+        return AssetRecord{
+                .id = metadata . id,
+                .name = std::move(metadata . name),
+                .source = metadata . source . empty() ? metadata . source : (project_root / metadata . source) . lexically_normal(),
+                .source_key = std::move(metadata . source_key),
+                .revision = metadata . revision,
+                .payload = std::make_shared <const AssetPayload>(read_payload(document . at("payload"), metadata, project_root)),
+                .import_provenance = std::move(metadata . import_provenance),
+                };
         }
-        case AssetKind::Texture2D: {
-            auto encoded = load_bulk(root, payload.at("image"));
-            const auto extent = metadata.texture_extent;
-            if (extent.width) {
-                const auto actual = platform::texture_image_dimensions(encoded);
-                if (extent != TextureExtent{actual.width, actual.height}) {
-                    throw std::runtime_error("Texture extent does not match native image data.");
+
+    std::string encode_native_asset(const AssetRecord & record, const std::filesystem::path & project_root)
+        {
+        if (!record . id || !record . has_payload() || !record . revision)
+            throw std::invalid_argument("Invalid native asset record identity.");
+        Json document{
+                {"schema_version", schema_version},
+                {"id", asset_id_string(record . id)},
+                {"kind", asset_kinds . at(static_cast <std::size_t>(record . kind()))},
+                {"name", record . name},
+                {"revision", record . revision},
+                };
+        if (!record . source . empty())
+            {
+            const auto   relative    = record . source . lexically_relative(project_root);
+            const auto & source_path = relative . empty() || *relative . begin() == L".." ? record . source : relative;
+            document["source"]       = {{"path", path_string(source_path)}, {"object", record . source_key}};
+            if (const auto & provenance = record . import_provenance)
+                {
+                auto & source              = document["source"];
+                source["group"]            = asset_id_string(provenance -> group);
+                source["importer"]         = provenance -> importer;
+                source["importer_version"] = provenance -> importer_version;
+                source["fingerprint"]      = provenance -> fingerprint;
+                source["original_path"]    = path_string(provenance -> original_source);
+                source["options"]          = {
+                        {"source_mode", import_source_modes . at(static_cast <std::size_t>(provenance -> mode))},
+                        {"allow_index_matches", provenance -> allow_index_matches}
+                        };
+                if (!provenance -> imported_graph . empty())
+                    source["imported_graph"] = provenance -> imported_graph;
                 }
             }
-            return Texture2DAsset{
-                std::make_shared<const ImageAsset>(ImageAsset{std::move(encoded)}),
-                read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
-                read_enum<TextureCompression>(payload.at("compression"), compressions),
-                payload.at("generate_mips").get<bool>(), extent};
+        if (const auto * composition = record . get <CompositionAsset>())
+            {
+            document["role"] = composition_roles . at(static_cast <std::size_t>(composition -> role));
+            }
+        static_cast <void>(read_metadata(document));
+        document["payload"] = write_payload(*record . payload_data(), project_root);
+        return document . dump(2) + '\n';
         }
-        case AssetKind::EnvironmentTexture:
-            return EnvironmentTextureAsset{load_bulk(root, payload.at("image"))};
-        case AssetKind::Composition: {
-            auto graph = payload.at("graph").dump();
-            auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
-            return CompositionAsset{std::move(graph), std::move(references), metadata.composition_role.value()};
-        }
-    }
-    throw std::runtime_error("Unknown native asset kind.");
-}
-
-Json write_payload(const AssetPayload &payload, const std::filesystem::path &project_root) {
-    return std::visit([&](const auto &asset) -> Json {
-        using T = std::decay_t<decltype(asset)>;
-        if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-            return write_mesh(asset, project_root);
-        } else if constexpr (std::is_same_v<T, MaterialAsset>) {
-            if (asset.shading_model != ShadingModel::PhysicallyBased) throw std::runtime_error("Unknown shading model.");
-            return {{"shading_model", "pbr"}, {"parameters", write_material(asset, all_material_properties, false)}};
-        } else if constexpr (std::is_same_v<T, MaterialInstanceAsset>) {
-            return {{"parent", asset_id_string(asset.parent)}, {"overrides", write_material(asset.overrides, asset.overridden, true)}};
-        } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
-            if (!asset.image) throw std::runtime_error("A native texture needs an image.");
-            const auto extent = platform::texture_image_dimensions(asset.image->encoded);
-            return {{"color_space", color_spaces.at(static_cast<std::size_t>(asset.color_space))},
-                    {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
-                    {"extent", Json::array({extent.width, extent.height})},
-                    {"generate_mips", asset.generate_mips}, {"image", publish_bulk(project_root, asset.image->encoded)}};
-        } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-            return {{"image", publish_bulk(project_root, asset.encoded)}};
-        } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-            return {{"graph", write_composition(asset)}};
-        } else {
-            throw std::runtime_error("A level is an independent .tlevel document.");
-        }
-    }, payload);
-}
-
-} // namespace
-
-std::string hash_asset_bytes(std::span<const std::uint8_t> bytes) { return digest(bytes); }
-
-NativeAssetMetadata inspect_native_asset(std::string_view json) {
-    const auto document = Json::parse(json);
-    auto metadata = read_metadata(document);
-    inspect_dependencies(metadata, read_object(document.at("payload")));
-    return metadata;
-}
-
-AssetRecord decode_native_asset(std::string_view json, const std::filesystem::path &project_root) {
-    const auto document = Json::parse(json);
-    auto metadata = read_metadata(document);
-    return AssetRecord{
-        .id = metadata.id,
-        .name = std::move(metadata.name),
-        .source = metadata.source.empty() ? metadata.source : (project_root / metadata.source).lexically_normal(),
-        .source_key = std::move(metadata.source_key),
-        .revision = metadata.revision,
-        .payload = std::make_shared<const AssetPayload>(read_payload(document.at("payload"), metadata, project_root)),
-        .import_provenance = std::move(metadata.import_provenance),
-    };
-}
-
-std::string encode_native_asset(const AssetRecord &record, const std::filesystem::path &project_root) {
-    if (!record.id || !record.has_payload() || !record.revision) throw std::invalid_argument("Invalid native asset record identity.");
-    Json document{
-        {"schema_version", schema_version}, {"id", asset_id_string(record.id)},
-        {"kind", asset_kinds.at(static_cast<std::size_t>(record.kind()))},
-        {"name", record.name}, {"revision", record.revision},
-    };
-    if (!record.source.empty()) {
-        const auto relative = record.source.lexically_relative(project_root);
-        const auto &source_path = relative.empty() || *relative.begin() == L".." ? record.source : relative;
-        document["source"] = {{"path", path_string(source_path)}, {"object", record.source_key}};
-        if (const auto &provenance = record.import_provenance) {
-            auto &source = document["source"];
-            source["group"] = asset_id_string(provenance->group);
-            source["importer"] = provenance->importer;
-            source["importer_version"] = provenance->importer_version;
-            source["fingerprint"] = provenance->fingerprint;
-            source["original_path"] = path_string(provenance->original_source);
-            source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
-                                 {"allow_index_matches", provenance->allow_index_matches}};
-            if (!provenance->imported_graph.empty()) source["imported_graph"] = provenance->imported_graph;
-        }
-    }
-    if (const auto *composition = record.get<CompositionAsset>()) {
-        document["role"] = composition_roles.at(static_cast<std::size_t>(composition->role));
-    }
-    static_cast<void>(read_metadata(document));
-    document["payload"] = write_payload(*record.payload_data(), project_root);
-    return document.dump(2) + '\n';
-}
-
-} // namespace tajs::assets
+    } // namespace tajs::assets

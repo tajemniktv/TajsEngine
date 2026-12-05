@@ -4,30 +4,30 @@
 #include "engine/assets/surface_material.h"
 #include "engine/scene/material_properties.h"
 
-namespace tajs::scene {
+namespace tajs::scene
+    {
+    MaterialValue                  material_property_value(const assets::SurfaceMaterial & material, MaterialProperty property);
+    const assets::TextureBinding & material_texture(const assets::SurfaceMaterial & material, MaterialProperty property);
+    } // namespace tajs::scene
 
-MaterialValue material_property_value(const assets::SurfaceMaterial &material, MaterialProperty property);
-const assets::TextureBinding &material_texture(const assets::SurfaceMaterial &material, MaterialProperty property);
+namespace tajs::scene::material_detail
+    {
+    constexpr std::size_t index(MaterialProperty property)
+        {
+        return static_cast <std::size_t>(property);
+        }
 
-} // namespace tajs::scene
+    constexpr bool is_texture(MaterialProperty property)
+        {
+        return index(property) < material_properties . size() &&
+               material_property_metadata(property) . kind == MaterialPropertyKind::Texture;
+        }
 
-namespace tajs::scene::material_detail {
+    bool set_value(assets::SurfaceMaterial & material, MaterialProperty property, const MaterialValue & value);
+    void set_texture_binding(assets::SurfaceMaterial & material, MaterialProperty property, assets::TextureBinding binding);
+    } // namespace tajs::scene::material_detail
 
-constexpr std::size_t index(MaterialProperty property) {
-    return static_cast<std::size_t>(property);
-}
-
-constexpr bool is_texture(MaterialProperty property) {
-    return index(property) < material_properties.size() &&
-           material_property_metadata(property).kind == MaterialPropertyKind::Texture;
-}
-
-bool set_value(assets::SurfaceMaterial &material, MaterialProperty property, const MaterialValue &value);
-void set_texture_binding(assets::SurfaceMaterial &material, MaterialProperty property, assets::TextureBinding binding);
-} // namespace tajs::scene::material_detail
-
-namespace tajs::scene {
-
-void validate_material_geometry(const assets::MeshAsset &mesh, const assets::SurfaceMaterial &material);
-
-} // namespace tajs::scene
+namespace tajs::scene
+    {
+    void validate_material_geometry(const assets::MeshAsset & mesh, const assets::SurfaceMaterial & material);
+    } // namespace tajs::scene

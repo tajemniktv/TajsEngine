@@ -13,1439 +13,2200 @@
 #include <numeric>
 #include <utility>
 
-namespace tajs::editor {
-using namespace ui;
+namespace tajs::editor
+    {
+    using namespace ui;
 
-namespace {
-constexpr std::array pane_names{L"Outliner", L"Details", L"Content"};
-constexpr auto viewport_overlay = ui::rgb(0x181829, .88f);
-constexpr float full_toolbar_width = 1160;
-constexpr float compact_title_width = 980;
-constexpr float title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 478); }
+    namespace
+        {
+        constexpr std::array pane_names{L"Outliner", L"Details", L"Content"};
+        constexpr auto       viewport_overlay    = ui::rgb(0x181829, .88f);
+        constexpr float      full_toolbar_width  = 1160;
+        constexpr float      compact_title_width = 980;
+        constexpr float      title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 478); }
 
-std::wstring percentage(int value) {
-    return value < 0 ? L"\u2014" : std::format(L"{}%", value);
-}
+        std::wstring percentage(int value)
+            {
+            return value < 0 ? L"\u2014" : std::format(L"{}%", value);
+            }
 
-WorkspacePreferences &show_dock(WorkspacePreferences &layout, DockPanel panel, std::optional<DockSide> side = {}) {
-    bool *visible = nullptr;
-    DockSide *dock = nullptr;
-    switch (panel) {
-        case DockPanel::Outliner: visible = &layout.outliner_visible; dock = &layout.outliner_dock; break;
-        case DockPanel::Details: visible = &layout.details_visible; dock = &layout.details_dock; break;
-        case DockPanel::Content: visible = &layout.assets_visible; dock = &layout.content_dock; break;
-    }
-    *visible = true;
-    *dock = side.value_or(*dock);
-    switch (*dock) {
-        case DockSide::Left: layout.left_dock_tab = panel; break;
-        case DockSide::Right: layout.right_dock_tab = panel; break;
-        case DockSide::Bottom: layout.output_log_visible = false; break;
-    }
-    return layout;
-}
+        WorkspacePreferences & show_dock(WorkspacePreferences & layout, DockPanel panel, std::optional <DockSide> side = {})
+            {
+            bool *     visible = nullptr;
+            DockSide * dock    = nullptr;
+            switch (panel)
+                {
+                case DockPanel::Outliner:
+                    visible = &layout . outliner_visible;
+                    dock = &layout . outliner_dock;
+                    break;
+                case DockPanel::Details:
+                    visible = &layout . details_visible;
+                    dock = &layout . details_dock;
+                    break;
+                case DockPanel::Content:
+                    visible = &layout . assets_visible;
+                    dock = &layout . content_dock;
+                    break;
+                }
+            *visible = true;
+            *dock    = side . value_or(*dock);
+            switch (*dock)
+                {
+                case DockSide::Left:
+                    layout . left_dock_tab = panel;
+                    break;
+                case DockSide::Right:
+                    layout . right_dock_tab = panel;
+                    break;
+                case DockSide::Bottom:
+                    layout . output_log_visible = false;
+                    break;
+                }
+            return layout;
+            }
 
-std::string action_id(Action action) { return std::format("command.{}", static_cast<unsigned>(action)); }
+        std::string action_id(Action action) { return std::format("command.{}", static_cast <unsigned>(action)); }
+        } // namespace
 
-} // namespace
+    std::wstring Workspace::State::number(float value) { return std::format(L"{:.6g}", value); }
 
-std::wstring Workspace::State::number(float value) { return std::format(L"{:.6g}", value); }
-
-bool Workspace::State::matches(std::wstring_view value, std::wstring_view query) {
-    return query.empty() || std::search(value.begin(), value.end(), query.begin(), query.end(),
-        [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }) != value.end();
-}
-
-std::string Workspace::State::key(std::string_view group, std::size_t id) { return std::format("{}.{}", group, id); }
-
-Workspace::State::Item Workspace::State::node(std::string id, Role role, Box b, std::wstring label) {
-    Item result;
-    result.id = std::move(id);
-    result.label = std::move(label);
-    result.role = role;
-    result.placement = b;
-    return result;
-}
-
-void Workspace::State::surface(DrawList &out, Box b, Color color, bool outline) {
-    auto stroke = outline ? border : Color{0, 0, 0, 0};
-    stroke.a *= color.a;
-    out.rectangle(b, color, std::min(9.0f, std::min(b.width, b.height) * .28f), stroke);
-}
-
-void Workspace::State::caption(DrawList &out, Box b, std::wstring_view value, Color color, bool heading) {
-    if (b.width > 0 && b.height > 0 && !value.empty()) {
-        out.push_clip(b);
-        out.text(b, value, heading ? 15.0f : 13.0f, color, heading);
-        out.pop_clip();
-    }
-}
-
-void Workspace::State::draw_icon(DrawList &out, Box b, Icon icon, Color color, float size) {
-    if (icon == Icon::None) return;
-    const auto glyph = static_cast<wchar_t>(icon);
-    out.text(b, std::wstring_view(&glyph, 1), size, color, false, Font::Symbol);
-}
-
-void Workspace::State::style_button(Item &item, Icon icon, bool active, bool icon_only, bool quiet, bool dropdown) {
-    item.on_paint = [icon, active, icon_only, quiet, dropdown](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        const auto foreground = !self.enabled ? ui::rgb(0x777f9d) : active ? canvas : text;
-        if (active || self.hovered || self.focused || (!quiet && self.enabled)) {
-            const auto fill = active ? accent : self.hovered ? selected : field;
-            const auto stroke = self.focused ? (active ? text : accent) : quiet && !active ? Color{0, 0, 0, 0} : border;
-            out.rectangle(b, fill, 7, stroke);
+    bool Workspace::State::matches(std::wstring_view value, std::wstring_view query)
+        {
+        return query . empty() || std::search(
+                                              value . begin(),
+                                              value . end(),
+                                              query . begin(),
+                                              query . end(),
+                                              [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }
+                                             ) != value . end();
         }
-        if (icon_only) {
-            draw_icon(out, b, icon, foreground);
+
+    std::string Workspace::State::key(std::string_view group, std::size_t id) { return std::format("{}.{}", group, id); }
+
+    Workspace::State::Item Workspace::State::node(std::string id, Role role, Box b, std::wstring label)
+        {
+        Item result;
+        result . id        = std::move(id);
+        result . label     = std::move(label);
+        result . role      = role;
+        result . placement = b;
+        return result;
+        }
+
+    void Workspace::State::surface(DrawList & out, Box b, Color color, bool outline)
+        {
+        auto stroke = outline ? border : Color{0, 0, 0, 0};
+        stroke . a  *= color . a;
+        out . rectangle(b, color, std::min(9.0f, std::min(b . width, b . height) * .28f), stroke);
+        }
+
+    void Workspace::State::caption(DrawList & out, Box b, std::wstring_view value, Color color, bool heading)
+        {
+        if (b . width > 0 && b . height > 0 && !value . empty())
+            {
+            out . push_clip(b);
+            out . text(b, value, heading ? 15.0f : 13.0f, color, heading);
+            out . pop_clip();
+            }
+        }
+
+    void Workspace::State::draw_icon(DrawList & out, Box b, Icon icon, Color color, float size)
+        {
+        if (icon == Icon::None)
             return;
+        const auto glyph = static_cast <wchar_t>(icon);
+        out . text(b, std::wstring_view(&glyph, 1), size, color, false, Font::Symbol);
         }
-        draw_icon(out, {b.x + 5, b.y, 25, b.height}, icon, foreground);
-        if (dropdown) draw_icon(out, {b.right() - 22, b.y, 18, b.height}, Icon::ChevronDown, foreground, 10);
-        const auto left = icon != Icon::None ? 32.f : 10.f;
-        const bool toggle = self.role == Role::Toggle && (self.value == L"On" || self.value == L"Off");
-        if (toggle) {
-            const bool checked = self.value == L"On";
-            const Box track{b.right() - 37, b.y + (b.height - 13) / 2, 27, 13};
-            out.rectangle(track, checked && self.enabled ? selected : canvas, 6, checked && self.enabled ? accent : border);
-            out.rectangle({track.x + (checked ? 14.f : 3.f), track.y + 2, 9, 9}, foreground, 5);
+
+    void Workspace::State::style_button(Item & item, Icon icon, bool active, bool icon_only, bool quiet, bool dropdown)
+        {
+        item . on_paint = [icon, active, icon_only, quiet, dropdown](const Item & self, DrawList & out)
+            {
+            const auto b          = self . bounds;
+            const auto foreground = !self . enabled ? ui::rgb(0x777f9d) : active ? canvas : text;
+            if (active || self . hovered || self . focused || (!quiet && self . enabled))
+                {
+                const auto fill   = active ? accent : self . hovered ? selected : field;
+                const auto stroke = self . focused ? (active ? text : accent) : quiet && !active ? Color{0, 0, 0, 0} : border;
+                out . rectangle(b, fill, 7, stroke);
+                }
+            if (icon_only)
+                {
+                draw_icon(out, b, icon, foreground);
+                return;
+                }
+            draw_icon(out, {b . x + 5, b . y, 25, b . height}, icon, foreground);
+            if (dropdown)
+                draw_icon(out, {b . right() - 22, b . y, 18, b . height}, Icon::ChevronDown, foreground, 10);
+            const auto left   = icon != Icon::None ? 32.f : 10.f;
+            const bool toggle = self . role == Role::Toggle && (self . value == L"On" || self . value == L"Off");
+            if (toggle)
+                {
+                const bool checked = self . value == L"On";
+                const Box  track{b . right() - 37, b . y + (b . height - 13) / 2, 27, 13};
+                out . rectangle(track, checked && self . enabled ? selected : canvas, 6, checked && self . enabled ? accent : border);
+                out . rectangle({track . x + (checked ? 14.f : 3.f), track . y + 2, 9, 9}, foreground, 5);
+                }
+            const auto trailing = dropdown ? 24.f : toggle ? 43.f : 6.f;
+            caption(out, {b . x + left, b . y, b . width - left - trailing, b . height}, self . label, foreground);
+            };
+        if (!item . label . empty() && icon_only)
+            tooltips . try_emplace(item . id, item . label);
         }
-        const auto trailing = dropdown ? 24.f : toggle ? 43.f : 6.f;
-        caption(out, {b.x + left, b.y, b.width - left - trailing, b.height}, self.label, foreground);
-    };
-    if (!item.label.empty() && icon_only) tooltips.try_emplace(item.id, item.label);
-}
 
-Workspace::State::Item &Workspace::State::region(Item &parent, std::string id, Role role, Box b, std::wstring name, Color color) {
-    auto item = node(std::move(id), role, b, std::move(name));
-    item.on_paint = [color](const Item &self, DrawList &out) { surface(out, self.bounds, color, true); };
-    return parent.add(std::move(item));
-}
-
-Workspace::State::Item &Workspace::State::label(Item &parent, std::string id, Box b, std::wstring value, Color color, bool heading) {
-    auto item = node(std::move(id), Role::Label, b, std::move(value));
-    item.on_paint = [color, heading](const Item &self, DrawList &out) { caption(out, self.bounds, self.label, color, heading); };
-    return parent.add(std::move(item));
-}
-
-Workspace::State::Item &Workspace::State::button(Item &parent, std::string id, Box b, std::wstring title,
-                                                std::function<void()> activate, bool enabled, bool active,
-                                                Role role, std::wstring value) {
-    auto item = node(std::move(id), role, b, std::move(title));
-    item.enabled = enabled;
-    item.value = std::move(value);
-    style_button(item, Icon::None, active, false, role == Role::MenuItem);
-    ui::bind_button(item, std::move(activate));
-    if (!item.label.empty() && !item.value.empty() && item.role != Role::Toggle) tooltips[item.id] = item.value;
-    return parent.add(std::move(item));
-}
-
-Workspace::State::Item &Workspace::State::command(Item &parent, Box b, std::wstring title, Action action, bool enabled, bool active) {
-    return button(parent, action_id(action), b, std::move(title), [this, action] { send({action}); }, enabled, active);
-}
-
-void Workspace::State::commit_edit(bool discard) {
-    if (!edit) return;
-    auto previous = std::exchange(edit, std::nullopt);
-    if (!discard && previous->text != previous->original) previous->commit(previous->text);
-    request();
-}
-
-bool Workspace::State::write_clipboard(std::wstring_view contents) const {
-    const auto bytes = (contents.size() + 1) * sizeof(wchar_t);
-    const auto storage = GlobalAlloc(GMEM_MOVEABLE, bytes);
-    if (!storage) return false;
-    if (auto *target = static_cast<wchar_t *>(GlobalLock(storage))) {
-        std::memcpy(target, contents.data(), contents.size() * sizeof(wchar_t));
-        target[contents.size()] = L'\0';
-        GlobalUnlock(storage);
-        if (OpenClipboard(window.handle())) {
-            const bool assigned = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, storage);
-            CloseClipboard();
-            if (assigned) return true;
+    Workspace::State::Item & Workspace::State::region(Item & parent, std::string id, Role role, Box b, std::wstring name, Color color)
+        {
+        auto item       = node(std::move(id), role, b, std::move(name));
+        item . on_paint = [color](const Item & self, DrawList & out) { surface(out, self . bounds, color, true); };
+        return parent . add(std::move(item));
         }
-    }
-    GlobalFree(storage);
-    return false;
-}
 
-std::wstring Workspace::State::read_clipboard() const {
-    if (!OpenClipboard(window.handle())) return {};
-    std::wstring contents;
-    if (const auto storage = GetClipboardData(CF_UNICODETEXT)) {
-        if (const auto source = static_cast<const wchar_t *>(GlobalLock(storage))) {
-            const auto end = source + GlobalSize(storage) / sizeof(wchar_t);
-            contents.assign(source, std::find(source, end, L'\0'));
+    Workspace::State::Item & Workspace::State::label(Item & parent, std::string id, Box b, std::wstring value, Color color, bool heading)
+        {
+        auto item       = node(std::move(id), Role::Label, b, std::move(value));
+        item . on_paint = [color, heading](const Item & self, DrawList & out)
+            {
+            caption(out, self . bounds, self . label, color, heading);
+            };
+        return parent . add(std::move(item));
+        }
+
+    Workspace::State::Item & Workspace::State::button(
+            Item &                 parent,
+            std::string            id,
+            Box                    b,
+            std::wstring           title,
+            std::function <void()> activate,
+            bool                   enabled,
+            bool                   active,
+            Role                   role,
+            std::wstring           value
+            )
+        {
+        auto item      = node(std::move(id), role, b, std::move(title));
+        item . enabled = enabled;
+        item . value   = std::move(value);
+        style_button(item, Icon::None, active, false, role == Role::MenuItem);
+        ui::bind_button(item, std::move(activate));
+        if (!item . label . empty() && !item . value . empty() && item . role != Role::Toggle)
+            tooltips[item . id] = item . value;
+        return parent . add(std::move(item));
+        }
+
+    Workspace::State::Item & Workspace::State::command(Item & parent, Box b, std::wstring title, Action action, bool enabled, bool active)
+        {
+        return button(parent, action_id(action), b, std::move(title), [this, action] { send({action}); }, enabled, active);
+        }
+
+    void Workspace::State::commit_edit(bool discard)
+        {
+        if (!edit)
+            return;
+        auto previous = std::exchange(edit, std::nullopt);
+        if (!discard && previous -> text != previous -> original)
+            previous -> commit(previous -> text);
+        request();
+        }
+
+    bool Workspace::State::write_clipboard(std::wstring_view contents) const
+        {
+        const auto bytes   = (contents . size() + 1) * sizeof(wchar_t);
+        const auto storage = GlobalAlloc(GMEM_MOVEABLE, bytes);
+        if (!storage)
+            return false;
+        if (auto * target = static_cast <wchar_t *>(GlobalLock(storage)))
+            {
+            std::memcpy(target, contents . data(), contents . size() * sizeof(wchar_t));
+            target[contents . size()] = L'\0';
             GlobalUnlock(storage);
-        }
-    }
-    CloseClipboard();
-    std::erase_if(contents, [](wchar_t c) { return c == L'\r' || c == L'\n' || c == L'\t'; });
-    return contents;
-}
-
-Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string id, Box b, std::wstring title,
-                                                      std::wstring value, std::function<void(std::wstring)> commit,
-                                                      bool enabled, bool live_edit) {
-    auto item = node(std::move(id), Role::TextField, b, std::move(title));
-    item.value = edit && edit->id == item.id ? edit->text : value;
-    item.enabled = enabled;
-    item.focusable = true;
-    item.actions = {ui::Action::Focus, ui::Action::SetValue};
-    item.on_paint = [this](const Item &self, DrawList &out) {
-        out.rectangle(self.bounds, field, 7, self.focused ? accent : border);
-        const auto b = Box{self.bounds.x + 6, self.bounds.y, self.bounds.width - 12, self.bounds.height};
-        const auto *current = edit && edit->id == self.id ? &*edit : nullptr;
-        if (current && !b.empty()) {
-            current->paint(out, b, text, selected, accent);
-        } else {
-            caption(out, b, self.value.empty() ? self.label : self.value, self.value.empty() || !self.enabled ? muted : text);
-        }
-    };
-    item.on_input = [this, value, commit, live_edit](Item &self, const InputEvent &event) {
-        const auto b = Box{self.bounds.x + 6, self.bounds.y, self.bounds.width - 12, self.bounds.height};
-        if (event.type == InputType::FocusGained ||
-            (event.type == InputType::PointerDown && event.button == PointerButton::Left)) {
-            if (!edit || edit->id != self.id) {
-                commit_edit(false);
-                edit.emplace(self.id, value, live_edit ? std::function<void(std::wstring)>{[](auto) {}} : commit);
-            }
-            if (event.type == InputType::PointerDown && edit->composition.empty()) {
-                const ui::TextLine line(edit->text, b.height);
-                edit->caret = line.hit(event.position.x - b.x + edit->scroll, event.position.y - b.y);
-                if (!event.shift) edit->anchor = edit->caret;
-                if (event.clicks > 1 && !edit->text.empty()) {
-                    auto first = std::min(edit->caret, edit->text.size() - 1);
-                    auto last = first + 1;
-                    const bool word = std::iswalnum(edit->text[first]) || edit->text[first] == L'_';
-                    const auto matches = [word](wchar_t c) { return (std::iswalnum(c) || c == L'_') == word; };
-                    while (first && matches(edit->text[first - 1])) --first;
-                    while (last < edit->text.size() && matches(edit->text[last])) ++last;
-                    edit->anchor = first;
-                    edit->caret = last;
+            if (OpenClipboard(window . handle()))
+                {
+                const bool assigned = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, storage);
+                CloseClipboard();
+                if (assigned)
+                    return true;
                 }
-                edit->reveal(b);
+            }
+        GlobalFree(storage);
+        return false;
+        }
+
+    std::wstring Workspace::State::read_clipboard() const
+        {
+        if (!OpenClipboard(window . handle()))
+            return {};
+        std::wstring contents;
+        if (const auto storage = GetClipboardData(CF_UNICODETEXT))
+            {
+            if (const auto source = static_cast <const wchar_t *>(GlobalLock(storage)))
+                {
+                const auto end = source + GlobalSize(storage) / sizeof(wchar_t);
+                contents . assign(source, std::find(source, end, L'\0'));
+                GlobalUnlock(storage);
+                }
+            }
+        CloseClipboard();
+        std::erase_if(contents, [](wchar_t c) { return c == L'\r' || c == L'\n' || c == L'\t'; });
+        return contents;
+        }
+
+    Workspace::State::Item & Workspace::State::edit_field(
+            Item &                             parent,
+            std::string                        id,
+            Box                                b,
+            std::wstring                       title,
+            std::wstring                       value,
+            std::function <void(std::wstring)> commit,
+            bool                               enabled,
+            bool                               live_edit
+            )
+        {
+        auto item        = node(std::move(id), Role::TextField, b, std::move(title));
+        item . value     = edit && edit -> id == item . id ? edit -> text : value;
+        item . enabled   = enabled;
+        item . focusable = true;
+        item . actions   = {ui::Action::Focus, ui::Action::SetValue};
+        item . on_paint  = [this](const Item & self, DrawList & out)
+            {
+            out . rectangle(self . bounds, field, 7, self . focused ? accent : border);
+            const auto   b       = Box{self . bounds . x + 6, self . bounds . y, self . bounds . width - 12, self . bounds . height};
+            const auto * current = edit && edit -> id == self . id ? &*edit : nullptr;
+            if (current && !b . empty())
+                {
+                current -> paint(out, b, text, selected, accent);
+                }
+            else
+                {
+                caption(
+                        out,
+                        b,
+                        self . value . empty() ? self . label : self . value,
+                        self . value . empty() || !self . enabled ? muted : text
+                       );
+                }
+            };
+        item . on_input = [this, value, commit, live_edit](Item & self, const InputEvent & event)
+            {
+            const auto b = Box{self . bounds . x + 6, self . bounds . y, self . bounds . width - 12, self . bounds . height};
+            if (event . type == InputType::FocusGained ||
+                (event . type == InputType::PointerDown && event . button == PointerButton::Left))
+                {
+                if (!edit || edit -> id != self . id)
+                    {
+                    commit_edit(false);
+                    edit . emplace(self . id, value, live_edit ? std::function < void(std::wstring) >
+                    {
+                        [](auto) {}
+                    } : commit);
+                    }
+                if (event . type == InputType::PointerDown && edit -> composition . empty())
+                    {
+                    const ui::TextLine line(edit -> text, b . height);
+                    edit -> caret = line . hit(event . position . x - b . x + edit -> scroll, event . position . y - b . y);
+                    if (!event . shift)
+                        edit -> anchor = edit -> caret;
+                    if (event . clicks > 1 && !edit -> text . empty())
+                        {
+                        auto       first   = std::min(edit -> caret, edit -> text . size() - 1);
+                        auto       last    = first + 1;
+                        const bool word    = std::iswalnum(edit -> text[first]) || edit -> text[first] == L'_';
+                        const auto matches = [word](wchar_t c) { return (std::iswalnum(c) || c == L'_') == word; };
+                        while (first && matches(edit -> text[first - 1]))
+                            --first;
+                        while (last < edit -> text . size() && matches(edit -> text[last]))
+                            ++last;
+                        edit -> anchor = first;
+                        edit -> caret  = last;
+                        }
+                    edit -> reveal(b);
+                    request(false);
+                    return event . clicks > 1 ? InputReply::Handled : InputReply::Capture;
+                    }
+                edit -> reveal(b);
                 request(false);
-                return event.clicks > 1 ? InputReply::Handled : InputReply::Capture;
-            }
-            edit->reveal(b);
+                return InputReply::Handled;
+                }
+            if (!edit || edit -> id != self . id)
+                return InputReply::Ignored;
+            if (event . type == InputType::FocusLost)
+                {
+                commit_edit(false);
+                return InputReply::Handled;
+                }
+            auto & entry = *edit;
+            if (event . type == InputType::PointerUp && self . captured)
+                return InputReply::Release;
+            if (event . type == InputType::PointerMove && self . captured && entry . composition . empty())
+                {
+                const ui::TextLine line(entry . text, b . height);
+                entry . caret = line . hit(event . position . x - b . x + entry . scroll, event . position . y - b . y);
+                entry . reveal(b);
+                request(false);
+                return InputReply::Handled;
+                }
+            bool changed = false;
+            if (event . type == InputType::CompositionUpdate)
+                {
+                entry . composition       = event . text;
+                entry . composition_caret = event . composition_caret;
+                }
+            else if (event . type == InputType::CompositionEnd)
+                {
+                entry . composition . clear();
+                }
+            else if (event . type == InputType::CompositionCommit ||
+                     (event . type == InputType::Text && (!event . text . empty() || event . character >= L' ')))
+                {
+                entry . composition . clear();
+                entry . checkpoint();
+                entry . replace(
+                                event . type == InputType::CompositionCommit || !event . text . empty() ?
+                                    event . text :
+                                    std::wstring_view(&event . character, 1)
+                               );
+                changed = true;
+                }
+            else if (event . type == InputType::KeyDown)
+                {
+                switch (event . key)
+                    {
+                    case VK_RETURN:
+                        commit_edit(false);
+                        tree . focus({});
+                        return InputReply::Handled;
+                    case VK_ESCAPE:
+                        if (live_edit)
+                            commit(entry . original);
+                        commit_edit(true);
+                        tree . focus({});
+                        return InputReply::Handled;
+                    case VK_LEFT:
+                        entry . caret = !event . shift && entry . caret != entry . anchor ?
+                                            std::min(entry . caret, entry . anchor) :
+                                            ui::TextLine(entry . text, b . height) . previous(entry . caret);
+                        if (!event . shift)
+                            entry . anchor = entry . caret;
+                        break;
+                    case VK_RIGHT:
+                        entry . caret = !event . shift && entry . caret != entry . anchor ?
+                                            std::max(entry . caret, entry . anchor) :
+                                            ui::TextLine(entry . text, b . height) . next(entry . caret);
+                        if (!event . shift)
+                            entry . anchor = entry . caret;
+                        break;
+                    case VK_HOME:
+                        entry . caret = 0;
+                        if (!event . shift)
+                            entry . anchor = entry . caret;
+                        break;
+                    case VK_END:
+                        entry . caret = entry . text . size();
+                        if (!event . shift)
+                            entry . anchor = entry . caret;
+                        break;
+                    case 'A':
+                        if (!event . control)
+                            return InputReply::Ignored;
+                        entry . anchor = 0;
+                        entry . caret  = entry . text . size();
+                        break;
+                    case 'C':
+                    case 'X':
+                        {
+                        if (!event . control)
+                            return InputReply::Ignored;
+                        const auto first = std::min(entry . anchor, entry . caret);
+                        const auto last  = std::max(entry . anchor, entry . caret);
+                        if (last > first && write_clipboard(std::wstring_view(entry . text) . substr(first, last - first)) && event . key ==
+                            'X')
+                            {
+                            entry . checkpoint();
+                            entry . replace({});
+                            changed = true;
+                            }
+                        break;
+                        }
+                    case 'V':
+                        {
+                        if (!event . control)
+                            return InputReply::Ignored;
+                        const auto pasted = read_clipboard();
+                        if (!pasted . empty())
+                            {
+                            entry . checkpoint();
+                            entry . replace(pasted);
+                            changed = true;
+                            }
+                        break;
+                        }
+                    case 'Z':
+                    case 'Y':
+                        {
+                        if (!event . control)
+                            return InputReply::Ignored;
+                        changed = entry . restore(event . key == 'Y' || event . shift);
+                        break;
+                        }
+                    case VK_BACK:
+                        if (entry . anchor == entry . caret && !entry . caret)
+                            return InputReply::Handled;
+                        entry . checkpoint();
+                        if (entry . anchor == entry . caret)
+                            entry . anchor = ui::TextLine(entry . text, b . height) . previous(entry . caret);
+                        entry . replace({});
+                        changed = true;
+                        break;
+                    case VK_DELETE:
+                        if (entry . anchor == entry . caret && entry . caret == entry . text . size())
+                            return InputReply::Handled;
+                        entry . checkpoint();
+                        if (entry . anchor == entry . caret)
+                            entry . anchor = ui::TextLine(entry . text, b . height) . next(entry . caret);
+                        entry . replace({});
+                        changed = true;
+                        break;
+                    default:
+                        return InputReply::Ignored;
+                    }
+                }
+            else
+                {
+                return InputReply::Ignored;
+                }
+            entry . reveal(b);
+            self . value = entry . text;
+            if (changed && live_edit)
+                commit(entry . text);
             request(false);
             return InputReply::Handled;
-        }
-        if (!edit || edit->id != self.id) return InputReply::Ignored;
-        if (event.type == InputType::FocusLost) {
-            commit_edit(false);
-            return InputReply::Handled;
-        }
-        auto &entry = *edit;
-        if (event.type == InputType::PointerUp && self.captured) return InputReply::Release;
-        if (event.type == InputType::PointerMove && self.captured && entry.composition.empty()) {
-            const ui::TextLine line(entry.text, b.height);
-            entry.caret = line.hit(event.position.x - b.x + entry.scroll, event.position.y - b.y);
-            entry.reveal(b);
-            request(false);
-            return InputReply::Handled;
-        }
-        bool changed = false;
-        if (event.type == InputType::CompositionUpdate) {
-            entry.composition = event.text;
-            entry.composition_caret = event.composition_caret;
-        } else if (event.type == InputType::CompositionEnd) {
-            entry.composition.clear();
-        } else if (event.type == InputType::CompositionCommit ||
-                   (event.type == InputType::Text && (!event.text.empty() || event.character >= L' '))) {
-            entry.composition.clear();
-            entry.checkpoint();
-            entry.replace(event.type == InputType::CompositionCommit || !event.text.empty()
-                              ? event.text : std::wstring_view(&event.character, 1));
-            changed = true;
-        } else if (event.type == InputType::KeyDown) {
-            switch (event.key) {
-                case VK_RETURN: commit_edit(false); tree.focus({}); return InputReply::Handled;
-                case VK_ESCAPE:
-                    if (live_edit) commit(entry.original);
-                    commit_edit(true);
-                    tree.focus({});
-                    return InputReply::Handled;
-                case VK_LEFT:
-                    entry.caret = !event.shift && entry.caret != entry.anchor ? std::min(entry.caret, entry.anchor) :
-                                  ui::TextLine(entry.text, b.height).previous(entry.caret);
-                    if (!event.shift) entry.anchor = entry.caret;
-                    break;
-                case VK_RIGHT:
-                    entry.caret = !event.shift && entry.caret != entry.anchor ? std::max(entry.caret, entry.anchor) :
-                                  ui::TextLine(entry.text, b.height).next(entry.caret);
-                    if (!event.shift) entry.anchor = entry.caret;
-                    break;
-                case VK_HOME:
-                    entry.caret = 0;
-                    if (!event.shift) entry.anchor = entry.caret;
-                    break;
-                case VK_END:
-                    entry.caret = entry.text.size();
-                    if (!event.shift) entry.anchor = entry.caret;
-                    break;
-                case 'A':
-                    if (!event.control) return InputReply::Ignored;
-                    entry.anchor = 0; entry.caret = entry.text.size();
-                    break;
-                case 'C': case 'X': {
-                    if (!event.control) return InputReply::Ignored;
-                    const auto first = std::min(entry.anchor, entry.caret);
-                    const auto last = std::max(entry.anchor, entry.caret);
-                    if (last > first && write_clipboard(std::wstring_view(entry.text).substr(first, last - first)) && event.key == 'X') {
-                        entry.checkpoint();
-                        entry.replace({});
-                        changed = true;
-                    }
-                    break;
-                }
-                case 'V': {
-                    if (!event.control) return InputReply::Ignored;
-                    const auto pasted = read_clipboard();
-                    if (!pasted.empty()) {
-                        entry.checkpoint();
-                        entry.replace(pasted);
-                        changed = true;
-                    }
-                    break;
-                }
-                case 'Z': case 'Y': {
-                    if (!event.control) return InputReply::Ignored;
-                    changed = entry.restore(event.key == 'Y' || event.shift);
-                    break;
-                }
-                case VK_BACK:
-                    if (entry.anchor == entry.caret && !entry.caret) return InputReply::Handled;
-                    entry.checkpoint();
-                    if (entry.anchor == entry.caret) entry.anchor = ui::TextLine(entry.text, b.height).previous(entry.caret);
-                    entry.replace({});
-                    changed = true;
-                    break;
-                case VK_DELETE:
-                    if (entry.anchor == entry.caret && entry.caret == entry.text.size()) return InputReply::Handled;
-                    entry.checkpoint();
-                    if (entry.anchor == entry.caret) entry.anchor = ui::TextLine(entry.text, b.height).next(entry.caret);
-                    entry.replace({});
-                    changed = true;
-                    break;
-                default: return InputReply::Ignored;
+            };
+        item . on_action = [this, commit](Item & self, ui::Action action, std::wstring_view value)
+            {
+            if (action != ui::Action::SetValue)
+                return false;
+            if (edit && edit->id == self . id)
+            {
+                commit_edit(true);
+                tree . focus({});
             }
-        } else {
-            return InputReply::Ignored;
+            commit(std::wstring(value));
+            return true;
+            };
+        return parent . add(std::move(item));
         }
-        entry.reveal(b);
-        self.value = entry.text;
-        if (changed && live_edit) commit(entry.text);
-        request(false);
-        return InputReply::Handled;
-    };
-    item.on_action = [this, commit](Item &self, ui::Action action, std::wstring_view value) {
-        if (action != ui::Action::SetValue) return false;
-        if (edit && edit->id == self.id) {
-            commit_edit(true);
-            tree.focus({});
-        }
-        commit(std::wstring(value));
-        return true;
-    };
-    return parent.add(std::move(item));
-}
 
-void Workspace::State::slider(Item &parent, std::string id, Box b, std::wstring title, float value,
-                              std::function<void(float)> commit, bool enabled) {
-    auto item = node(std::move(id), Role::Slider, b, std::move(title));
-    item.value = number(slide && slide->id == item.id ? slide->pending : value);
-    item.enabled = enabled;
-    item.focusable = true;
-    item.actions = {ui::Action::Focus, ui::Action::SetValue, ui::Action::Increment, ui::Action::Decrement};
-    item.on_paint = [this, value](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        const auto f = std::clamp(slide && slide->id == self.id ? slide->pending : value, 0.0f, 1.0f);
-        const auto y = b.y + b.height * .5f;
-        surface(out, {b.x + 5, y - 2, b.width - 10, 4}, border);
-        surface(out, {b.x + 5, y - 2, (b.width - 10) * f, 4}, accent);
-        out.rectangle({b.x + (b.width - 10) * f, y - 5, 10, 10}, self.enabled ? text : muted, 5,
-                      self.focused ? text : self.enabled ? accent : border);
-    };
-    item.on_input = [this, value, commit](Item &self, const InputEvent &event) {
-        const auto relative = [&] {
-            const auto b = self.bounds;
-            return std::round(std::clamp((event.position.x - b.x - 5) / std::max(1.0f, b.width - 10), 0.0f, 1.0f) * 100) * .01f;
-        };
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
-            slide = SliderEdit{self.id, relative()};
-            request();
-            return InputReply::Capture;
+    void Workspace::State::slider(
+            Item &                      parent,
+            std::string                 id,
+            Box                         b,
+            std::wstring                title,
+            float                       value,
+            std::function <void(float)> commit,
+            bool                        enabled
+            )
+        {
+        auto item        = node(std::move(id), Role::Slider, b, std::move(title));
+        item . value     = number(slide && slide -> id == item . id ? slide -> pending : value);
+        item . enabled   = enabled;
+        item . focusable = true;
+        item . actions   = {ui::Action::Focus, ui::Action::SetValue, ui::Action::Increment, ui::Action::Decrement};
+        item . on_paint  = [this, value](const Item & self, DrawList & out)
+            {
+            const auto b = self . bounds;
+            const auto f = std::clamp(slide && slide -> id == self . id ? slide -> pending : value, 0.0f, 1.0f);
+            const auto y = b . y + b . height * .5f;
+            surface(out, {b . x + 5, y - 2, b . width - 10, 4}, border);
+            surface(out, {b . x + 5, y - 2, (b . width - 10) * f, 4}, accent);
+            out . rectangle(
+                            {b . x + (b . width - 10) * f, y - 5, 10, 10},
+                            self . enabled ? text : muted,
+                            5,
+                            self . focused ? text : self . enabled ? accent : border
+                           );
+            };
+        item . on_input = [this, value, commit](Item & self, const InputEvent & event)
+            {
+            const auto relative = [&]
+                {
+                const auto b = self . bounds;
+                return std::round(std::clamp((event . position . x - b . x - 5) / std::max(1.0f, b . width - 10), 0.0f, 1.0f) * 100) * .01f;
+                };
+            if (event . type == InputType::PointerDown && event . button == PointerButton::Left)
+                {
+                slide = SliderEdit{self . id, relative()};
+                request();
+                return InputReply::Capture;
+                }
+            if (slide && slide->id == self . id)
+            {
+                if (event . type == InputType::PointerMove)
+                    {
+                    slide -> pending = relative();
+                    request();
+                    return InputReply::Handled;
+                    }
+                if (event . type == InputType::PointerUp && event . button == PointerButton::Left)
+                    {
+                    const auto pending = slide -> pending;
+                    slide . reset();
+                    if (std::abs(pending - value) > .0001f)
+                        commit(pending);
+                    request();
+                    return InputReply::Release;
+                    }
+                if (event . type == InputType::PointerCancel || (event . type == InputType::KeyDown && event . key == VK_ESCAPE))
+                    {
+                    slide . reset();
+                    request();
+                    return InputReply::Release;
+                    }
+            }
+            if (event . type == InputType::KeyDown && (event . key == VK_LEFT || event . key == VK_RIGHT))
+                {
+                commit(std::clamp(value + (event . key == VK_LEFT ? -.01f : .01f), 0.0f, 1.0f));
+                return InputReply::Handled;
+                }
+            return InputReply::Ignored;
+            };
+        item . on_action = [value, commit](Item &, ui::Action action, std::wstring_view input)
+            {
+            if (action == ui::Action::Increment || action == ui::Action::Decrement)
+                {
+                commit(std::clamp(value + (action == ui::Action::Increment ? .01f : -.01f), 0.0f, 1.0f));
+                return true;
+                }
+            if (action != ui::Action::SetValue)
+                return false;
+            auto       str    = std::wstring(input);
+            wchar_t *  end    = nullptr;
+            const auto amount = std::wcstof(str . c_str(), &end);
+            if (end == str . c_str() || *end || !std::isfinite(amount) || amount < 0 || amount > 1)
+                return false;
+            commit(amount);
+            return true;
+            };
+        parent . add(std::move(item));
         }
-        if (slide && slide->id == self.id) {
-            if (event.type == InputType::PointerMove) {
-                slide->pending = relative();
+
+    Workspace::State::Item & Workspace::State::scroll(
+            Item &       parent,
+            std::string  id,
+            Box          b,
+            std::wstring title,
+            float &      offset,
+            float        content_height
+            )
+        {
+        const auto maximum   = std::max(0.0f, content_height - b . height);
+        offset               = std::clamp(offset, 0.0f, maximum);
+        auto item            = node(std::move(id), Role::Panel, b, std::move(title));
+        item . clip_children = true;
+        item . on_input      = [this, &offset, maximum](Item &, const InputEvent & event)
+            {
+            if (event . type != InputType::Wheel)
+                return InputReply::Ignored;
+            offset = std::clamp(offset - event . wheel * 42, 0.0f, maximum);
+            request();
+            return InputReply::Handled;
+            };
+        return parent . add(std::move(item));
+        }
+
+    void Workspace::State::scrollbar(Item & parent, std::string id, Box b, float & offset, float content_height)
+        {
+        if (content_height <= b . height)
+            return;
+        const auto maximum = content_height - b . height;
+        const auto thumb   = std::clamp(b . height * b . height / content_height, 14.0f, b . height);
+        auto       item    = node(std::move(id), Role::ScrollBar, b, L"Scroll");
+        item . value       = number(offset);
+        item . actions     = {ui::Action::Increment, ui::Action::Decrement, ui::Action::SetValue};
+        item . on_paint    = [thumb, maximum, &offset](const Item & self, DrawList & out)
+            {
+            const auto b = self . bounds;
+            surface(out, b, canvas);
+            surface(
+                    out,
+                    {b . x + 2, b . y + (b . height - thumb) * offset / maximum, b . width - 4, thumb},
+                    self . hovered || self . captured ? accent : selected
+                   );
+            };
+        item . on_input = [this, &offset, thumb, maximum](Item & self, const InputEvent & event)
+            {
+            const auto track = [&]
+                {
+                const auto b = self . bounds;
+                offset = maximum * std::clamp((event . position . y - b . y - thumb / 2) / std::max(1.0f, b . height - thumb), 0.0f, 1.0f);
+                request();
+                };
+            if (event . type == InputType::PointerDown && event . button == PointerButton::Left)
+                {
+                track();
+                return InputReply::Capture;
+                }
+            if (self . captured && event . type == InputType::PointerMove)
+                {
+                track();
+                return InputReply::Handled;
+                }
+            if (self . captured && event . type == InputType::PointerUp)
+                return InputReply::Release;
+            if (event . type == InputType::Wheel)
+                {
+                offset = std::clamp(offset - event . wheel * 42, 0.0f, maximum);
                 request();
                 return InputReply::Handled;
-            }
-            if (event.type == InputType::PointerUp && event.button == PointerButton::Left) {
-                const auto pending = slide->pending;
-                slide.reset();
-                if (std::abs(pending - value) > .0001f) commit(pending);
-                request();
-                return InputReply::Release;
-            }
-            if (event.type == InputType::PointerCancel || (event.type == InputType::KeyDown && event.key == VK_ESCAPE)) {
-                slide.reset();
-                request();
-                return InputReply::Release;
-            }
-        }
-        if (event.type == InputType::KeyDown && (event.key == VK_LEFT || event.key == VK_RIGHT)) {
-            commit(std::clamp(value + (event.key == VK_LEFT ? -.01f : .01f), 0.0f, 1.0f));
-            return InputReply::Handled;
-        }
-        return InputReply::Ignored;
-    };
-    item.on_action = [value, commit](Item &, ui::Action action, std::wstring_view input) {
-        if (action == ui::Action::Increment || action == ui::Action::Decrement) {
-            commit(std::clamp(value + (action == ui::Action::Increment ? .01f : -.01f), 0.0f, 1.0f));
+                }
+            return InputReply::Ignored;
+            };
+        item . on_action = [this, &offset, maximum](Item &, ui::Action action, std::wstring_view value)
+            {
+            float next = offset;
+            if (action == ui::Action::Increment)
+                next += 42;
+            else if (action == ui::Action::Decrement)
+                next -= 42;
+            else if (action == ui::Action::SetValue)
+                {
+                const auto input = std::wstring(value);
+                wchar_t *  end   = nullptr;
+                next             = std::wcstof(input . c_str(), &end);
+                if (end == input . c_str() || *end || !std::isfinite(next))
+                    return false;
+                }
+            else
+                return false;
+            offset = std::clamp(next, 0.0f, maximum);
+            request();
             return true;
+            };
+        parent . add(std::move(item));
         }
-        if (action != ui::Action::SetValue) return false;
-        auto str = std::wstring(input);
-        wchar_t *end = nullptr;
-        const auto amount = std::wcstof(str.c_str(), &end);
-        if (end == str.c_str() || *end || !std::isfinite(amount) || amount < 0 || amount > 1) return false;
-        commit(amount);
-        return true;
-    };
-    parent.add(std::move(item));
-}
 
-Workspace::State::Item &Workspace::State::scroll(Item &parent, std::string id, Box b, std::wstring title, float &offset,
-                                                  float content_height) {
-    const auto maximum = std::max(0.0f, content_height - b.height);
-    offset = std::clamp(offset, 0.0f, maximum);
-    auto item = node(std::move(id), Role::Panel, b, std::move(title));
-    item.clip_children = true;
-    item.on_input = [this, &offset, maximum](Item &, const InputEvent &event) {
-        if (event.type != InputType::Wheel) return InputReply::Ignored;
-        offset = std::clamp(offset - event.wheel * 42, 0.0f, maximum);
-        request();
-        return InputReply::Handled;
-    };
-    return parent.add(std::move(item));
-}
-
-void Workspace::State::scrollbar(Item &parent, std::string id, Box b, float &offset, float content_height) {
-    if (content_height <= b.height) return;
-    const auto maximum = content_height - b.height;
-    const auto thumb = std::clamp(b.height * b.height / content_height, 14.0f, b.height);
-    auto item = node(std::move(id), Role::ScrollBar, b, L"Scroll");
-    item.value = number(offset);
-    item.actions = {ui::Action::Increment, ui::Action::Decrement, ui::Action::SetValue};
-    item.on_paint = [thumb, maximum, &offset](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        surface(out, b, canvas);
-        surface(out, {b.x + 2, b.y + (b.height - thumb) * offset / maximum, b.width - 4, thumb},
-                self.hovered || self.captured ? accent : selected);
-    };
-    item.on_input = [this, &offset, thumb, maximum](Item &self, const InputEvent &event) {
-        const auto track = [&] {
-            const auto b = self.bounds;
-            offset = maximum * std::clamp((event.position.y - b.y - thumb / 2) / std::max(1.0f, b.height - thumb), 0.0f, 1.0f);
-            request();
-        };
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
-            track();
-            return InputReply::Capture;
-        }
-        if (self.captured && event.type == InputType::PointerMove) {
-            track();
-            return InputReply::Handled;
-        }
-        if (self.captured && event.type == InputType::PointerUp) return InputReply::Release;
-        if (event.type == InputType::Wheel) {
-            offset = std::clamp(offset - event.wheel * 42, 0.0f, maximum);
-            request();
-            return InputReply::Handled;
-        }
-        return InputReply::Ignored;
-    };
-    item.on_action = [this, &offset, maximum](Item &, ui::Action action, std::wstring_view value) {
-        float next = offset;
-        if (action == ui::Action::Increment) next += 42;
-        else if (action == ui::Action::Decrement) next -= 42;
-        else if (action == ui::Action::SetValue) {
-            const auto input = std::wstring(value);
-            wchar_t *end = nullptr;
-            next = std::wcstof(input.c_str(), &end);
-            if (end == input.c_str() || *end || !std::isfinite(next)) return false;
-        } else return false;
-        offset = std::clamp(next, 0.0f, maximum);
-        request();
-        return true;
-    };
-    parent.add(std::move(item));
-}
-
-void Workspace::State::splitter(Item &parent, Box b, Splitter kind) {
-    if (b.width <= 0 || b.height <= 0) return;
-    auto item = node(key("dock.splitter", static_cast<unsigned>(kind)), Role::Splitter, b, L"Resize dock");
-    item.on_paint = [](const Item &self, DrawList &out) {
-        if (self.hovered || self.captured) surface(out, self.bounds, selected);
-    };
-    item.on_input = [this, kind](Item &self, const InputEvent &event) {
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
-            splitter_start = event.position;
-            before_split = layout;
-            return InputReply::Capture;
-        }
-        if (splitter_start && self.captured && event.type == InputType::PointerMove) {
-            auto target = before_split;
-            const auto dx = static_cast<int>(event.position.x - splitter_start->x);
-            const auto dy = static_cast<int>(event.position.y - splitter_start->y);
-            if (kind == Splitter::LeftDock) target.left_dock_width = std::clamp(target.left_dock_width + dx, 160, 4096);
-            if (kind == Splitter::RightDock) target.right_dock_width = std::clamp(target.right_dock_width - dx, 160, 4096);
-            if (kind == Splitter::Drawer) {
-                auto &h = target.output_log_visible || diagnostics_visible ? target.output_log_height : target.assets_height;
-                h = std::clamp(h - dy, 124, 4096);
+    void Workspace::State::splitter(Item & parent, Box b, Splitter kind)
+        {
+        if (b . width <= 0 || b . height <= 0)
+            return;
+        auto item       = node(key("dock.splitter", static_cast <unsigned>(kind)), Role::Splitter, b, L"Resize dock");
+        item . on_paint = [](const Item & self, DrawList & out)
+            {
+            if (self . hovered || self . captured)
+                surface(out, self . bounds, selected);
+            };
+        item . on_input = [this, kind](Item & self, const InputEvent & event)
+            {
+            if (event . type == InputType::PointerDown && event . button == PointerButton::Left)
+                {
+                splitter_start = event . position;
+                before_split   = layout;
+                return InputReply::Capture;
+                }
+            if (splitter_start && self.captured && event.type == InputType::PointerMove)
+            {
+                auto       target = before_split;
+                const auto dx     = static_cast <int>(event . position . x - splitter_start -> x);
+                const auto dy     = static_cast <int>(event . position . y - splitter_start -> y);
+                if (kind == Splitter::LeftDock)
+                    target . left_dock_width = std::clamp(target . left_dock_width + dx, 160, 4096);
+                if (kind == Splitter::RightDock)
+                    target . right_dock_width = std::clamp(target . right_dock_width - dx, 160, 4096);
+                if (kind == Splitter::Drawer)
+                    {
+                    auto & h = target . output_log_visible || diagnostics_visible ? target . output_log_height : target . assets_height;
+                    h        = std::clamp(h - dy, 124, 4096);
+                    }
+                apply_layout(target, false);
+                return InputReply::Handled;
             }
-            apply_layout(target, false);
-            return InputReply::Handled;
+            if (splitter_start && (event . type == InputType::PointerUp || event . type == InputType::PointerCancel))
+                {
+                splitter_start . reset();
+                if (event . type == InputType::PointerCancel)
+                    apply_layout(before_split, false);
+                else
+                    if (before_split != layout)
+                        send({Action::SaveWorkspaceLayout});
+                return InputReply::Release;
+                }
+            return InputReply::Ignored;
+            };
+        parent . add(std::move(item));
         }
-        if (splitter_start && (event.type == InputType::PointerUp || event.type == InputType::PointerCancel)) {
-            splitter_start.reset();
-            if (event.type == InputType::PointerCancel) apply_layout(before_split, false);
-            else if (before_split != layout) send({Action::SaveWorkspaceLayout});
-            return InputReply::Release;
+
+    void Workspace::State::send(Event event, bool scoped)
+        {
+        if (scoped)
+            event . scene_session = session;
+        events . push_back(std::move(event));
         }
-        return InputReply::Ignored;
-    };
-    parent.add(std::move(item));
-}
 
-void Workspace::State::send(Event event, bool scoped) {
-    if (scoped) event.scene_session = session;
-    events.push_back(std::move(event));
-}
-
-void Workspace::State::update_title() {
-    window.title(scene_name + (dirty ? L" * - TajsEngine" : L" - TajsEngine"));
-}
-
-void Workspace::State::request(bool needs_layout) {
-    rebuild |= needs_layout;
-    repaint = present_dirty = true;
-}
-
-void Workspace::State::apply_layout(WorkspacePreferences value, bool persist) {
-    if (layout != value) {
-        const bool settings_changed = layout.scene_settings != value.scene_settings;
-        layout = value;
-        if (settings_changed) page = layout.scene_settings ? Panel::SceneSettings : Panel::Inspector;
-        if (persist) send({Action::SaveWorkspaceLayout});
-    }
-    request();
-}
-
-void Workspace::State::build_header(Item &root) {
-    auto &title = region(root, "workspace.title", Role::Group, {0, 0, width, 44}, L"Title bar", header);
-    title.on_paint = [](const Item &self, DrawList &out) {
-        out.rectangle(self.bounds, header);
-        out.rectangle({0, self.bounds.bottom() - 1, self.bounds.width, 1}, border);
-    };
-    label(title, "title.brand", {18, 0, 149, 44}, L"TajsEngine", text, true).on_paint = [](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        out.rectangle({b.x, b.y + 9, 26, 26}, selected, 7, ui::rgb(0x745491));
-        out.text({b.x + 8, b.y, 15, b.height}, L"T", 17, text, true);
-        out.text({b.x + 36, b.y, b.width - 36, b.height}, self.label, 18, text, true);
-    };
-    style_button(command(title, {171, 8, 72, 28}, L"File", Action::Open), Icon::None, false, false, false, true);
-    if (width >= full_toolbar_width) {
-        style_button(command(title, {251, 8, 76, 28}, L"Save", Action::Save), Icon::Save);
-        auto &undo = command(title, {333, 8, 32, 28}, L"Undo", Action::Undo, can_undo);
-        style_button(undo, Icon::Undo, false, true, true);
-        tooltips[undo.id] = L"Undo (Ctrl+Z)";
-        auto &redo = command(title, {368, 8, 32, 28}, L"Redo", Action::Redo, can_redo);
-        style_button(redo, Icon::Redo, false, true, true);
-        tooltips[redo.id] = L"Redo (Ctrl+Y)";
-        style_button(button(title, "title.add", {410, 8, 88, 28}, L"Add", [this] { send({Action::AddMenu}); }),
-                     Icon::Plus, false, false, false, true);
-    }
-    const float controls = title_tools_start(width);
-    const auto name_width = TextLine(project_name, 27).width() + 4;
-    const float label_x = std::max(width >= full_toolbar_width ? 507.f : 254.f, (width - name_width) / 2);
-    if (controls > label_x + 70) {
-        label(title, "title.project", {label_x, 0, controls - label_x - 8, 44}, project_name, muted);
-    }
-    const bool compact = width < compact_title_width;
-    style_button(command(title, {controls, 8, 76, 28}, L"Layout", Action::LayoutMenu), Icon::Layout);
-    style_button(command(title, {controls + 80, 8, compact ? 46.f : 105.f, 28}, L"Focus view", Action::ToggleViewportFocus,
-                         true, focus_viewport), Icon::Focus, focus_viewport, compact);
-    if (width >= compact_title_width) {
-        style_button(command(title, {controls + 190, 8, 128, 28}, L"Level settings", Action::Settings,
-                             true, page == Panel::SceneSettings), Icon::Settings, page == Panel::SceneSettings);
-    }
-    style_button(button(title, "title.preferences", {width - 154, 8, 30, 28}, L"Preferences", [this] {
-        if (const auto *anchor = tree.find("title.preferences")) {
-            open_menu("menu.preferences", anchor->bounds, {
-                {"preferences.editor", L"Editor preferences", [this] { send({Action::EditorSettings}); }},
-                {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }},
-                {"preferences.project", L"Project settings", [this] { send({Action::ProjectSettings}); }, project_open}
-            });
+    void Workspace::State::update_title()
+        {
+        window . title(scene_name + (dirty ? L" * - TajsEngine" : L" - TajsEngine"));
         }
-    }), Icon::Settings, false, true, true);
-    style_button(button(title, "title.minimize", {width - 118, 8, 32, 28}, L"Minimize window", [this] {
-        PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
-    }), Icon::Minimize, false, true, true);
-    const bool maximized = IsZoomed(window.handle());
-    style_button(button(title, "title.maximize", {width - 80, 8, 32, 28}, maximized ? L"Restore window" : L"Maximize window", [this] {
-        PostMessageW(window.handle(), WM_SYSCOMMAND, IsZoomed(window.handle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
-    }), maximized ? Icon::Restore : Icon::Maximize, false, true, true);
-    style_button(command(title, {width - 42, 8, 32, 28}, L"Close window", Action::Close), Icon::Close, false, true, true);
 
-    auto &tabs = region(root, "workspace.scenes", Role::TabList, {7, 48, width - 14, 31}, L"Level tabs", header);
-    tabs.clip_children = true;
-    float x = 4;
-    const auto shown = [this](const std::filesystem::path &path) {
-        return std::ranges::find(closed_scene_tabs, path) == closed_scene_tabs.end();
-    };
-    const auto next = std::ranges::find_if(project_scenes, [&](const auto &path) { return path != active_scene && shown(path); });
-    const int next_index = next == project_scenes.end() ? -1 : static_cast<int>(next - project_scenes.begin());
-    const auto close_scene = [this, &tabs, next_index](float left, std::wstring_view name) {
-        auto &close = button(tabs, "scene.close-active", {left, 4, 22, 23}, L"Close " + std::wstring(name) + L" tab",
-                             [this, next_index] { send({Action::CloseProjectSceneTab, next_index}, true); });
-        style_button(close, Icon::Close, false, true, true);
-        close.on_paint = [](const Item &self, DrawList &out) {
-            if (self.hovered || self.focused) out.rectangle(self.bounds, ui::rgb(0xe7c6fa), 5, self.focused ? canvas : accent);
-            else out.rectangle(self.bounds, accent);
-            draw_icon(out, self.bounds, Icon::Close, canvas, 12);
-        };
-    };
-    bool active_found = false;
-    for (std::size_t i = 0; i < project_scenes.size(); ++i) {
-        if (!shown(project_scenes[i])) continue;
-        auto name = project_scenes[i].stem().wstring();
-        const auto active = project_scenes[i] == active_scene;
-        if (active ? dirty : std::ranges::contains(dirty_scenes, project_scenes[i])) name += L" *";
-        const float text_width = std::clamp(22.f + TextLine(name, 27).width(), 72.f, 152.f);
-        const float tab_width = text_width + (active ? 24.f : 0.f);
-        const float reserved = active || active_found ? 0.f : 154.f;
-        if (x + tab_width > width - 93 - reserved) continue;
-        auto &tab = button(tabs, "scene.tab." + utf8(project_scenes[i].generic_wstring()), {x, 2, tab_width, 27}, name,
-                           [this, i, active] { if (!active) send({Action::OpenProjectScene, static_cast<int>(i)}); },
-                           true, active, Role::Tab);
-        style_button(tab, Icon::None, active, false, true);
-        if (active) {
-            active_found = true;
-            close_scene(x + text_width, project_scenes[i].stem().wstring());
+    void Workspace::State::request(bool needs_layout)
+        {
+        rebuild |= needs_layout;
+        repaint = present_dirty = true;
         }
-        x += tab_width + 4;
-    }
-    if (!active_found && x + 148 < width - 85 && !scene_name.empty()) {
-        auto name = scene_name + (dirty ? L" *" : L"");
-        const bool closable = !active_scene.empty() || dirty;
-        const auto active_width = closable ? 148.f : 124.f;
-        button(tabs, "scene.current", {x, 2, active_width, 27}, std::move(name), [] {}, true, true, Role::Tab);
-        if (closable) close_scene(x + active_width - 24, scene_name);
-        x += active_width + 4;
-    }
-    if (project_scenes.size() > 0) {
-        style_button(button(tabs, "scene.browse", {x, 2, 33, 27}, L"Browse project levels",
-                            [this] { send({Action::ProjectScenes, 1}); }), Icon::More, false, true, true);
-        x += 36;
-    }
-    style_button(command(tabs, {x, 2, 30, 27}, L"New level", Action::NewScene), Icon::Plus, false, true, true);
-}
 
-void Workspace::State::build_viewport(Item &root) {
-    const auto v = box(regions_.viewport);
-    if (v.width <= 0 || v.height <= 0) return;
+    void Workspace::State::apply_layout(WorkspacePreferences value, bool persist)
+        {
+        if (layout != value)
+            {
+            const bool settings_changed = layout . scene_settings != value . scene_settings;
+            layout                      = value;
+            if (settings_changed)
+                page = layout . scene_settings ? Panel::SceneSettings : Panel::Inspector;
+            if (persist)
+                send({Action::SaveWorkspaceLayout});
+            }
+        request();
+        }
 
-    region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
-    auto image = node("viewport.image", Role::Image, v, L"Live scene viewport");
-    image.on_paint = [](const Item &self, DrawList &out) {
-        surface(out, self.bounds, canvas);
-        out.image(self.bounds, Workspace::viewport_texture, {0, 0, 1, 1}, {1, 1, 1, 1}, 8);
-    };
-    root.add(std::move(image));
+    void Workspace::State::build_header(Item & root)
+        {
+        auto & title     = region(root, "workspace.title", Role::Group, {0, 0, width, 44}, L"Title bar", header);
+        title . on_paint = [](const Item & self, DrawList & out)
+            {
+            out . rectangle(self . bounds, header);
+            out . rectangle({0, self . bounds . bottom() - 1, self . bounds . width, 1}, border);
+            };
+        label(title, "title.brand", {18, 0, 149, 44}, L"TajsEngine", text, true) . on_paint = [](const Item & self, DrawList & out)
+            {
+            const auto b = self . bounds;
+            out . rectangle({b . x, b . y + 9, 26, 26}, selected, 7, ui::rgb(0x745491));
+            out . text({b . x + 8, b . y, 15, b . height}, L"T", 17, text, true);
+            out . text({b . x + 36, b . y, b . width - 36, b . height}, self . label, 18, text, true);
+            };
+        style_button(command(title, {171, 8, 72, 28}, L"File", Action::Open), Icon::None, false, false, false, true);
+        if (width >= full_toolbar_width)
+            {
+            style_button(command(title, {251, 8, 76, 28}, L"Save", Action::Save), Icon::Save);
+            auto & undo = command(title, {333, 8, 32, 28}, L"Undo", Action::Undo, can_undo);
+            style_button(undo, Icon::Undo, false, true, true);
+            tooltips[undo . id] = L"Undo (Ctrl+Z)";
+            auto & redo         = command(title, {368, 8, 32, 28}, L"Redo", Action::Redo, can_redo);
+            style_button(redo, Icon::Redo, false, true, true);
+            tooltips[redo . id] = L"Redo (Ctrl+Y)";
+            style_button(
+                         button(title, "title.add", {410, 8, 88, 28}, L"Add", [this] { send({Action::AddMenu}); }),
+                         Icon::Plus,
+                         false,
+                         false,
+                         false,
+                         true
+                        );
+            }
+        const float controls   = title_tools_start(width);
+        const auto  name_width = TextLine(project_name, 27) . width() + 4;
+        const float label_x    = std::max(width >= full_toolbar_width ? 507.f : 254.f, (width - name_width) / 2);
+        if (controls > label_x + 70)
+            {
+            label(title, "title.project", {label_x, 0, controls - label_x - 8, 44}, project_name, muted);
+            }
+        const bool compact = width < compact_title_width;
+        style_button(command(title, {controls, 8, 76, 28}, L"Layout", Action::LayoutMenu), Icon::Layout);
+        style_button(
+                     command(
+                             title,
+                             {controls + 80, 8, compact ? 46.f : 105.f, 28},
+                             L"Focus view",
+                             Action::ToggleViewportFocus,
+                             true,
+                             focus_viewport
+                            ),
+                     Icon::Focus,
+                     focus_viewport,
+                     compact
+                    );
+        if (width >= compact_title_width)
+            {
+            style_button(
+                         command(
+                                 title,
+                                 {controls + 190, 8, 128, 28},
+                                 L"Level settings",
+                                 Action::Settings,
+                                 true,
+                                 page == Panel::SceneSettings
+                                ),
+                         Icon::Settings,
+                         page == Panel::SceneSettings
+                        );
+            }
+        style_button(
+                     button(
+                            title,
+                            "title.preferences",
+                            {width - 154, 8, 30, 28},
+                            L"Preferences",
+                            [this]
+                                {
+                                if (const auto * anchor = tree . find("title.preferences"))
+                                    {
+                                    open_menu(
+                                              "menu.preferences",
+                                              anchor -> bounds,
+                                              {
+                                              {"preferences.editor", L"Editor preferences", [this] { send({Action::EditorSettings}); }},
+                                              {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }},
+                                              {
+                                              "preferences.project",
+                                              L"Project settings",
+                                              [this] { send({Action::ProjectSettings}); },
+                                              project_open
+                                              }
+                                              }
+                                             );
+                                    }
+                                }
+                           ),
+                     Icon::Settings,
+                     false,
+                     true,
+                     true
+                    );
+        style_button(
+                     button(
+                            title,
+                            "title.minimize",
+                            {width - 118, 8, 32, 28},
+                            L"Minimize window",
+                            [this]
+                                {
+                                PostMessageW(window . handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                                }
+                           ),
+                     Icon::Minimize,
+                     false,
+                     true,
+                     true
+                    );
+        const bool maximized = IsZoomed(window . handle());
+        style_button(
+                     button(
+                            title,
+                            "title.maximize",
+                            {width - 80, 8, 32, 28},
+                            maximized ? L"Restore window" : L"Maximize window",
+                            [this]
+                                {
+                                PostMessageW(window . handle(), WM_SYSCOMMAND, IsZoomed(window . handle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                                }
+                           ),
+                     maximized ? Icon::Restore : Icon::Maximize,
+                     false,
+                     true,
+                     true
+                    );
+        style_button(command(title, {width - 42, 8, 32, 28}, L"Close window", Action::Close), Icon::Close, false, true, true);
 
-    constexpr float inset = 10;
-    constexpr float gap = 8;
-    constexpr float band = 35;
-    constexpr float performance_width = 152;
-    const float left = v.x + inset;
-    const float top_row = v.y + inset;
-    const float right = v.right() - inset;
-    const float available = right - left;
-    if (available < 148 || v.height < 2 * band + 2 * inset) return;
-    const float middle = v.x + v.width * .5f;
-    const bool transforming = transform_tool != TransformTool::Select;
-    const bool stacked_tools = transforming && available < 269;
-    const float tools_width = transforming && !stacked_tools ? 269.0f : 138.0f;
-    const float tools_height = stacked_tools ? 2 * band : band;
-    const bool tools_on_top = available >= 156 + gap + tools_width;
-    const float output_width = std::min(214.0f, tools_on_top ? available - gap - tools_width : available);
-    const bool performance_on_top = available >= output_width + tools_width + performance_width + 2 * gap;
-    const float tools_left = tools_on_top ? std::clamp(middle - tools_width * .5f, left + output_width + gap,
-        right - tools_width - (performance_on_top ? performance_width + gap : 0)) : left;
-    const float tools_top = tools_on_top ? top_row : top_row + band + gap;
-    const float performance_top = performance_on_top ? top_row : tools_top + tools_height + gap;
-    const auto group = [&](std::string id, Box bounds, std::wstring title) -> Item & {
-        auto &item = region(root, std::move(id), Role::Group, bounds, std::move(title), viewport_overlay);
-        item.block_input = true;
-        item.clip_children = true;
-        return item;
-    };
-    const auto icon_button = [&](Item &parent, Box bounds, Action action, Icon icon, std::wstring name,
-                                 std::wstring hint, bool enabled = true, bool active = false) {
-        auto &widget = command(parent, bounds, std::move(name), action, enabled, active);
-        style_button(widget, icon, active, true, true);
-        tooltips[widget.id] = std::move(hint);
-    };
+        auto & tabs          = region(root, "workspace.scenes", Role::TabList, {7, 48, width - 14, 31}, L"Level tabs", header);
+        tabs . clip_children = true;
+        float      x         = 4;
+        const auto shown     = [this](const std::filesystem::path & path)
+            {
+            return std::ranges::find(closed_scene_tabs, path) == closed_scene_tabs . end();
+            };
+        const auto next = std::ranges::find_if(project_scenes, [&](const auto & path) { return path != active_scene && shown(path); });
+        const int  next_index = next == project_scenes . end() ? -1 : static_cast <int>(next - project_scenes . begin());
+        const auto close_scene = [this, &tabs, next_index](float left, std::wstring_view name)
+            {
+            auto & close = button(
+                                  tabs,
+                                  "scene.close-active",
+                                  {left, 4, 22, 23},
+                                  L"Close " + std::wstring(name) + L" tab",
+                                  [this, next_index] { send({Action::CloseProjectSceneTab, next_index}, true); }
+                                 );
+            style_button(close, Icon::Close, false, true, true);
+            close . on_paint = [](const Item & self, DrawList & out)
+                {
+                if (self . hovered || self . focused)
+                    out . rectangle(self . bounds, ui::rgb(0xe7c6fa), 5, self . focused ? canvas : accent);
+                else
+                    out . rectangle(self . bounds, accent);
+                draw_icon(out, self . bounds, Icon::Close, canvas, 12);
+                };
+            };
+        bool active_found = false;
+        for (std::size_t i = 0; i < project_scenes . size(); ++i)
+            {
+            if (!shown(project_scenes[i]))
+                continue;
+            auto       name   = project_scenes[i] . stem() . wstring();
+            const auto active = project_scenes[i] == active_scene;
+            if (active ? dirty : std::ranges::contains(dirty_scenes, project_scenes[i]))
+                name += L" *";
+            const float text_width = std::clamp(22.f + TextLine(name, 27) . width(), 72.f, 152.f);
+            const float tab_width  = text_width + (active ? 24.f : 0.f);
+            const float reserved   = active || active_found ? 0.f : 154.f;
+            if (x + tab_width > width - 93 - reserved)
+                continue;
+            auto & tab = button(
+                                tabs,
+                                "scene.tab." + utf8(project_scenes[i] . generic_wstring()),
+                                {x, 2, tab_width, 27},
+                                name,
+                                [this, i, active]
+                                    {
+                                    if (!active)
+                                        send({Action::OpenProjectScene, static_cast <int>(i)});
+                                    },
+                                true,
+                                active,
+                                Role::Tab
+                               );
+            style_button(tab, Icon::None, active, false, true);
+            if (active)
+                {
+                active_found = true;
+                close_scene(x + text_width, project_scenes[i] . stem() . wstring());
+                }
+            x += tab_width + 4;
+            }
+        if (!active_found && x + 148 < width - 85 && !scene_name . empty())
+            {
+            auto       name         = scene_name + (dirty ? L" *" : L"");
+            const bool closable     = !active_scene . empty() || dirty;
+            const auto active_width = closable ? 148.f : 124.f;
+            button(tabs, "scene.current", {x, 2, active_width, 27}, std::move(name), [] {}, true, true, Role::Tab);
+            if (closable)
+                close_scene(x + active_width - 24, scene_name);
+            x += active_width + 4;
+            }
+        if (project_scenes . size() > 0)
+            {
+            style_button(
+                         button(
+                                tabs,
+                                "scene.browse",
+                                {x, 2, 33, 27},
+                                L"Browse project levels",
+                                [this] { send({Action::ProjectScenes, 1}); }
+                               ),
+                         Icon::More,
+                         false,
+                         true,
+                         true
+                        );
+            x += 36;
+            }
+        style_button(command(tabs, {x, 2, 30, 27}, L"New level", Action::NewScene), Icon::Plus, false, true, true);
+        }
 
-    auto &output_group = group("viewport.output", {left, top_row, output_width, band}, L"Viewport output");
-    const auto output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
-    auto &output_button = command(output_group, {3, 3, output_width - 6, band - 6},
-                                  std::wstring(L"Output: ") + output, Action::ViewModeMenu);
-    output_button.value = output;
-    tooltips[output_button.id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame.output).legend);
-    output_button.on_paint = [](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        if (self.hovered || self.focused) surface(out, b, selected, self.focused);
-        draw_icon(out, {b.x + 4, b.y, 22, b.height}, Icon::Image);
-        draw_icon(out, {b.right() - 24, b.y, 21, b.height}, Icon::ChevronDown, muted, 13);
-        const Box title{b.x + 30, b.y, b.width - 56, b.height};
-        const auto &display = TextLine(self.label, b.height).width() <= title.width ? self.label : self.value;
-        caption(out, title, display);
-    };
+    void Workspace::State::build_viewport(Item & root)
+        {
+        const auto v = box(regions_ . viewport);
+        if (v . width <= 0 || v . height <= 0)
+            return;
 
-    auto &tools = group("viewport.toolbar", {tools_left, tools_top, tools_width, tools_height}, L"Transform tools");
-    icon_button(tools, {3, 3, 33, 29}, Action::SelectTool, Icon::Select, L"Select", L"Select tool (V)", true,
-                transform_tool == TransformTool::Select);
-    icon_button(tools, {36, 3, 33, 29}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)", true,
-                transform_tool == TransformTool::Move);
-    icon_button(tools, {69, 3, 33, 29}, Action::RotateTool, Icon::Reset, L"Rotate", L"Rotate tool (R)", true,
-                transform_tool == TransformTool::Rotate);
-    icon_button(tools, {102, 3, 33, 29}, Action::ScaleTool, Icon::Frame, L"Scale", L"Scale tool (T)", true,
-                transform_tool == TransformTool::Scale);
-    if (transforming) {
-        const float x = stacked_tools ? 3.0f : 138.0f;
-        const float y = stacked_tools ? band + 3 : 3.0f;
-        auto &space = command(tools, {x, y, 74, 29}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
-        style_button(space, Icon::Globe, false, false, true);
-        tooltips[space.id] = L"Switch between local and world transform axes (L)";
-        auto &snapping = command(tools, {x + 77, y, 51, 29}, L"Snap", Action::ToggleTransformSnap, true, snap);
-        style_button(snapping, Icon::None, snap, false, true);
-        snapping.value = snap ? L"On" : L"Off";
-        tooltips[snapping.id] = L"Snap in 0.25 m, 15°, and 10% steps (X)";
-    }
+        region(root, "viewport.frame", Role::Panel, box(regions_ . viewport_frame), L"Viewport");
+        auto image       = node("viewport.image", Role::Image, v, L"Live scene viewport");
+        image . on_paint = [](const Item & self, DrawList & out)
+            {
+            surface(out, self . bounds, canvas);
+            out . image(self . bounds, Workspace::viewport_texture, {0, 0, 1, 1}, {1, 1, 1, 1}, 8);
+            };
+        root . add(std::move(image));
 
-    auto badge = node("viewport.metrics", Role::Group,
-                      {right - performance_width, performance_top, performance_width, 43}, L"Viewport performance");
-    badge.on_paint = [this](const Item &self, DrawList &out) {
-        if (!timing.empty() || !gpu_timing.empty()) surface(out, self.bounds, viewport_overlay, true);
-    };
-    auto &performance = root.add(std::move(badge));
-    auto &cadence = label(performance, "viewport.timing", {10, 0, performance_width - 18, 24}, timing, live, true);
-    cadence.on_paint = [this](const Item &self, DrawList &out) {
-        if (!gpu_timing.empty()) caption(out, self.bounds, self.label, live, true);
-        else caption(out, {self.bounds.x, self.bounds.y + 9, self.bounds.width, self.bounds.height}, self.label, live, true);
-    };
-    auto &gpu = label(performance, "viewport.gpu_timing", {10, 22, performance_width - 18, 18}, gpu_timing, text);
-    gpu.on_paint = [this](const Item &self, DrawList &out) {
-        const auto b = self.bounds;
-        caption(out, {b.x, timing.empty() ? b.y - 9 : b.y, b.width, b.height}, self.label, timing.empty() ? live : text);
-    };
+        constexpr float inset             = 10;
+        constexpr float gap               = 8;
+        constexpr float band              = 35;
+        constexpr float performance_width = 152;
+        const float     left              = v . x + inset;
+        const float     top_row           = v . y + inset;
+        const float     right             = v . right() - inset;
+        const float     available         = right - left;
+        if (available < 148 || v . height < 2 * band + 2 * inset)
+            return;
+        const float middle             = v . x + v . width * .5f;
+        const bool  transforming       = transform_tool != TransformTool::Select;
+        const bool  stacked_tools      = transforming && available < 269;
+        const float tools_width        = transforming && !stacked_tools ? 269.0f : 138.0f;
+        const float tools_height       = stacked_tools ? 2 * band : band;
+        const bool  tools_on_top       = available >= 156 + gap + tools_width;
+        const float output_width       = std::min(214.0f, tools_on_top ? available - gap - tools_width : available);
+        const bool  performance_on_top = available >= output_width + tools_width + performance_width + 2 * gap;
+        const float tools_left         = tools_on_top ?
+                                             std::clamp(
+                                                        middle - tools_width * .5f,
+                                                        left + output_width + gap,
+                                                        right - tools_width - (performance_on_top ? performance_width + gap : 0)
+                                                       ) :
+                                             left;
+        const float tools_top       = tools_on_top ? top_row : top_row + band + gap;
+        const float performance_top = performance_on_top ? top_row : tools_top + tools_height + gap;
+        const auto  group           = [&](std::string id, Box bounds, std::wstring title) -> Item &
+            {
+            auto & item          = region(root, std::move(id), Role::Group, bounds, std::move(title), viewport_overlay);
+            item . block_input   = true;
+            item . clip_children = true;
+            return item;
+            };
+        const auto icon_button = [&](
+                Item &       parent,
+                Box          bounds,
+                Action       action,
+                Icon         icon,
+                std::wstring name,
+                std::wstring hint,
+                bool         enabled = true,
+                bool         active  = false
+                )
+            {
+            auto & widget = command(parent, bounds, std::move(name), action, enabled, active);
+            style_button(widget, icon, active, true, true);
+            tooltips[widget . id] = std::move(hint);
+            };
 
-    const bool stack_fallback = !performance_on_top && available < performance_width + gap + 154;
-    const float fallback_top = stack_fallback ? performance_top + 43 + gap : tools_top + band + gap;
-    const float fallback_space = available - (performance_on_top || stack_fallback ? 0 : performance_width + gap);
-    const float fallback_width = std::min(375.0f, fallback_space);
-    auto &fallback_chip = label(root, "viewport.fallback", {left, fallback_top, fallback_width, 29}, fallback, warning);
-    fallback_chip.on_paint = [](const Item &self, DrawList &out) {
-        if (self.label.empty()) return;
-        const auto b = self.bounds;
-        surface(out, b, viewport_overlay, true);
-        caption(out, {b.x + 9, b.y, b.width - 18, b.height}, self.label, warning);
-    };
+        auto &     output_group  = group("viewport.output", {left, top_row, output_width, band}, L"Viewport output");
+        const auto output        = renderer::outputs[static_cast <unsigned>(frame . output)] . name;
+        auto &     output_button = command(
+                                           output_group,
+                                           {3, 3, output_width - 6, band - 6},
+                                           std::wstring(L"Output: ") + output,
+                                           Action::ViewModeMenu
+                                          );
+        output_button . value        = output;
+        tooltips[output_button . id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame . output) . legend);
+        output_button . on_paint     = [](const Item & self, DrawList & out)
+            {
+            const auto b = self . bounds;
+            if (self . hovered || self . focused)
+                surface(out, b, selected, self . focused);
+            draw_icon(out, {b . x + 4, b . y, 22, b . height}, Icon::Image);
+            draw_icon(out, {b . right() - 24, b . y, 21, b . height}, Icon::ChevronDown, muted, 13);
+            const Box    title{b . x + 30, b . y, b . width - 56, b . height};
+            const auto & display = TextLine(self . label, b . height) . width() <= title . width ? self . label : self . value;
+            caption(out, title, display);
+            };
 
-    constexpr float footer_width = 72;
-    constexpr float sample_width = 104;
-    const bool path = frame.output == renderer::Output::PathReference;
-    const bool compact_footer = path && available < footer_width + 2 * (sample_width + gap);
-    const float bottom_row = v.bottom() - inset - band;
-    auto &bottom = group("viewport.footer", {compact_footer ? left : middle - footer_width * .5f,
-          compact_footer ? bottom_row - band - gap : bottom_row, footer_width, band}, L"Viewport actions");
-    icon_button(bottom, {3, 3, 33, 29}, Action::Capture, Icon::Camera, L"Save PNG", L"Save viewport image as PNG");
-    icon_button(bottom, {36, 3, 33, 29}, Action::FrameSelection, Icon::Frame,
-                L"Frame selection", L"Frame selection (F)", selection >= 0);
-    if (path) {
-        auto &samples = label(root, "viewport.samples", {right - sample_width, bottom_row, sample_width, band}, sample_progress);
-        samples.on_paint = [](const Item &self, DrawList &out) {
-            if (self.label.empty()) return;
-            const auto b = self.bounds;
+        auto & tools = group("viewport.toolbar", {tools_left, tools_top, tools_width, tools_height}, L"Transform tools");
+        icon_button(
+                    tools,
+                    {3, 3, 33, 29},
+                    Action::SelectTool,
+                    Icon::Select,
+                    L"Select",
+                    L"Select tool (V)",
+                    true,
+                    transform_tool == TransformTool::Select
+                   );
+        icon_button(
+                    tools,
+                    {36, 3, 33, 29},
+                    Action::MoveTool,
+                    Icon::Move,
+                    L"Move",
+                    L"Move tool (G)",
+                    true,
+                    transform_tool == TransformTool::Move
+                   );
+        icon_button(
+                    tools,
+                    {69, 3, 33, 29},
+                    Action::RotateTool,
+                    Icon::Reset,
+                    L"Rotate",
+                    L"Rotate tool (R)",
+                    true,
+                    transform_tool == TransformTool::Rotate
+                   );
+        icon_button(
+                    tools,
+                    {102, 3, 33, 29},
+                    Action::ScaleTool,
+                    Icon::Frame,
+                    L"Scale",
+                    L"Scale tool (T)",
+                    true,
+                    transform_tool == TransformTool::Scale
+                   );
+        if (transforming)
+            {
+            const float x     = stacked_tools ? 3.0f : 138.0f;
+            const float y     = stacked_tools ? band + 3 : 3.0f;
+            auto &      space = command(tools, {x, y, 74, 29}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
+            style_button(space, Icon::Globe, false, false, true);
+            tooltips[space . id] = L"Switch between local and world transform axes (L)";
+            auto & snapping      = command(tools, {x + 77, y, 51, 29}, L"Snap", Action::ToggleTransformSnap, true, snap);
+            style_button(snapping, Icon::None, snap, false, true);
+            snapping . value        = snap ? L"On" : L"Off";
+            tooltips[snapping . id] = L"Snap in 0.25 m, 15°, and 10% steps (X)";
+            }
+
+        auto badge = node(
+                          "viewport.metrics",
+                          Role::Group,
+                          {right - performance_width, performance_top, performance_width, 43},
+                          L"Viewport performance"
+                         );
+        badge . on_paint = [this](const Item & self, DrawList & out)
+            {
+            if (!timing . empty() || !gpu_timing . empty())
+                surface(out, self . bounds, viewport_overlay, true);
+            };
+        auto & performance = root . add(std::move(badge));
+        auto & cadence     = label(performance, "viewport.timing", {10, 0, performance_width - 18, 24}, timing, live, true);
+        cadence . on_paint = [this](const Item & self, DrawList & out)
+            {
+            if (!gpu_timing . empty())
+                caption(out, self . bounds, self . label, live, true);
+            else
+                caption(
+                        out,
+                        {self . bounds . x, self . bounds . y + 9, self . bounds . width, self . bounds . height},
+                        self . label,
+                        live,
+                        true
+                       );
+            };
+        auto & gpu     = label(performance, "viewport.gpu_timing", {10, 22, performance_width - 18, 18}, gpu_timing, text);
+        gpu . on_paint = [this](const Item & self, DrawList & out)
+            {
+            const auto b = self . bounds;
+            caption(
+                    out,
+                    {b . x, timing . empty() ? b . y - 9 : b . y, b . width, b . height},
+                    self . label,
+                    timing . empty() ? live : text
+                   );
+            };
+
+        const bool  stack_fallback = !performance_on_top && available < performance_width + gap + 154;
+        const float fallback_top   = stack_fallback ? performance_top + 43 + gap : tools_top + band + gap;
+        const float fallback_space = available - (performance_on_top || stack_fallback ? 0 : performance_width + gap);
+        const float fallback_width = std::min(375.0f, fallback_space);
+        auto &      fallback_chip  = label(root, "viewport.fallback", {left, fallback_top, fallback_width, 29}, fallback, warning);
+        fallback_chip . on_paint   = [](const Item & self, DrawList & out)
+            {
+            if (self . label . empty())
+                return;
+            const auto b = self . bounds;
             surface(out, b, viewport_overlay, true);
-            caption(out, {b.x + 12, b.y, b.width - 24, b.height}, self.label, text, true);
-        };
-    }
-}
+            caption(out, {b . x + 9, b . y, b . width - 18, b . height}, self . label, warning);
+            };
 
-void Workspace::State::build_chrome(Item &root) {
-    for (const auto [dock, side] : {std::pair{&regions_.left_dock, DockSide::Left}, std::pair{&regions_.right_dock, DockSide::Right}}) {
-        const auto b = box(dock->tabs);
-        if (b.width <= 0 || dock->count < 2) continue;
-        auto &tabs = region(root, key("dock.tabs", static_cast<unsigned>(side)), Role::TabList, b, L"Dock tabs");
-        const auto cell = (b.width - 8) / static_cast<float>(dock->count);
-        for (unsigned i = 0; i < dock->count; ++i) {
-            const auto pane = dock->panels[i];
-            auto &tab = button(tabs, key("dock.pane", static_cast<unsigned>(pane)), {4 + i * cell, 3, cell - 3, 25},
-                   pane_names[static_cast<unsigned>(pane)], [this, side, pane] {
-                    auto next = layout;
-                    (side == DockSide::Left ? next.left_dock_tab : next.right_dock_tab) = pane;
-                    apply_layout(next);
-                }, true, dock->active == pane, Role::Tab);
-            style_button(tab, Icon::None, dock->active == pane, false, true);
+        constexpr float footer_width   = 72;
+        constexpr float sample_width   = 104;
+        const bool      path           = frame . output == renderer::Output::PathReference;
+        const bool      compact_footer = path && available < footer_width + 2 * (sample_width + gap);
+        const float     bottom_row     = v . bottom() - inset - band;
+        auto &          bottom         = group(
+                                               "viewport.footer",
+                                               {
+                                               compact_footer ? left : middle - footer_width * .5f,
+                                               compact_footer ? bottom_row - band - gap : bottom_row,
+                                               footer_width,
+                                               band
+                                               },
+                                               L"Viewport actions"
+                                              );
+        icon_button(bottom, {3, 3, 33, 29}, Action::Capture, Icon::Camera, L"Save PNG", L"Save viewport image as PNG");
+        icon_button(
+                    bottom,
+                    {36, 3, 33, 29},
+                    Action::FrameSelection,
+                    Icon::Frame,
+                    L"Frame selection",
+                    L"Frame selection (F)",
+                    selection >= 0
+                   );
+        if (path)
+            {
+            auto & samples     = label(root, "viewport.samples", {right - sample_width, bottom_row, sample_width, band}, sample_progress);
+            samples . on_paint = [](const Item & self, DrawList & out)
+                {
+                if (self . label . empty())
+                    return;
+                const auto b = self . bounds;
+                surface(out, b, viewport_overlay, true);
+                caption(out, {b . x + 12, b . y, b . width - 24, b . height}, self . label, text, true);
+                };
+            }
         }
-    }
-    splitter(root, box(regions_.left_dock.splitter), Splitter::LeftDock);
-    splitter(root, box(regions_.right_dock.splitter), Splitter::RightDock);
-    splitter(root, box(regions_.drawer_splitter), Splitter::Drawer);
-    const auto tabs = box(regions_.drawer_tabs);
-    if (tabs.width > 0) {
-        auto &drawer = region(root, "drawer.tabs", Role::TabList, tabs, L"Drawer", header);
-        style_button(command(drawer, {8, 4, 103, 27}, L"Content", Action::ShowAssets, true, layout.assets_visible),
-                     Icon::Folder, layout.assets_visible, false, true);
-        style_button(command(drawer, {118, 4, 112, 27}, L"Output Log", Action::ToggleOutputLog, true, layout.output_log_visible),
-                     Icon::Log, layout.output_log_visible, false, true);
-        style_button(command(drawer, {237, 4, 117, 27}, L"Diagnostics", Action::ToggleDiagnostics, true, diagnostics_visible),
-                     Icon::Diagnostics, diagnostics_visible, false, true);
-    }
-    auto &footer = region(root, "workspace.status", Role::Group, {0, height - 27, width, 27}, L"Status", header);
-    footer.on_paint = [](const Item &self, DrawList &out) {
-        out.rectangle(self.bounds, header);
-        out.rectangle({0, self.bounds.y, self.bounds.width, 1}, border);
-    };
-    label(footer, "status.message", {14, 0, std::max(0.0f, width - 230), 27}, status, muted);
-    label(footer, "status.utilization", {width - 183, 0, 176, 27},
-          std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load.gpu), percentage(system_load.cpu)), muted);
-}
 
-void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable) {
-    menu_id = std::move(id);
-    menu_anchor = anchor;
-    menu = std::move(entries);
-    menu_y = 0;
-    menu_search.clear();
-    search_menu = searchable;
-    if (searchable) pending_focus = "menu.search";
-    else if (const auto entry = std::ranges::find(menu, true, &MenuItem::enabled); entry != menu.end()) pending_focus = entry->id;
-    request();
-}
+    void Workspace::State::build_chrome(Item & root)
+        {
+        for (const auto [dock, side] : {
+             std::pair{&regions_ . left_dock, DockSide::Left},
+             std::pair{&regions_ . right_dock, DockSide::Right}
+             })
+            {
+            const auto b = box(dock -> tabs);
+            if (b . width <= 0 || dock -> count < 2)
+                continue;
+            auto &     tabs = region(root, key("dock.tabs", static_cast <unsigned>(side)), Role::TabList, b, L"Dock tabs");
+            const auto cell = (b . width - 8) / static_cast <float>(dock -> count);
+            for (unsigned i = 0; i < dock -> count; ++i)
+                {
+                const auto pane = dock -> panels[i];
+                auto &     tab  = button(
+                                         tabs,
+                                         key("dock.pane", static_cast <unsigned>(pane)),
+                                         {4 + i * cell, 3, cell - 3, 25},
+                                         pane_names[static_cast <unsigned>(pane)],
+                                         [this, side, pane]
+                                             {
+                                             auto next                                                               = layout;
+                                             (side == DockSide::Left ? next . left_dock_tab : next . right_dock_tab) = pane;
+                                             apply_layout(next);
+                                             },
+                                         true,
+                                         dock -> active == pane,
+                                         Role::Tab
+                                        );
+                style_button(tab, Icon::None, dock -> active == pane, false, true);
+                }
+            }
+        splitter(root, box(regions_ . left_dock . splitter), Splitter::LeftDock);
+        splitter(root, box(regions_ . right_dock . splitter), Splitter::RightDock);
+        splitter(root, box(regions_ . drawer_splitter), Splitter::Drawer);
+        const auto tabs = box(regions_ . drawer_tabs);
+        if (tabs . width > 0)
+            {
+            auto & drawer = region(root, "drawer.tabs", Role::TabList, tabs, L"Drawer", header);
+            style_button(
+                         command(drawer, {8, 4, 103, 27}, L"Content", Action::ShowAssets, true, layout . assets_visible),
+                         Icon::Folder,
+                         layout . assets_visible,
+                         false,
+                         true
+                        );
+            style_button(
+                         command(drawer, {118, 4, 112, 27}, L"Output Log", Action::ToggleOutputLog, true, layout . output_log_visible),
+                         Icon::Log,
+                         layout . output_log_visible,
+                         false,
+                         true
+                        );
+            style_button(
+                         command(drawer, {237, 4, 117, 27}, L"Diagnostics", Action::ToggleDiagnostics, true, diagnostics_visible),
+                         Icon::Diagnostics,
+                         diagnostics_visible,
+                         false,
+                         true
+                        );
+            }
+        auto & footer     = region(root, "workspace.status", Role::Group, {0, height - 27, width, 27}, L"Status", header);
+        footer . on_paint = [](const Item & self, DrawList & out)
+            {
+            out . rectangle(self . bounds, header);
+            out . rectangle({0, self . bounds . y, self . bounds . width, 1}, border);
+            };
+        label(footer, "status.message", {14, 0, std::max(0.0f, width - 230), 27}, status, muted);
+        label(
+              footer,
+              "status.utilization",
+              {width - 183, 0, 176, 27},
+              std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load . gpu), percentage(system_load . cpu)),
+              muted
+             );
+        }
 
-void Workspace::State::close_menu() {
-    if (edit && edit->id == "menu.search") commit_edit(true);
-    menu.clear();
-    menu_id.clear();
-    pending_focus.clear();
-    request();
-}
+    void Workspace::State::open_menu(std::string id, Box anchor, std::vector <MenuItem> entries, bool searchable)
+        {
+        menu_id     = std::move(id);
+        menu_anchor = anchor;
+        menu        = std::move(entries);
+        menu_y      = 0;
+        menu_search . clear();
+        search_menu = searchable;
+        if (searchable)
+            pending_focus = "menu.search";
+        else
+            if (const auto entry = std::ranges::find(menu, true, &MenuItem::enabled); entry != menu . end())
+                pending_focus = entry -> id;
+        request();
+        }
 
-bool Workspace::State::menu_matches(const MenuItem &item) const {
-    std::wstring_view search = menu_search;
-    while (!search.empty()) {
-        const auto start = search.find_first_not_of(L" \t");
-        if (start == std::wstring_view::npos) break;
-        search.remove_prefix(start);
-        const auto end = search.find_first_of(L" \t");
-        const auto word = search.substr(0, end);
-        if (!matches(item.label, word) && !matches(item.keywords, word) && !matches(item.tooltip, word)) return false;
-        if (end == std::wstring_view::npos) break;
-        search.remove_prefix(end);
-    }
-    return true;
-}
+    void Workspace::State::close_menu()
+        {
+        if (edit && edit->id == "menu.search") commit_edit(true);
+        menu . clear();
+        menu_id . clear();
+        pending_focus . clear();
+        request();
+        }
 
-void Workspace::State::build_menu(Item &root) {
-    if (menu_id.empty()) return;
-    auto backdrop = node("menu.backdrop", Role::None, {0, 0, width, height});
-    backdrop.block_input = true;
-    backdrop.on_input = [this](Item &, const InputEvent &event) {
-        if (event.type == InputType::PointerDown) close_menu();
-        return InputReply::Handled;
-    };
-    root.add(std::move(backdrop));
-    std::vector<std::size_t> visible;
-    for (std::size_t i = 0; i < menu.size(); ++i) {
-        if (menu_matches(menu[i])) visible.push_back(i);
-    }
-    const auto menu_width = std::min(330.0f, width - 14);
-    const auto filter_height = search_menu ? 31.0f : 0.0f;
-    const auto row_height = 28.0f;
-    const auto content = std::max(row_height, static_cast<float>(visible.size()) * row_height);
-    const auto shown = std::min(360.0f, content);
-    const auto full_height = shown + filter_height + 10.0f;
-    const auto x = std::clamp(menu_anchor.x, 7.0f, std::max(7.0f, width - menu_width - 7));
-    const auto y = std::clamp(menu_anchor.y + menu_anchor.height, 7.0f, std::max(7.0f, height - full_height - 7));
-    auto &popup = region(root, menu_id, Role::Menu, {x, y, menu_width, full_height}, L"Commands");
-    popup.block_input = true;
-    if (search_menu) {
-        edit_field(popup, "menu.search", {6, 5, menu_width - 12, 26}, L"Search commands", menu_search,
-                   [this](std::wstring value) { menu_search = std::move(value); menu_y = 0; request(); }, true, true);
-    }
-    const Box list_box{6, 5 + filter_height, menu_width - 12, shown};
-    auto &viewport = scroll(popup, "menu.items", list_box, L"Commands", menu_y, content);
-    if (visible.empty()) label(viewport, "menu.empty", {5, 0, list_box.width - 10, row_height}, L"No matches", muted);
-    const auto first = std::min(visible.size(), static_cast<std::size_t>(menu_y / row_height));
-    const auto last = std::min(visible.size(), first + static_cast<std::size_t>(shown / row_height) + 2);
-    for (std::size_t i = first; i < last; ++i) {
-        const auto &entry = menu[visible[i]];
-        auto title = entry.label;
-        if (entry.shortcut != 0) title += std::format(L"  [{}]", entry.shortcut);
-        button(viewport, entry.id, {0, i * row_height - menu_y, list_box.width - 13, 26}, std::move(title),
-               [this, choose = entry.choose] { close_menu(); if (choose) choose(); }, entry.enabled, false, Role::MenuItem);
-        if (!entry.tooltip.empty()) tooltips[entry.id] = entry.tooltip;
-    }
-    scrollbar(popup, "menu.scroll", {menu_width - 17, list_box.y, 11, shown}, menu_y, content);
-}
+    bool Workspace::State::menu_matches(const MenuItem & item) const
+        {
+        std::wstring_view search = menu_search;
+        while (!search . empty())
+            {
+            const auto start = search . find_first_not_of(L" \t");
+            if (start == std::wstring_view::npos)
+                break;
+            search . remove_prefix(start);
+            const auto end  = search . find_first_of(L" \t");
+            const auto word = search . substr(0, end);
+            if (!matches(item . label, word) && !matches(item . keywords, word) && !matches(item . tooltip, word))
+                return false;
+            if (end == std::wstring_view::npos)
+                break;
+            search . remove_prefix(end);
+            }
+        return true;
+        }
 
-void Workspace::State::arrange_workspace() {
-    if (!rebuild) return;
-    const auto begin = std::chrono::steady_clock::now();
-    rebuild = false;
-    tooltips.clear();
-    const RECT client{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
-    regions_ = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
-    auto root = node("workspace", Role::Window, {0, 0, width, height}, L"TajsEngine");
-    root.on_paint = [](const Item &self, DrawList &out) { out.rectangle(self.bounds, canvas); };
-    build_header(root);
-    build_viewport(root);
-    if (const auto b = box(regions_.outliner); b.width > 0) build_outliner(root, b);
-    if (const auto b = box(regions_.details); b.width > 0 && page == Panel::Inspector) build_details(root, b);
-    if (const auto b = box(regions_.details); b.width > 0 && page == Panel::AssetInspector) build_asset_inspector(root, b);
-    if (const auto b = box(regions_.details); b.width > 0 && page == Panel::SceneSettings) build_settings(root, b);
-    if (const auto b = box(regions_.assets); b.width > 0) build_content(root, b);
-    if (const auto b = box(regions_.output_log); b.width > 0) build_log(root, b);
-    if (const auto b = box(regions_.diagnostics); b.width > 0) build_diagnostics(root, b);
-    build_chrome(root);
-    build_modal(root);
-    build_menu(root);
-    tree.replace(std::move(root));
-    tree.arrange({0, 0, width, height});
-    ++profile.rebuilds;
-    profile.rebuild_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-    if (!pending_focus.empty()) {
-        const auto id = std::exchange(pending_focus, {});
-        tree.focus(id);
-    }
-}
+    void Workspace::State::build_menu(Item & root)
+        {
+        if (menu_id . empty())
+            return;
+        auto backdrop          = node("menu.backdrop", Role::None, {0, 0, width, height});
+        backdrop . block_input = true;
+        backdrop . on_input    = [this](Item &, const InputEvent & event)
+            {
+            if (event . type == InputType::PointerDown)
+                close_menu();
+            return InputReply::Handled;
+            };
+        root . add(std::move(backdrop));
+        std::vector <std::size_t> visible;
+        for (std::size_t i = 0; i < menu . size(); ++i)
+            {
+            if (menu_matches(menu[i]))
+                visible . push_back(i);
+            }
+        const auto menu_width    = std::min(330.0f, width - 14);
+        const auto filter_height = search_menu ? 31.0f : 0.0f;
+        const auto row_height    = 28.0f;
+        const auto content       = std::max(row_height, static_cast <float>(visible . size()) * row_height);
+        const auto shown         = std::min(360.0f, content);
+        const auto full_height   = shown + filter_height + 10.0f;
+        const auto x             = std::clamp(menu_anchor . x, 7.0f, std::max(7.0f, width - menu_width - 7));
+        const auto y             = std::clamp(menu_anchor . y + menu_anchor . height, 7.0f, std::max(7.0f, height - full_height - 7));
+        auto &     popup         = region(root, menu_id, Role::Menu, {x, y, menu_width, full_height}, L"Commands");
+        popup . block_input      = true;
+        if (search_menu)
+            {
+            edit_field(
+                       popup,
+                       "menu.search",
+                       {6, 5, menu_width - 12, 26},
+                       L"Search commands",
+                       menu_search,
+                       [this](std::wstring value)
+                           {
+                           menu_search = std::move(value);
+                           menu_y      = 0;
+                           request();
+                           },
+                       true,
+                       true
+                      );
+            }
+        const Box list_box{6, 5 + filter_height, menu_width - 12, shown};
+        auto &    viewport = scroll(popup, "menu.items", list_box, L"Commands", menu_y, content);
+        if (visible . empty())
+            label(viewport, "menu.empty", {5, 0, list_box . width - 10, row_height}, L"No matches", muted);
+        const auto first = std::min(visible . size(), static_cast <std::size_t>(menu_y / row_height));
+        const auto last  = std::min(visible . size(), first + static_cast <std::size_t>(shown / row_height) + 2);
+        for (std::size_t i = first; i < last; ++i)
+            {
+            const auto & entry = menu[visible[i]];
+            auto         title = entry . label;
+            if (entry . shortcut != 0)
+                title += std::format(L"  [{}]", entry . shortcut);
+            button(
+                   viewport,
+                   entry . id,
+                   {0, i * row_height - menu_y, list_box . width - 13, 26},
+                   std::move(title),
+                   [this, choose = entry . choose]
+                       {
+                       close_menu();
+                       if (choose)
+                           choose();
+                       },
+                   entry . enabled,
+                   false,
+                   Role::MenuItem
+                  );
+            if (!entry . tooltip . empty())
+                tooltips[entry . id] = entry . tooltip;
+            }
+        scrollbar(popup, "menu.scroll", {menu_width - 17, list_box . y, 11, shown}, menu_y, content);
+        }
 
-Workspace::Workspace(platform::Window &window) : state_(std::make_unique<State>(window)) {}
-Workspace::~Workspace() = default;
-
-void Workspace::resize(float w, float h) {
-    auto &s = *state_;
-    if (w == s.width && h == s.height) return;
-    s.width = w;
-    s.height = h;
-    s.request();
-}
-
-Rect Workspace::viewport_rect() {
-    state_->arrange_workspace();
-    return State::box(state_->regions_.viewport);
-}
-
-bool Workspace::viewport_interactive(Point point) {
-    auto &s = *state_;
-    const auto v = viewport_rect();
-    return !s.modal && s.menu_id.empty() && State::inside(v, point);
-}
-
-bool Workspace::caption_interactive(Point p) const {
-    return !state_->modal && state_->menu_id.empty() && p.y >= 0 && p.y < 44 &&
-        !(p.y >= 7 && p.y < 37 &&
-          ((p.x >= 170 && p.x < (state_->width >= full_toolbar_width ? 487.f : 244.f)) ||
-           p.x >= title_tools_start(state_->width)));
-}
-
-bool Workspace::caption_maximize(Point p) const {
-    return !state_->modal && state_->menu_id.empty() &&
-        State::inside({state_->width - 80, 8, 32, 28}, p);
-}
-
-std::optional<ui::Rect> Workspace::text_caret() const {
-    const auto &s = *state_;
-    const auto *focus = s.tree.focused();
-    if (!s.edit || !focus || focus->id != s.edit->id) return std::nullopt;
-    const auto b = focus->bounds;
-    return s.edit->caret_bounds({b.x + 6, b.y, b.width - 12, b.height});
-}
-
-const DrawList &Workspace::draw_list() {
-    auto &s = *state_;
-    s.arrange_workspace();
-    if (s.repaint || (s.tree.dirty() & Dirty::Paint) != Dirty::None) {
+    void Workspace::State::arrange_workspace()
+        {
+        if (!rebuild)
+            return;
         const auto begin = std::chrono::steady_clock::now();
-        s.draws.clear();
-        s.tree.draw(s.draws);
-        if (const auto *hover = s.tree.hovered(); hover && s.tooltip_visible && hover->id == s.hovered_tooltip) {
-            if (const auto tip = s.tooltips.find(hover->id); tip != s.tooltips.end()) {
-                const float width = std::min(s.width - 8, std::clamp(TextLine(tip->second, 27).width() + 14, 80.0f, 450.0f));
-                const State::Box b{std::clamp(hover->bounds.x, 4.0f, std::max(4.0f, s.width - width - 4)),
-                                   std::min(hover->bounds.bottom() + 4, s.height - 35), width, 28};
-                State::surface(s.draws, b, State::header, true);
-                State::caption(s.draws, {b.x + 7, b.y, b.width - 14, b.height}, tip->second);
+        rebuild          = false;
+        tooltips . clear();
+        const RECT client{0, 0, static_cast <LONG>(width), static_cast <LONG>(height)};
+        regions_        = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
+        auto root       = node("workspace", Role::Window, {0, 0, width, height}, L"TajsEngine");
+        root . on_paint = [](const Item & self, DrawList & out) { out . rectangle(self . bounds, canvas); };
+        build_header(root);
+        build_viewport(root);
+        if (const auto b = box(regions_ . outliner); b . width > 0)
+            build_outliner(root, b);
+        if (const auto b = box(regions_ . details); b . width > 0 && page == Panel::Inspector)
+            build_details(root, b);
+        if (const auto b = box(regions_ . details); b . width > 0 && page == Panel::AssetInspector)
+            build_asset_inspector(root, b);
+        if (const auto b = box(regions_ . details); b . width > 0 && page == Panel::SceneSettings)
+            build_settings(root, b);
+        if (const auto b = box(regions_ . assets); b . width > 0)
+            build_content(root, b);
+        if (const auto b = box(regions_ . output_log); b . width > 0)
+            build_log(root, b);
+        if (const auto b = box(regions_ . diagnostics); b . width > 0)
+            build_diagnostics(root, b);
+        build_chrome(root);
+        build_modal(root);
+        build_menu(root);
+        tree . replace(std::move(root));
+        tree . arrange({0, 0, width, height});
+        ++profile . rebuilds;
+        profile . rebuild_ms += std::chrono::duration <double, std::milli>(std::chrono::steady_clock::now() - begin) . count();
+        if (!pending_focus . empty())
+            {
+            const auto id = std::exchange(pending_focus, {});
+            tree . focus(id);
             }
         }
-        s.tree.clear_dirty(Dirty::Paint);
-        s.repaint = false;
-        ++s.profile.draws;
-        s.profile.draw_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
-    }
-    return s.draws;
-}
 
-Workspace::Profile Workspace::profile() const { return state_->profile; }
+    Workspace::Workspace(platform::Window & window) : state_(std::make_unique <State>(window)) {}
+    Workspace::~Workspace() = default;
 
-bool Workspace::consume_present_dirty() {
-    auto &s = *state_;
-    const bool pending = std::exchange(s.present_dirty, false) || (s.tree.dirty() & Dirty::Present) != Dirty::None;
-    s.tree.clear_dirty(Dirty::Present);
-    return pending;
-}
-
-bool Workspace::input(const InputEvent &event) {
-    auto &s = *state_;
-    s.arrange_workspace();
-    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && !s.menu_id.empty()) {
-        s.close_menu();
-        return true;
-    }
-    if (event.type == InputType::KeyDown && event.key == VK_ESCAPE && s.modal) {
-        s.finish_modal(2);
-        return true;
-    }
-    if (event.type == InputType::KeyDown && !s.menu_id.empty() &&
-        (event.key == VK_DOWN || event.key == VK_UP || event.key == VK_HOME || event.key == VK_END)) {
-        std::vector<std::size_t> items;
-        for (std::size_t i = 0; i < s.menu.size(); ++i) {
-            if (s.menu[i].enabled && s.menu_matches(s.menu[i])) items.push_back(i);
+    void Workspace::resize(float w, float h)
+        {
+        auto & s = *state_;
+        if (w == s . width && h == s . height)
+            return;
+        s . width  = w;
+        s . height = h;
+        s . request();
         }
-        if (items.empty()) return true;
-        const auto *focus = s.tree.focused();
-        const auto current = std::ranges::find_if(items, [&](auto i) { return focus && s.menu[i].id == focus->id; });
-        auto row = current == items.end() ? std::size_t{0} : static_cast<std::size_t>(current - items.begin());
-        if (event.key == VK_HOME) row = 0;
-        else if (event.key == VK_END) row = items.size() - 1;
-        else if (current != items.end() && event.key == VK_DOWN) row = (row + 1) % items.size();
-        else if (event.key == VK_UP) row = (row + items.size() - 1) % items.size();
-        const auto selected = items[row];
-        unsigned preceding = 0;
-        for (std::size_t i = 0; i < selected; ++i) if (s.menu_matches(s.menu[i])) ++preceding;
-        s.menu_y = std::clamp(s.menu_y, std::max(0.0f, (preceding + 1) * 28.0f - 360.0f), preceding * 28.0f);
-        s.pending_focus = s.menu[selected].id;
-        s.request();
-        return true;
-    }
-    if (event.type == InputType::KeyDown && event.key == VK_RETURN && !s.menu_id.empty() &&
-        s.search_menu && s.tree.focused() && s.tree.focused()->id == "menu.search") {
-        const auto entry = std::ranges::find_if(s.menu, [&](const State::MenuItem &item) {
-            return item.enabled && s.menu_matches(item);
-        });
-        if (entry != s.menu.end()) {
-            auto choose = entry->choose;
-            s.close_menu();
-            if (choose) choose();
+
+    Rect Workspace::viewport_rect()
+        {
+        state_ -> arrange_workspace();
+        return State::box(state_ -> regions_ . viewport);
         }
-        return true;
-    }
-    if (event.type == InputType::KeyDown && event.key >= '1' && event.key <= '9' && s.menu_id == "menu.viewport" &&
-        !event.control && !event.alt && !event.shift && s.menu_search.empty()) {
-        const auto entry = std::ranges::find(s.menu, event.key - '0', &State::MenuItem::shortcut);
-        if (entry != s.menu.end()) {
-            auto choose = entry->choose;
-            s.close_menu();
-            choose();
+
+    bool Workspace::viewport_interactive(Point point)
+        {
+        auto &     s = *state_;
+        const auto v = viewport_rect();
+        return !s . modal && s . menu_id . empty() && State::inside(v, point);
         }
-        return true;
-    }
-    const auto handled = s.tree.dispatch(event);
-    return handled || s.modal.has_value();
-}
 
-bool Workspace::input_captured() const { return state_->tree.captured() != nullptr; }
-void Workspace::cancel_input() { state_->tree.cancel(); state_->request(); }
-Tree &Workspace::semantic_tree() {
-    state_->arrange_workspace();
-    return state_->tree;
-}
-
-void Workspace::poll() {
-    if (state_->layout.output_log_visible) state_->refresh_log();
-    auto &s = *state_;
-    using Clock = std::chrono::steady_clock;
-    const auto now = Clock::now();
-    const auto *hover = s.tree.hovered();
-    const bool has_tip = hover && s.tooltips.contains(hover->id);
-    if (has_tip && hover->id != s.hovered_tooltip) {
-        s.hovered_tooltip = hover->id;
-        s.hover_time = now;
-        s.tooltip_visible = false;
-        s.request(false);
-    } else if (has_tip && !s.tooltip_visible && now - s.hover_time >= std::chrono::milliseconds(480)) {
-        s.tooltip_visible = true;
-        s.request(false);
-    } else if (!has_tip && !s.hovered_tooltip.empty()) {
-        s.hovered_tooltip.clear();
-        s.tooltip_visible = false;
-        s.request(false);
-    }
-}
-
-std::vector<Event> Workspace::take_events() {
-    poll();
-    return std::exchange(state_->events, {});
-}
-
-void Workspace::set_scene_session(std::uint64_t session) {
-    if (state_->session == session) return;
-    state_->commit_edit(true);
-    state_->tree.cancel();
-    state_->tree.focus({});
-    state_->session = session;
-    state_->close_menu();
-}
-
-void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo,
-                         bool can_redo, renderer::FrameOptions frame, const EditorPreferences &preferences,
-                         const scene::LevelDocument &document) {
-    auto &s = *state_;
-    const bool update_title = s.scene_name != scene_name || s.dirty != dirty;
-    if (frame.output != s.frame.output) {
-        s.timing.clear();
-        s.gpu_timing.clear();
-        s.sample_progress.clear();
-        s.fallback.clear();
-    }
-    s.scene_name = std::move(scene_name);
-    s.project_name = std::move(project_name);
-    s.dirty = dirty;
-    s.transform_tool = tool;
-    s.can_undo = can_undo;
-    s.can_redo = can_redo;
-    s.frame = frame;
-    s.gpu_timings = preferences.gpu_timings;
-    s.meters = preferences.always_meters;
-    const auto *environment = scene::authored_environment(document);
-    s.environment = environment ? *environment : scene::Environment{};
-    const auto *camera = scene::authored_camera(document);
-    s.authored_camera = camera ? *camera : scene::Camera{};
-    if (!s.gpu_timings) {
-        s.timing.clear();
-        s.gpu_timing.clear();
-    }
-    if (update_title) s.update_title();
-    s.request();
-}
-
-void Workspace::set_transform_options(bool local, bool snap) {
-    state_->local = local;
-    state_->snap = snap;
-    state_->request();
-}
-
-void Workspace::set_status(std::wstring value) {
-    auto &s = *state_;
-    if (s.status == value) return;
-    s.status = std::move(value);
-    if (auto *readout = s.tree.find("status.message")) readout->label = s.status;
-    s.request(false);
-}
-
-void Workspace::set_render_settings(const scene::LevelDocument &document, const scene::ProjectRenderSettings &project,
-                                   bool project_open) {
-    auto &s = *state_;
-    s.authored_render = scene::resolve_render_settings(project, {document.render_settings, document.render_overrides});
-    s.project_open = project_open;
-    s.request();
-}
-
-void Workspace::set_system_load(platform::SystemLoad value) {
-    auto &s = *state_;
-    if (s.system_load == value) return;
-    s.system_load = value;
-    if (auto *readout = s.tree.find("status.utilization")) {
-        readout->label = std::format(L"GPU {}  \u00b7  CPU {}", percentage(value.gpu), percentage(value.cpu));
-    }
-    s.request(false);
-}
-
-void Workspace::set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned samples, float fps) {
-    auto &s = *state_;
-    const auto provider = renderer::provider_label(plan.output_producer.effective);
-    const bool diagnostics_layout = s.diagnostics_visible && s.timings.available != timings.available;
-    const bool diagnostics_changed = s.diagnostics_visible &&
-        (diagnostics_layout || s.timings.milliseconds != timings.milliseconds || s.provider != provider);
-    s.timings = timings;
-    s.provider = provider;
-    std::wstring timing;
-    std::wstring gpu_timing;
-    std::wstring sample_progress;
-    if (plan.available() && plan.requested.output == renderer::Output::PathReference) {
-        sample_progress = std::format(L"{}/{} spp", samples, plan.requested.reference_samples);
-    }
-    if (plan.available() && s.gpu_timings) {
-        const auto ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0);
-        if (ms > 0) gpu_timing = std::format(L"GPU {:.2f} ms", ms);
-        if (fps > 0 && plan.requested.output != renderer::Output::PathReference) {
-            timing = std::format(L"{:.0f} FPS  \u00b7  {:.2f} ms", fps, 1000.0f / fps);
+    bool Workspace::caption_interactive(Point p) const
+        {
+        return !state_ -> modal && state_ -> menu_id . empty() && p . y >= 0 && p . y < 44 &&
+               !(p . y >= 7 && p . y < 37 &&
+                 ((p . x >= 170 && p . x < (state_ -> width >= full_toolbar_width ? 487.f : 244.f)) ||
+                  p . x >= title_tools_start(state_ -> width)));
         }
-    }
-    std::wstring fallback;
-    for (const auto &choice : {plan.output_producer, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse}) {
-        if (choice.fallback != renderer::FrameFallback::None) {
-            fallback = renderer::fallback_label(choice.fallback);
-            break;
+
+    bool Workspace::caption_maximize(Point p) const
+        {
+        return !state_ -> modal && state_ -> menu_id . empty() &&
+               State::inside({state_ -> width - 80, 8, 32, 28}, p);
         }
-    }
-    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress ||
-        fallback != s.fallback || diagnostics_changed) {
-        s.timing = std::move(timing);
-        s.gpu_timing = std::move(gpu_timing);
-        s.sample_progress = std::move(sample_progress);
-        s.fallback = std::move(fallback);
-        if (auto *readout = s.tree.find("viewport.timing")) readout->label = s.timing;
-        if (auto *readout = s.tree.find("viewport.gpu_timing")) readout->label = s.gpu_timing;
-        if (auto *readout = s.tree.find("viewport.samples")) readout->label = s.sample_progress;
-        if (auto *readout = s.tree.find("viewport.fallback")) readout->label = s.fallback;
-        if (diagnostics_changed && !diagnostics_layout) {
-            if (auto *readout = s.tree.find("diagnostics.provider")) readout->label = L"Provider: " + s.provider;
-            for (unsigned stage = 0; stage < timings.available.size(); ++stage) {
-                if (auto *readout = s.tree.find(State::key("diagnostics.time", stage))) {
-                    readout->label = std::format(L"{:.2f} ms", timings.milliseconds[stage]);
+
+    std::optional <ui::Rect> Workspace::text_caret() const
+        {
+        const auto & s     = *state_;
+        const auto * focus = s . tree . focused();
+        if (!s . edit || !focus || focus -> id != s . edit -> id)
+            return std::nullopt;
+        const auto b = focus -> bounds;
+        return s . edit -> caret_bounds({b . x + 6, b . y, b . width - 12, b . height});
+        }
+
+    const DrawList & Workspace::draw_list()
+        {
+        auto & s = *state_;
+        s . arrange_workspace();
+        if (s . repaint || (s . tree . dirty() & Dirty::Paint) != Dirty::None)
+            {
+            const auto begin = std::chrono::steady_clock::now();
+            s . draws . clear();
+            s . tree . draw(s . draws);
+            if (const auto * hover = s . tree . hovered(); hover && s . tooltip_visible && hover -> id == s . hovered_tooltip)
+                {
+                if (const auto tip = s . tooltips . find(hover -> id); tip != s . tooltips . end())
+                    {
+                    const float      width = std::min(s . width - 8, std::clamp(TextLine(tip -> second, 27) . width() + 14, 80.0f, 450.0f));
+                    const State::Box b{
+                            std::clamp(hover -> bounds . x, 4.0f, std::max(4.0f, s . width - width - 4)),
+                            std::min(hover -> bounds . bottom() + 4, s . height - 35),
+                            width,
+                            28
+                            };
+                    State::surface(s . draws, b, State::header, true);
+                    State::caption(s . draws, {b . x + 7, b . y, b . width - 14, b . height}, tip -> second);
+                    }
+                }
+            s . tree . clear_dirty(Dirty::Paint);
+            s . repaint = false;
+            ++s . profile . draws;
+            s . profile . draw_ms += std::chrono::duration <double, std::milli>(std::chrono::steady_clock::now() - begin) . count();
+            }
+        return s . draws;
+        }
+
+    Workspace::Profile Workspace::profile() const { return state_ -> profile; }
+
+    bool Workspace::consume_present_dirty()
+        {
+        auto &     s       = *state_;
+        const bool pending = std::exchange(s . present_dirty, false) || (s . tree . dirty() & Dirty::Present) != Dirty::None;
+        s . tree . clear_dirty(Dirty::Present);
+        return pending;
+        }
+
+    bool Workspace::input(const InputEvent & event)
+        {
+        auto & s = *state_;
+        s . arrange_workspace();
+        if (event . type == InputType::KeyDown && event . key == VK_ESCAPE && !s . menu_id . empty())
+            {
+            s . close_menu();
+            return true;
+            }
+        if (event . type == InputType::KeyDown && event . key == VK_ESCAPE && s . modal)
+            {
+            s . finish_modal(2);
+            return true;
+            }
+        if (event . type == InputType::KeyDown && !s . menu_id . empty() &&
+            (event . key == VK_DOWN || event . key == VK_UP || event . key == VK_HOME || event . key == VK_END))
+            {
+            std::vector <std::size_t> items;
+            for (std::size_t i = 0; i < s . menu . size(); ++i)
+                {
+                if (s . menu[i] . enabled && s . menu_matches(s . menu[i]))
+                    items . push_back(i);
+                }
+            if (items . empty())
+                return true;
+            const auto * focus   = s . tree . focused();
+            const auto   current = std::ranges::find_if(items, [&](auto i) { return focus && s . menu[i] . id == focus -> id; });
+            auto         row     = current == items . end() ? std::size_t{0} : static_cast <std::size_t>(current - items . begin());
+            if (event . key == VK_HOME)
+                row = 0;
+            else if (event . key == VK_END)
+                row = items . size() - 1;
+            else if (current != items . end() && event . key == VK_DOWN)
+                row = (row + 1) % items . size();
+            else
+                if (event . key == VK_UP)
+                    row = (row + items . size() - 1) % items . size();
+            const auto selected  = items[row];
+            unsigned   preceding = 0;
+            for (std::size_t i = 0; i < selected; ++i)
+                if (s . menu_matches(s . menu[i]))
+                    ++preceding;
+            s . menu_y        = std::clamp(s . menu_y, std::max(0.0f, (preceding + 1) * 28.0f - 360.0f), preceding * 28.0f);
+            s . pending_focus = s . menu[selected] . id;
+            s . request();
+            return true;
+            }
+        if (event . type == InputType::KeyDown && event . key == VK_RETURN && !s . menu_id . empty() &&
+            s . search_menu && s . tree . focused() && s . tree . focused() -> id == "menu.search")
+            {
+            const auto entry = std::ranges::find_if(
+                                                    s . menu,
+                                                    [&](const State::MenuItem & item)
+                                                        {
+                                                        return item . enabled && s . menu_matches(item);
+                                                        }
+                                                   );
+            if (entry != s . menu . end())
+                {
+                auto choose = entry -> choose;
+                s . close_menu();
+                if (choose)
+                    choose();
+                }
+            return true;
+            }
+        if (event . type == InputType::KeyDown && event . key >= '1' && event . key <= '9' && s . menu_id == "menu.viewport" &&
+            !event . control && !event . alt && !event . shift && s . menu_search . empty())
+            {
+            const auto entry = std::ranges::find(s . menu, event . key - '0', &State::MenuItem::shortcut);
+            if (entry != s . menu . end())
+                {
+                auto choose = entry -> choose;
+                s . close_menu();
+                choose();
+                }
+            return true;
+            }
+        const auto handled = s . tree . dispatch(event);
+        return handled || s . modal . has_value();
+        }
+
+    bool Workspace::input_captured() const { return state_ -> tree . captured() != nullptr; }
+
+    void Workspace::cancel_input()
+        {
+        state_ -> tree . cancel();
+        state_ -> request();
+        }
+
+    Tree & Workspace::semantic_tree()
+        {
+        state_ -> arrange_workspace();
+        return state_ -> tree;
+        }
+
+    void Workspace::poll()
+        {
+        if (state_ -> layout . output_log_visible)
+            state_ -> refresh_log();
+        auto & s             = *state_;
+        using Clock          = std::chrono::steady_clock;
+        const auto   now     = Clock::now();
+        const auto * hover   = s . tree . hovered();
+        const bool   has_tip = hover && s . tooltips . contains(hover -> id);
+        if (has_tip && hover -> id != s . hovered_tooltip)
+            {
+            s . hovered_tooltip = hover -> id;
+            s . hover_time      = now;
+            s . tooltip_visible = false;
+            s . request(false);
+            }
+        else if (has_tip && !s . tooltip_visible && now - s . hover_time >= std::chrono::milliseconds(480))
+            {
+            s . tooltip_visible = true;
+            s . request(false);
+            }
+        else if (!has_tip && !s . hovered_tooltip . empty())
+            {
+            s . hovered_tooltip . clear();
+            s . tooltip_visible = false;
+            s . request(false);
+            }
+        }
+
+    std::vector <Event> Workspace::take_events()
+        {
+        poll();
+        return std::exchange(state_ -> events, {});
+        }
+
+    void Workspace::set_scene_session(std::uint64_t session)
+        {
+        if (state_ -> session == session)
+            return;
+        state_ -> commit_edit(true);
+        state_ -> tree . cancel();
+        state_ -> tree . focus({});
+        state_ -> session = session;
+        state_ -> close_menu();
+        }
+
+    void Workspace::set_view(
+            std::wstring                 scene_name,
+            std::wstring                 project_name,
+            bool                         dirty,
+            TransformTool                tool,
+            bool                         can_undo,
+            bool                         can_redo,
+            renderer::FrameOptions       frame,
+            const EditorPreferences &    preferences,
+            const scene::LevelDocument & document
+            )
+        {
+        auto &     s            = *state_;
+        const bool update_title = s . scene_name != scene_name || s . dirty != dirty;
+        if (frame . output != s . frame . output)
+            {
+            s . timing . clear();
+            s . gpu_timing . clear();
+            s . sample_progress . clear();
+            s . fallback . clear();
+            }
+        s . scene_name           = std::move(scene_name);
+        s . project_name         = std::move(project_name);
+        s . dirty                = dirty;
+        s . transform_tool       = tool;
+        s . can_undo             = can_undo;
+        s . can_redo             = can_redo;
+        s . frame                = frame;
+        s . gpu_timings          = preferences . gpu_timings;
+        s . meters               = preferences . always_meters;
+        const auto * environment = scene::authored_environment(document);
+        s . environment          = environment ? *environment : scene::Environment{};
+        const auto * camera      = scene::authored_camera(document);
+        s . authored_camera      = camera ? *camera : scene::Camera{};
+        if (!s . gpu_timings)
+            {
+            s . timing . clear();
+            s . gpu_timing . clear();
+            }
+        if (update_title)
+            s . update_title();
+        s . request();
+        }
+
+    void Workspace::set_transform_options(bool local, bool snap)
+        {
+        state_ -> local = local;
+        state_ -> snap  = snap;
+        state_ -> request();
+        }
+
+    void Workspace::set_status(std::wstring value)
+        {
+        auto & s = *state_;
+        if (s . status == value)
+            return;
+        s . status = std::move(value);
+        if (auto * readout = s . tree . find("status.message"))
+            readout -> label = s . status;
+        s . request(false);
+        }
+
+    void Workspace::set_render_settings(
+            const scene::LevelDocument &         document,
+            const scene::ProjectRenderSettings & project,
+            bool                                 project_open
+            )
+        {
+        auto & s            = *state_;
+        s . authored_render = scene::resolve_render_settings(project, {document . render_settings, document . render_overrides});
+        s . project_open    = project_open;
+        s . request();
+        }
+
+    void Workspace::set_system_load(platform::SystemLoad value)
+        {
+        auto & s = *state_;
+        if (s . system_load == value)
+            return;
+        s . system_load = value;
+        if (auto * readout = s . tree . find("status.utilization"))
+            {
+            readout -> label = std::format(L"GPU {}  \u00b7  CPU {}", percentage(value . gpu), percentage(value . cpu));
+            }
+        s . request(false);
+        }
+
+    void Workspace::set_timings(const renderer::PassTimings & timings, const renderer::FramePlan & plan, unsigned samples, float fps)
+        {
+        auto &     s                   = *state_;
+        const auto provider            = renderer::provider_label(plan . output_producer . effective);
+        const bool diagnostics_layout  = s . diagnostics_visible && s . timings . available != timings . available;
+        const bool diagnostics_changed = s . diagnostics_visible &&
+                                         (diagnostics_layout || s . timings . milliseconds != timings . milliseconds || s . provider !=
+                                          provider);
+        s . timings  = timings;
+        s . provider = provider;
+        std::wstring timing;
+        std::wstring gpu_timing;
+        std::wstring sample_progress;
+        if (plan . available() && plan . requested . output == renderer::Output::PathReference)
+            {
+            sample_progress = std::format(L"{}/{} spp", samples, plan . requested . reference_samples);
+            }
+        if (plan . available() && s . gpu_timings)
+            {
+            const auto ms = std::accumulate(timings . milliseconds . begin(), timings . milliseconds . end(), 0.0);
+            if (ms > 0)
+                gpu_timing = std::format(L"GPU {:.2f} ms", ms);
+            if (fps > 0 && plan . requested . output != renderer::Output::PathReference)
+                {
+                timing = std::format(L"{:.0f} FPS  \u00b7  {:.2f} ms", fps, 1000.0f / fps);
                 }
             }
+        std::wstring fallback;
+        for (const auto & choice : {plan . output_producer, plan . visibility, plan . occlusion, plan . reflections, plan . diffuse})
+            {
+            if (choice . fallback != renderer::FrameFallback::None)
+                {
+                fallback = renderer::fallback_label(choice . fallback);
+                break;
+                }
+            }
+        if (timing != s . timing || gpu_timing != s . gpu_timing || sample_progress != s . sample_progress ||
+            fallback != s . fallback || diagnostics_changed)
+            {
+            s . timing          = std::move(timing);
+            s . gpu_timing      = std::move(gpu_timing);
+            s . sample_progress = std::move(sample_progress);
+            s . fallback        = std::move(fallback);
+            if (auto * readout = s . tree . find("viewport.timing"))
+                readout -> label = s . timing;
+            if (auto * readout = s . tree . find("viewport.gpu_timing"))
+                readout -> label = s . gpu_timing;
+            if (auto * readout = s . tree . find("viewport.samples"))
+                readout -> label = s . sample_progress;
+            if (auto * readout = s . tree . find("viewport.fallback"))
+                readout -> label = s . fallback;
+            if (diagnostics_changed && !diagnostics_layout)
+                {
+                if (auto * readout = s . tree . find("diagnostics.provider"))
+                    readout -> label = L"Provider: " + s . provider;
+                for (unsigned stage = 0; stage < timings . available . size(); ++stage)
+                    {
+                    if (auto * readout = s . tree . find(State::key("diagnostics.time", stage)))
+                        {
+                        readout -> label = std::format(L"{:.2f} ms", timings . milliseconds[stage]);
+                        }
+                    }
+                }
+            s . request(diagnostics_layout);
+            }
         }
-        s.request(diagnostics_layout);
-    }
-}
 
-void Workspace::show_panel(Panel page) {
-    auto &s = *state_;
-    auto next = s.layout;
-    next.scene_settings = page == Panel::SceneSettings;
-    show_dock(next, DockPanel::Details);
-    s.focus_viewport = false;
-    s.details_y = 0;
-    s.apply_layout(next);
-    s.page = page;
-}
-
-void Workspace::show_asset_browser(bool visible) {
-    auto &s = *state_;
-    auto next = s.layout;
-    if (visible) {
-        show_dock(next, DockPanel::Content);
-        if (next.content_dock == DockSide::Bottom) s.diagnostics_visible = false;
-    } else next.assets_visible = false;
-    s.focus_viewport = false;
-    s.apply_layout(next);
-}
-
-void Workspace::toggle_asset_browser() {
-    show_asset_browser(state_->focus_viewport || !state_->layout.assets_visible);
-}
-
-void Workspace::toggle_output_log() {
-    auto &s = *state_;
-    auto next = s.layout;
-    next.output_log_visible = s.focus_viewport || !next.output_log_visible;
-    if (next.output_log_visible && next.content_dock == DockSide::Bottom) next.assets_visible = false;
-    s.diagnostics_visible = false;
-    s.focus_viewport = false;
-    s.apply_layout(next);
-}
-
-void Workspace::toggle_diagnostics() {
-    auto &s = *state_;
-    auto next = s.layout;
-    s.diagnostics_visible = s.focus_viewport || !s.diagnostics_visible;
-    if (s.diagnostics_visible) {
-        next.output_log_visible = false;
-        if (next.content_dock == DockSide::Bottom) next.assets_visible = false;
-    }
-    s.focus_viewport = false;
-    s.apply_layout(next);
-}
-
-void Workspace::toggle_viewport_focus() { state_->focus_viewport = !state_->focus_viewport; state_->request(); }
-
-void Workspace::search_outliner() {
-    auto &s = *state_;
-    auto next = s.layout;
-    show_dock(next, DockPanel::Outliner);
-    s.focus_viewport = false;
-    s.apply_layout(next);
-    s.arrange_workspace();
-    s.tree.focus("outliner.search");
-}
-
-void Workspace::restore_layout(WorkspacePreferences preferences) { state_->apply_layout(preferences, false); }
-const WorkspacePreferences &Workspace::layout_preferences() const { return state_->layout; }
-
-void Workspace::show_open_menu() {
-    auto &s = *state_;
-    const auto entry = [&s](Action action, std::wstring name = {}, bool enabled = true) {
-        if (name.empty()) name = command_menu_label(action);
-        return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s.send({action}); }, enabled};
-    };
-    s.open_menu("menu.file", {171, 8, 72, 28}, {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save),
-        entry(Action::SaveAs), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo),
-        entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectScenes, L"Project levels\u2026"),
-        entry(Action::Settings, L"Level settings"), entry(Action::ProjectSettings, {}, s.project_open),
-        entry(Action::UseCamera, L"Set level camera from viewport")});
-}
-
-void Workspace::show_add_menu() {
-    auto &s = *state_;
-    const auto entry = [&s](Action action, std::wstring name, bool enabled = true) {
-        return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s.send({action}); }, enabled};
-    };
-    auto anchor = Rect{171, 8, 72, 28};
-    if (const auto *add = s.tree.find("title.add")) anchor = add->bounds;
-    s.open_menu("menu.add", anchor, {entry(Action::AddBox, L"Box"), entry(Action::AddColumn, L"Column"),
-        entry(Action::AddGroup, L"Group"), entry(Action::AddPointLight, L"Point light"), entry(Action::AddSpotLight, L"Spotlight"),
-        {"add.import_mesh", L"Import glTF / GLB\u2026",
-         [&s] { s.send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); }, !s.assets_busy}});
-}
-
-void Workspace::show_layout_menu() {
-    auto &s = *state_;
-    std::vector<State::MenuItem> menu;
-    const auto preset = [&s](bool rendering) {
-        auto next = s.layout;
-        next.outliner_visible = !rendering;
-        next.assets_visible = false;
-        next.output_log_visible = false;
-        next.scene_settings = rendering;
+    void Workspace::show_panel(Panel page)
+        {
+        auto & s              = *state_;
+        auto   next           = s . layout;
+        next . scene_settings = page == Panel::SceneSettings;
         show_dock(next, DockPanel::Details);
-        s.focus_viewport = false;
-        s.diagnostics_visible = false;
-        s.apply_layout(next);
-    };
-    menu.push_back({"menu.layout.edit", L"Scene editing layout", [preset] { preset(false); }});
-    menu.push_back({"menu.layout.render", L"Rendering layout", [preset] { preset(true); }});
-    menu.push_back({"menu.layout.log", L"Toggle Output Log", [this] { toggle_output_log(); }});
-    menu.push_back({"menu.layout.reset", L"Reset layout", [&s] { s.focus_viewport = false; s.diagnostics_visible = false; s.apply_layout({}); }});
-    for (const auto panel : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
-        const auto name = std::wstring(pane_names[static_cast<unsigned>(panel)]);
-        const bool visible = panel == DockPanel::Outliner ? s.layout.outliner_visible :
-                             panel == DockPanel::Details ? s.layout.details_visible : s.layout.assets_visible;
-        menu.push_back({State::key("menu.layout.toggle", static_cast<unsigned>(panel)), (visible ? L"Hide " : L"Show ") + name,
-                        [&s, panel, visible] {
-            auto next = s.layout;
-            if (!visible) {
-                show_dock(next, panel);
-                if (panel == DockPanel::Content && next.content_dock == DockSide::Bottom) s.diagnostics_visible = false;
-            } else {
-                switch (panel) {
-                    case DockPanel::Outliner: next.outliner_visible = false; break;
-                    case DockPanel::Details: next.details_visible = false; break;
-                    case DockPanel::Content: next.assets_visible = false; break;
+        s . focus_viewport = false;
+        s . details_y      = 0;
+        s . apply_layout(next);
+        s . page = page;
+        }
+
+    void Workspace::show_asset_browser(bool visible)
+        {
+        auto & s    = *state_;
+        auto   next = s . layout;
+        if (visible)
+            {
+            show_dock(next, DockPanel::Content);
+            if (next . content_dock == DockSide::Bottom)
+                s . diagnostics_visible = false;
+            }
+        else
+            next . assets_visible = false;
+        s . focus_viewport = false;
+        s . apply_layout(next);
+        }
+
+    void Workspace::toggle_asset_browser()
+        {
+        show_asset_browser(state_ -> focus_viewport || !state_ -> layout . assets_visible);
+        }
+
+    void Workspace::toggle_output_log()
+        {
+        auto & s                  = *state_;
+        auto   next               = s . layout;
+        next . output_log_visible = s . focus_viewport || !next . output_log_visible;
+        if (next . output_log_visible && next . content_dock == DockSide::Bottom)
+            next . assets_visible = false;
+        s . diagnostics_visible = false;
+        s . focus_viewport      = false;
+        s . apply_layout(next);
+        }
+
+    void Workspace::toggle_diagnostics()
+        {
+        auto & s                = *state_;
+        auto   next             = s . layout;
+        s . diagnostics_visible = s . focus_viewport || !s . diagnostics_visible;
+        if (s . diagnostics_visible)
+            {
+            next . output_log_visible = false;
+            if (next . content_dock == DockSide::Bottom)
+                next . assets_visible = false;
+            }
+        s . focus_viewport = false;
+        s . apply_layout(next);
+        }
+
+    void Workspace::toggle_viewport_focus()
+        {
+        state_ -> focus_viewport = !state_ -> focus_viewport;
+        state_ -> request();
+        }
+
+    void Workspace::search_outliner()
+        {
+        auto & s    = *state_;
+        auto   next = s . layout;
+        show_dock(next, DockPanel::Outliner);
+        s . focus_viewport = false;
+        s . apply_layout(next);
+        s . arrange_workspace();
+        s . tree . focus("outliner.search");
+        }
+
+    void                         Workspace::restore_layout(WorkspacePreferences preferences) { state_ -> apply_layout(preferences, false); }
+    const WorkspacePreferences & Workspace::layout_preferences() const { return state_ -> layout; }
+
+    void Workspace::show_open_menu()
+        {
+        auto &     s     = *state_;
+        const auto entry = [&s](Action action, std::wstring name = {}, bool enabled = true)
+            {
+            if (name . empty())
+                name = command_menu_label(action);
+            return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s . send({action}); }, enabled};
+            };
+        s . open_menu(
+                      "menu.file",
+                      {171, 8, 72, 28},
+                      {
+                      entry(Action::OpenFile),
+                      entry(Action::NewScene),
+                      entry(Action::Save),
+                      entry(Action::SaveAs),
+                      entry(Action::SaveProject),
+                      entry(Action::Undo, {}, s . can_undo),
+                      entry(Action::Redo, {}, s . can_redo),
+                      entry(Action::AddMenu, L"Add entity\u2026"),
+                      entry(Action::ProjectScenes, L"Project levels\u2026"),
+                      entry(Action::Settings, L"Level settings"),
+                      entry(Action::ProjectSettings, {}, s . project_open),
+                      entry(Action::UseCamera, L"Set level camera from viewport")
+                      }
+                     );
+        }
+
+    void Workspace::show_add_menu()
+        {
+        auto &     s     = *state_;
+        const auto entry = [&s](Action action, std::wstring name, bool enabled = true)
+            {
+            return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s . send({action}); }, enabled};
+            };
+        auto anchor = Rect{171, 8, 72, 28};
+        if (const auto * add = s . tree . find("title.add"))
+            anchor = add -> bounds;
+        s . open_menu(
+                      "menu.add",
+                      anchor,
+                      {
+                      entry(Action::AddBox, L"Box"),
+                      entry(Action::AddColumn, L"Column"),
+                      entry(Action::AddGroup, L"Group"),
+                      entry(Action::AddPointLight, L"Point light"),
+                      entry(Action::AddSpotLight, L"Spotlight"),
+                      {
+                      "add.import_mesh",
+                      L"Import glTF / GLB\u2026",
+                      [&s] { s . send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
+                      !s . assets_busy
+                      }
+                      }
+                     );
+        }
+
+    void Workspace::show_layout_menu()
+        {
+        auto &                        s = *state_;
+        std::vector <State::MenuItem> menu;
+        const auto                    preset = [&s](bool rendering)
+            {
+            auto next                 = s . layout;
+            next . outliner_visible   = !rendering;
+            next . assets_visible     = false;
+            next . output_log_visible = false;
+            next . scene_settings     = rendering;
+            show_dock(next, DockPanel::Details);
+            s . focus_viewport      = false;
+            s . diagnostics_visible = false;
+            s . apply_layout(next);
+            };
+        menu . push_back({"menu.layout.edit", L"Scene editing layout", [preset] { preset(false); }});
+        menu . push_back({"menu.layout.render", L"Rendering layout", [preset] { preset(true); }});
+        menu . push_back({"menu.layout.log", L"Toggle Output Log", [this] { toggle_output_log(); }});
+        menu . push_back(
+                         {
+                         "menu.layout.reset",
+                         L"Reset layout",
+                         [&s]
+                             {
+                             s . focus_viewport      = false;
+                             s . diagnostics_visible = false;
+                             s . apply_layout({});
+                             }
+                         }
+                        );
+        for (const auto panel : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content})
+            {
+            const auto name    = std::wstring(pane_names[static_cast <unsigned>(panel)]);
+            const bool visible = panel == DockPanel::Outliner ?
+                                     s . layout . outliner_visible :
+                                     panel == DockPanel::Details ?
+                                         s . layout . details_visible :
+                                         s . layout . assets_visible;
+            menu . push_back(
+                             {
+                             State::key("menu.layout.toggle", static_cast <unsigned>(panel)),
+                             (visible ? L"Hide " : L"Show ") + name,
+                             [&s, panel, visible]
+                                 {
+                                 auto next = s . layout;
+                                 if (!visible)
+                                     {
+                                     show_dock(next, panel);
+                                     if (panel == DockPanel::Content && next . content_dock == DockSide::Bottom)
+                                         s . diagnostics_visible = false;
+                                     }
+                                 else
+                                     {
+                                     switch (panel)
+                                         {
+                                         case DockPanel::Outliner:
+                                             next . outliner_visible = false;
+                                             break;
+                                         case DockPanel::Details:
+                                             next . details_visible = false;
+                                             break;
+                                         case DockPanel::Content:
+                                             next . assets_visible = false;
+                                             break;
+                                         }
+                                     }
+                                 s . focus_viewport = false;
+                                 s . apply_layout(next);
+                                 }
+                             }
+                            );
+            for (const auto side : {DockSide::Left, DockSide::Right, DockSide::Bottom})
+                {
+                if (side == DockSide::Bottom && panel != DockPanel::Content)
+                    continue;
+                const auto suffix = side == DockSide::Left ? L" left" : side == DockSide::Right ? L" right" : L" bottom";
+                menu . push_back(
+                                 {
+                                 State::key("menu.layout.dock", 3 * static_cast <unsigned>(panel) + static_cast <unsigned>(side)),
+                                 L"Dock " + name + suffix,
+                                 [&s, panel, side]
+                                     {
+                                     auto next = s . layout;
+                                     show_dock(next, panel, side);
+                                     s . focus_viewport = false;
+                                     if (side == DockSide::Bottom)
+                                         s . diagnostics_visible = false;
+                                     s . apply_layout(next);
+                                     }
+                                 }
+                                );
                 }
             }
-            s.focus_viewport = false;
-            s.apply_layout(next);
-        }});
-        for (const auto side : {DockSide::Left, DockSide::Right, DockSide::Bottom}) {
-            if (side == DockSide::Bottom && panel != DockPanel::Content) continue;
-            const auto suffix = side == DockSide::Left ? L" left" : side == DockSide::Right ? L" right" : L" bottom";
-            menu.push_back({State::key("menu.layout.dock", 3 * static_cast<unsigned>(panel) + static_cast<unsigned>(side)),
-                            L"Dock " + name + suffix, [&s, panel, side] {
-                                auto next = s.layout;
-                                show_dock(next, panel, side);
-                                s.focus_viewport = false;
-                                if (side == DockSide::Bottom) s.diagnostics_visible = false;
-                                s.apply_layout(next);
-                            }});
+        s . open_menu("menu.layout", {s . width - 327, 8, 63, 28}, std::move(menu));
         }
-    }
-    s.open_menu("menu.layout", {s.width - 327, 8, 63, 28}, std::move(menu));
-}
 
-void Workspace::show_view_picker() {
-    auto &s = *state_;
-    std::vector<State::MenuItem> items;
-    unsigned shortcut = 1;
-    for (auto value : renderer::viewport_outputs) {
-        const auto index = static_cast<int>(value);
-        const auto &info = view_catalog::hint(value);
-        items.push_back({State::key("output", index), renderer::outputs[index].name,
-                         [&s, index] { s.send({Action::SetOutput, index}); }, true, info.keywords, info.legend,
-                         shortcut <= 9 ? shortcut : 0});
-        ++shortcut;
-    }
-    const auto viewport = viewport_rect();
-    const auto *picker = s.tree.find(action_id(Action::ViewModeMenu));
-    s.open_menu("menu.viewport", picker ? picker->bounds : viewport, std::move(items), true);
-    s.arrange_workspace();
-    s.tree.focus("menu.search");
-}
+    void Workspace::show_view_picker()
+        {
+        auto &                        s = *state_;
+        std::vector <State::MenuItem> items;
+        unsigned                      shortcut = 1;
+        for (auto value : renderer::viewport_outputs)
+            {
+            const auto   index = static_cast <int>(value);
+            const auto & info  = view_catalog::hint(value);
+            items . push_back(
+                              {
+                              State::key("output", index),
+                              renderer::outputs[index] . name,
+                              [&s, index] { s . send({Action::SetOutput, index}); },
+                              true,
+                              info . keywords,
+                              info . legend,
+                              shortcut <= 9 ? shortcut : 0
+                              }
+                             );
+            ++shortcut;
+            }
+        const auto   viewport = viewport_rect();
+        const auto * picker   = s . tree . find(action_id(Action::ViewModeMenu));
+        s . open_menu("menu.viewport", picker ? picker -> bounds : viewport, std::move(items), true);
+        s . arrange_workspace();
+        s . tree . focus("menu.search");
+        }
 
-void Workspace::set_project_scene_tabs(const ProjectLevels &project, const std::filesystem::path &path) {
-    auto &s = *state_;
-    if (s.project_scenes == project.scenes && s.active_scene == path && s.dirty_scenes == project.dirty_scenes) return;
-    s.project_scenes = project.scenes;
-    s.dirty_scenes = project.dirty_scenes;
-    s.active_scene = path;
-    std::erase_if(s.closed_scene_tabs, [&](const auto &closed) {
-        return closed == path || std::ranges::find(project.scenes, closed) == project.scenes.end();
-    });
-    s.request();
-}
+    void Workspace::set_project_scene_tabs(const ProjectLevels & project, const std::filesystem::path & path)
+        {
+        auto & s = *state_;
+        if (s . project_scenes == project . scenes && s . active_scene == path && s . dirty_scenes == project . dirty_scenes)
+            return;
+        s . project_scenes = project . scenes;
+        s . dirty_scenes   = project . dirty_scenes;
+        s . active_scene   = path;
+        std::erase_if(
+                      s . closed_scene_tabs,
+                      [&](const auto & closed)
+                          {
+                          return closed == path || std::ranges::find(project . scenes, closed) == project . scenes . end();
+                          }
+                     );
+        s . request();
+        }
 
-void Workspace::hide_project_scene_tab(const std::filesystem::path &scene) {
-    auto &s = *state_;
-    if (std::ranges::find(s.project_scenes, scene) != s.project_scenes.end()) {
-        s.closed_scene_tabs.push_back(scene);
-        s.request();
-    }
-}
+    void Workspace::hide_project_scene_tab(const std::filesystem::path & scene)
+        {
+        auto & s = *state_;
+        if (std::ranges::find(s . project_scenes, scene) != s . project_scenes . end())
+            {
+            s . closed_scene_tabs . push_back(scene);
+            s . request();
+            }
+        }
 
-void Workspace::show_project_scenes(const ProjectLevels &project, const std::filesystem::path &active, bool from_tabs) {
-    auto &s = *state_;
-    std::vector<State::MenuItem> items;
-    for (std::size_t i = 0; i < project.scenes.size(); ++i) {
-        const auto &path = project.scenes[i];
-        auto title = path.filename().wstring();
-        if (std::ranges::contains(project.dirty_scenes, path)) title += L" *";
-        if (path == project.startup_scene) title += L" (startup)";
-        if (path == active) title += L" \u2713";
-        items.push_back({State::key("menu.scene", i), std::move(title),
-                         [&s, i] { s.send({Action::OpenProjectScene, static_cast<int>(i)}); }});
-    }
-    if (items.empty()) items.push_back({"menu.scenes.empty", L"No levels in this project", {}, false});
-    const auto *browse = from_tabs ? s.tree.find("scene.browse") : nullptr;
-    s.open_menu("menu.scenes", browse ? browse->bounds : State::Box{171, 8, 72, 28}, std::move(items));
-}
+    void Workspace::show_project_scenes(const ProjectLevels & project, const std::filesystem::path & active, bool from_tabs)
+        {
+        auto &                        s = *state_;
+        std::vector <State::MenuItem> items;
+        for (std::size_t i = 0; i < project . scenes . size(); ++i)
+            {
+            const auto & path  = project . scenes[i];
+            auto         title = path . filename() . wstring();
+            if (std::ranges::contains(project . dirty_scenes, path))
+                title += L" *";
+            if (path == project . startup_scene)
+                title += L" (startup)";
+            if (path == active)
+                title += L" \u2713";
+            items . push_back(
+                              {
+                              State::key("menu.scene", i),
+                              std::move(title),
+                              [&s, i] { s . send({Action::OpenProjectScene, static_cast <int>(i)}); }
+                              }
+                             );
+            }
+        if (items . empty())
+            items . push_back({"menu.scenes.empty", L"No levels in this project", {}, false});
+        const auto * browse = from_tabs ? s . tree . find("scene.browse") : nullptr;
+        s . open_menu("menu.scenes", browse ? browse -> bounds : State::Box{171, 8, 72, 28}, std::move(items));
+        }
 
-void Workspace::show_parent_menu(const scene::LevelDocument &document, int selection) {
-    auto &s = *state_;
-    if (selection < 0 || static_cast<std::size_t>(selection) >= document.objects.size()) return;
-    const auto hierarchy = scene_outliner(document);
-    const auto row = std::ranges::find(hierarchy, static_cast<std::size_t>(selection), &OutlinerEntry::object);
-    if (row == hierarchy.end()) return;
-    const auto subtree_end = std::find_if(row + 1, hierarchy.end(), [&](const auto &entry) { return entry.depth <= row->depth; });
-    std::vector<State::MenuItem> menu{{"parent.root", L"Level root", [&s] { s.send({Action::SetParent, no_selection}); }}};
-    for (auto it = hierarchy.begin(); it != hierarchy.end(); ++it) {
-        if (it >= row && it < subtree_end) continue;
-        const auto i = static_cast<int>(it->object);
-        const auto &object = document.objects[i];
-        auto label = std::wstring(std::min(it->depth, 8U) * 2, L' ') + wide(object.name);
-        menu.push_back({State::key("parent.entity", object.id), std::move(label), [&s, i] { s.send({Action::SetParent, i}); }});
-    }
-    const auto b = State::box(s.regions_.outliner);
-    s.open_menu("menu.parent", {b.x + 12, b.y + b.height - 34, 92, 29}, std::move(menu));
-}
-
-
-} // namespace tajs::editor
+    void Workspace::show_parent_menu(const scene::LevelDocument & document, int selection)
+        {
+        auto & s = *state_;
+        if (selection < 0 || static_cast <std::size_t>(selection) >= document . objects . size())
+            return;
+        const auto hierarchy = scene_outliner(document);
+        const auto row       = std::ranges::find(hierarchy, static_cast <std::size_t>(selection), &OutlinerEntry::object);
+        if (row == hierarchy . end())
+            return;
+        const auto subtree_end = std::find_if(
+                                              row + 1,
+                                              hierarchy . end(),
+                                              [&](const auto & entry) { return entry . depth <= row -> depth; }
+                                             );
+        std::vector <State::MenuItem> menu{{"parent.root", L"Level root", [&s] { s . send({Action::SetParent, no_selection}); }}};
+        for (auto it = hierarchy . begin(); it != hierarchy . end(); ++it)
+            {
+            if (it >= row && it < subtree_end)
+                continue;
+            const auto   i      = static_cast <int>(it -> object);
+            const auto & object = document . objects[i];
+            auto         label  = std::wstring(std::min(it -> depth, 8U) * 2, L' ') + wide(object . name);
+            menu . push_back({State::key("parent.entity", object . id), std::move(label), [&s, i] { s . send({Action::SetParent, i}); }});
+            }
+        const auto b = State::box(s . regions_ . outliner);
+        s . open_menu("menu.parent", {b . x + 12, b . y + b . height - 34, 92, 29}, std::move(menu));
+        }
+    } // namespace tajs::editor

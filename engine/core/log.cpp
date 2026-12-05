@@ -6,151 +6,204 @@
 #include <fstream>
 #include <mutex>
 
-namespace tajs::core {
-namespace {
+namespace tajs::core
+    {
+    namespace
+        {
+        struct LogSink
+            {
+            std::mutex             mutex;
+            std::ofstream          stream;
+            std::deque <LogRecord> history;
+            };
 
-struct LogSink {
-    std::mutex mutex;
-    std::ofstream stream;
-    std::deque<LogRecord> history;
-};
+        std::atomic <LogLevel>      file_minimum     = LogLevel::Off;
+        std::atomic <LogLevel>      history_minimum  = LogLevel::Off;
+        std::atomic <std::uint64_t> history_sequence = 0;
+        constexpr std::size_t       history_capacity = 2048;
 
-std::atomic<LogLevel> file_minimum = LogLevel::Off;
-std::atomic<LogLevel> history_minimum = LogLevel::Off;
-std::atomic<std::uint64_t> history_sequence = 0;
-constexpr std::size_t history_capacity = 2048;
+        LogSink & sink()
+            {
+            static LogSink active;
+            return active;
+            }
 
-LogSink &sink() {
-    static LogSink active;
-    return active;
-}
+        constexpr std::string_view level_name(LogLevel level)
+            {
+            switch (level)
+                {
+                case LogLevel::Debug:
+                    return "DEBUG";
+                case LogLevel::Info:
+                    return "INFO";
+                case LogLevel::Warning:
+                    return "WARN";
+                case LogLevel::Error:
+                    return "ERROR";
+                case LogLevel::Off:
+                    return "OFF";
+                }
+            return "UNKNOWN";
+            }
 
-constexpr std::string_view level_name(LogLevel level) {
-    switch (level) {
-        case LogLevel::Debug: return "DEBUG";
-        case LogLevel::Info: return "INFO";
-        case LogLevel::Warning: return "WARN";
-        case LogLevel::Error: return "ERROR";
-        case LogLevel::Off: return "OFF";
-    }
-    return "UNKNOWN";
-}
+        bool accepts(LogLevel level, const std::atomic <LogLevel> & minimum)
+            {
+            return level != LogLevel::Off && level >= minimum . load(std::memory_order_relaxed);
+            }
 
-bool accepts(LogLevel level, const std::atomic<LogLevel> &minimum) {
-    return level != LogLevel::Off && level >= minimum.load(std::memory_order_relaxed);
-}
+        std::string limited_text(std::string_view value, std::size_t limit)
+            {
+            if (value . size() <= limit)
+                {
+                return std::string(value);
+                }
+            while (limit > 0 && (static_cast <unsigned char>(value[limit]) & 0xc0) == 0x80)
+                {
+                --limit;
+                }
+            return std::string(value . substr(0, limit)) + "...";
+            }
 
-std::string limited_text(std::string_view value, std::size_t limit) {
-    if (value.size() <= limit) {
-        return std::string(value);
-    }
-    while (limit > 0 && (static_cast<unsigned char>(value[limit]) & 0xc0) == 0x80) {
-        --limit;
-    }
-    return std::string(value.substr(0, limit)) + "...";
-}
+        void retain(
+                LogSink &                             active,
+                std::chrono::system_clock::time_point time,
+                LogLevel                              level,
+                std::string_view                      subsystem,
+                std::string_view                      message
+                ) noexcept
+            {
+            try
+                {
+                const auto sequence = history_sequence . load(std::memory_order_relaxed) + 1;
+                active . history . push_back({sequence, time, level, limited_text(subsystem, 96), limited_text(message, 4096)});
+                if (active . history . size() > history_capacity)
+                    {
+                    active . history . pop_front();
+                    }
+                history_sequence . store(sequence, std::memory_order_relaxed);
+                }
+            catch (...)
+                {
+                // A full or unavailable history does not interrupt file logging.
+                }
+            }
+        } // namespace
 
-void retain(LogSink &active, std::chrono::system_clock::time_point time, LogLevel level,
-            std::string_view subsystem, std::string_view message) noexcept {
-    try {
-        const auto sequence = history_sequence.load(std::memory_order_relaxed) + 1;
-        active.history.push_back({sequence, time, level, limited_text(subsystem, 96), limited_text(message, 4096)});
-        if (active.history.size() > history_capacity) {
-            active.history.pop_front();
-        }
-        history_sequence.store(sequence, std::memory_order_relaxed);
-    } catch (...) {
-        // A full or unavailable history does not interrupt file logging.
-    }
-}
-
-} // namespace
-
-bool open_log(const std::filesystem::path &path, LogLevel minimum) noexcept {
-    try {
-        auto &active = sink();
-        const std::scoped_lock lock(active.mutex);
-        if (const auto parent = path.parent_path(); !parent.empty()) {
-            std::filesystem::create_directories(parent);
-        }
-        std::ofstream stream(path, std::ios::binary | std::ios::app);
-        if (!stream) {
+    bool open_log(const std::filesystem::path & path, LogLevel minimum) noexcept
+        {
+        try
+            {
+            auto &                 active = sink();
+            const std::scoped_lock lock(active . mutex);
+            if (const auto parent = path . parent_path(); !parent . empty())
+                {
+                std::filesystem::create_directories(parent);
+                }
+            std::ofstream stream(path, std::ios::binary | std::ios::app);
+            if (!stream)
+                {
+                return false;
+                }
+            active . stream = std::move(stream);
+            file_minimum . store(minimum, std::memory_order_relaxed);
+            return true;
+            }
+        catch (...)
+            {
             return false;
+            }
         }
-        active.stream = std::move(stream);
-        file_minimum.store(minimum, std::memory_order_relaxed);
-        return true;
-    } catch (...) {
-        return false;
-    }
-}
 
-void enable_log_history(LogLevel minimum) noexcept {
-    history_minimum.store(minimum, std::memory_order_relaxed);
-}
-
-std::optional<LogHistory> read_log_history(std::uint64_t last_sequence) {
-    if (history_sequence.load(std::memory_order_relaxed) == last_sequence) {
-        return std::nullopt;
-    }
-    auto &active = sink();
-    const std::scoped_lock lock(active.mutex);
-    const auto sequence = history_sequence.load(std::memory_order_relaxed);
-    return LogHistory{sequence, std::vector<LogRecord>(active.history.begin(), active.history.end())};
-}
-
-bool log_enabled(LogLevel level) noexcept {
-    return accepts(level, file_minimum) || accepts(level, history_minimum);
-}
-
-void log(LogLevel level, std::string_view subsystem, std::string_view message) noexcept {
-    if (!log_enabled(level)) {
-        return;
-    }
-    try {
-        auto &active = sink();
-        const std::scoped_lock lock(active.mutex);
-        const auto time = std::chrono::floor<std::chrono::milliseconds>(std::chrono::system_clock::now());
-        if (accepts(level, history_minimum)) {
-            retain(active, time, level, subsystem, message);
+    void enable_log_history(LogLevel minimum) noexcept
+        {
+        history_minimum . store(minimum, std::memory_order_relaxed);
         }
-        if (!accepts(level, file_minimum)) {
+
+    std::optional <LogHistory> read_log_history(std::uint64_t last_sequence)
+        {
+        if (history_sequence . load(std::memory_order_relaxed) == last_sequence)
+            {
+            return std::nullopt;
+            }
+        auto &                 active = sink();
+        const std::scoped_lock lock(active . mutex);
+        const auto             sequence = history_sequence . load(std::memory_order_relaxed);
+        return LogHistory{sequence, std::vector <LogRecord>(active . history . begin(), active . history . end())};
+        }
+
+    bool log_enabled(LogLevel level) noexcept
+        {
+        return accepts(level, file_minimum) || accepts(level, history_minimum);
+        }
+
+    void log(LogLevel level, std::string_view subsystem, std::string_view message) noexcept
+        {
+        if (!log_enabled(level))
+            {
             return;
-        }
-        const auto prefix = std::format("{:%FT%T}Z [{}] [{}] ", time, level_name(level), subsystem);
-        while (true) {
-            const auto end = message.find('\n');
-            auto line = message.substr(0, end);
-            if (line.ends_with('\r')) {
-                line.remove_suffix(1);
             }
-            active.stream << prefix << line << '\n';
-            if (end == std::string_view::npos || end + 1 == message.size()) {
-                break;
+        try
+            {
+            auto &                 active = sink();
+            const std::scoped_lock lock(active . mutex);
+            const auto             time = std::chrono::floor <std::chrono::milliseconds>(std::chrono::system_clock::now());
+            if (accepts(level, history_minimum))
+                {
+                retain(active, time, level, subsystem, message);
+                }
+            if (!accepts(level, file_minimum))
+                {
+                return;
+                }
+            const auto prefix = std::format("{:%FT%T}Z [{}] [{}] ", time, level_name(level), subsystem);
+            while (true)
+                {
+                const auto end  = message . find('\n');
+                auto       line = message . substr(0, end);
+                if (line . ends_with('\r'))
+                    {
+                    line . remove_suffix(1);
+                    }
+                active . stream << prefix << line << '\n';
+                if (end == std::string_view::npos || end + 1 == message . size())
+                    {
+                    break;
+                    }
+                message . remove_prefix(end + 1);
+                }
+            active . stream . flush();
+            if (!active . stream)
+                {
+                file_minimum . store(LogLevel::Off, std::memory_order_relaxed);
+                }
             }
-            message.remove_prefix(end + 1);
+        catch (...)
+            {
+            // Logging remains best-effort if a formatter or sink fails.
+            }
         }
-        active.stream.flush();
-        if (!active.stream) {
-            file_minimum.store(LogLevel::Off, std::memory_order_relaxed);
+
+    void log_path(
+            LogLevel                      level,
+            std::string_view              subsystem,
+            std::string_view              message,
+            const std::filesystem::path & path,
+            std::string_view              detail
+            ) noexcept
+        {
+        if (!log_enabled(level))
+            {
+            return;
+            }
+        try
+            {
+            const auto             bytes = path . u8string();
+            const std::string_view utf8(reinterpret_cast <const char *>(bytes . data()), bytes . size());
+            log(level, subsystem, std::format("{}: {}{}{}", message, utf8, detail . empty() ? "" : " | ", detail));
+            }
+        catch (...)
+            {
+            log(level, subsystem, message);
+            }
         }
-    } catch (...) {
-        // Logging remains best-effort if a formatter or sink fails.
-    }
-}
-
-void log_path(LogLevel level, std::string_view subsystem, std::string_view message,
-              const std::filesystem::path &path, std::string_view detail) noexcept {
-    if (!log_enabled(level)) {
-        return;
-    }
-    try {
-        const auto bytes = path.u8string();
-        const std::string_view utf8(reinterpret_cast<const char *>(bytes.data()), bytes.size());
-        log(level, subsystem, std::format("{}: {}{}{}", message, utf8, detail.empty() ? "" : " | ", detail));
-    } catch (...) {
-        log(level, subsystem, message);
-    }
-}
-
-} // namespace tajs::core
+    } // namespace tajs::core

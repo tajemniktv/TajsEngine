@@ -5,25 +5,25 @@
 
 #include <cstdint>
 
-namespace tajs::graphics {
+namespace tajs::graphics
+    {
+    class Fence
+        {
+        public:
+            explicit Fence(ID3D12Device & device);
+            ~Fence();
+            Fence(const Fence &)             = delete;
+            Fence & operator=(const Fence &) = delete;
 
-class Fence {
-public:
-    explicit Fence(ID3D12Device &device);
-    ~Fence();
-    Fence(const Fence &) = delete;
-    Fence &operator=(const Fence &) = delete;
+            std::uint64_t signal(ID3D12CommandQueue & queue);
+            void          wait(std::uint64_t value);
+            std::uint64_t latest() const { return value_; }
+            std::uint64_t completed() const;
 
-    std::uint64_t signal(ID3D12CommandQueue &queue);
-    void wait(std::uint64_t value);
-    std::uint64_t latest() const { return value_; }
-    std::uint64_t completed() const;
-
-private:
-    ID3D12Device &device_;
-    Microsoft::WRL::ComPtr<ID3D12Fence> fence_;
-    HANDLE event_ = nullptr;
-    std::uint64_t value_ = 0;
-};
-
-} // namespace tajs::graphics
+        private:
+            ID3D12Device &                       device_;
+            Microsoft::WRL::ComPtr <ID3D12Fence> fence_;
+            HANDLE                               event_ = nullptr;
+            std::uint64_t                        value_ = 0;
+        };
+    } // namespace tajs::graphics

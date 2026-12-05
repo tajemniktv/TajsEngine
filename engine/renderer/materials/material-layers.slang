@@ -3,7 +3,8 @@ module material_layers;
 import materials.material_sampling;
 import materials.pbr;
 
-public struct GpuMaterialLayers {
+public struct GpuMaterialLayers
+{
     public float4 dielectric;
     public float4 coat;
     public float4 sheen;
@@ -15,14 +16,17 @@ public struct GpuMaterialLayers {
     public uint4 maps2;
 };
 
-float4 layer_sample(uint binding, float4 uv, bool trace) {
+float4 layer_sample(uint binding, float4 uv, bool trace)
+{
     const float2 coordinates = texture_uv(binding, uv);
     return trace ? sample_material_texture_base_level(binding, coordinates)
-                 : sample_material_texture(binding, coordinates);
+    : sample_material_texture(binding, coordinates);
 }
 
-public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness, float metallic,
-                                 float3 normal, float3 coat_normal, float4 uv, bool trace) {
+public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,
+    float metallic,
+    float3 normal, float3 coat_normal, float4 uv, bool trace)
+{
     PbrSurface result;
     result.base_color = base_color;
     result.roughness = roughness;
@@ -36,17 +40,20 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.coat_roughness = saturate(layers.coat.z * layer_sample(layers.maps0.w, uv, trace).g);
     result.sheen_color = layers.sheen.rgb * layer_sample(layers.maps1.y, uv, trace).rgb;
     result.sheen_roughness = saturate(layers.sheen.w * layer_sample(layers.maps1.z, uv, trace).a);
-    result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, uv, trace).r);
+    result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, uv,
+            trace).r);
     // Khronos volume thickness is a raster approximation. A traced ray uses the actual
     // path length inside the mesh. The positive factor still identifies a closed boundary.
     // The fourth map word stores the instance's geometric-mean scale for the raster slab.
     result.thickness_m = trace ? layers.transmission.y
-                              : layers.transmission.y * layer_sample(layers.maps2.x, uv, false).g * asfloat(layers.maps2.w);
+    : layers.transmission.y * layer_sample(layers.maps2.x, uv, false).g * asfloat(layers.maps2.w);
     result.attenuation_distance_m = layers.transmission.z;
     result.dispersion = layers.transmission.w;
     result.attenuation_color = layers.attenuation.rgb;
-    result.diffuse_transmission = saturate(layers.attenuation.w * layer_sample(layers.maps2.y, uv, trace).a);
-    result.diffuse_transmission_color = layers.diffuse_transmission.rgb * layer_sample(layers.maps2.z, uv, trace).rgb;
+    result.diffuse_transmission = saturate(layers.attenuation.w * layer_sample(layers.maps2.y, uv,
+            trace).a);
+    result.diffuse_transmission_color = layers.diffuse_transmission.rgb * layer_sample(
+        layers.maps2.z, uv, trace).rgb;
     result.unlit = layers.diffuse_transmission.w != 0;
     return result;
 }
