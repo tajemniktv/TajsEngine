@@ -4,6 +4,7 @@
 #include "editor/workspace_layout.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
+#include "engine/ui/text_edit.h"
 
 #include <array>
 #include <functional>
@@ -26,19 +27,12 @@ struct Workspace::State {
         std::wstring_view tooltip{};
         unsigned shortcut = 0;
     };
-    struct Edit {
-        struct Revision {
-            std::wstring text;
-            std::size_t caret;
-            std::size_t anchor;
-        };
+    struct Edit : ui::TextEdit {
+        Edit(std::string name, std::wstring value, std::function<void(std::wstring)> apply)
+            : ui::TextEdit(value), id(std::move(name)), original(std::move(value)), commit(std::move(apply)) {}
         std::string id;
-        std::wstring text;
         std::wstring original;
-        std::size_t caret = 0;
-        std::size_t anchor = 0;
         std::function<void(std::wstring)> commit;
-        std::vector<Revision> undo, redo;
     };
     struct SliderEdit {
         std::string id;
@@ -67,6 +61,7 @@ struct Workspace::State {
     enum LogLevel { All, Debug, Info, Warning, Error };
 
     explicit State(platform::Window &window) : window(window) {}
+    Profile profile;
 
     static Color rgb(unsigned hex) {
         return {((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1};

@@ -1,4 +1,5 @@
 #include "engine/ui/glyph_atlas.h"
+#include "engine/ui/text_layout.h"
 #include "engine/graphics/d3d12/device.h"
 
 #include <algorithm>
@@ -63,10 +64,7 @@ private:
     ULONG references = 1;
 };
 
-GlyphAtlas::GlyphAtlas() {
-    check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
-                             reinterpret_cast<IUnknown **>(dwrite_.GetAddressOf())), "Initialize DirectWrite");
-}
+GlyphAtlas::GlyphAtlas() = default;
 
 const GlyphAtlas::Glyph &GlyphAtlas::glyph(IDWriteFontFace *font, UINT16 index, float em, float dpi) {
     const auto [found, added] = glyphs_.try_emplace(GlyphKey{font, index, em, dpi});
@@ -75,7 +73,7 @@ const GlyphAtlas::Glyph &GlyphAtlas::glyph(IDWriteFontFace *font, UINT16 index, 
     fonts_.try_emplace(font, font);
     DWRITE_GLYPH_RUN single{font, em, 1, &index, nullptr, nullptr, FALSE, 0};
     ComPtr<IDWriteGlyphRunAnalysis> analysis;
-    check(dwrite_->CreateGlyphRunAnalysis(&single, dpi, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
+    check(text_factory().CreateGlyphRunAnalysis(&single, dpi, nullptr, DWRITE_RENDERING_MODE_NATURAL_SYMMETRIC,
                                          DWRITE_MEASURING_MODE_NATURAL, 0, 0, analysis.GetAddressOf()),
           "Rasterize UI glyph");
     constexpr auto texture = DWRITE_TEXTURE_CLEARTYPE_3x1;
@@ -134,26 +132,9 @@ void GlyphAtlas::append_run(const DWRITE_GLYPH_RUN &run, float x, float y, float
 void GlyphAtlas::shape(const DrawCommand &text, float dpi, std::vector<GlyphQuad> &output) {
     output.clear();
     if (text.text.empty() || text.bounds.width <= 0 || text.bounds.height <= 0) return;
-    const LayoutKey key{text.text, text.font_size, text.bounds.width, text.bounds.height, text.semibold};
-    auto layout = layouts_.find(key);
-    if (layout == layouts_.end()) {
-        if (layouts_.size() >= 1024) layouts_.clear();
-        const auto [format, added] = formats_.try_emplace(std::pair{text.font_size, text.semibold});
-        if (added) {
-            check(dwrite_->CreateTextFormat(L"Segoe UI", nullptr,
-                                           text.semibold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-                                           DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, text.font_size,
-                                           L"", format->second.GetAddressOf()), "Create UI font format");
-            format->second->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            format->second->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
-        }
-        ComPtr<IDWriteTextLayout> shaped;
-        check(dwrite_->CreateTextLayout(text.text.data(), static_cast<UINT32>(text.text.size()), format->second.Get(),
-                                        text.bounds.width, text.bounds.height, shaped.GetAddressOf()), "Shape UI text");
-        layout = layouts_.emplace(key, std::move(shaped)).first;
-    }
+    const auto layout = text_layout(text.text, {text.bounds.width, text.bounds.height}, text.font_size, text.semibold);
     Sink sink(*this, dpi, output);
-    const HRESULT result = layout->second->Draw(nullptr, &sink, text.bounds.x, text.bounds.y);
+    const HRESULT result = layout->Draw(nullptr, &sink, text.bounds.x, text.bounds.y);
     if (sink.error) std::rethrow_exception(sink.error);
     check(result, "Draw UI glyphs");
 }

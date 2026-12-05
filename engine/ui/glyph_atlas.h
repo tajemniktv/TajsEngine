@@ -29,6 +29,7 @@ public:
     GlyphAtlas();
     void shape(const DrawCommand &text, float dpi, std::vector<GlyphQuad> &output);
     std::span<const Page> pages() const { return pages_; }
+    std::size_t glyph_count() const { return glyphs_.size(); }
 
 private:
     struct Sink;
@@ -38,13 +39,9 @@ private:
         Rect uv{};
     };
     using GlyphKey = std::tuple<IDWriteFontFace *, unsigned, float, float>;
-    using LayoutKey = std::tuple<std::wstring, float, float, float, bool>;
     const Glyph &glyph(IDWriteFontFace *font, UINT16 index, float em, float dpi);
     void append_run(const DWRITE_GLYPH_RUN &run, float x, float y, float dpi, std::vector<GlyphQuad> &output);
 
-    Microsoft::WRL::ComPtr<IDWriteFactory> dwrite_;
-    std::map<std::pair<float, bool>, Microsoft::WRL::ComPtr<IDWriteTextFormat>> formats_;
-    std::map<LayoutKey, Microsoft::WRL::ComPtr<IDWriteTextLayout>> layouts_;
     std::map<IDWriteFontFace *, Microsoft::WRL::ComPtr<IDWriteFontFace>> fonts_;
     std::map<GlyphKey, Glyph> glyphs_;
     std::vector<Page> pages_;

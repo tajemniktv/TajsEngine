@@ -51,18 +51,28 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
     using Layout = WorkspaceLayout;
     Layout result;
     const int available = client.right - 2 * Layout::gap;
+    auto docks = preferences;
+    if (available < 810) {
+        // A snapped window can fit a dock and the viewport. Share a tab strip
+        // while the window is narrow, preserving the saved dock placements.
+        const auto side = preferences.details_visible ? preferences.details_dock : preferences.outliner_dock;
+        docks.outliner_dock = docks.details_dock = side;
+        if (docks.content_dock != DockSide::Bottom) docks.content_dock = side;
+    }
     const int left_min = focus_viewport ? 0 :
-        gather_dock_panels(result.left_dock, preferences, DockSide::Left, preferences.left_dock_tab);
+        gather_dock_panels(result.left_dock, docks, DockSide::Left, docks.left_dock_tab);
     const int right_min = focus_viewport ? 0 :
-        gather_dock_panels(result.right_dock, preferences, DockSide::Right, preferences.right_dock_tab);
-    const int spare = std::max(0, available - left_min - right_min - Layout::minimum_viewport_width);
+        gather_dock_panels(result.right_dock, docks, DockSide::Right, docks.right_dock_tab);
+    const int min_view = std::clamp(available / 2, 200, Layout::minimum_viewport_width);
+    const int spare = std::max(0, available - left_min - right_min - min_view);
     const int left_extra = left_min ? std::max(0, preferences.left_dock_width + Layout::gap - left_min) : 0;
     const int right_extra = right_min ? std::max(0, preferences.right_dock_width + Layout::gap - right_min) : 0;
     const int extra = left_extra + right_extra;
     const int used = std::min(extra, spare);
     const int left_share = extra > 0 ? used * left_extra / extra : 0;
-    const int left_width = left_min + left_share;
-    const int right_width = right_min + used - left_share;
+    const int dock_limit = std::max(0, available - min_view);
+    const int left_width = std::min(dock_limit, left_min + left_share);
+    const int right_width = std::min(dock_limit - left_width, right_min + used - left_share);
 
     const int top = Layout::dock_top;
     const int bottom = static_cast<int>(client.bottom) - Layout::status_height - Layout::gap;

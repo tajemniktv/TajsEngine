@@ -13,6 +13,7 @@
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
+#include "engine/platform/ui_automation.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
@@ -185,10 +186,17 @@ class Editor {
 public:
     Editor(const std::filesystem::path &assets, const std::filesystem::path &scene, bool warp, bool validation,
            bool ambient_occlusion)
-        : assets_(assets), window_(nullptr), workspace_(window_), graphics_(window_.handle(), warp, validation),
+        : assets_(assets), window_(nullptr), workspace_(window_), automation_(window_.handle()), graphics_(window_.handle(), warp, validation),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           renderer_(graphics_, assets_), compositor_(graphics_, assets_), no_ao_override_(!ambient_occlusion) {
-        window_.set_handler([this](UINT message, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+        window_.set_handler([this](UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
+            if (message == WM_GETOBJECT) {
+                if (const auto result = automation_.object(wparam, lparam, workspace_.semantic_tree())) return result;
+            }
+            if (message == platform::UiAutomation::action_message) {
+                automation_.perform_pending(workspace_.semantic_tree());
+                return 0;
+            }
             if (message == WM_CLOSE) {
                 window_events_.push_back({Action::Close});
                 return 0;
@@ -214,11 +222,12 @@ public:
             const bool handled = workspace_.input(event);
             window_.set_ui_capture(workspace_.input_captured());
             return handled;
-        }, [this](POINT point) { return workspace_.viewport_interactive(dip_point(point)); });
+        }, [this](POINT point) { return workspace_.viewport_interactive(dip_point(point)); },
+        [this] { return workspace_.text_caret(); });
         window_.use_client_caption([this](POINT point) {
             const auto position = dip_point(point);
             return workspace_.caption_interactive(position);
-        });
+        }, [this](POINT point) { return workspace_.caption_maximize(dip_point(point)); });
         std::wstring preference_issue;
         try {
             preferences_path_ = editor_preferences_path();
@@ -244,7 +253,10 @@ public:
 
     void run(const std::filesystem::path &script_path) {
         std::optional<UiScript> script;
-        if (!script_path.empty()) script.emplace(script_path);
+        if (!script_path.empty()) {
+            script.emplace(script_path);
+            compositor_.enable_profiling();
+        }
         UiScriptState script_state;
         window_.show(!script);
         using Clock = platform::MessageTimer::Clock;
@@ -313,9 +325,13 @@ public:
             const bool moving_camera = update_camera(elapsed);
             const bool window_dirty = window_.take_redraw();
             present_dirty_ = workspace_.consume_present_dirty() || window_dirty || present_dirty_;
+            if (present_dirty_ && automation_.requested()) automation_.publish(workspace_.semantic_tree());
             auto script_delay = std::chrono::milliseconds(0);
             if (script) {
                 script_state.path_samples = renderer_.path_samples();
+                script_state.workspace = workspace_.profile();
+                script_state.text = ui::text_layout_stats();
+                script_state.composition = compositor_.stats();
                 if (script->step(workspace_.semantic_tree(), script_state, tick)) {
                     // Apply widget actions through the normal editor event loop before
                     // the script observes the resulting semantic tree.
@@ -1648,6 +1664,7 @@ private:
     std::filesystem::path assets_;
     platform::Window window_;
     Workspace workspace_;
+    platform::UiAutomation automation_;
     graphics::Device graphics_;
     platform::SystemUtilization utilization_;
     Renderer renderer_;

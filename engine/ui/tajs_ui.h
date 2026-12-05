@@ -140,7 +140,7 @@ struct Insets {
 
 enum class InputType {
     PointerMove, PointerDown, PointerUp, PointerCancel, Wheel, KeyDown, KeyUp, Text,
-    FocusGained, FocusLost, PointerEnter, PointerLeave
+    FocusGained, FocusLost, PointerEnter, PointerLeave, CompositionUpdate, CompositionCommit, CompositionEnd
 };
 enum class PointerButton { None, Left, Right, Middle };
 enum class InputReply { Ignored, Handled, Capture, Release };
@@ -156,6 +156,8 @@ struct InputEvent {
     bool control = false;
     bool alt = false;
     unsigned clicks = 1;
+    std::wstring_view text;
+    std::size_t composition_caret = 0;
 };
 
 struct Widget {
@@ -211,6 +213,10 @@ struct SemanticNode {
     bool focused;
     std::vector<Action> actions;
 };
+
+// Installs standard pointer, keyboard, and semantic activation. The host
+// supplies the widget's label, placement, and painting.
+void bind_button(Widget &widget, std::function<void()> activate);
 
 // Route input and apply structural changes on the owning thread. Queue tree
 // replacement from callbacks for the next host update, after input dispatch.

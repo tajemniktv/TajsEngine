@@ -1,4 +1,5 @@
 #include "engine/ui/tajs_ui.h"
+#include "engine/ui/text_edit.h"
 
 #include <cmath>
 #include <iostream>
@@ -42,6 +43,35 @@ void draw_list() {
     expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold,
            "text owns the text run and weight");
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
+}
+
+void text_editing() {
+    const TextLine proportional(L"Wi", 26);
+    const float wide = proportional.caret(1).x;
+    const float narrow = proportional.caret(2).x - wide;
+    expect(wide > narrow * 2, "DirectWrite resolves proportional caret advances");
+    expect(proportional.hit(wide * .8f, 13) == 1, "mouse position hits the trailing half of a wide glyph");
+    const auto ranges = proportional.selection(0, 1);
+    expect(ranges.size() == 1 && std::abs(ranges[0].width - wide) < 1, "selection follows shaped geometry");
+    const TextLine complex(L"a\u0301\U0001f680z", 26);
+    expect(complex.next(0) == 2 && complex.next(2) == 4 && complex.previous(4) == 2,
+           "navigation preserves combining marks and surrogate pairs");
+    TextEdit draft(L"wide selection");
+    draft.anchor = 0;
+    draft.composition = L"\u65e5\u672c";
+    draft.composition_caret = 1;
+    expect(draft.display() == L"\u65e5\u672c" && draft.display_caret() == 1 && draft.text == L"wide selection",
+           "IME composition is a preview of the replacement");
+    draft.composition.clear();
+    draft.checkpoint();
+    draft.replace(L"\u65e5\u672c");
+    expect(draft.restore(false) && draft.text == L"wide selection", "one undo restores the committed selection");
+    expect(draft.restore(true) && draft.text == L"\u65e5\u672c", "one redo reapplies the composed string");
+    TextEdit long_line(L"WWWWWWWWWWWWWWWW");
+    const Rect field{0, 0, 60, 26};
+    long_line.reveal(field);
+    expect(long_line.scroll > 0 && long_line.caret_bounds(field).x < field.right(),
+           "single-line scrolling keeps the caret in view");
 }
 
 void layout_and_scroll() {
@@ -234,6 +264,7 @@ void overlay_and_column() {
 int main() {
     try {
         draw_list();
+        text_editing();
         layout_and_scroll();
         pointer_and_semantics();
         splitter_and_grid();

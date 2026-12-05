@@ -34,8 +34,9 @@ public:
     void set_handler(Handler handler);
     using PointTest = std::function<bool(POINT)>;
     using UiHandler = std::function<bool(const ui::InputEvent &)>;
-    void use_client_caption(PointTest draggable);
-    void set_ui_input(UiHandler input, PointTest scene_hit);
+    using CaretQuery = std::function<std::optional<ui::Rect>()>;
+    void use_client_caption(PointTest draggable, PointTest maximize_button);
+    void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
     void set_scene_region(RECT region) { scene_region_ = region; }
     void focus_scene() { scene_focused_ = true; }
@@ -73,9 +74,11 @@ private:
 
     HWND window_ = nullptr;
     PointTest caption_drag_;
+    PointTest caption_maximize_;
     Handler handler_;
     UiHandler ui_input_;
     PointTest scene_hit_;
+    CaretQuery caret_;
     RECT scene_region_{};
     HACCEL shortcuts_ = nullptr;
     std::array<bool, 256> pressed_{};
@@ -93,6 +96,8 @@ private:
     bool track_mouse_ = false;
     bool scene_focused_ = true;
     bool redraw_ = true;
+    bool ime_composing_ = false;
+    wchar_t lead_surrogate_ = 0;
 };
 
 } // namespace tajs::platform

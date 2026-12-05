@@ -333,8 +333,15 @@ void UiScript::execute(const Command &command, ui::Tree &tree, const UiScriptSta
 
 void UiScript::report(std::string_view operation, const Command &command, const UiScriptState &state,
                       std::string_view extra) const {
-    output_ << std::format(R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{}{}}})",
-                           json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, extra)
+    const auto &workspace = state.workspace;
+    const auto &text = state.text;
+    const auto &composition = state.composition;
+    output_ << std::format(R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
+                           json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples,
+                           workspace.rebuilds, workspace.rebuild_ms, workspace.draws, workspace.draw_ms,
+                           text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
+                           composition.batches, composition.frames, composition.cpu_ms,
+                           composition.gpu_samples, composition.gpu_ms, extra)
             << '\n' << std::flush;
 }
 

@@ -1,0 +1,89 @@
+#include "engine/ui/text_edit.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace tajs::ui {
+namespace {
+Rect place(Rect local, Rect interior, float scroll) {
+    local.x += interior.x - scroll;
+    local.y += interior.y;
+    return local;
+}
+}
+
+TextEdit::TextEdit(std::wstring value) : text(std::move(value)), caret(text.size()) {}
+
+void TextEdit::checkpoint() {
+    if (undo_.size() == 64) undo_.erase(undo_.begin());
+    undo_.push_back({text, caret, anchor});
+    redo_.clear();
+}
+
+void TextEdit::replace(std::wstring_view value) {
+    const auto start = first();
+    text.replace(start, last() - start, value);
+    anchor = caret = start + value.size();
+}
+
+bool TextEdit::restore(bool forward) {
+    auto &from = forward ? redo_ : undo_;
+    auto &to = forward ? undo_ : redo_;
+    if (from.empty()) return false;
+    to.push_back({text, caret, anchor});
+    auto previous = std::move(from.back());
+    from.pop_back();
+    text = std::move(previous.text);
+    caret = previous.caret;
+    anchor = previous.anchor;
+    return true;
+}
+
+std::wstring TextEdit::display() const {
+    auto shown = text;
+    if (!composition.empty()) shown.replace(first(), last() - first(), composition);
+    return shown;
+}
+
+std::size_t TextEdit::display_caret() const {
+    return composition.empty() ? caret : first() + std::min(composition_caret, composition.size());
+}
+
+void TextEdit::reveal(Rect interior) {
+    if (interior.empty()) return;
+    TextLine line(display(), interior.height);
+    const auto x = line.caret(display_caret()).x;
+    if (x < scroll) scroll = x;
+    if (x > scroll + interior.width - 2) scroll = x - interior.width + 2;
+    scroll = std::clamp(scroll, 0.f, std::max(0.f, line.width() - interior.width + 2));
+}
+
+Rect TextEdit::caret_bounds(Rect interior) const {
+    return place(TextLine(display(), interior.height).caret(display_caret()), interior, scroll);
+}
+
+Rect TextEdit::paint(DrawList &out, Rect interior, Color color, Color highlight, Color cursor) const {
+    const auto shown = display();
+    const TextLine line(shown, interior.height);
+    out.push_clip(interior);
+    if (composition.empty()) {
+        for (const auto box : line.selection(first(), last())) {
+            out.rectangle(place(box, interior, scroll), highlight, 2);
+        }
+    }
+    out.text({interior.x - scroll, interior.y, 65536, interior.height}, shown, 13, color);
+    if (!composition.empty()) {
+        for (const auto box : line.selection(first(), first() + composition.size())) {
+            auto underline = place(box, interior, scroll);
+            underline.y += underline.height - 1;
+            underline.height = 1;
+            out.rectangle(underline, cursor);
+        }
+    }
+    const auto result = place(line.caret(display_caret()), interior, scroll);
+    if (caret == anchor || !composition.empty()) out.rectangle(result, cursor);
+    out.pop_clip();
+    return result;
+}
+
+} // namespace tajs::ui

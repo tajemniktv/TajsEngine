@@ -5,10 +5,12 @@
 #include <commdlg.h>
 #include <dwmapi.h>
 #include <hidusage.h>
+#include <imm.h>
 #include <windowsx.h>
 
 #include <algorithm>
 #include <cstddef>
+#include <cmath>
 #include <limits>
 #include <stdexcept>
 #include <utility>
@@ -70,6 +72,7 @@ Window::~Window() {
     ui_input_ = {};
     scene_hit_ = {};
     caption_drag_ = {};
+    caption_maximize_ = {};
     if (shortcuts_) {
         DestroyAcceleratorTable(shortcuts_);
     }
@@ -91,8 +94,9 @@ void Window::set_handler(Handler handler) {
     handler_ = std::move(handler);
 }
 
-void Window::use_client_caption(PointTest draggable) {
+void Window::use_client_caption(PointTest draggable, PointTest maximize_button) {
     caption_drag_ = std::move(draggable);
+    caption_maximize_ = std::move(maximize_button);
     const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
     SetWindowLongPtrW(window_, GWL_STYLE, style & ~WS_CAPTION);
     const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
@@ -101,9 +105,10 @@ void Window::use_client_caption(PointTest draggable) {
                  SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
 }
 
-void Window::set_ui_input(UiHandler input, PointTest scene_hit) {
+void Window::set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret) {
     ui_input_ = std::move(input);
     scene_hit_ = std::move(scene_hit);
+    caret_ = std::move(caret);
 }
 
 void Window::set_ui_capture(bool capture) {
@@ -135,7 +140,7 @@ bool Window::poll() const {
                 continue;
             }
         } else {
-            if (shortcuts_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
+            if (shortcuts_ && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message)) {
                 continue;
             }
         }
@@ -260,10 +265,31 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
         ScreenToClient(window_, &point);
+        if (caption_maximize_ && caption_maximize_(point)) {
+            return HTMAXBUTTON;
+        }
         if (caption_drag_(point)) {
             return HTCAPTION;
         }
         return HTCLIENT;
+    }
+    if (caption_maximize_ && wparam == HTMAXBUTTON &&
+        (message == WM_NCMOUSEMOVE || message == WM_NCLBUTTONDOWN || message == WM_NCLBUTTONUP ||
+         message == WM_NCLBUTTONDBLCLK)) {
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        const auto client_point = MAKELPARAM(point.x, point.y);
+        if (message == WM_NCMOUSEMOVE) {
+            input_message(WM_MOUSEMOVE, 0, client_point);
+            // Windows tracks the nonclient maximize hit to show Snap Layouts.
+            return DefWindowProcW(window_, message, wparam, lparam);
+        }
+        const auto client_message = message == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN;
+        input_message(client_message, client_message == WM_LBUTTONDOWN ? MK_LBUTTON : 0, client_point);
+        return 0;
+    }
+    if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_) {
+        ui_input_({ui::InputType::PointerLeave, {}});
     }
     if (handler_) {
         if (const auto result = handler_(message, wparam, lparam)) {
@@ -303,7 +329,18 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         case WM_GETMINMAXINFO: {
             auto &limits = *reinterpret_cast<MINMAXINFO *>(lparam);
-            limits.ptMinTrackSize = {1000, 680};
+            const UINT dpi = GetDpiForWindow(window_);
+            limits.ptMinTrackSize = {MulDiv(640, dpi ? dpi : 96, 96), MulDiv(440, dpi ? dpi : 96, 96)};
+            MONITORINFO monitor{sizeof(monitor)};
+            if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
+                const auto &work = monitor.rcWork;
+                const LONG width = work.right - work.left;
+                const LONG height = work.bottom - work.top;
+                limits.ptMaxPosition = {work.left - monitor.rcMonitor.left, work.top - monitor.rcMonitor.top};
+                limits.ptMaxSize = {width, height};
+                limits.ptMinTrackSize.x = std::min(limits.ptMinTrackSize.x, width / 2);
+                limits.ptMinTrackSize.y = std::min(limits.ptMinTrackSize.y, height / 2);
+            }
             return 0;
         }
         case WM_PAINT: {
@@ -313,6 +350,7 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
             redraw_ = true;
             return 0;
         }
+        case WM_MOVE:
         case WM_SIZE:
             redraw_ = true;
             return 0;
@@ -423,8 +461,54 @@ std::optional<LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM
     using enum ui::InputType;
     using enum ui::PointerButton;
     const auto over_scene = [&] { return scene_hit_ && scene_hit_(window_point); };
+    const auto ime_update = [&](LPARAM flags) {
+        if (!ui_input_ || !caret_) return false;
+        const auto caret = caret_();
+        if (!caret) return false;
+        const auto context = ImmGetContext(window_);
+        if (!context) return false;
+        struct Release {
+            HWND window;
+            HIMC context;
+            ~Release() { ImmReleaseContext(window, context); }
+        } release{window_, context};
+        const auto composition = [context](DWORD kind) {
+            const auto bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
+            std::wstring value(bytes > 0 ? static_cast<std::size_t>(bytes) / sizeof(wchar_t) : 0, L'\0');
+            if (!value.empty()) {
+                const auto read = ImmGetCompositionStringW(context, kind, value.data(), static_cast<DWORD>(bytes));
+                value.resize(read > 0 ? static_cast<std::size_t>(read) / sizeof(wchar_t) : 0);
+            }
+            return value;
+        };
+        if (flags & GCS_RESULTSTR) {
+            const auto value = composition(GCS_RESULTSTR);
+            if (!value.empty()) ui_input_({.type = CompositionCommit, .position = {}, .text = value});
+        }
+        if (flags & (GCS_COMPSTR | GCS_CURSORPOS)) {
+            const auto value = composition(GCS_COMPSTR);
+            const auto position = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
+            ui_input_({.type = CompositionUpdate, .position = {}, .text = value,
+                       .composition_caret = static_cast<std::size_t>(std::max(0L, position))});
+        }
+        const auto bounds = caret_().value_or(*caret);
+        const float scale = dpi_scale();
+        const POINT insertion{std::lround(bounds.x * scale), std::lround(bounds.bottom() * scale)};
+        CANDIDATEFORM candidate{0, CFS_EXCLUDE, insertion,
+            {insertion.x, std::lround(bounds.y * scale), insertion.x + 1, insertion.y}};
+        ImmSetCandidateWindow(context, &candidate);
+        return true;
+    };
+    const auto route_text = [&](std::wstring_view value) {
+        if (ui_input_ && !value.empty()) ui_input_({.type = Text, .position = {}, .text = value});
+    };
     switch (message) {
         case WM_KEYDOWN:
+            if (wparam == VK_PROCESSKEY || (ime_composing_ &&
+                (wparam == VK_RETURN || wparam == VK_ESCAPE || wparam == VK_TAB ||
+                 wparam == VK_LEFT || wparam == VK_RIGHT || wparam == VK_UP || wparam == VK_DOWN))) {
+                return std::nullopt;
+            }
             if (!route(KeyDown) && scene_focused_ && !shift && !control && !alt &&
                 wparam < pressed_.size() && !(lparam & (1LL << 30))) {
                 pressed_[wparam] = true;
@@ -433,9 +517,33 @@ std::optional<LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM
         case WM_KEYUP:
             route(KeyUp);
             return 0;
-        case WM_CHAR:
-            if (wparam >= L' ') route(Text);
+        case WM_CHAR: {
+            const auto code = static_cast<wchar_t>(wparam);
+            if (code >= 0xd800 && code <= 0xdbff) {
+                lead_surrogate_ = code;
+            } else {
+                const auto lead = std::exchange(lead_surrogate_, wchar_t{});
+                if (code >= 0xdc00 && code <= 0xdfff) {
+                    if (lead) {
+                        const wchar_t pair[]{lead, code};
+                        route_text({pair, 2});
+                    }
+                } else if (code >= L' ' && code != 0x7f) {
+                    route_text({&code, 1});
+                }
+            }
             return 0;
+        }
+        case WM_IME_SETCONTEXT:
+            return DefWindowProcW(window_, message, wparam, lparam & ~ISC_SHOWUICOMPOSITIONWINDOW);
+        case WM_IME_STARTCOMPOSITION:
+            ime_composing_ = ime_update(0);
+            return ime_composing_ ? std::optional<LRESULT>{0} : std::nullopt;
+        case WM_IME_COMPOSITION:
+            return ime_update(lparam) ? std::optional<LRESULT>{0} : std::nullopt;
+        case WM_IME_ENDCOMPOSITION:
+            ime_composing_ = false;
+            return ui_input_ && ui_input_({CompositionEnd, {}}) ? std::optional<LRESULT>{0} : std::nullopt;
         case WM_MOUSEWHEEL:
             route(Wheel);
             return 0;
@@ -508,6 +616,8 @@ std::optional<LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM
             }
             return 0;
         case WM_KILLFOCUS:
+            ime_composing_ = false;
+            lead_surrogate_ = 0;
             cancel_pointer_interaction();
             route(FocusLost);
             return std::nullopt;

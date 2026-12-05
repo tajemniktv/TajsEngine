@@ -22,6 +22,16 @@ Layout invalidation requests a new arrangement, paint, and presentation. Paint i
 
 The Win64 compositor uses DirectWrite to shape text and caches glyph coverage in GPU atlases. It reuses vertex uploads and shader descriptors per command slot. Batches retain painter order and share scissors and texture bindings where adjacent commands agree. The compositor accepts display-space viewport pixels and blends the UI after the scene's display transform. The editor limits scene submissions to one in flight. Window work can skip upcoming scene samples, and work already submitted to the direct queue completes in order.
 
+## Text and display color
+
+The editable line and the glyph renderer share a DirectWrite layout cache. The line uses layout hit-testing for the caret and selection rectangles and uses shaped clusters for navigation and deletion. The editor shows IME preedit at the insertion point and places the Windows candidate window there. Only a committed result enters the edit buffer. Pressing Enter or leaving a numeric property still follows the editor's authoring transaction.
+
+TajsUI intentionally uses SDR, display-encoded colors with straight alpha. Its palette values, scene preview, and asset previews share the display-encoded target. sRGB asset views are re-encoded after sampling. This preserves the current opaque palette and viewport appearance and keeps application UI outside scene exposure. Linear-light composition would change glyph edges and translucent layers. Evaluate that change with matched screenshot comparisons and an explicit linear composition target when introducing HDR or color-managed output.
+
+## Windows accessibility
+
+The window exposes the retained tree to Windows UI Automation. The provider publishes names, roles, stable IDs, screen bounds, enabled and focused state, and supports Invoke and Value where the widget supports activation or editing. Provider actions enter the same window event loop as editor commands. Editable fields currently expose whole values through Value, with no UI Automation TextPattern for character-level navigation.
+
 ## Editor automation
 
 Run `TajsEngine --ui-script steps.tsv` to exercise the editor through semantic actions. The script uses UTF-8 and tab-separated fields. Empty lines and lines starting with `#` are ignored. Commands advance at most once per presented frame so the next step can observe changes queued by the editor.
@@ -41,3 +51,5 @@ A scripted run opens its own editor session without taking foreground focus and 
 Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported actions. Semantic assertions accept `role`, `label`, `value`, `enabled`, or `focused`. Actions use the names reported in the snapshot, such as `activate`, `focus`, `set-value`, and `scroll-into-view`. An action queues the same editor operation as the corresponding widget interaction.
 
 Telemetry includes `presented`, `scene_frames`, and `path_samples`. Use `eq`, `ne`, `lt`, `le`, `gt`, or `ge` to compare the current value with a constant or a value saved by `remember`. This can verify that opening a menu presents a frame without changing the scene frame count. The harness emits one JSON object per line with the command, line number, and telemetry. A failed assertion or rejected action emits an error with its source line.
+
+The `ui` report includes cumulative workspace rebuild and draw-list time, DirectWrite layout-cache hits and misses, layout creation time, resident glyphs and atlas pages, and CPU and completed GPU compositor time. Divide the cumulative times by their corresponding counts for averages. GPU measurements cover the compositor command interval, including glyph transfers when an atlas grows. They exclude scene rendering and presentation wait time.

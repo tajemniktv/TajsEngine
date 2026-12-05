@@ -40,6 +40,10 @@ struct Event {
 
 class Workspace {
 public:
+    struct Profile {
+        std::uint64_t rebuilds = 0, draws = 0;
+        double rebuild_ms = 0, draw_ms = 0;
+    };
     explicit Workspace(platform::Window &window);
     ~Workspace();
     Workspace(const Workspace &) = delete;
@@ -89,7 +93,10 @@ public:
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);
     bool caption_interactive(ui::Point point) const;
+    bool caption_maximize(ui::Point point) const;
+    std::optional<ui::Rect> text_caret() const;
     const ui::DrawList &draw_list();
+    Profile profile() const;
     bool consume_present_dirty();
     bool input(const ui::InputEvent &event);
     bool input_captured() const;

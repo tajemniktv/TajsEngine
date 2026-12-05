@@ -738,6 +738,9 @@ bool Tree::dispatch(const InputEvent &event) {
     case InputType::KeyDown:
     case InputType::KeyUp:
     case InputType::Text:
+    case InputType::CompositionUpdate:
+    case InputType::CompositionCommit:
+    case InputType::CompositionEnd:
         if (event.type == InputType::KeyDown && event.key == escape_key && captured()) {
             cancel();
             return true;
@@ -790,12 +793,37 @@ std::vector<SemanticNode> Tree::semantics() const {
     return nodes;
 }
 
+void bind_button(Widget &widget, std::function<void()> activate) {
+    widget.focusable = true;
+    widget.actions = {Action::Activate, Action::Focus};
+    widget.on_input = [activate](Widget &self, const InputEvent &event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) return InputReply::Capture;
+        if (event.type == InputType::PointerUp && event.button == PointerButton::Left && self.captured) {
+            if (self.bounds.contains(event.position)) activate();
+            return InputReply::Release;
+        }
+        if (event.type == InputType::KeyDown && (event.key == 13 || event.key == 32)) {
+            activate();
+            return InputReply::Handled;
+        }
+        return InputReply::Ignored;
+    };
+    widget.on_action = [activate = std::move(activate)](Widget &, Action action, std::wstring_view) {
+        if (action != Action::Activate) return false;
+        activate();
+        return true;
+    };
+}
+
 bool Tree::perform(std::string_view id, Action action, std::wstring_view value) {
     Route route;
     if (!find_route(root_, id, route)) {
         return false;
     }
     auto *widget = route.back();
+    if (std::ranges::any_of(route, [](const Widget *item) { return !item->enabled || !item->visible; })) {
+        return false;
+    }
     if (action == Action::Focus) {
         return focus(id);
     }

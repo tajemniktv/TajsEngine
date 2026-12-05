@@ -18,6 +18,14 @@ using namespace ui;
 namespace {
 constexpr std::array pane_names{L"Outliner", L"Details", L"Content"};
 constexpr ui::Rect viewport_tools{7, 7, 344, 33};
+constexpr float full_toolbar_width = 1160;
+constexpr float compact_title_width = 980;
+constexpr float title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 464); }
+
+ui::Rect viewport_toolbar(ui::Rect viewport) {
+    return {viewport.x + viewport_tools.x, viewport.y + viewport_tools.y,
+            std::max(0.f, std::min(viewport_tools.width, viewport.width - 14)), viewport_tools.height};
+}
 
 std::wstring percentage(int value) {
     return value < 0 ? L"\u2014" : std::format(L"{}%", value);
@@ -43,18 +51,6 @@ WorkspacePreferences &show_dock(WorkspacePreferences &layout, DockPanel panel, s
 
 std::string action_id(Action action) { return std::format("command.{}", static_cast<unsigned>(action)); }
 
-std::size_t previous_character(std::wstring_view text, std::size_t position) {
-    if (position == 0) return 0;
-    --position;
-    const wchar_t code = text[position];
-    return position && code >= 0xdc00 && code <= 0xdfff ? position - 1 : position;
-}
-
-std::size_t next_character(std::wstring_view text, std::size_t position) {
-    if (position >= text.size()) return text.size();
-    const wchar_t code = text[position];
-    return position + 1 < text.size() && code >= 0xd800 && code <= 0xdbff ? position + 2 : position + 1;
-}
 } // namespace
 
 std::wstring Workspace::State::number(float value) { return std::format(L"{:.6g}", value); }
@@ -111,8 +107,6 @@ Workspace::State::Item &Workspace::State::button(Item &parent, std::string id, B
                                                 Role role, std::wstring value) {
     auto item = node(std::move(id), role, b, std::move(title));
     item.enabled = enabled;
-    item.focusable = true;
-    item.actions = {ui::Action::Activate, ui::Action::Focus};
     item.value = std::move(value);
     item.on_paint = [active](const Item &self, DrawList &out) {
         const auto fill = active ? accent : (self.hovered ? selected : field);
@@ -124,23 +118,7 @@ Workspace::State::Item &Workspace::State::button(Item &parent, std::string id, B
         if (!self.value.empty() && self.role == Role::Toggle) title += L"  " + self.value;
         caption(out, b, title, !self.enabled ? muted : active ? canvas : text);
     };
-    item.on_input = [activate](Item &self, const InputEvent &event) {
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) return InputReply::Capture;
-        if (event.type == InputType::PointerUp && event.button == PointerButton::Left && self.captured) {
-            if (inside(self.bounds, event.position)) activate();
-            return InputReply::Release;
-        }
-        if (event.type == InputType::KeyDown && (event.key == VK_RETURN || event.key == VK_SPACE)) {
-            activate();
-            return InputReply::Handled;
-        }
-        return InputReply::Ignored;
-    };
-    item.on_action = [activate](Item &, ui::Action action, std::wstring_view) {
-        if (action != ui::Action::Activate) return false;
-        activate();
-        return true;
-    };
+    ui::bind_button(item, std::move(activate));
     if (!item.label.empty() && !item.value.empty() && item.role != Role::Toggle) tooltips[item.id] = item.value;
     return parent.add(std::move(item));
 }
@@ -201,30 +179,40 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
         surface(out, self.bounds, field, self.focused);
         const auto b = Box{self.bounds.x + 6, self.bounds.y, self.bounds.width - 12, self.bounds.height};
         const auto *current = edit && edit->id == self.id ? &*edit : nullptr;
-        if (current && current->anchor != current->caret) {
-            const float start = 7.0f * static_cast<float>(std::min(current->anchor, current->caret));
-            const float end = 7.0f * static_cast<float>(std::max(current->anchor, current->caret));
-            out.push_clip(b);
-            surface(out, {b.x + start, b.y + 4, end - start, b.height - 8}, selected);
-            out.pop_clip();
-        }
-        const auto contents = current ? std::wstring_view(current->text) : std::wstring_view(self.value);
-        caption(out, b, contents.empty() && !current ? std::wstring_view(self.label) : contents,
-                contents.empty() || !self.enabled ? muted : text);
-        if (current && current->anchor == current->caret) {
-            const float x = 7.0f * static_cast<float>(current->caret);
-            if (x < b.width) surface(out, {b.x + x, b.y + 5, 1, b.height - 10}, accent);
+        if (current && !b.empty()) {
+            current->paint(out, b, text, selected, accent);
+        } else {
+            caption(out, b, self.value.empty() ? self.label : self.value, self.value.empty() || !self.enabled ? muted : text);
         }
     };
     item.on_input = [this, value, commit, live_edit](Item &self, const InputEvent &event) {
+        const auto b = Box{self.bounds.x + 6, self.bounds.y, self.bounds.width - 12, self.bounds.height};
         if (event.type == InputType::FocusGained ||
             (event.type == InputType::PointerDown && event.button == PointerButton::Left)) {
             if (!edit || edit->id != self.id) {
                 commit_edit(false);
-                edit = Edit{self.id, value, value, value.size(), 0,
-                            live_edit ? std::function<void(std::wstring)>{[](auto) {}} : commit, {}, {}};
-                request();
+                edit.emplace(self.id, value, live_edit ? std::function<void(std::wstring)>{[](auto) {}} : commit);
             }
+            if (event.type == InputType::PointerDown && edit->composition.empty()) {
+                const ui::TextLine line(edit->text, b.height);
+                edit->caret = line.hit(event.position.x - b.x + edit->scroll, event.position.y - b.y);
+                if (!event.shift) edit->anchor = edit->caret;
+                if (event.clicks > 1 && !edit->text.empty()) {
+                    auto first = std::min(edit->caret, edit->text.size() - 1);
+                    auto last = first + 1;
+                    const bool word = std::iswalnum(edit->text[first]) || edit->text[first] == L'_';
+                    const auto matches = [word](wchar_t c) { return (std::iswalnum(c) || c == L'_') == word; };
+                    while (first && matches(edit->text[first - 1])) --first;
+                    while (last < edit->text.size() && matches(edit->text[last])) ++last;
+                    edit->anchor = first;
+                    edit->caret = last;
+                }
+                edit->reveal(b);
+                request(false);
+                return event.clicks > 1 ? InputReply::Handled : InputReply::Capture;
+            }
+            edit->reveal(b);
+            request(false);
             return InputReply::Handled;
         }
         if (!edit || edit->id != self.id) return InputReply::Ignored;
@@ -233,20 +221,26 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
             return InputReply::Handled;
         }
         auto &entry = *edit;
-        const auto remember = [&] {
-            if (entry.undo.size() == 64) entry.undo.erase(entry.undo.begin());
-            entry.undo.push_back({entry.text, entry.caret, entry.anchor});
-            entry.redo.clear();
-        };
-        const auto replace = [&](std::wstring_view replacement) {
-            auto start = std::min(entry.anchor, entry.caret);
-            entry.text.replace(start, std::max(entry.anchor, entry.caret) - start, replacement);
-            entry.anchor = entry.caret = start + replacement.size();
-        };
+        if (event.type == InputType::PointerUp && self.captured) return InputReply::Release;
+        if (event.type == InputType::PointerMove && self.captured && entry.composition.empty()) {
+            const ui::TextLine line(entry.text, b.height);
+            entry.caret = line.hit(event.position.x - b.x + entry.scroll, event.position.y - b.y);
+            entry.reveal(b);
+            request(false);
+            return InputReply::Handled;
+        }
         bool changed = false;
-        if (event.type == InputType::Text && event.character >= L' ' && !event.control && !event.alt) {
-            remember();
-            replace(std::wstring_view(&event.character, 1));
+        if (event.type == InputType::CompositionUpdate) {
+            entry.composition = event.text;
+            entry.composition_caret = event.composition_caret;
+        } else if (event.type == InputType::CompositionEnd) {
+            entry.composition.clear();
+        } else if (event.type == InputType::CompositionCommit ||
+                   (event.type == InputType::Text && (!event.text.empty() || event.character >= L' '))) {
+            entry.composition.clear();
+            entry.checkpoint();
+            entry.replace(event.type == InputType::CompositionCommit || !event.text.empty()
+                              ? event.text : std::wstring_view(&event.character, 1));
             changed = true;
         } else if (event.type == InputType::KeyDown) {
             switch (event.key) {
@@ -258,12 +252,12 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
                     return InputReply::Handled;
                 case VK_LEFT:
                     entry.caret = !event.shift && entry.caret != entry.anchor ? std::min(entry.caret, entry.anchor) :
-                                  previous_character(entry.text, entry.caret);
+                                  ui::TextLine(entry.text, b.height).previous(entry.caret);
                     if (!event.shift) entry.anchor = entry.caret;
                     break;
                 case VK_RIGHT:
                     entry.caret = !event.shift && entry.caret != entry.anchor ? std::max(entry.caret, entry.anchor) :
-                                  next_character(entry.text, entry.caret);
+                                  ui::TextLine(entry.text, b.height).next(entry.caret);
                     if (!event.shift) entry.anchor = entry.caret;
                     break;
                 case VK_HOME:
@@ -283,8 +277,8 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
                     const auto first = std::min(entry.anchor, entry.caret);
                     const auto last = std::max(entry.anchor, entry.caret);
                     if (last > first && write_clipboard(std::wstring_view(entry.text).substr(first, last - first)) && event.key == 'X') {
-                        remember();
-                        replace({});
+                        entry.checkpoint();
+                        entry.replace({});
                         changed = true;
                     }
                     break;
@@ -293,40 +287,29 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
                     if (!event.control) return InputReply::Ignored;
                     const auto pasted = read_clipboard();
                     if (!pasted.empty()) {
-                        remember();
-                        replace(pasted);
+                        entry.checkpoint();
+                        entry.replace(pasted);
                         changed = true;
                     }
                     break;
                 }
                 case 'Z': case 'Y': {
                     if (!event.control) return InputReply::Ignored;
-                    const bool redo = event.key == 'Y' || event.shift;
-                    auto &from = redo ? entry.redo : entry.undo;
-                    auto &to = redo ? entry.undo : entry.redo;
-                    if (!from.empty()) {
-                        to.push_back({entry.text, entry.caret, entry.anchor});
-                        auto revision = std::move(from.back());
-                        from.pop_back();
-                        entry.text = std::move(revision.text);
-                        entry.anchor = revision.anchor;
-                        entry.caret = revision.caret;
-                        changed = true;
-                    }
+                    changed = entry.restore(event.key == 'Y' || event.shift);
                     break;
                 }
                 case VK_BACK:
                     if (entry.anchor == entry.caret && !entry.caret) return InputReply::Handled;
-                    remember();
-                    if (entry.anchor == entry.caret) entry.anchor = previous_character(entry.text, entry.caret);
-                    replace({});
+                    entry.checkpoint();
+                    if (entry.anchor == entry.caret) entry.anchor = ui::TextLine(entry.text, b.height).previous(entry.caret);
+                    entry.replace({});
                     changed = true;
                     break;
                 case VK_DELETE:
                     if (entry.anchor == entry.caret && entry.caret == entry.text.size()) return InputReply::Handled;
-                    remember();
-                    if (entry.anchor == entry.caret) entry.anchor = next_character(entry.text, entry.caret);
-                    replace({});
+                    entry.checkpoint();
+                    if (entry.anchor == entry.caret) entry.anchor = ui::TextLine(entry.text, b.height).next(entry.caret);
+                    entry.replace({});
                     changed = true;
                     break;
                 default: return InputReply::Ignored;
@@ -334,12 +317,18 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
         } else {
             return InputReply::Ignored;
         }
+        entry.reveal(b);
+        self.value = entry.text;
         if (changed && live_edit) commit(entry.text);
-        request();
+        request(false);
         return InputReply::Handled;
     };
-    item.on_action = [commit](Item &, ui::Action action, std::wstring_view value) {
+    item.on_action = [this, commit](Item &self, ui::Action action, std::wstring_view value) {
         if (action != ui::Action::SetValue) return false;
+        if (edit && edit->id == self.id) {
+            commit_edit(true);
+            tree.focus({});
+        }
         commit(std::wstring(value));
         return true;
     };
@@ -542,12 +531,25 @@ void Workspace::State::build_header(Item &root) {
     auto &title = region(root, "workspace.title", Role::Group, {0, 0, width, 44}, L"Title bar", header);
     label(title, "title.brand", {16, 0, 140, 44}, L"T  TajsEngine", text, true);
     command(title, {171, 8, 72, 28}, L"File  \u2304", Action::Open);
-    label(title, "title.project", {std::max(254.0f, width * .5f - 110), 0, 200, 44}, project_name);
-    const float controls = width - 464;
+    if (width >= full_toolbar_width) {
+        command(title, {252, 8, 67, 28}, L"Save", Action::Save);
+        auto &undo = command(title, {326, 8, 36, 28}, L"\u21b6", Action::Undo, can_undo);
+        tooltips[undo.id] = L"Undo (Ctrl+Z)";
+        auto &redo = command(title, {368, 8, 36, 28}, L"\u21b7", Action::Redo, can_redo);
+        tooltips[redo.id] = L"Redo (Ctrl+Y)";
+        button(title, "title.add", {412, 8, 74, 28}, L"+ Add  \u2304", [this] { send({Action::AddMenu}); });
+    }
+    const float controls = title_tools_start(width);
+    const float label_x = std::max(width >= full_toolbar_width ? 506.f : 254.f, width * .5f - 110);
+    if (controls > label_x + 90) {
+        label(title, "title.project", {label_x, 0, std::min(200.f, controls - label_x - 10), 44}, project_name);
+    }
     command(title, {controls, 8, 57, 28}, L"Focus", Action::ToggleViewportFocus, true, focus_viewport);
     command(title, {controls + 63, 8, 68, 28}, L"Editor", Action::EditorSettings);
     command(title, {controls + 137, 8, 63, 28}, L"Layout", Action::LayoutMenu);
-    command(title, {controls + 206, 8, 127, 28}, L"Scene settings", Action::Settings, true, page == Panel::SceneSettings);
+    if (width >= compact_title_width) {
+        command(title, {controls + 206, 8, 127, 28}, L"Scene settings", Action::Settings, true, page == Panel::SceneSettings);
+    }
     button(title, "title.minimize", {width - 118, 8, 32, 28}, L"\u2212", [this] {
         PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
     }).value = L"Minimize window";
@@ -565,7 +567,7 @@ void Workspace::State::build_header(Item &root) {
         const auto active = project.scenes[i] == active_scene;
         active_found |= active;
         if (active && dirty) name += L" *";
-        const float tab_width = std::clamp(31.0f + static_cast<float>(name.size()) * 7, 68.0f, 150.0f);
+        const float tab_width = std::clamp(23.0f + TextLine(name, 27).width(), 68.0f, 150.0f);
         if (x + tab_width > width - 100) break;
         button(tabs, "scene.tab." + utf8(project.scenes[i].generic_wstring()), {x, 2, tab_width, 27}, std::move(name),
                [this, i] { send({Action::OpenProjectScene, static_cast<int>(i)}); }, true, active, Role::Tab);
@@ -597,11 +599,12 @@ void Workspace::State::build_viewport(Item &root) {
         out.image(self.bounds, Workspace::viewport_texture);
     };
     root.add(std::move(image));
-    auto &bar = region(root, "viewport.toolbar", Role::Group,
-                       {v.x + viewport_tools.x, v.y + viewport_tools.y, viewport_tools.width, viewport_tools.height},
-                       L"Viewport controls", header);
+    const auto toolbar_bounds = viewport_toolbar(v);
+    auto &bar = region(root, "viewport.toolbar", Role::Group, toolbar_bounds, L"Viewport controls", header);
+    bar.clip_children = true;
     const auto output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
-    auto &output_button = command(bar, {3, 3, 167, 27}, std::wstring(L"Output  ") + output, Action::ViewModeMenu);
+    const float output_width = std::clamp(toolbar_bounds.width - (move_tool ? 174 : 113), 64.f, 167.f);
+    auto &output_button = command(bar, {3, 3, output_width, 27}, std::wstring(L"Output  ") + output, Action::ViewModeMenu);
     output_button.value = output;
     tooltips[output_button.id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame.output).legend);
     const auto icon = [&](Box b, Action action, std::wstring glyph, std::wstring name, std::wstring hint, bool enabled, bool active) {
@@ -613,11 +616,11 @@ void Workspace::State::build_viewport(Item &root) {
             caption(out, {b.x + 9, b.y, b.width - 12, b.height}, glyph, self.enabled ? active ? canvas : text : muted);
         };
     };
-    icon({175, 3, 30, 27}, Action::SelectTool, L"\u2196", L"Select", L"Select tool (V)", true, !move_tool);
-    icon({210, 3, 30, 27}, Action::MoveTool, L"\u2725", L"Move", L"Move tool (G)", true, move_tool);
-    icon({245, 3, 32, 27}, Action::FrameSelection, L"\u25a3", L"Frame selection", L"Frame selection (F)", selection >= 0, false);
+    icon({output_width + 8, 3, 30, 27}, Action::SelectTool, L"\u2196", L"Select", L"Select tool (V)", true, !move_tool);
+    icon({output_width + 43, 3, 30, 27}, Action::MoveTool, L"\u2725", L"Move", L"Move tool (G)", true, move_tool);
+    icon({output_width + 78, 3, 32, 27}, Action::FrameSelection, L"\u25a3", L"Frame selection", L"Frame selection (F)", selection >= 0, false);
     if (move_tool) {
-        command(bar, {282, 3, 58, 27}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
+        command(bar, {output_width + 115, 3, 58, 27}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
         tooltips[action_id(Action::ToggleTransformSpace)] = L"Toggle local or world transform axes (L)";
     }
     const float badge_y = top.y + 5;
@@ -739,6 +742,7 @@ void Workspace::State::build_menu(Item &root) {
 
 void Workspace::State::arrange_workspace() {
     if (!rebuild) return;
+    const auto begin = std::chrono::steady_clock::now();
     rebuild = false;
     tooltips.clear();
     const RECT client{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
@@ -755,9 +759,14 @@ void Workspace::State::arrange_workspace() {
     if (const auto b = box(regions_.diagnostics); b.width > 0) build_diagnostics(root, b);
     build_chrome(root);
     build_menu(root);
+    if (modal) {
+        for (auto &child : root.children) child->enabled = false;
+    }
     build_modal(root);
     tree.replace(std::move(root));
     tree.arrange({0, 0, width, height});
+    ++profile.rebuilds;
+    profile.rebuild_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     if (!pending_focus.empty()) {
         const auto id = std::exchange(pending_focus, {});
         tree.focus(id);
@@ -784,23 +793,39 @@ bool Workspace::viewport_interactive(Point point) {
     auto &s = *state_;
     const auto v = viewport_rect();
     return !s.modal && s.menu_id.empty() && State::inside(v, point) &&
-        !State::inside({v.x + viewport_tools.x, v.y + viewport_tools.y, viewport_tools.width, viewport_tools.height}, point);
+        !State::inside(viewport_toolbar(v), point);
 }
 
 bool Workspace::caption_interactive(Point p) const {
     return !state_->modal && state_->menu_id.empty() && p.y >= 0 && p.y < 44 &&
-        !(p.y >= 7 && p.y < 37 && ((p.x >= 170 && p.x < 244) || p.x >= state_->width - 464));
+        !(p.y >= 7 && p.y < 37 &&
+          ((p.x >= 170 && p.x < (state_->width >= full_toolbar_width ? 487.f : 244.f)) ||
+           p.x >= title_tools_start(state_->width)));
+}
+
+bool Workspace::caption_maximize(Point p) const {
+    return !state_->modal && state_->menu_id.empty() &&
+        State::inside({state_->width - 80, 8, 32, 28}, p);
+}
+
+std::optional<ui::Rect> Workspace::text_caret() const {
+    const auto &s = *state_;
+    const auto *focus = s.tree.focused();
+    if (!s.edit || !focus || focus->id != s.edit->id) return std::nullopt;
+    const auto b = focus->bounds;
+    return s.edit->caret_bounds({b.x + 6, b.y, b.width - 12, b.height});
 }
 
 const DrawList &Workspace::draw_list() {
     auto &s = *state_;
     s.arrange_workspace();
     if (s.repaint || (s.tree.dirty() & Dirty::Paint) != Dirty::None) {
+        const auto begin = std::chrono::steady_clock::now();
         s.draws.clear();
         s.tree.draw(s.draws);
         if (const auto *hover = s.tree.hovered(); hover && s.tooltip_visible && hover->id == s.hovered_tooltip) {
             if (const auto tip = s.tooltips.find(hover->id); tip != s.tooltips.end()) {
-                const float width = std::min(s.width - 8, std::clamp(static_cast<float>(tip->second.size()) * 7 + 14, 80.0f, 450.0f));
+                const float width = std::min(s.width - 8, std::clamp(TextLine(tip->second, 27).width() + 14, 80.0f, 450.0f));
                 const State::Box b{std::clamp(hover->bounds.x, 4.0f, std::max(4.0f, s.width - width - 4)),
                                    std::min(hover->bounds.bottom() + 4, s.height - 35), width, 28};
                 State::surface(s.draws, b, State::header, true);
@@ -809,9 +834,13 @@ const DrawList &Workspace::draw_list() {
         }
         s.tree.clear_dirty(Dirty::Paint);
         s.repaint = false;
+        ++s.profile.draws;
+        s.profile.draw_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     }
     return s.draws;
 }
+
+Workspace::Profile Workspace::profile() const { return state_->profile; }
 
 bool Workspace::consume_present_dirty() {
     auto &s = *state_;
@@ -1085,7 +1114,7 @@ void Workspace::show_open_menu() {
     s.open_menu("menu.file", {171, 8, 72, 28}, {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save),
         entry(Action::SaveAs), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo),
         entry(Action::OpenLab), entry(Action::AddMenu, L"Add object\u2026"), entry(Action::ProjectScenes, L"Project scenes\u2026"),
-        entry(Action::UseCamera, L"Set scene camera from viewport")});
+        entry(Action::Settings, L"Scene settings"), entry(Action::UseCamera, L"Set scene camera from viewport")});
 }
 
 void Workspace::show_add_menu() {
@@ -1093,7 +1122,9 @@ void Workspace::show_add_menu() {
     const auto entry = [&s](Action action, std::wstring name, bool enabled = true) {
         return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s.send({action}); }, enabled};
     };
-    s.open_menu("menu.add", {171, 8, 72, 28}, {entry(Action::AddBox, L"Box"), entry(Action::AddColumn, L"Column"),
+    auto anchor = Rect{171, 8, 72, 28};
+    if (const auto *add = s.tree.find("title.add")) anchor = add->bounds;
+    s.open_menu("menu.add", anchor, {entry(Action::AddBox, L"Box"), entry(Action::AddColumn, L"Column"),
         entry(Action::AddGroup, L"Group"), entry(Action::AddPointLight, L"Point light"), entry(Action::AddSpotLight, L"Spotlight"),
         entry(Action::ImportAsset, L"Import glTF mesh\u2026", !s.assets_busy)});
 }

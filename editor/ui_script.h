@@ -1,6 +1,9 @@
 #pragma once
 
 #include "engine/ui/tajs_ui.h"
+#include "engine/ui/text_layout.h"
+#include "engine/ui/d3d12_compositor.h"
+#include "editor/workspace.h"
 
 #include <chrono>
 #include <cstdint>
@@ -17,6 +20,9 @@ struct UiScriptState {
     std::uint64_t presented = 0;
     std::uint64_t scene_frames = 0;
     unsigned path_samples = 0;
+    Workspace::Profile workspace;
+    ui::TextLayoutStats text;
+    ui::CompositionStats composition;
 };
 
 // A synchronous local test harness. The host owns event dispatch and only

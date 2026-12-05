@@ -1,6 +1,7 @@
 #include "engine/ui/d3d12_compositor.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
 #include "engine/ui/glyph_atlas.h"
@@ -8,6 +9,7 @@
 #include <algorithm>
 #include <array>
 #include <bit>
+#include <chrono>
 #include <cmath>
 #include <cstddef>
 #include <cstring>
@@ -75,6 +77,10 @@ struct D3D12Compositor::Impl {
         std::size_t capacity = 0;
     };
     std::array<VertexUpload, graphics::CommandQueue::slot_count> vertex_uploads;
+    std::array<std::optional<graphics::GpuTimestamps>, graphics::CommandQueue::slot_count> timers;
+    std::array<bool, graphics::CommandQueue::slot_count> timer_submitted{};
+    CompositionStats totals;
+    bool profiling = false;
     std::vector<GpuAtlas> pages;
     std::vector<Vertex> vertices;
     std::vector<Batch> batches;
@@ -204,6 +210,20 @@ struct D3D12Compositor::Impl {
     void record(ID3D12GraphicsCommandList &commands, D3D12_CPU_DESCRIPTOR_HANDLE dest,
                 unsigned width, unsigned height, float scale, const DrawList &list, std::span<const ImageBinding> images) {
         if (!width || !height || scale <= 0) return;
+        const auto begin = std::chrono::steady_clock::now();
+        const auto slot = device.command_slot();
+        auto &timer = timers[slot];
+        if (profiling && !timer) timer.emplace(device, 1);
+        if (timer && timer_submitted[slot]) {
+            std::array<double, 1> elapsed{};
+            std::array<bool, 1> available{};
+            timer->read(elapsed, available);
+            if (available.front()) {
+                ++totals.gpu_samples;
+                totals.gpu_ms += elapsed.front();
+            }
+        }
+        if (timer) timer->stamp(commands, 0);
         constexpr float clear[]{0.10f, 0.10f, 0.157f, 1.0f};
         commands.ClearRenderTargetView(dest, clear, 0, nullptr);
         vertices.clear();
@@ -232,13 +252,15 @@ struct D3D12Compositor::Impl {
                      scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius);
             }
         }
-        if (vertices.empty()) return;
+        if (vertices.empty()) {
+            if (timer) finish_stats(commands, *timer, slot, begin);
+            return;
+        }
         if (1 + images.size() + atlas.pages().size() > descriptors_per_frame) {
             throw std::length_error("TajsUI descriptor capacity exceeded.");
         }
         auto uploads = upload_atlas(commands);
         const auto data = std::as_bytes(std::span(vertices));
-        const auto slot = device.command_slot();
         auto &vertex_upload = vertex_uploads[slot];
         if (vertex_upload.capacity < data.size()) {
             const auto capacity = std::bit_ceil(std::max<std::size_t>(64 * 1024, data.size()));
@@ -290,6 +312,19 @@ struct D3D12Compositor::Impl {
             commands.SetGraphicsRootDescriptorTable(0, {gpu.ptr + (base + batch.descriptor) * UINT64(descriptor_size)});
             commands.DrawInstanced(batch.count, 1, batch.first, 0);
         }
+        if (timer) finish_stats(commands, *timer, slot, begin);
+    }
+
+    void finish_stats(ID3D12GraphicsCommandList &commands, graphics::GpuTimestamps &timer, unsigned slot,
+                      std::chrono::steady_clock::time_point begin) {
+        timer.stamp(commands, 1);
+        timer.resolve(commands);
+        timer_submitted[slot] = true;
+        ++totals.frames;
+        totals.cpu_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+        totals.atlas_pages = atlas.pages().size();
+        totals.glyphs = atlas.glyph_count();
+        totals.batches = batches.size();
     }
 };
 
@@ -309,5 +344,8 @@ void D3D12Compositor::record(ID3D12GraphicsCommandList &commands, D3D12_CPU_DESC
                              std::span<const ImageBinding> images) {
     impl_->record(commands, destination, width, height, dpi_scale, draw_list, images);
 }
+
+CompositionStats D3D12Compositor::stats() const { return impl_->totals; }
+void D3D12Compositor::enable_profiling() { impl_->profiling = true; }
 
 } // namespace tajs::ui

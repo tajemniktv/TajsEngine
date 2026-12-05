@@ -1,0 +1,143 @@
+#include "engine/ui/text_layout.h"
+#include "engine/graphics/d3d12/device.h"
+
+#include <algorithm>
+#include <chrono>
+#include <map>
+#include <tuple>
+
+namespace tajs::ui {
+namespace {
+using Microsoft::WRL::ComPtr;
+using graphics::check;
+using LayoutKey = std::tuple<std::wstring, float, float, float, bool>;
+
+struct Cache {
+    ComPtr<IDWriteFactory> factory;
+    std::map<std::pair<float, bool>, ComPtr<IDWriteTextFormat>> formats;
+    std::map<LayoutKey, ComPtr<IDWriteTextLayout>> layouts;
+    TextLayoutStats stats;
+    Cache() {
+        check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
+                                 reinterpret_cast<IUnknown **>(factory.GetAddressOf())), "Initialize DirectWrite");
+    }
+};
+
+Cache &cache() {
+    thread_local Cache value;
+    return value;
+}
+
+std::vector<DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout &layout, std::size_t maximum) {
+    if (!maximum) return {};
+    std::vector<DWRITE_CLUSTER_METRICS> values(maximum);
+    UINT32 count = 0;
+    check(layout.GetClusterMetrics(values.data(), static_cast<UINT32>(values.size()), &count), "Read text clusters");
+    values.resize(count);
+    return values;
+}
+}
+
+IDWriteFactory &text_factory() { return *cache().factory.Get(); }
+TextLayoutStats text_layout_stats() { return cache().stats; }
+
+ComPtr<IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font, bool semibold) {
+    auto &data = cache();
+    LayoutKey key{std::wstring(text), std::max(1.f, size.width), std::max(1.f, size.height), font, semibold};
+    if (const auto found = data.layouts.find(key); found != data.layouts.end()) {
+        ++data.stats.hits;
+        return found->second;
+    }
+    const auto begin = std::chrono::steady_clock::now();
+    if (data.layouts.size() >= 1024) data.layouts.clear();
+    const auto [format, added] = data.formats.try_emplace(std::pair{font, semibold});
+    if (added) {
+        check(data.factory->CreateTextFormat(L"Segoe UI", nullptr,
+              semibold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
+              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font, L"", format->second.GetAddressOf()),
+              "Create UI text format");
+        format->second->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
+        format->second->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+    }
+    ComPtr<IDWriteTextLayout> layout;
+    check(data.factory->CreateTextLayout(text.data() ? text.data() : L"", static_cast<UINT32>(text.size()),
+          format->second.Get(), std::get<1>(key), std::get<2>(key), layout.GetAddressOf()), "Shape UI text");
+    for (const wchar_t character : text) {
+        WORD direction = 0;
+        GetStringTypeW(CT_CTYPE2, &character, 1, &direction);
+        if (direction == C2_LEFTTORIGHT) break;
+        if (direction == C2_RIGHTTOLEFT) {
+            layout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+            // Edit lines use a wide shaping box and scroll it explicitly. Keep
+            // right-to-left paragraphs on the same physical text origin.
+            layout->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+            break;
+        }
+    }
+    DWRITE_TEXT_METRICS shaped{};
+    check(layout->GetMetrics(&shaped), "Measure shaped UI text");
+    ++data.stats.misses;
+    data.stats.creation_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
+    return data.layouts.emplace(std::move(key), std::move(layout)).first->second;
+}
+
+TextLine::TextLine(std::wstring_view text, float height, float font)
+    : layout(text_layout(text, {65536, height}, font)), length(text.size()) {}
+
+Rect TextLine::caret(std::size_t position) const {
+    DWRITE_HIT_TEST_METRICS metrics{};
+    FLOAT x = 0, y = 0;
+    const bool at_end = position >= length && length != 0;
+    const auto index = static_cast<UINT32>(at_end ? length - 1 : std::min(length, position));
+    check(layout->HitTestTextPosition(index, at_end, &x, &y, &metrics), "Locate text caret");
+    return {x,y,1,metrics.height};
+}
+
+std::size_t TextLine::hit(float x, float y) const {
+    BOOL trailing = FALSE, inside = FALSE;
+    DWRITE_HIT_TEST_METRICS metrics{};
+    check(layout->HitTestPoint(x, y, &trailing, &inside, &metrics), "Hit-test text");
+    return std::min(length, static_cast<std::size_t>(metrics.textPosition) + (trailing ? metrics.length : 0));
+}
+
+std::size_t TextLine::previous(std::size_t position) const {
+    std::size_t start = 0;
+    for (const auto &cluster : clusters(*layout.Get(), length)) {
+        if (start + cluster.length >= position) return start;
+        start += cluster.length;
+    }
+    return start;
+}
+
+std::size_t TextLine::next(std::size_t position) const {
+    std::size_t end = 0;
+    for (const auto &cluster : clusters(*layout.Get(), length)) {
+        end += cluster.length;
+        if (end > position) return end;
+    }
+    return length;
+}
+
+std::vector<Rect> TextLine::selection(std::size_t first, std::size_t last) const {
+    if (last <= first) return {};
+    std::vector<DWRITE_HIT_TEST_METRICS> metrics;
+    UINT32 count = 0;
+    const auto start = static_cast<UINT32>(first);
+    const auto extent = static_cast<UINT32>(last - first);
+    const auto size_result = layout->HitTestTextRange(start, extent, 0, 0, nullptr, 0, &count);
+    if (size_result != E_NOT_SUFFICIENT_BUFFER) check(size_result, "Measure text-selection rectangles");
+    if (!count) return {};
+    metrics.resize(count);
+    check(layout->HitTestTextRange(start, extent, 0, 0, metrics.data(), count, &count), "Locate text-selection rectangles");
+    std::vector<Rect> result;
+    for (const auto &metric : metrics) result.push_back({metric.left, metric.top, metric.width, metric.height});
+    return result;
+}
+
+float TextLine::width() const {
+    DWRITE_TEXT_METRICS metrics{};
+    check(layout->GetMetrics(&metrics), "Measure UI text");
+    return metrics.widthIncludingTrailingWhitespace;
+}
+
+} // namespace tajs::ui
