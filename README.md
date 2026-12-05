@@ -25,11 +25,12 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
 | Top scene tabs or Scenes | Switch between scenes in the active project. The active tab marks unsaved changes, and switching prompts before leaving an edited scene |
 | Add / Parent | Create objects, lights, or groups. Reparent from the Outliner while preserving world placement |
-| Content or Ctrl+Space | Open the searchable project asset panel to import, place, or reimport glTF/GLB |
+| Content (bottom left) or Ctrl+Space | Open the searchable project asset panel to import, place, or reimport glTF/GLB |
 | Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
 | Layout / F11 | Place or hide panels, choose a preset, or enter temporary viewport focus. Panels on the same side share tabs. Drag a dock divider to resize it |
 | Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
+| Move arrows, World / Local, or L | Drag a labeled axis or switch its coordinate space. Drag the center handle to move on the ground plane |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
 | Details → Edit material | Edit materials directly in the Surface, Optics, and Textures tabs |
@@ -52,7 +53,7 @@ See the [editor UI contracts](docs/editor-ui.md) for reusable controls, design t
 
 The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
 
-The strip below the viewport explains the selected view’s colors or values and reports the effective renderer provider and any fallback. GPU timing describes the last completed frame. In Path Reference, the viewport reports progress in samples per pixel.
+The view picker explains each output. The viewport shows timings for the last completed frame and reports an effective fallback when one is needed. In Path Reference, the viewport reports progress in samples per pixel.
 
 Editor and capture sessions write a UTF-8 log under `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\logs`. Logs include application, asset, scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entries.
 
@@ -69,11 +70,13 @@ Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON repor
 
 Use `--scene FILE` to open or capture a project, native scene, or glTF/GLB. The textured scene in the Lab shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
 
-Use the same roughness edit as the Details panel from the command line. The entity ID is the number after `id` in a saved scene, and roughness ranges from 0 to 1.
+Use `--list-properties` to discover keys for file-based authoring. The entity ID is the number after `id` in a saved scene. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\scene.scene --set-roughness 42 0.35 --save-scene .\roughness-study.scene
+.\cmake-build-release\TajsEngine.exe --scene .\scene.scene --set-property 42 material.roughness 0.35 --set-property 42 transform.position.x "125 cm" --save-scene .\study.scene
 ```
+
+See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.
 
 Use **File → Save Project** to persist changes to the asset catalog. **Reimport** refreshes geometry and inherited material properties on matching instances in the active scene. It preserves authored instance properties. Child position fields are relative to the parent. Deleting a parent promotes its children while preserving their world placement.
 

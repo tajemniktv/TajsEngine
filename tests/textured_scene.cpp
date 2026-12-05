@@ -1,3 +1,4 @@
+#include "engine/platform/image.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/renderer/materials/material_textures.h"
 
@@ -127,6 +128,10 @@ void check_textured_primitives(renderer::Renderer &viewer) {
         0x02, 0x05, 0x89, 0xd8, 0xce, 0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
         0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
+    const auto preview = platform::decode_texture_image(stripes, 2);
+    require(preview.width == 1 && preview.height == 2 &&
+                preview.pixels == Pixels{255, 0, 0, 255, 0, 255, 0, 255},
+            "Texture thumbnails must retain aspect ratio, RGBA channel order and top-down rows after scaling.");
     constexpr unsigned side = 80;
     viewer.resize(side, side);
     scene::SceneDocument document;

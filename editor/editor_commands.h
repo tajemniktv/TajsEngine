@@ -1,10 +1,8 @@
 #pragma once
 
-#include <windows.h>
-
 #include <span>
 #include <string>
-#include <vector>
+#include <string_view>
 
 namespace tajs::editor {
 
@@ -23,22 +21,15 @@ enum class Action : unsigned {
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
     EditMaterial, ResetMaterial, MaterialSurface = 613, MaterialTextures, MaterialOptics = 620,
-    CommitMaterialProperty
+    CommitMaterialProperty, ToggleTransformSpace = 630
 };
-
-enum class CommandScope { Menu, Workspace, Viewport };
 
 struct EditorCommand {
     Action action;
-    const wchar_t *label;
-    CommandScope scope = CommandScope::Menu;
-    WORD key = 0;
-    BYTE modifiers = 0;
-    const wchar_t *shortcut = L"";
+    std::wstring_view label;
 };
 
 std::span<const EditorCommand> editor_commands();
-std::vector<ACCEL> editor_accelerators();
 std::wstring command_menu_label(Action action);
 
 } // namespace tajs::editor

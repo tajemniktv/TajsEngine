@@ -33,6 +33,9 @@ scene::EntityId pick_object(const scene::SceneDocument &document, const scene::C
                             float x, float y, float width, float height);
 std::optional<DirectX::XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y,
                                             float width, float height, float elevation);
+std::optional<DirectX::XMFLOAT3> viewport_plane_point(const scene::Camera &camera, DirectX::XMFLOAT2 pixel,
+                                                     DirectX::XMFLOAT2 viewport, DirectX::XMFLOAT3 point,
+                                                     DirectX::XMFLOAT3 normal);
 std::wstring wide(std::string_view text);
 std::string utf8(std::wstring_view text);
 

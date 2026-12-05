@@ -151,6 +151,8 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     const auto preview_ps = load_shader(assets / "PreviewPixel.dxil");
     const auto outline_vs = load_shader(assets / "OutlineVertex.dxil");
     const auto outline_ps = load_shader(assets / "OutlinePixel.dxil");
+    const auto overlay_vs = load_shader(assets / "OverlayVertex.dxil");
+    const auto overlay_ps = load_shader(assets / "OverlayPixel.dxil");
     const auto occlusion_ps = load_shader(assets / "AmbientOcclusion.dxil");
     const auto ray_ao_ps = load_material_shader("RayAmbientOcclusion.dxil");
     const auto surface_vs = load_shader(assets / "SurfaceVertex.dxil");
@@ -263,6 +265,11 @@ FramePipelines::FramePipelines(graphics::Device &graphics, const std::filesystem
     desc.RTVFormats[0] = Device::color_format;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&outline_pipeline_)), "Create selection outline pipeline");
+    desc.VS = bytecode(overlay_vs);
+    desc.PS = bytecode(overlay_ps);
+    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
+    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&overlay_pipeline_)), "Create viewport overlay pipeline");
 }
 
 } // namespace tajs::renderer

@@ -21,7 +21,7 @@ struct WorkspaceLayout {
     static constexpr int scene_tabs_height = 31;
     static constexpr int dock_top = toolbar_height + scene_tabs_height;
     static constexpr int viewport_bar_height = 40;
-    static constexpr int viewport_footer_height = 53;
+    static constexpr int viewport_footer_height = 32;
     static constexpr int status_height = 27;
     static constexpr int gap = 7;
     static constexpr int minimum_outliner = 182;

@@ -34,6 +34,7 @@ add_library(tajs_engine STATIC
     renderer/transport/ray_acceleration.cpp
     renderer/transport/ray_scene.cpp
     renderer/visibility/frustum_culling.cpp
+    scene/authoring.cpp
     scene/document.cpp
     scene/material_edit.cpp
     scene/transforms.cpp

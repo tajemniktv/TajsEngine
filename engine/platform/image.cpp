@@ -49,7 +49,7 @@ private:
 
 } // namespace
 
-RgbaImage decode_texture_image(std::span<const std::uint8_t> encoded) {
+RgbaImage decode_texture_image(std::span<const std::uint8_t> encoded, unsigned maximum_output_extent) {
     const GUID *container = nullptr;
     if (std::ranges::starts_with(encoded, png_signature)) {
         container = &GUID_ContainerFormatPng;
@@ -83,9 +83,20 @@ RgbaImage decode_texture_image(std::span<const std::uint8_t> encoded) {
     if (image.width == 0 || image.height == 0 || image.width > max_texture_extent || image.height > max_texture_extent) {
         throw std::invalid_argument("A texture image must have dimensions between 1 and 16384 pixels.");
     }
+    auto *source = static_cast<IWICBitmapSource *>(frame.Get());
+    ComPtr<IWICBitmapScaler> scaler;
+    const auto longest = std::max(image.width, image.height);
+    if (maximum_output_extent != 0 && maximum_output_extent < longest) {
+        image.width = std::max(1u, image.width * maximum_output_extent / longest);
+        image.height = std::max(1u, image.height * maximum_output_extent / longest);
+        check_decode(factory->CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
+        check_decode(scaler->Initialize(source, image.width, image.height, WICBitmapInterpolationModeFant),
+                     "Could not resize the texture preview.");
+        source = scaler.Get();
+    }
     ComPtr<IWICFormatConverter> converter;
     check_decode(factory->CreateFormatConverter(&converter), "Could not create the texture pixel format converter.");
-    check_decode(converter->Initialize(frame.Get(), GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
+    check_decode(converter->Initialize(source, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone,
                                        nullptr, 0.0, WICBitmapPaletteTypeCustom),
                  "Could not extract RGBA pixels from the texture image.");
     const unsigned stride = image.width * 4;

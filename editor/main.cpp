@@ -2,8 +2,11 @@
 
 #include "editor/editor.h"
 #include "editor/render_preferences.h"
+#include "editor/scene_tools.h"
 #include "engine/core/log.h"
 #include "engine/platform/atomic_file.h"
+#include "engine/scene/authoring.h"
+#include "engine/scene/material_properties.h"
 #include "tools/capture/capture.h"
 
 #include <charconv>
@@ -30,16 +33,12 @@ void open_application_log(bool validation) noexcept {
     }
 }
 
-struct RoughnessEdit {
-    tajs::scene::EntityId entity;
-    float value;
-};
-
 struct Options {
     tajs::capture::CaptureOptions capture;
-    std::optional<RoughnessEdit> roughness;
+    std::vector<tajs::scene::PropertyEdit> edits;
     std::filesystem::path save_scene;
     bool help = false;
+    bool list_properties = false;
 };
 
 template<class Number>
@@ -76,9 +75,18 @@ unsigned positive_number(std::wstring_view value, unsigned maximum, const char *
     return static_cast<unsigned>(result);
 }
 
+tajs::scene::EntityId entity_id(std::wstring_view value) {
+    const auto id = parse_ascii_number<tajs::scene::EntityId>(value, "Entity ID must be a nonzero decimal integer.");
+    if (id == 0) {
+        throw std::runtime_error("Entity ID must be a nonzero decimal integer.");
+    }
+    return id;
+}
+
 Options parse_options(int argc, wchar_t **argv) {
     Options options;
     auto &capture = options.capture;
+    bool legacy_roughness = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring_view flag(argv[index]);
         if (flag == L"--scene" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-scene") {
@@ -95,16 +103,26 @@ Options parse_options(int argc, wchar_t **argv) {
                 options.save_scene = argv[index];
             }
         } else if (flag == L"--set-roughness") {
-            if (index + 2 >= argc || options.roughness) {
+            if (index + 2 >= argc || legacy_roughness) {
                 throw std::runtime_error("--set-roughness requires one entity ID and one roughness.");
             }
-            const auto entity = parse_ascii_number<tajs::scene::EntityId>(
-                argv[++index], "Entity ID must be a nonzero decimal integer.");
-            if (entity == 0) {
-                throw std::runtime_error("Entity ID must be a nonzero decimal integer.");
+            const auto entity = entity_id(argv[++index]);
+            const auto value = std::wstring_view(argv[++index]);
+            static_cast<void>(parse_ascii_number<float>(value, "Roughness must be a number between 0 and 1."));
+            options.edits.push_back({entity, "material.roughness", tajs::editor::utf8(value)});
+            legacy_roughness = true;
+        } else if (flag == L"--set-property" || flag == L"--reset-property") {
+            const bool set = flag == L"--set-property";
+            if (argc - index <= (set ? 3 : 2)) {
+                throw std::runtime_error(set ? "--set-property expects ENTITY PROPERTY VALUE."
+                                             : "--reset-property expects ENTITY PROPERTY.");
             }
-            const auto roughness = parse_ascii_number<float>(argv[++index], "Roughness must be a number between 0 and 1.");
-            options.roughness = RoughnessEdit{entity, roughness};
+            const auto entity = entity_id(argv[++index]);
+            auto property = tajs::editor::utf8(argv[++index]);
+            auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
+            options.edits.push_back({entity, std::move(property), std::move(value)});
+        } else if (flag == L"--list-properties") {
+            options.list_properties = true;
         } else if (flag == L"--warp") {
             capture.warp = true;
         } else if (flag == L"--validate") {
@@ -168,15 +186,34 @@ std::filesystem::path assets_directory() {
     return std::filesystem::path(executable).parent_path() / L"assets";
 }
 
-void apply_roughness(const Options &options) {
+void write_property_list(std::ostream &out) {
+    using namespace tajs::scene;
+    constexpr std::array kinds{"number", "linear_rgb", "boolean", "path"};
+    constexpr std::array units{"-", "m", "cd/m2"};
+    out << "property\ttype\tunit\treset\nname\tstring\t-\tfalse\n";
+    for (const auto property : local_position_properties) {
+        out << property << "\tnumber\tm\tfalse\n";
+    }
+    for (const auto &material : material_properties) {
+        out << "material." << material.name << '\t' << kinds[static_cast<unsigned>(material.kind)]
+            << '\t' << units[static_cast<unsigned>(material.unit)] << "\ttrue\n";
+    }
+}
+
+void apply_edits(const Options &options) {
     const auto &input = options.capture.scene;
     const auto &output = options.save_scene;
-    if (input.empty() || output.empty() || !options.roughness) {
-        throw std::runtime_error("--set-roughness requires both --scene and --save-scene.");
+    if (input.empty() || output.empty() || options.edits.empty()) {
+        throw std::runtime_error("Property authoring requires --scene, at least one property edit, and --save-scene.");
     }
     auto document = tajs::scene::read_scene(input);
-    const auto [entity, value] = *options.roughness;
-    tajs::scene::set_material_roughness(document, entity, value);
+    for (const auto &edit : options.edits) {
+        try {
+            tajs::scene::apply_property_edit(document, edit);
+        } catch (const std::exception &error) {
+            throw std::runtime_error(std::format("Entity {} property '{}': {}", edit.entity, edit.property, error.what()));
+        }
+    }
     tajs::scene::save_scene_file(output, document);
 }
 } // namespace
@@ -189,20 +226,28 @@ int wmain(int argc, wchar_t **argv) {
         const auto &capture = options.capture;
         if (options.help) {
             std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
-            std::cout << "TajsEngine --scene FILE --set-roughness ENTITY_ID VALUE --save-scene FILE\n";
+            std::cout << "TajsEngine --scene FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
+            std::cout << "TajsEngine --list-properties\n";
             std::cout << "FILE may be a .tajsproject, .scene, .gltf or .glb file. --save-scene writes a .scene file.\n";
+            return 0;
+        }
+        if (options.list_properties) {
+            if (argc != 2) {
+                throw std::runtime_error("--list-properties is a standalone command.");
+            }
+            write_property_list(std::cout);
             return 0;
         }
         open_application_log(capture.validation);
         logging_attempted = true;
         const bool has_capture_options = !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
             capture.technique || capture.output || capture.width != 1280 || capture.height != 720;
-        if (options.roughness || !options.save_scene.empty()) {
+        if (!options.edits.empty() || !options.save_scene.empty()) {
             if (has_capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
                 !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.warp || capture.validation) {
-                throw std::runtime_error("--set-roughness must be used without rendering or viewport options.");
+                throw std::runtime_error("Property edits must be used without rendering or viewport options.");
             }
-            apply_roughness(options);
+            apply_edits(options);
             return 0;
         }
         if (capture.capture_directory.empty() && !capture.gpu_frustum_culling) {

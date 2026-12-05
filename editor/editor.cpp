@@ -1,15 +1,19 @@
 #include "editor/editor.h"
 
+#include "editor/property_widgets.h"
 #include "editor/editor_commands.h"
+#include "editor/editor_shortcuts.h"
 #include "editor/editor_settings_window.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
+#include "editor/translate_gizmo.h"
 #include "editor/ui_dialog.h"
 #include "editor/workspace.h"
 #include "engine/assets/gltf.h"
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
+#include "engine/scene/authoring.h"
 #include "engine/scene/units.h"
 
 #include <algorithm>
@@ -55,11 +59,16 @@ struct HistoryEntry {
 
 struct Move {
     Edit before;
-    XMFLOAT3 ground_start;
+    scene::EntityId entity;
+    std::variant<XMFLOAT3, TranslateConstraint> constraint;
     XMFLOAT3 object_start;
     XMFLOAT3 last_position;
     bool changed = false;
 };
+
+bool distinct_position(XMFLOAT3 a, XMFLOAT3 b) {
+    return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z) > 0.0001f;
+}
 
 enum class AssetOperation { Place, Reimport };
 
@@ -279,7 +288,14 @@ public:
             }
             last_frame = frame_start;
             renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
-            renderer_.draw(camera_, frame_, FrameDestination::Window, selection_bounds_ ? &*selection_bounds_ : nullptr);
+            const XMFLOAT2 viewport{static_cast<float>(size.cx), static_cast<float>(size.cy)};
+            overlay_.clear();
+            if (const auto gizmo = viewport_gizmo(viewport)) {
+                const auto axis = move_ ? std::get_if<TranslateConstraint>(&move_->constraint) : nullptr;
+                draw_translate_gizmo(*gizmo, viewport, axis ? std::optional{axis->axis} : std::nullopt, overlay_);
+            }
+            renderer_.draw(camera_, frame_, FrameDestination::Window,
+                           selection_bounds_ ? &*selection_bounds_ : nullptr, overlay_);
             ready_frame_event = nullptr;
             const auto path_samples = renderer_.path_samples();
             const float displayed_fps = preferences_.realtime_viewport && displayed_frame_seconds > 0.0
@@ -614,10 +630,20 @@ private:
 
     void sync_outline(int index) {
         selection_bounds_.reset();
+        selection_world_.reset();
         if (index >= 0 && !viewport_scene_.is_hidden(index)) {
             const scene::SceneTransforms transforms(current_.document);
-            selection_bounds_ = scene::object_bounds(current_.document.objects[index], transforms.world(index));
+            const auto world = transforms.world(index);
+            selection_bounds_ = scene::object_bounds(current_.document.objects[index], world);
+            XMStoreFloat4x4(&selection_world_.emplace(), world);
         }
+    }
+
+    std::optional<TranslateGizmo> viewport_gizmo(XMFLOAT2 viewport) const {
+        if (!move_tool_ || !selection_world_ || frame_.output == Output::ShadowMap) {
+            return std::nullopt;
+        }
+        return make_translate_gizmo(camera_, XMLoadFloat4x4(&*selection_world_), viewport, local_translate_);
     }
 
     void frame_selection() {
@@ -809,13 +835,9 @@ private:
         auto document = current_.document;
         auto *object = selection >= 0 ? &document.objects[selection] : nullptr;
         if (field == static_cast<unsigned>(Field::Name) && object) {
-            auto &name = object->name;
-            const auto updated = utf8(value);
-            if (name == updated) {
-                return;
+            if (scene::set_entity_name(document, object->id, utf8(value))) {
+                change(std::move(document), current_.selection);
             }
-            name = updated;
-            change(std::move(document), current_.selection);
             return;
         }
         const unsigned first_axis = static_cast<unsigned>(Field::X);
@@ -835,10 +857,18 @@ private:
         if (field < first_axis || field > last_light_value) {
             return;
         }
+        if (object && field < first_size) {
+            if (scene::set_local_position_component(document, object->id, field - first_axis, utf8(value))) {
+                change(std::move(document), current_.selection);
+            } else {
+                sync_inspector();
+            }
+            return;
+        }
         const bool local_light = object && scene::is_local_light(object->shape);
         const bool light_field = field >= first_light_value;
         const bool dimension = field >= first_size && field < roughness;
-        const bool distance = object && (field < first_size || field == static_cast<unsigned>(Field::LightRange) ||
+        const bool distance = object && (field == static_cast<unsigned>(Field::LightRange) ||
                                           (dimension && object->shape != Shape::Mesh));
         float *component = nullptr;
         if (light_field) {
@@ -848,8 +878,7 @@ private:
         } else if (dimension && object && !local_light) {
             component = &axis(object->size, field - first_size);
         } else if (field < first_size) {
-            auto &position = object ? object->position : document.direction_to_light;
-            component = &axis(position, field - first_axis);
+            component = &axis(document.direction_to_light, field - first_axis);
         }
         if (!component || displayed_value(*component, distance) == value) {
             return;
@@ -877,22 +906,13 @@ private:
         const auto &metadata = scene::material_property_metadata(property);
         const bool distance = metadata.unit == scene::MaterialPropertyUnit::Meters;
         auto value = scene::material_property_value(object, property);
-        if (auto *toggle = std::get_if<bool>(&value)) {
-            *toggle = !*toggle;
-        } else {
-            auto &channel = metadata.kind == scene::MaterialPropertyKind::Color
-                            ? axis(std::get<XMFLOAT3>(value), component) : std::get<float>(value);
-            if (displayed_value(channel, distance) == text) {
-                return false;
-            }
-            const auto next = distance ? scene::parse_distance_meters(utf8(text))
-                                       : number_from(text, std::numeric_limits<float>::max());
-            if (next == channel) {
-                return false;
-            }
-            channel = next;
+        if (const auto *toggle = std::get_if<bool>(&value)) {
+            return scene::set_material_property(document, object.id, property, !*toggle);
         }
-        return scene::set_material_property(document, object.id, property, value);
+        const auto channel = metadata.kind == scene::MaterialPropertyKind::Color
+                             ? axis(std::get<XMFLOAT3>(value), component) : std::get<float>(value);
+        return displayed_value(channel, distance) != text &&
+               scene::set_material_component(document, object.id, property, component, utf8(text));
     }
 
     void edit_material_property(const Event &event) {
@@ -906,8 +926,17 @@ private:
             return;
         }
         const auto &metadata = scene::material_property_metadata(property);
+        const auto widget = static_cast<MaterialWidgetCommand>(event.index);
         if (metadata.kind == scene::MaterialPropertyKind::Texture) {
-            edit_material_texture(property);
+            edit_material_texture(object, property, widget);
+        } else if (metadata.kind == scene::MaterialPropertyKind::Color && widget == MaterialWidgetCommand::PickColor) {
+            const auto color = std::get<XMFLOAT3>(scene::material_property_value(object, property));
+            if (const auto chosen = pick_linear_color(window_.handle(), color)) {
+                auto document = current_.document;
+                if (scene::set_material_property(document, object.id, property, *chosen)) {
+                    change(std::move(document), current_.selection);
+                }
+            }
         } else {
             auto document = current_.document;
             if (set_material_value(document, object, property, static_cast<unsigned>(event.index), event.value)) {
@@ -942,25 +971,21 @@ private:
         }
     }
 
-    void edit_material_texture(scene::MaterialProperty property) {
-        const int index = selection_index();
-        if (index < 0 || !scene::material_property_available(current_.document.objects[index], property)) {
-            return;
-        }
-        const auto &object = current_.document.objects[index];
-        const auto operation = workspace_.material_texture_menu(object, property);
-        using TextureAction = Workspace::MaterialTextureAction;
+    void edit_material_texture(const SceneObject &object, scene::MaterialProperty property, MaterialWidgetCommand widget) {
+        using enum MaterialWidgetCommand;
         std::filesystem::path source;
-        if (operation == TextureAction::Choose) {
+        if (widget == ChooseTexture) {
             source = window_.select_material_texture();
             if (source.empty()) {
                 return;
             }
-        } else if (operation == TextureAction::None) {
+        } else if (widget == ClearTexture && !scene::material_texture(object, property).image) {
+            return;
+        } else if (widget != ClearTexture && widget != ResetTexture) {
             return;
         }
         auto document = current_.document;
-        const bool changed = operation == TextureAction::Reset
+        const bool changed = widget == ResetTexture
                              ? scene::reset_material_property(document, object.id, property)
                              : scene::set_material_texture(document, object.id, property, source);
         if (changed) {
@@ -1109,6 +1134,15 @@ private:
                 sync_view();
                 SetFocus(window_.viewport());
                 break;
+            case Action::ToggleTransformSpace:
+                if (move_tool_) {
+                    local_translate_ = !local_translate_;
+                    workspace_.set_transform_space(local_translate_);
+                    workspace_.set_status(local_translate_ ? L"Move along local axes" : L"Move along world axes");
+                    redraw_ = true;
+                    SetFocus(window_.viewport());
+                }
+                break;
             case Action::AddGroup: add(Shape::Group); break;
             case Action::ChooseParent: workspace_.show_parent_menu(current_.document, selection_index()); break;
             case Action::SetParent: parent_selection(event.index); break;
@@ -1139,7 +1173,7 @@ private:
                     scene::has_geometry(current_.document.objects[index].shape)) {
                     auto document = current_.document;
                     const auto &object = document.objects[index];
-                    if (const auto chosen = workspace_.pick_color(object.material.base_color);
+                    if (const auto chosen = pick_linear_color(window_.handle(), object.material.base_color);
                         chosen && scene::set_material_property(document, object.id, scene::MaterialProperty::BaseColor, *chosen)) {
                         change(std::move(document), current_.selection);
                     }
@@ -1307,8 +1341,8 @@ private:
                 dispatch({Action::SetOutput, static_cast<int>(viewport_outputs[index])});
             }
         }
-        for (const auto &command : editor_commands()) {
-            if (command.scope == CommandScope::Viewport && window_.take_key(command.key)) {
+        for (const auto &command : viewport_shortcuts()) {
+            if (window_.take_key(command.key)) {
                 dispatch({command.action, command.action == Action::ToggleObjectVisibility ? selection_index() : 0});
             }
         }
@@ -1332,10 +1366,8 @@ private:
     }
 
     void handle_pointer(platform::PointerEvent event, SIZE size) {
-        const auto x = static_cast<float>(event.point.x);
-        const auto y = static_cast<float>(event.point.y);
-        const auto width = static_cast<float>(size.cx);
-        const auto height = static_cast<float>(size.cy);
+        const XMFLOAT2 pixel{static_cast<float>(event.point.x), static_cast<float>(event.point.y)};
+        const XMFLOAT2 viewport{static_cast<float>(size.cx), static_cast<float>(size.cy)};
         if (event.phase == PointerPhase::Cancel) {
             finish_move(true);
         } else if (event.phase == PointerPhase::Press) {
@@ -1343,36 +1375,27 @@ private:
                 workspace_.set_status(L"The shadow map uses the light's view. Select objects in the Outliner.");
                 return;
             }
-            select({pick_object(viewport_scene_.document(current_.document), camera_, x, y, width, height)});
-            if (const int index = selection_index(); move_tool_ && index >= 0) {
-                const scene::SceneTransforms transforms(current_.document);
-                const auto position = transforms.position(index);
-                if (auto start = ground_point(camera_, x, y, width, height, position.y)) {
-                    move_ = Move{current_, *start, position, position};
+            if (const auto gizmo = viewport_gizmo(viewport)) {
+                if (const auto axis = begin_axis_drag(*gizmo, camera_, pixel, viewport)) {
+                    move_ = Move{current_, current_.selection.id, *axis, gizmo->origin, gizmo->origin};
+                    redraw_ = true;
+                    return;
+                }
+                if (hit_gizmo_center(*gizmo, pixel)) {
+                    begin_ground_drag(gizmo->origin, pixel, viewport);
+                    return;
                 }
             }
+            select({pick_object(viewport_scene_.document(current_.document), camera_,
+                                pixel.x, pixel.y, viewport.x, viewport.y)});
+            if (move_tool_ && selection_world_) {
+                const auto &position = *selection_world_;
+                begin_ground_drag({position._41, position._42, position._43}, pixel, viewport);
+            }
         } else if (move_) {
-            if (auto point = ground_point(camera_, x, y, width, height, move_->object_start.y)) {
-                const auto &start = move_->object_start;
-                const auto &ground = move_->ground_start;
-                const XMFLOAT3 next{start.x + point->x - ground.x, start.y, start.z + point->z - ground.z};
-                const auto &last = move_->last_position;
-                if (std::abs(next.x - last.x) + std::abs(next.z - last.z) > 0.0001f) {
-                    try {
-                        auto document = current_.document;
-                        scene::set_world_position(document, current_.selection.id, next);
-                        publish_scene(document, renderer::frame_needs_ray_scene(frame_));
-                        current_.document = std::move(document);
-                        move_->last_position = next;
-                        move_->changed = std::abs(next.x - start.x) + std::abs(next.z - start.z) > 0.0001f;
-                        const int index = selection_index();
-                        sync_outline(index);
-                        workspace_.update_drag(current_.document.objects[index].position, dirty());
-                        redraw_ = true;
-                    } catch (const std::exception &error) {
-                        workspace_.set_status(wide(error.what()));
-                    }
-                }
+            if (const auto next = drag_position(*move_, pixel, viewport);
+                next && distinct_position(*next, move_->last_position)) {
+                update_move(*next);
             }
             if (event.phase == PointerPhase::Release) {
                 finish_move(false);
@@ -1380,18 +1403,70 @@ private:
         }
     }
 
+    void begin_ground_drag(XMFLOAT3 origin, XMFLOAT2 pixel, XMFLOAT2 viewport) {
+        if (const auto start = ground_point(camera_, pixel.x, pixel.y, viewport.x, viewport.y, origin.y)) {
+            move_ = Move{current_, current_.selection.id, *start, origin, origin};
+        }
+    }
+
+    std::optional<XMFLOAT3> drag_position(const Move &move, XMFLOAT2 pixel, XMFLOAT2 viewport) const {
+        if (const auto axis = std::get_if<TranslateConstraint>(&move.constraint)) {
+            return translate_on_axis(*axis, move.object_start, camera_, pixel, viewport);
+        }
+        const auto &start = move.object_start;
+        if (const auto point = ground_point(camera_, pixel.x, pixel.y, viewport.x, viewport.y, start.y)) {
+            const auto &ground = std::get<XMFLOAT3>(move.constraint);
+            return XMFLOAT3{start.x + point->x - ground.x, start.y, start.z + point->z - ground.z};
+        }
+        return std::nullopt;
+    }
+
+    void update_move(XMFLOAT3 next) {
+        const int index = selection_index({move_->entity});
+        if (index < 0) {
+            return;
+        }
+        try {
+            const auto &start = move_->object_start;
+            const bool changed = distinct_position(next, start);
+            auto document = changed ? current_.document : move_->before.document;
+            if (changed) {
+                scene::set_world_position(document, move_->entity, next);
+            }
+            publish_scene(document, renderer::frame_needs_ray_scene(frame_));
+            current_.document = std::move(document);
+            move_->last_position = changed ? next : start;
+            move_->changed = changed;
+            sync_outline(index);
+            workspace_.update_drag(current_.document.objects[index].position, dirty());
+            const auto &world = move_->last_position;
+            const auto format = [&](float meters) { return scene::format_distance_meters(meters, preferences_.always_meters); };
+            const auto axis = std::get_if<TranslateConstraint>(&move_->constraint);
+            const auto mode = !axis ? L"XZ" : local_translate_ ? L"Local" : L"World";
+            const auto handle = !axis ? std::wstring{} : std::wstring(1, L"XYZ"[axis->axis]);
+            workspace_.set_status(std::format(L"{} {}    World position  X {}   Y {}   Z {}",
+                                              mode, handle, format(world.x), format(world.y), format(world.z)));
+            redraw_ = true;
+        } catch (const std::exception &error) {
+            workspace_.set_status(wide(error.what()));
+        }
+    }
+
     void finish_move(bool cancel) {
         if (!move_) {
             return;
         }
+        if (cancel && move_->changed) {
+            publish_scene(move_->before.document, renderer::frame_needs_ray_scene(frame_));
+        }
         auto move = std::move(*move_);
         move_.reset();
-        if (cancel) {
+        if (cancel && move.changed) {
             current_ = std::move(move.before);
-            publish_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
         } else if (move.changed) {
             current_.revision = record_edit(std::move(move.before), current_.selection);
         }
+        workspace_.set_status({});
         sync_document();
     }
 
@@ -1404,6 +1479,8 @@ private:
     std::deque<HistoryEntry> undo_, redo_;
     std::optional<Move> move_;
     std::optional<Bounds> selection_bounds_;
+    std::optional<XMFLOAT4X4> selection_world_;
+    std::vector<OverlayTriangle> overlay_;
     std::unordered_set<scene::EntityId> hidden_objects_;
     ViewportScene viewport_scene_;
     Camera camera_, bookmark_;
@@ -1421,6 +1498,7 @@ private:
     EditorSettingsWindow settings_window_;
     std::filesystem::path preferences_path_;
     bool move_tool_ = false;
+    bool local_translate_ = false;
     bool redraw_ = true;
     bool closed_ = false;
     bool no_ao_override_ = false;

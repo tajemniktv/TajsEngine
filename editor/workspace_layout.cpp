@@ -229,8 +229,7 @@ void Workspace::search_outliner() {
         return;
     }
     activate_dock_panel(DockPanel::Outliner);
-    SetFocus(outliner_search_);
-    SendMessageW(outliner_search_, EM_SETSEL, 0, -1);
+    outliner_.focus_search();
 }
 
 Workspace::Splitter Workspace::splitter_at(POINT point) const {

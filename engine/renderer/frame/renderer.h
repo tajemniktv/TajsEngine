@@ -4,6 +4,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/renderer/frame/frame_targets.h"
+#include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/shadows/shadow_system.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
@@ -12,6 +13,7 @@
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 
 #include <array>
+#include <span>
 
 namespace tajs::renderer {
 
@@ -29,7 +31,7 @@ public:
     SceneUploadStats set_scene(const scene::SceneDocument &document, bool ray_queries);
     void resize(unsigned width, unsigned height);
     void draw(const scene::Camera &camera, FrameOptions options, FrameDestination destination = FrameDestination::Offscreen,
-              const scene::Bounds *selection = nullptr);
+              const scene::Bounds *selection = nullptr, std::span<const OverlayTriangle> overlay = {});
     void reset_surface_history();
     std::vector<std::uint8_t> capture();
     SurfaceIdImage capture_surface_ids();
@@ -50,7 +52,8 @@ private:
     void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection, bool hybrid);
     void draw_material_preview(ID3D12GraphicsCommandList &list, Output output);
     void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection, bool temporal,
-                      const scene::Camera &camera, bool accumulate, bool available);
+                      const scene::Camera &camera, bool accumulate, bool available,
+                      std::span<const OverlayTriangle> overlay);
 
     graphics::Device &graphics_;
     PassTimings timings_;

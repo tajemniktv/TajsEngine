@@ -223,18 +223,29 @@ scene::EntityId pick_object(const scene::SceneDocument &document, const scene::C
 
 std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y, float width, float height,
                                     float elevation) {
-    if (width <= 0 || height <= 0) {
+    return viewport_plane_point(camera, {x, y}, {width, height}, {0, elevation, 0}, {0, 1, 0});
+}
+
+std::optional<XMFLOAT3> viewport_plane_point(const scene::Camera &camera, XMFLOAT2 pixel, XMFLOAT2 viewport,
+                                            XMFLOAT3 point, XMFLOAT3 normal) {
+    if (viewport.x <= 0 || viewport.y <= 0) {
         return std::nullopt;
     }
-    const Ray ray = viewport_ray(camera, x, y, width, height);
-    if (std::abs(ray.direction.y) < 1e-5f) {
+    const Ray ray = viewport_ray(camera, pixel.x, pixel.y, viewport.x, viewport.y);
+    const auto direction = XMLoadFloat3(&ray.direction);
+    const auto origin = XMLoadFloat3(&ray.origin);
+    const auto plane_normal = XMLoadFloat3(&normal);
+    const auto denominator = XMVectorGetX(XMVector3Dot(direction, plane_normal));
+    if (std::abs(denominator) < 1e-5f) {
         return std::nullopt;
     }
-    const float distance = (elevation - camera.position.y) / ray.direction.y;
-    if (distance <= 0 || distance >= ray.limit) {
+    const float distance = XMVectorGetX(XMVector3Dot(XMLoadFloat3(&point) - origin, plane_normal)) / denominator;
+    if (!(distance > 0 && distance < ray.limit)) {
         return std::nullopt;
     }
-    return XMFLOAT3{ray.origin.x + ray.direction.x * distance, elevation, ray.origin.z + ray.direction.z * distance};
+    XMFLOAT3 result;
+    XMStoreFloat3(&result, origin + direction * distance);
+    return result;
 }
 
 std::wstring wide(std::string_view text) {

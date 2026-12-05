@@ -66,6 +66,21 @@ struct PreviewConstants {
 };
 static_assert(sizeof(PreviewConstants) == pass_constant_count * sizeof(std::uint32_t));
 
+void draw_viewport_overlay(ID3D12GraphicsCommandList &list, ID3D12PipelineState *pipeline,
+                           std::span<const OverlayTriangle> overlay) {
+    if (overlay.empty()) {
+        return;
+    }
+    constexpr unsigned constant_count = sizeof(OverlayTriangle) / sizeof(std::uint32_t);
+    static_assert(constant_count == 7 && constant_count <= pass_constant_count);
+    list.SetPipelineState(pipeline);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    for (const auto &triangle : overlay) {
+        list.SetGraphicsRoot32BitConstants(2, constant_count, &triangle, 0);
+        list.DrawInstanced(3, 1, 0, 0);
+    }
+}
+
 } // namespace
 
 Renderer::Renderer(Device &graphics, const std::filesystem::path &assets)
@@ -157,7 +172,8 @@ void Renderer::resize(unsigned width, unsigned height) {
     }
 }
 
-void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestination destination, const Bounds *selection) {
+void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestination destination, const Bounds *selection,
+                    std::span<const OverlayTriangle> overlay) {
     const auto ray_scene = !scene_.ray_ready() ? RaySceneStatus::Unavailable :
                            scene_.has_ray_geometry() ? RaySceneStatus::Populated : RaySceneStatus::Empty;
     auto plan = make_frame_plan(requested, {.ray_scene = ray_scene,
@@ -279,7 +295,8 @@ void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestinati
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Preview));
     viewport(list, targets_.width_, targets_.height_);
-    draw_preview(list, options, selection, temporal, camera, accumulate, plan.available());
+    draw_preview(list, options, selection, temporal, camera, accumulate, plan.available(),
+                 destination == FrameDestination::Window ? overlay : std::span<const OverlayTriangle>{});
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Count));
     if (plan.executes(Stage::Surface)) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
@@ -485,38 +502,40 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList &list, Output out
 }
 
 void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options,
-                            const Bounds *selection, bool temporal, const Camera &camera, bool accumulate, bool available) {
+                            const Bounds *selection, bool temporal, const Camera &camera, bool accumulate, bool available,
+                            std::span<const OverlayTriangle> overlay) {
     const auto output = options.output;
     Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto target = rtvs_.cpu(2);
     list.OMSetRenderTargets(1, &target, FALSE, nullptr);
     list.ClearRenderTargetView(target, preview_background, 0, nullptr);
-    if (!available) {
-        Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
-        return;
-    }
-    if (output == Output::ShadowMap) {
+    if (available && output == Output::ShadowMap) {
         const unsigned side = std::min(targets_.width_, targets_.height_);
         viewport(list, side, side, (targets_.width_ - side) / 2, (targets_.height_ - side) / 2);
     }
-    const auto index = static_cast<unsigned>(output);
-    list.SetPipelineState(pipelines_.preview_pipeline_.Get());
-    const auto reference = output == Output::PathReference;
-    const unsigned source = temporal || reference ? history_.preview_srv(reference, accumulate) : index;
-    list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(source));
-    list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
-    const PreviewConstants constants{outputs[index].preview_mode, options.exposure_ev,
-        output == Output::Lighting && options.screen_reflections ? 1U : 0U, camera.near_distance_m, camera.far_distance_m,
-        options.reflection_strength};
-    list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
-    list.DrawInstanced(3, 1, 0, 0);
-    if (selection && output != Output::ShadowMap) {
+    if (available) {
+        const auto index = static_cast<unsigned>(output);
+        list.SetPipelineState(pipelines_.preview_pipeline_.Get());
+        const auto reference = output == Output::PathReference;
+        const unsigned source = temporal || reference ? history_.preview_srv(reference, accumulate) : index;
+        list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(source));
+        list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
+        const PreviewConstants constants{outputs[index].preview_mode, options.exposure_ev,
+            output == Output::Lighting && options.screen_reflections ? 1U : 0U, camera.near_distance_m, camera.far_distance_m,
+            options.reflection_strength};
+        list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
+        list.DrawInstanced(3, 1, 0, 0);
+    }
+    if (available && selection && output != Output::ShadowMap) {
         const float bounds[] = {selection->min.x, selection->min.y, selection->min.z, 0,
                                 selection->max.x, selection->max.y, selection->max.z, 0};
         list.SetPipelineState(pipelines_.outline_pipeline_.Get());
         list.SetGraphicsRoot32BitConstants(2, static_cast<UINT>(std::size(bounds)), bounds, 0);
         list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
         list.DrawInstanced(24, 1, 0, 0);
+    }
+    if (output != Output::ShadowMap) {
+        draw_viewport_overlay(list, pipelines_.overlay_pipeline_.Get(), overlay);
     }
     Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
 }

@@ -2,6 +2,12 @@ add_test(NAME renderer.warp_capture
     COMMAND TajsEngine --warp --size 320x180 --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 
+add_test(NAME scene.property_authoring
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/property-authoring"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/property_authoring.cmake"
+)
+
 add_executable(tajs_capture_report_test capture_report.cpp)
 target_link_libraries(tajs_capture_report_test PRIVATE Tajs::Capture)
 add_dependencies(tajs_capture_report_test TajsEngineAssets)

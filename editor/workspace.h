@@ -1,11 +1,14 @@
 #pragma once
 
+#include "editor/details_sections.h"
 #include "editor/editor_commands.h"
 #include "editor/material_inspector.h"
+#include "editor/outliner.h"
 #include "editor/render_preferences.h"
 #include "editor/output_log.h"
 #include "editor/project_scene_tabs.h"
 #include "editor/scene_tools.h"
+#include "editor/toolbar_icons.h"
 #include "editor/viewport_views.h"
 #include "editor/workspace_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
@@ -19,7 +22,7 @@
 namespace tajs::editor {
 
 constexpr int no_selection = -1;
-constexpr int light_selection = -2;
+constexpr int light_selection = Outliner::directional_light;
 
 enum class Field : unsigned {
     Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
@@ -54,6 +57,7 @@ public:
     void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
+    void set_transform_space(bool local);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
@@ -77,9 +81,6 @@ public:
     scene::AssetId selected_asset() const;
     void show_open_menu();
     void show_parent_menu(const scene::SceneDocument &document, int selection);
-    std::optional<DirectX::XMFLOAT3> pick_color(DirectX::XMFLOAT3 color);
-    enum class MaterialTextureAction { None, Choose, Clear, Reset };
-    MaterialTextureAction material_texture_menu(const scene::SceneObject &object, scene::MaterialProperty property);
     std::optional<scene::MaterialProperty> material_reset_menu();
     void show_material_page(MaterialPage page);
 
@@ -90,14 +91,6 @@ private:
     struct Button {
         Action action;
         HWND handle;
-    };
-
-    struct ObjectRow {
-        int object;
-        scene::EntityId entity;
-        unsigned depth;
-        std::wstring name;
-        bool hidden;
     };
 
     struct AssetRow {
@@ -121,8 +114,6 @@ private:
     void activate_dock_panel(DockPanel panel);
     Splitter splitter_at(POINT point) const;
     void update_splitter(POINT point);
-    void refresh_outliner(bool preserve_scroll);
-    void select_outliner_row();
     void refresh_assets(scene::AssetId selected, bool preserve_scroll);
     void paint();
     HDC paint_buffer(HDC destination, const RECT &client);
@@ -142,10 +133,10 @@ private:
     std::wstring render_parameter_text(unsigned index) const;
     static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
                                          UINT_PTR id, DWORD_PTR context);
-    static LRESULT CALLBACK outliner_message(HWND list, UINT message, WPARAM wparam, LPARAM lparam,
-                                             UINT_PTR id, DWORD_PTR context);
 
     platform::Window &window_;
+    ToolbarIcons toolbar_icons_;
+    DetailsSections details_sections_;
     std::vector<Button> buttons_;
     std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> field_values_{};
@@ -156,9 +147,8 @@ private:
     MaterialInspector material_inspector_;
     MaterialPage material_page_ = MaterialPage::Surface;
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
-    HWND outliner_ = nullptr;
+    Outliner outliner_;
     HWND asset_list_ = nullptr;
-    HWND outliner_search_ = nullptr;
     HWND asset_search_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;
@@ -175,8 +165,6 @@ private:
     SIZE paint_size_{};
     std::vector<Event> events_;
     std::vector<scene::Shape> object_shapes_;
-    std::vector<ObjectRow> objects_;
-    std::vector<std::size_t> object_rows_;
     bool local_position_ = false;
     std::vector<AssetRow> assets_;
     std::vector<std::size_t> asset_rows_;
@@ -186,8 +174,6 @@ private:
     std::wstring object_kind_;
     std::wstring status_;
     std::wstring timing_label_;
-    std::wstring timing_compact_;
-    std::wstring producer_label_;
     std::wstring producer_status_;
     COLORREF color_ = 0;
     ViewPicker view_picker_;
@@ -206,6 +192,7 @@ private:
     std::uint64_t scene_session_ = 0;
     bool dirty_ = false;
     bool move_tool_ = false;
+    bool local_transform_space_ = false;
     Panel panel_ = Panel::Inspector;
     bool probe_settings_ = false;
     bool gpu_timings_ = true;

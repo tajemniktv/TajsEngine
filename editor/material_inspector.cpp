@@ -1,6 +1,6 @@
 #include "editor/material_inspector.h"
 
-#include "editor/editor_theme.h"
+#include "editor/property_widgets.h"
 #include "engine/platform/window_appearance.h"
 #include "engine/scene/units.h"
 
@@ -21,12 +21,15 @@ using scene::MaterialPropertyKind;
 constexpr wchar_t window_class[] = L"TajsEngineMaterialInspector";
 constexpr int first_control = 700;
 constexpr int component_slots = 3;
+constexpr int first_swatch = 900;
+constexpr int first_section = 950;
 constexpr int field_height = theme::control_height - 2;
-constexpr int section_height = field_height;
+constexpr int section_height = field_height + theme::space_small;
 constexpr int row_height = field_height + theme::space_small;
-constexpr int stacked_row_height = field_height + row_height;
 constexpr int field_gap = theme::space_small;
 constexpr int rail_gap = theme::space;
+constexpr int thumbnail_extent = 48;
+constexpr int thumbnail_gap = thumbnail_extent + theme::space;
 
 struct Section {
     MaterialPage page;
@@ -58,6 +61,13 @@ constexpr bool stacked(MaterialPropertyKind kind) {
     return kind == MaterialPropertyKind::Color || kind == MaterialPropertyKind::Texture;
 }
 
+constexpr int property_height(MaterialPropertyKind kind) {
+    if (kind == MaterialPropertyKind::Texture) {
+        return field_height + thumbnail_extent + theme::space;
+    }
+    return row_height + (stacked(kind) ? field_height : 0);
+}
+
 std::wstring number_text(float value) {
     return std::format(L"{:.6g}", value);
 }
@@ -68,12 +78,21 @@ std::wstring field_text(HWND field) {
     return value;
 }
 
-std::wstring texture_caption(const scene::SceneObject &object, MaterialProperty property) {
-    const auto &source = scene::material_texture_source(object, property);
-    if (!source.empty()) {
-        return source.filename().wstring();
+void move_control(HWND control, int x, int y, int width, int height, bool visible) {
+    if (visible) {
+        SetWindowPos(control, nullptr, x, y, std::max(0, width), height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+    } else if (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) {
+        ShowWindow(control, SW_HIDE);
     }
-    return scene::material_texture(object, property).image ? L"Inherited from glTF" : L"Choose image...";
+}
+
+TOOLINFOW tool(HWND parent, HWND control, const std::wstring &description) {
+    TOOLINFOW info{TTTOOLINFOW_V2_SIZE};
+    info.uFlags = TTF_IDISHWND | TTF_SUBCLASS;
+    info.hwnd = parent;
+    info.uId = reinterpret_cast<UINT_PTR>(control);
+    info.lpszText = const_cast<wchar_t *>(description.c_str());
+    return info;
 }
 } // namespace
 
@@ -105,29 +124,56 @@ void MaterialInspector::open(HWND parent, HWND focus_target, HFONT body, HFONT h
     if (!window_) {
         throw std::runtime_error("Could not create the material inspector.");
     }
-    // Creation order also defines the tab order.
-    for (const auto &section : sections) {
+    tooltips_ = CreateWindowExW(WS_EX_TOPMOST, TOOLTIPS_CLASS, nullptr, WS_POPUP | TTS_NOPREFIX | TTS_ALWAYSTIP,
+                                CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, CW_USEDEFAULT, window_, nullptr, instance, nullptr);
+    if (tooltips_) {
+        SendMessageW(tooltips_, TTM_SETMAXTIPWIDTH, 0, 460);
+    }
+    const auto add_control = [&](bool editable, const wchar_t *title, unsigned id) {
+        const DWORD style = editable ? ES_AUTOHSCROLL | ES_RIGHT : BS_OWNERDRAW | BS_NOTIFY;
+        const auto control = CreateWindowExW(0, editable ? L"EDIT" : L"BUTTON", title,
+                                             WS_CHILD | WS_TABSTOP | style, 0, 0, 0, 0, window_,
+                                             reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), instance, nullptr);
+        if (!control) {
+            throw std::runtime_error("Could not create a material property control.");
+        }
+        SetWindowTheme(control, L"", L"");
+        SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(body_), FALSE);
+        if (!editable) {
+            SetWindowSubclass(control, property_button_message, 1, 0);
+        }
+        return control;
+    };
+    constexpr const wchar_t *texture_actions[]{L"Choose", L"Clear", L"Reset"};
+    // The header and its properties share the native tab order.
+    for (unsigned i = 0; i < std::size(sections); ++i) {
+        const auto &section = sections[i];
+        auto caption = L"Collapse " + std::wstring(section.label);
+        disclosures_.push_back({add_control(false, caption.c_str(), first_section + i)});
         for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
             const auto kind = scene::material_properties[slot].kind;
+            auto &row = rows_[slot];
             const bool editable = kind == MaterialPropertyKind::Number || kind == MaterialPropertyKind::Color;
-            const DWORD style = editable ? ES_AUTOHSCROLL | ES_RIGHT : BS_OWNERDRAW | BS_NOTIFY;
-            const unsigned count = kind == MaterialPropertyKind::Color ? component_slots : 1;
+            if (kind == MaterialPropertyKind::Color) {
+                auto name = L"Pick " + std::wstring(scene::material_properties[slot].label);
+                row.swatch = add_control(false, name.c_str(), first_swatch + slot);
+            }
+            const bool texture = kind == MaterialPropertyKind::Texture;
+            const unsigned count = kind == MaterialPropertyKind::Color || texture ? component_slots : 1;
             for (unsigned channel = 0; channel < count; ++channel) {
                 const auto id = first_control + slot * component_slots + channel;
-                const auto control = CreateWindowExW(0, editable ? L"EDIT" : L"BUTTON", L"",
-                                                      WS_CHILD | WS_TABSTOP | style, 0, 0, 0, 0, window_,
-                                                      reinterpret_cast<HMENU>(static_cast<UINT_PTR>(id)), instance, nullptr);
-                if (!control) {
-                    throw std::runtime_error("Could not create a material property control.");
-                }
-                SetWindowTheme(control, L"", L"");
-                SendMessageW(control, WM_SETFONT, reinterpret_cast<WPARAM>(body_), FALSE);
-                rows_[slot].controls[channel] = control;
+                const auto control = add_control(editable, texture ? texture_actions[channel] : L"", id);
+                row.controls[channel] = control;
                 if (editable) {
                     SendMessageW(control, EM_SETLIMITTEXT, 24, 0);
                     SendMessageW(control, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(5, 6));
                     SetWindowSubclass(control, edit_procedure, id, reinterpret_cast<DWORD_PTR>(this));
                 }
+            }
+            if (texture && tooltips_) {
+                row.texture_tooltip = L"Choose a PNG or JPEG image.";
+                auto info = tool(window_, row.controls[0], row.texture_tooltip);
+                SendMessageW(tooltips_, TTM_ADDTOOLW, 0, reinterpret_cast<LPARAM>(&info));
             }
         }
     }
@@ -135,6 +181,10 @@ void MaterialInspector::open(HWND parent, HWND focus_target, HFONT body, HFONT h
 }
 
 void MaterialInspector::close() {
+    if (tooltips_) {
+        DestroyWindow(tooltips_);
+        tooltips_ = nullptr;
+    }
     if (window_) {
         refreshing_ = true;
         DestroyWindow(window_);
@@ -144,10 +194,7 @@ void MaterialInspector::close() {
         DeleteObject(edit_background_);
         edit_background_ = nullptr;
     }
-}
-
-HWND MaterialInspector::property_control(MaterialProperty property) const {
-    return rows_.at(index(property)).controls[0];
+    disclosures_.clear();
 }
 
 void MaterialInspector::set_object(const scene::SceneObject *object, bool always_meters) {
@@ -164,16 +211,41 @@ void MaterialInspector::set_object(const scene::SceneObject *object, bool always
         auto &row = rows_[slot];
         row.enabled = object && scene::material_property_available(*object, property);
         row.overridden = row.enabled && scene::material_overridden(*object, property);
-        std::array<std::wstring, 3> values;
         if (metadata.kind == MaterialPropertyKind::Texture) {
-            values[0] = row.enabled ? texture_caption(*object, property) : L"No compatible UVs";
-        } else if (row.enabled) {
+            const auto asset = row.enabled ? scene::material_texture(*object, property).image : nullptr;
+            if (row.image != asset) {
+                row.image = asset;
+                row.preview = {};
+                row.preview_attempted = false;
+            }
+            const auto source = row.enabled ? scene::material_texture_source(*object, property) : std::filesystem::path{};
+            row.texture_detail = !row.enabled ? L"No compatible UVs" :
+                                 !source.empty() ? source.filename().wstring() :
+                                 row.image ? L"Inherited from glTF" :
+                                 row.overridden ? L"Cleared override" : L"No image";
+            auto description = source.empty() ? row.texture_detail : source.wstring();
+            if (row.image) {
+                description += L"\nUV " + std::to_wstring(scene::material_texture(*object, property).texcoord);
+            }
+            if (tooltips_ && row.texture_tooltip != description) {
+                row.texture_tooltip = description;
+                auto info = tool(window_, row.controls[0], row.texture_tooltip);
+                SendMessageW(tooltips_, TTM_UPDATETIPTEXTW, 0, reinterpret_cast<LPARAM>(&info));
+            }
+            EnableWindow(row.controls[0], row.enabled);
+            EnableWindow(row.controls[1], row.enabled && row.image != nullptr);
+            EnableWindow(row.controls[2], row.overridden);
+            continue;
+        }
+        std::array<std::wstring, 3> values;
+        if (row.enabled) {
             const auto value = scene::material_property_value(*object, property);
             if (const auto number = std::get_if<float>(&value)) {
                 values[0] = metadata.unit == scene::MaterialPropertyUnit::Meters
                           ? scene::format_distance_meters(*number, always_meters) : number_text(*number);
             } else if (const auto color = std::get_if<DirectX::XMFLOAT3>(&value)) {
                 values = {number_text(color->x), number_text(color->y), number_text(color->z)};
+                row.color = color_swatch(*color);
             } else {
                 row.toggle = std::get<bool>(value);
                 values[0] = row.toggle ? L"On" : L"Off";
@@ -186,12 +258,15 @@ void MaterialInspector::set_object(const scene::SceneObject *object, bool always
             }
             if (selection_changed || row.values[channel] != values[channel]) {
                 SetWindowTextW(control, values[channel].c_str());
-            } else if (control != GetFocus() && metadata.kind != MaterialPropertyKind::Texture &&
-                       metadata.kind != MaterialPropertyKind::Toggle && field_text(control) != values[channel]) {
+            } else if (control != GetFocus() && metadata.kind != MaterialPropertyKind::Toggle &&
+                       field_text(control) != values[channel]) {
                 // Reformat an accepted edit, or restore a rejected one, after the editor publishes its result.
                 SetWindowTextW(control, values[channel].c_str());
             }
             EnableWindow(control, row.enabled);
+        }
+        if (row.swatch) {
+            EnableWindow(row.swatch, row.enabled);
         }
         row.values = std::move(values);
     }
@@ -209,16 +284,19 @@ void MaterialInspector::set_page(MaterialPage page) {
 }
 
 void MaterialInspector::arrange() {
-    if (arranging_) {
+    if (arranging_ || disclosures_.size() != std::size(sections)) {
         return;
     }
     arranging_ = true;
     content_height_ = 0;
-    for (const auto &section : sections) {
+    for (unsigned i = 0; i < disclosures_.size(); ++i) {
+        const auto &section = sections[i];
         if (section.page == page_) {
             content_height_ += section_height;
-            for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
-                content_height_ += stacked(scene::material_properties[slot].kind) ? stacked_row_height : row_height;
+            if (disclosures_[i].expanded) {
+                for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
+                    content_height_ += property_height(scene::material_properties[slot].kind);
+                }
             }
         }
     }
@@ -234,38 +312,46 @@ void MaterialInspector::arrange() {
     const int end = std::max(1, static_cast<int>(area.right) - rail_gap);
     const int value_width = std::min(108, end / 3);
     int y = -offset;
-    for (const auto &section : sections) {
+    for (unsigned section_index = 0; section_index < disclosures_.size(); ++section_index) {
+        const auto &section = sections[section_index];
+        const auto &disclosure = disclosures_[section_index];
         const bool on_page = section.page == page_;
+        move_control(disclosure.control, 0, y, end, field_height, on_page);
         if (on_page) {
             y += section_height;
         }
         for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
             auto &row = rows_[slot];
             const auto kind = scene::material_properties[slot].kind;
-            const bool wide_row = stacked(kind);
-            if (on_page) {
-                row.label = {0, y, wide_row ? end : end - value_width - field_gap, y + field_height};
+            row.visible = on_page && disclosure.expanded;
+            const bool texture = kind == MaterialPropertyKind::Texture;
+            const bool color = kind == MaterialPropertyKind::Color;
+            if (row.visible) {
+                const int label_end = texture ? end : color ? end - 46 : end - value_width - field_gap;
+                row.label = {0, y, label_end, y + field_height};
+            }
+            if (row.swatch) {
+                move_control(row.swatch, end - 42, y, 42, field_height, row.visible);
             }
             const int channel_width = (end - 2 * field_gap) / component_slots;
+            const int texture_width = (end - thumbnail_gap - 2 * field_gap) / component_slots;
             for (unsigned channel = 0; channel < row.controls.size(); ++channel) {
                 const auto control = row.controls[channel];
                 if (!control) {
                     break;
                 }
-                if (on_page) {
-                    const bool color = kind == MaterialPropertyKind::Color;
-                    const int prefix = color ? 14 : 0;
-                    const int x = color ? (channel_width + field_gap) * static_cast<int>(channel) + prefix
-                                        : wide_row ? 0 : end - value_width;
-                    const int width = color ? channel_width - prefix : wide_row ? end : value_width;
-                    SetWindowPos(control, nullptr, x, y + (wide_row ? field_height : 0), std::max(0, width),
-                                 field_height, SWP_NOZORDER | SWP_NOACTIVATE | SWP_SHOWWINDOW);
-                } else if (GetWindowLongPtrW(control, GWL_STYLE) & WS_VISIBLE) {
-                    ShowWindow(control, SW_HIDE);
+                if (texture) {
+                    const int x = thumbnail_gap + (texture_width + field_gap) * static_cast<int>(channel);
+                    move_control(control, x, y + thumbnail_extent, texture_width, field_height, row.visible);
+                } else if (color) {
+                    const int x = (channel_width + field_gap) * static_cast<int>(channel) + 14;
+                    move_control(control, x, y + field_height, channel_width - 14, field_height, row.visible);
+                } else {
+                    move_control(control, end - value_width, y, value_width, field_height, row.visible);
                 }
             }
-            if (on_page) {
-                y += wide_row ? stacked_row_height : row_height;
+            if (row.visible) {
+                y += property_height(kind);
             }
         }
     }
@@ -290,42 +376,85 @@ void MaterialInspector::reveal(HWND field) {
     GetClientRect(window_, &area);
     GetWindowRect(field, &bounds);
     MapWindowPoints(nullptr, window_, reinterpret_cast<POINT *>(&bounds), 2);
-    const auto &row = rows_[(GetDlgCtrlID(field) - first_control) / component_slots];
     const int position = scroll_positions_[static_cast<unsigned>(page_)];
-    if (row.label.top < 0) {
-        scroll(position + row.label.top);
+    const int id = GetDlgCtrlID(field);
+    const auto &rows = rows_;
+    const int top = id >= first_section ? bounds.top :
+                    id >= first_swatch ? rows[id - first_swatch].label.top :
+                    rows[(id - first_control) / component_slots].label.top;
+    if (top < 0) {
+        scroll(position + top);
     } else if (bounds.bottom > area.bottom) {
         scroll(position + bounds.bottom - area.bottom);
     }
 }
 
-void MaterialInspector::paint(HDC dc) const {
+void MaterialInspector::paint_texture(HDC dc, Row &row, const RECT &area) {
+    const int top = row.label.bottom;
+    const RECT thumbnail{0, top, thumbnail_extent, top + thumbnail_extent};
+    theme::rounded(dc, thumbnail, theme::field);
+    if (row.image && !row.preview_attempted) {
+        row.preview_attempted = true;
+        try {
+            row.preview = platform::decode_texture_image(row.image->encoded, thumbnail_extent - 4);
+            auto &pixels = row.preview.pixels;
+            for (unsigned y = 0; y < row.preview.height; ++y) {
+                for (unsigned x = 0; x < row.preview.width; ++x) {
+                    auto *texel = pixels.data() + (y * row.preview.width + x) * 4;
+                    const unsigned checker = (x / 6 + y / 6) % 2 ? 94 : 55;
+                    const unsigned alpha = texel[3];
+                    std::swap(texel[0], texel[2]);
+                    for (auto channel : {0, 1, 2}) {
+                        texel[channel] = static_cast<std::uint8_t>((texel[channel] * alpha + checker * (255 - alpha)) / 255);
+                    }
+                }
+            }
+        } catch (const std::exception &) {
+            // Binding controls remain usable even when a preview cannot be decoded.
+        }
+    }
+    if (!row.preview.pixels.empty()) {
+        BITMAPINFO info{};
+        info.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+        info.bmiHeader.biWidth = static_cast<LONG>(row.preview.width);
+        info.bmiHeader.biHeight = -static_cast<LONG>(row.preview.height);
+        info.bmiHeader.biPlanes = 1;
+        info.bmiHeader.biBitCount = 32;
+        const int width = static_cast<int>(row.preview.width);
+        const int height = static_cast<int>(row.preview.height);
+        StretchDIBits(dc, (thumbnail_extent - width) / 2, top + (thumbnail_extent - height) / 2, width, height,
+                      0, 0, width, height, row.preview.pixels.data(), &info, DIB_RGB_COLORS, SRCCOPY);
+    } else {
+        theme::label(dc, heading_, thumbnail, row.image ? L"?" : L"\u2014", theme::muted, DT_CENTER);
+    }
+    theme::label(dc, body_, {thumbnail_gap, top - 3, area.right, top + thumbnail_extent - field_height},
+                 row.texture_detail, row.overridden ? theme::text : theme::muted);
+}
+
+void MaterialInspector::paint(HDC dc) {
     RECT area{};
     GetClientRect(window_, &area);
     theme::fill(dc, area, theme::panel);
     const int end = std::max(1, static_cast<int>(area.right) - rail_gap);
-    int y = -scroll_positions_[static_cast<unsigned>(page_)];
-    for (const auto &section : sections) {
-        if (section.page != page_) {
+    for (unsigned slot = 0; slot < rows_.size(); ++slot) {
+        auto &row = rows_[slot];
+        const auto &metadata = scene::material_properties[slot];
+        if (!row.visible || row.label.top >= area.bottom ||
+            row.label.top + property_height(metadata.kind) <= area.top) {
             continue;
         }
-        theme::label(dc, heading_, {0, y, end, y + section_height - 2}, section.label, theme::text);
-        y += section_height;
-        for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
-            const auto &metadata = scene::material_properties[slot];
-            const auto &row = rows_[slot];
-            const auto caption = metadata.unit == scene::MaterialPropertyUnit::Luminance
-                               ? std::wstring(metadata.label) + L" (cd/m\u00B2)" : std::wstring(metadata.label);
-            theme::label(dc, body_, row.label, caption, row.overridden ? theme::accent : theme::muted);
-            if (metadata.kind == MaterialPropertyKind::Color) {
-                const int channel_pitch = (end - 2 * field_gap) / component_slots + field_gap;
-                for (int channel = 0; channel < component_slots; ++channel) {
-                    const int x = channel_pitch * channel;
-                    theme::label(dc, body_, {x, y + field_height, x + 14, y + 2 * field_height},
-                                 std::wstring_view(L"RGB" + channel, 1), theme::muted);
-                }
+        const auto caption = metadata.unit == scene::MaterialPropertyUnit::Luminance
+                           ? std::wstring(metadata.label) + L" (cd/m\u00B2)" : std::wstring(metadata.label);
+        theme::label(dc, body_, row.label, caption, row.overridden ? theme::accent : theme::text);
+        if (metadata.kind == MaterialPropertyKind::Color) {
+            const int channel_pitch = (end - 2 * field_gap) / component_slots + field_gap;
+            for (int channel = 0; channel < component_slots; ++channel) {
+                const int x = channel_pitch * channel;
+                theme::label(dc, body_, {x, row.label.bottom, x + 14, row.label.bottom + field_height},
+                             std::wstring_view(L"RGB" + channel, 1), theme::muted);
             }
-            y += stacked(metadata.kind) ? stacked_row_height : row_height;
+        } else if (metadata.kind == MaterialPropertyKind::Texture) {
+            paint_texture(dc, row, row.label);
         }
     }
 }
@@ -371,35 +500,70 @@ LRESULT MaterialInspector::message(UINT type, WPARAM wparam, LPARAM lparam) {
         }
         case WM_DRAWITEM: {
             const auto &item = *reinterpret_cast<const DRAWITEMSTRUCT *>(lparam);
+            if (item.CtlID >= first_section) {
+                const auto section = item.CtlID - first_section;
+                paint_disclosure(item, heading_, sections[section].label, disclosures_[section].expanded);
+                return TRUE;
+            }
+            if (item.CtlID >= first_swatch) {
+                paint_swatch(item, body_, rows_[item.CtlID - first_swatch].color);
+                return TRUE;
+            }
             const auto slot = (item.CtlID - first_control) / component_slots;
             const auto &row = rows_[slot];
-            theme::paint_button(item.hDC, body_, item.rcItem, row.values[0], {
-                .selected = scene::material_properties[slot].kind == MaterialPropertyKind::Toggle && row.toggle,
-                .pressed = (item.itemState & ODS_SELECTED) != 0,
-                .focused = (item.itemState & ODS_FOCUS) != 0,
-                .disabled = (item.itemState & ODS_DISABLED) != 0,
-                .surface = theme::panel,
-            });
+            auto style = theme::button_style(item);
+            style.selected = scene::material_properties[slot].kind == MaterialPropertyKind::Toggle && row.toggle;
+            const auto caption = scene::material_properties[slot].kind == MaterialPropertyKind::Texture
+                               ? field_text(item.hwndItem) : row.values[0];
+            theme::paint_button(item.hDC, body_, item.rcItem, caption, style);
             return TRUE;
         }
         case WM_COMMAND: {
+            const auto control = reinterpret_cast<HWND>(lparam);
+            const auto notification = HIWORD(wparam);
+            if (LOWORD(wparam) >= first_section) {
+                const auto section = LOWORD(wparam) - first_section;
+                auto &disclosure = disclosures_[section];
+                if (notification == BN_CLICKED) {
+                    disclosure.expanded = !disclosure.expanded;
+                    const auto name = (disclosure.expanded ? L"Collapse " : L"Expand ") +
+                                      std::wstring(sections[section].label);
+                    SetWindowTextW(control, name.c_str());
+                    arrange();
+                    reveal(control);
+                } else if (notification == BN_SETFOCUS) {
+                    reveal(control);
+                }
+                return 0;
+            }
+            if (LOWORD(wparam) >= first_swatch) {
+                const auto slot = LOWORD(wparam) - first_swatch;
+                if (notification == BN_CLICKED && !refreshing_ && rows_[slot].enabled) {
+                    edit_(entity_, static_cast<MaterialProperty>(slot),
+                          static_cast<unsigned>(MaterialWidgetCommand::PickColor), {});
+                } else if (notification == BN_SETFOCUS) {
+                    reveal(control);
+                }
+                return 0;
+            }
             const auto id = static_cast<int>(LOWORD(wparam)) - first_control;
             if (id >= 0 && static_cast<unsigned>(id / component_slots) < rows_.size()) {
-                const auto field = reinterpret_cast<HWND>(lparam);
                 const auto property = static_cast<MaterialProperty>(id / component_slots);
                 const auto channel = static_cast<unsigned>(id % component_slots);
                 const auto &row = rows_[index(property)];
-                if (HIWORD(wparam) == EN_SETFOCUS || HIWORD(wparam) == BN_SETFOCUS) {
-                    reveal(field);
+                if (notification == EN_SETFOCUS || notification == BN_SETFOCUS) {
+                    reveal(control);
                 }
                 if (!refreshing_ && row.enabled) {
-                    if (HIWORD(wparam) == EN_KILLFOCUS) {
-                        auto value = field_text(field);
+                    if (notification == EN_KILLFOCUS) {
+                        auto value = field_text(control);
                         if (value != row.values[channel]) {
                             edit_(entity_, property, channel, std::move(value));
                         }
-                    } else if (HIWORD(wparam) == BN_CLICKED) {
-                        edit_(entity_, property, 0, {});
+                    } else if (notification == BN_CLICKED && IsWindowEnabled(control)) {
+                        const unsigned action = scene::material_property_metadata(property).kind == MaterialPropertyKind::Texture
+                            ? static_cast<unsigned>(MaterialWidgetCommand::ChooseTexture) + channel : 0;
+                        edit_(entity_, property, action, {});
                     }
                 }
             }
