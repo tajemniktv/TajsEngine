@@ -7,7 +7,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <limits>
 #include <stdexcept>
 #include <string>
@@ -61,12 +60,12 @@ namespace tajs::renderer
 
         struct PreviewConstants
             {
-            std::uint32_t                  mode;
-            float                          exposure_ev;
-            std::uint32_t                  reflections;
-            float                          camera_near;
-            float                          camera_far;
-            float                          reflection_strength;
+            std::uint32_t                  mode = 0;
+            float                          exposure_ev = 0.0f;
+            std::uint32_t                  reflections = 0;
+            float                          camera_near = 0.0f;
+            float                          camera_far = 0.0f;
+            float                          reflection_strength = 0.0f;
             std::array <std::uint32_t, 10> padding{};
             };
 
@@ -77,7 +76,7 @@ namespace tajs::renderer
             const D3D12_RANGE no_read{0, 0};
             void *            mapped{};
             check(buffer . Map(0, &no_read, &mapped), "Map frame constants");
-            std::memcpy(mapped, bytes . data(), bytes . size());
+            static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
             const D3D12_RANGE written{0, bytes . size()};
             buffer . Unmap(0, &written);
             }
@@ -295,7 +294,9 @@ namespace tajs::renderer
             plan = make_frame_plan(requested, availability);
             }
         const auto & options     = plan . effective;
-        auto         projection  = camera . projection(static_cast <float>(targets_ . width_) / targets_ . height_);
+        const auto   width       = static_cast <float>(targets_ . width_);
+        const auto   height      = static_cast <float>(targets_ . height_);
+        auto         projection  = camera . projection(width / height);
         const auto   camera_view = camera . view();
         const bool   temporal    = plan . executes(Stage::Reconstruction);
         if (temporal)
@@ -312,7 +313,7 @@ namespace tajs::renderer
         frame . reflection_distance = options . reflection_range;
         frame . camera_clip_distances = {camera . near_distance_m, camera . far_distance_m, 0, 0};
         frame . previous_surface_view_projection = previous_surface_view_;
-        frame . surface_controls = {1.0f / targets_ . width_, 1.0f / targets_ . height_, previous_surface_valid_ ? 1.0f : 0.0f, 0.0f};
+        frame . surface_controls = {1.0f / width, 1.0f / height, previous_surface_valid_ ? 1.0f : 0.0f, 0.0f};
         const float yaw = XMConvertToRadians(scene_ . environment() . yaw_degrees);
         frame . environment_controls = {
                 std::cos(yaw),
@@ -562,7 +563,7 @@ namespace tajs::renderer
         list . SetPipelineState(pipelines_ . visibility_pipelines_[static_cast <unsigned>(technique)] . Get());
         if (ray_traced)
             {
-            XMFLOAT4X4 inverse;
+            XMFLOAT4X4 inverse{};
             XMStoreFloat4x4(&inverse, XMMatrixInverse(nullptr, view_projection));
             list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &inverse, 0);
             list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
@@ -607,7 +608,7 @@ namespace tajs::renderer
         list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
         if (options . ray_ambient_occlusion)
             {
-            XMFLOAT4X4 matrix;
+            XMFLOAT4X4 matrix{};
             XMStoreFloat4x4(&matrix, inverse_view);
             list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
             list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
@@ -617,7 +618,7 @@ namespace tajs::renderer
         else
             {
             list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
-            XMFLOAT4X4 matrix;
+            XMFLOAT4X4 matrix{};
             XMStoreFloat4x4(&matrix, projection);
             const float parameters[pass_constant_count] = {
                     matrix . _11,
@@ -683,7 +684,7 @@ namespace tajs::renderer
 
     void Renderer::draw_sky(ID3D12GraphicsCommandList & list, const XMMATRIX & inverse_view)
         {
-        XMFLOAT4X4 matrix;
+        XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, inverse_view);
         list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
         list . SetPipelineState(pipelines_ . sky_pipeline_ . Get());
@@ -708,7 +709,7 @@ namespace tajs::renderer
             {
             list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
             }
-        XMFLOAT4X4 inverse_view_projection;
+        XMFLOAT4X4 inverse_view_projection{};
         XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));
         list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &inverse_view_projection, 0);
         list . SetPipelineState(hybrid ? pipelines_ . hybrid_reflections_pipeline_ . Get() : pipelines_ . reflections_pipeline_ . Get());
@@ -831,7 +832,12 @@ namespace tajs::renderer
                 };
         // R32G32_UINT stores low/high words in little-endian order on the Win64 target.
         static_assert(std::endian::native == std::endian::little);
-        std::memcpy(result . pixels . data(), bytes . data(), bytes . size());
+        auto pixels = std::as_writable_bytes(std::span(result . pixels));
+        if (pixels . size() != bytes . size())
+            {
+            throw std::runtime_error("Surface ID readback size does not match the render target.");
+            }
+        static_cast <void>(std::ranges::copy(std::as_bytes(std::span(bytes)), pixels . begin()));
         return result;
         }
 

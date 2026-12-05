@@ -56,7 +56,7 @@ namespace tajs::renderer
 
             XMFLOAT3 center() const
                 {
-                XMFLOAT3 result;
+                XMFLOAT3 result{};
                 XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5f + XMLoadFloat3(&high) * 0.5f);
                 return result;
                 }
@@ -112,10 +112,11 @@ namespace tajs::renderer
                 const std::array coordinates{item . center . x, item . center . y, item . center . z};
                 return std::pair{coordinates[axis], item . index};
                 };
-            const auto middle = items . size() / 2;
+            const auto middle = (items . end() - items . begin()) / 2;
             std::ranges::nth_element(items, items . begin() + middle, {}, key);
-            const auto left                           = build_node(tree, items . first(middle), depth + 1, leaf_size);
-            const auto right                          = build_node(tree, items . subspan(middle), depth + 1, leaf_size);
+            const auto split                          = static_cast <std::size_t>(middle);
+            const auto left                           = build_node(tree, items . first(split), depth + 1, leaf_size);
+            const auto right                          = build_node(tree, items . subspan(split), depth + 1, leaf_size);
             tree . nodes[node_index] . left_or_first  = left;
             tree . nodes[node_index] . right_or_count = right;
             return node_index;
@@ -175,7 +176,7 @@ namespace tajs::renderer
                 throw std::invalid_argument("A ray instance requires a finite affine transform.");
                 }
             const auto  transform = XMLoadFloat4x4(&matrix);
-            XMVECTOR    determinant;
+            XMVECTOR    determinant{};
             const auto  inverse           = XMMatrixInverse(&determinant, transform);
             const float determinant_value = XMVectorGetX(determinant);
 
@@ -187,7 +188,7 @@ namespace tajs::renderer
                 }
             result . record . blas_root        = blas_root;
             result . record . orientation_sign = determinant_value > 0 ? 1 : -1;
-            result . record . casts_shadows    = input . casts_shadows;
+            result . record . casts_shadows    = input . casts_shadows ? 1U : 0U;
             const auto & root                  = input . blas -> nodes() . front();
             for (unsigned corner = 0; corner < 8; ++corner)
                 {
@@ -197,7 +198,7 @@ namespace tajs::renderer
                                                (corner & 4) ? root . maximum . z : root . minimum . z,
                                                1
                                               );
-                XMFLOAT3 world;
+                XMFLOAT3 world{};
                 XMStoreFloat3(&world, XMVector3Transform(local, transform));
                 if (!finite(world))
                     {
@@ -334,7 +335,7 @@ namespace tajs::renderer
                 std::uint32_t node;
                 float         entry;
                 };
-            float entry;
+            float entry = 0.0f;
             if (!intersect_bounds(ray, nodes[root], maximum, entry))
                 {
                 return false;
@@ -360,7 +361,8 @@ namespace tajs::renderer
                     }
                 const auto left  = node . left_or_first;
                 const auto right = node . right_or_count;
-                float      left_entry, right_entry;
+                float      left_entry  = 0.0f;
+                float      right_entry = 0.0f;
                 const bool intersects_left  = intersect_bounds(ray, nodes[left], maximum, left_entry);
                 const bool intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry);
                 if (intersects_left && intersects_right)
@@ -483,7 +485,7 @@ namespace tajs::renderer
                 for (const auto index : shadow_changes)
                     {
                     sources_[index] . casts_shadows   = inputs[index] . casts_shadows;
-                    instances_[index] . casts_shadows = inputs[index] . casts_shadows;
+                    instances_[index] . casts_shadows = inputs[index] . casts_shadows ? 1U : 0U;
                     }
                 };
             if (changes . empty())
@@ -492,14 +494,14 @@ namespace tajs::renderer
                 return {.instances_changed = !shadow_changes . empty()};
                 }
 
-            std::vector <bool>          dirty(tlas_nodes_ . size());
+            std::vector <std::uint8_t>  dirty(tlas_nodes_ . size());
             std::vector <std::uint32_t> parents;
             for (const auto & entry : changes)
                 {
-                for (auto parent = tlas_parents_[tlas_leaves_[entry . instance]]; parent != no_node && !dirty[parent];
+                for (auto parent = tlas_parents_[tlas_leaves_[entry . instance]]; parent != no_node && dirty[parent] == 0U;
                      parent      = tlas_parents_[parent])
                     {
-                    dirty[parent] = true;
+                    dirty[parent] = 1U;
                     parents . push_back(parent);
                     }
                 }
@@ -621,8 +623,8 @@ namespace tajs::renderer
                                  {
                                  for (std::uint32_t index = first; index < first + count; ++index)
                                      {
-                                     float    distance;
-                                     XMFLOAT2 uv;
+                                     float    distance = 0.0f;
+                                     XMFLOAT2 uv{};
                                      if (intersect_triangle(local, triangles_[index], maximum, distance, uv))
                                          {
                                          hit     = RayHit{instance_index, index, distance, uv};

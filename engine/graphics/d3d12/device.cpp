@@ -7,7 +7,6 @@
 
 #include <algorithm>
 #include <bit>
-#include <cstring>
 #include <format>
 #include <stdexcept>
 
@@ -335,7 +334,7 @@ namespace tajs::graphics
         const D3D12_RANGE no_read{0, 0};
         void *            mapped = nullptr;
         check(resource -> Map(0, &no_read, &mapped), "Map upload buffer");
-        std::memcpy(mapped, bytes . data(), bytes . size());
+        static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
         const D3D12_RANGE written{0, bytes . size()};
         resource -> Unmap(0, &written);
         return resource;
@@ -468,11 +467,8 @@ namespace tajs::graphics
         const auto * source_bytes = static_cast <const std::uint8_t *>(mapped) + footprint . Offset;
         for (unsigned row = 0; row < desc . Height; ++row)
             {
-            std::memcpy(
-                        pixels . data() + row_bytes * row,
-                        source_bytes + footprint . Footprint . RowPitch * row,
-                        row_bytes
-                       );
+            const auto * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
+            static_cast <void>(std::ranges::copy(std::span(source_row, row_bytes), pixels . data() + row_bytes * row));
             }
         const D3D12_RANGE no_write{0, 0};
         readback -> Unmap(0, &no_write);

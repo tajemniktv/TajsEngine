@@ -6,7 +6,7 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <span>
 
 namespace tajs::renderer
     {
@@ -98,7 +98,8 @@ namespace tajs::renderer
             probe_dimensions_ = dimensions;
             valid_            = false;
             }
-        if (std::memcmp(&origin_spacing, &probe_origin_spacing_, sizeof(origin_spacing)) != 0 ||
+        static_assert(sizeof(XMFLOAT4) == 4 * sizeof(float));
+        if (!std::ranges::equal(std::as_bytes(std::span(&origin_spacing, 1)), std::as_bytes(std::span(&probe_origin_spacing_, 1))) ||
             probe_radius_ != radius)
             {
             probe_origin_spacing_ = origin_spacing;

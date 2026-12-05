@@ -6,7 +6,6 @@
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -98,11 +97,9 @@ namespace tajs::graphics
                 auto *       source      = product . bytes . data() + mip . offset;
                 for (unsigned row = 0; row < mip . row_count; ++row)
                     {
-                    std::memcpy(
-                                destination + static_cast <std::size_t>(row) * layout . Footprint . RowPitch,
-                                source + static_cast <std::size_t>(row) * mip . row_bytes,
-                                mip . row_bytes
-                               );
+                    const auto * source_row = source + static_cast <std::size_t>(row) * mip . row_bytes;
+                    auto * const target_row = destination + static_cast <std::size_t>(row) * layout . Footprint . RowPitch;
+                    static_cast <void>(std::ranges::copy(std::span(source_row, mip . row_bytes), target_row));
                     }
                 }
             }

@@ -5,7 +5,8 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 
-#include <cstring>
+#include <algorithm>
+#include <span>
 
 namespace tajs::renderer
     {
@@ -16,6 +17,12 @@ namespace tajs::renderer
         using graphics::create_texture_2d;
         using graphics::Device;
         using Microsoft::WRL::ComPtr;
+
+        bool same_view(const XMFLOAT4X4 & left, const XMFLOAT4X4 & right)
+            {
+            static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
+            return std::ranges::equal(std::as_bytes(std::span(&left, 1)), std::as_bytes(std::span(&right, 1)));
+            }
 
         float radical_inverse(unsigned value, unsigned base)
             {
@@ -85,7 +92,7 @@ namespace tajs::renderer
             )
         {
         ensure_temporal_history();
-        XMFLOAT4X4 stable_view;
+        XMFLOAT4X4 stable_view{};
         XMStoreFloat4x4(&stable_view, view * projection);
         if (!same_temporal_lighting_inputs(options, temporal_inputs_) ||
             camera . near_distance_m != temporal_near_ || camera . far_distance_m != temporal_far_)
@@ -94,13 +101,13 @@ namespace tajs::renderer
             }
         temporal_near_ = camera . near_distance_m;
         temporal_far_  = camera . far_distance_m;
-        if (temporal_frames_ == 0 || std::memcmp(&stable_view, &temporal_camera_, sizeof(stable_view)) != 0)
+        if (temporal_frames_ == 0 || !same_view(stable_view, temporal_camera_))
             {
             temporal_settle_ = temporal_phases;
             temporal_camera_ = stable_view;
             }
         const auto phase = temporal_frames_ % temporal_phases + 1;
-        XMFLOAT4X4 matrix;
+        XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, projection);
         matrix . _31 += 2.0f * (radical_inverse(phase, 2) - 0.5f) / static_cast <float>(width_);
         matrix . _32 += 2.0f * (radical_inverse(phase, 3) - 0.5f) / static_cast <float>(height_);
@@ -111,7 +118,7 @@ namespace tajs::renderer
         {
         ensure_path_history();
         if (path_bounces_ != bounces || path_near_ != camera . near_distance_m || path_far_ != camera . far_distance_m ||
-            std::memcmp(&path_view_, &view_projection, sizeof(path_view_)) != 0)
+            !same_view(path_view_, view_projection))
             {
             path_view_    = view_projection;
             path_bounces_ = bounces;
@@ -201,7 +208,7 @@ namespace tajs::renderer
         list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(path_color_srv + 1 - next));
         list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
         list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
-        XMFLOAT4X4 matrix;
+        XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, inverse_view);
         list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
         Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);

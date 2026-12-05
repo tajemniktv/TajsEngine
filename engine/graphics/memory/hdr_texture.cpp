@@ -9,7 +9,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
-#include <cstring>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -108,7 +108,7 @@ namespace tajs::graphics
                     }
                 else
                     {
-                    std::memcpy(row, source, row_samples * sizeof(float));
+                    static_cast <void>(std::ranges::copy(std::as_bytes(std::span(source, row_samples)), row));
                     }
                 }
             const std::size_t row_bytes = row_samples * (format == half_format ? sizeof(HALF) : sizeof(float));
@@ -189,6 +189,10 @@ namespace tajs::graphics
         UINT64                             bytes  = 0;
         auto &                             native = device . native();
         native . GetCopyableFootprints(&description, mip, 1, 0, &layout, nullptr, nullptr, &bytes);
+        if (bytes == UINT64_MAX)
+            {
+            throw std::invalid_argument("The HDR texture mip has no valid readback layout.");
+            }
         const auto  row_samples = static_cast <std::size_t>(layout . Footprint . Width) * components;
         LinearImage image{
                 layout . Footprint . Width,
@@ -240,7 +244,8 @@ namespace tajs::graphics
                 }
             else
                 {
-                std::memcpy(destination_row, source_row, row_samples * sizeof(float));
+                const auto samples = std::as_writable_bytes(std::span(destination_row, row_samples));
+                static_cast <void>(std::ranges::copy(std::span(source_row, samples . size()), samples . begin()));
                 }
             }
         const D3D12_RANGE no_write{0, 0};

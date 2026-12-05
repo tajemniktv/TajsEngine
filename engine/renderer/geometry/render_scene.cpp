@@ -10,7 +10,6 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -49,14 +48,17 @@ namespace tajs::renderer
 
         bool same_geometry(const SceneInstance & left, const SceneInstance & right)
             {
-            return same_mesh(left, right) && std::memcmp(&left . transform, &right . transform, sizeof(left . transform)) == 0 &&
-                   std::memcmp(&left . bounds, &right . bounds, sizeof(left . bounds)) == 0;
+            static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
+            static_assert(sizeof(scene::Bounds) == 6 * sizeof(float));
+            return same_mesh(left, right) &&
+                   std::ranges::equal(std::as_bytes(std::span(&left . transform, 1)), std::as_bytes(std::span(&right . transform, 1))) &&
+                   std::ranges::equal(std::as_bytes(std::span(&left . bounds, 1)), std::as_bytes(std::span(&right . bounds, 1)));
             }
 
         std::uint32_t sidedness(const SceneInstance & instance)
             {
             // Mode 2 uses the geometry's outward normals on both sides.
-            return instance . authored_outward_normals ? 2U : static_cast <std::uint32_t>(instance . material . double_sided);
+            return instance . authored_outward_normals ? 2U : (instance . material . double_sided ? 1U : 0U);
             }
 
         bool same_shadow_caster(const SceneInstance & left, const SceneInstance & right)
@@ -99,7 +101,7 @@ namespace tajs::renderer
         bool same_instance_data(const InstanceData & left, const InstanceData & right)
             {
             static_assert(sizeof(InstanceData) == 160 + sizeof(GpuMaterialLayers));
-            return std::memcmp(&left, &right, sizeof(InstanceData)) == 0;
+            return std::ranges::equal(std::as_bytes(std::span(&left, 1)), std::as_bytes(std::span(&right, 1)));
             }
 
         bool same_surface(const SceneInstance & left, const SceneInstance & right)
@@ -110,11 +112,10 @@ namespace tajs::renderer
         bool same_gpu_material(const InstanceData & left, const InstanceData & right)
             {
             constexpr auto start = offsetof(InstanceData, color_opacity);
-            return std::memcmp(
-                               reinterpret_cast <const std::byte *>(&left) + start,
-                               reinterpret_cast <const std::byte *>(&right) + start,
-                               sizeof(InstanceData) - start
-                              ) == 0;
+            return std::ranges::equal(
+                                      std::as_bytes(std::span(&left, 1)) . subspan(start),
+                                      std::as_bytes(std::span(&right, 1)) . subspan(start)
+                                     );
             }
 
         struct GpuSurfaceInstance
@@ -415,11 +416,12 @@ namespace tajs::renderer
             }
         const auto light_buffer_index  = uploads . size();
         const auto local_shadow_bytes  = std::as_bytes(std::span(local_shadow_views));
+        const bool has_local_views     = !local_shadow_views . empty();
         const bool local_views_changed = !std::ranges::equal(local_shadow_bytes, std::as_bytes(local_shadows . matrices()));
         if (lights_changed)
             {
             uploads . push_back({light_bytes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Scene lights"});
-            if (!local_shadow_bytes . empty())
+            if (has_local_views)
                 {
                 uploads . push_back({local_shadow_bytes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Local shadow matrices"});
                 }
@@ -435,7 +437,7 @@ namespace tajs::renderer
         const bool local_storage_changed = std::max(1U, static_cast <unsigned>(local_shadow_views . size())) != local_shadows . layers();
         if (local_storage_changed)
             {
-            pending_atlas . emplace(graphics_, std::move(local_shadow_views));
+            pending_atlas . emplace(graphics_, std::exchange(local_shadow_views, {}));
             }
         std::optional <FrustumCulling::Publication> culling_publication;
         if (geometry_changed)
@@ -501,7 +503,7 @@ namespace tajs::renderer
             const D3D12_RANGE no_read{0, 0};
             void *            mapped = nullptr;
             graphics::check(dirty_upload -> Map(0, &no_read, &mapped), "Map instance upload arena");
-            std::memcpy(mapped, instance_bytes . data(), instance_bytes . size());
+            static_cast <void>(std::ranges::copy(instance_bytes, static_cast <std::byte *>(mapped)));
             const D3D12_RANGE written{0, instance_bytes . size()};
             dirty_upload -> Unmap(0, &written);
             ID3D12Resource * references[] = {dirty_upload . Get(), instance_buffer_ . Get()};
@@ -590,7 +592,7 @@ namespace tajs::renderer
                             sizeof(AnalyticLight),
                             srvs_ . cpu(lights_srv)
                            );
-            local_shadow_matrices_ = local_shadow_bytes . empty() ? ComPtr <ID3D12Resource>{} : std::move(buffers[light_buffer_index + 1]);
+            local_shadow_matrices_ = has_local_views ? std::move(buffers[light_buffer_index + 1]) : ComPtr <ID3D12Resource>{};
             structured_view(
                             graphics_ . native(),
                             local_shadow_matrices_ . Get(),

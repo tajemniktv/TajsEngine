@@ -5,8 +5,9 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/render_scene.h"
 
+#include <algorithm>
 #include <cmath>
-#include <cstring>
+#include <span>
 
 namespace tajs::renderer
     {
@@ -55,9 +56,13 @@ namespace tajs::renderer
         const auto  up         = std::abs(direction . y) > 0.98f ? XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
         const auto  view       = XMMatrixLookAtLH(center + light * (2 * radius), center, up);
         const auto  projection = XMMatrixOrthographicLH(2 * radius, 2 * radius, radius * 0.9f, radius * 3.1f);
-        XMFLOAT4X4  light_view_projection;
+        XMFLOAT4X4  light_view_projection{};
         XMStoreFloat4x4(&light_view_projection, view * projection);
-        if (casters_changed || std::memcmp(&light_view_projection_, &light_view_projection, sizeof(light_view_projection)) != 0)
+        static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
+        if (casters_changed || !std::ranges::equal(
+                                                   std::as_bytes(std::span(&light_view_projection_, 1)),
+                                                   std::as_bytes(std::span(&light_view_projection, 1))
+                                                  ))
             {
             directional_ready_ = false;
             }
@@ -71,8 +76,8 @@ namespace tajs::renderer
 
     void ShadowSystem::finish_frame(bool directional, bool local)
         {
-        directional_ready_ |= directional;
-        local_ready_       |= local;
+        directional_ready_ = directional_ready_ || directional;
+        local_ready_       = local_ready_ || local;
         }
 
     void ShadowSystem::record_directional(ID3D12GraphicsCommandList & list, const RenderScene & scene, ID3D12PipelineState & pipeline) const

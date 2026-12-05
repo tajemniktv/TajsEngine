@@ -7,6 +7,7 @@
 #include "engine/renderer/materials/material_textures.h"
 
 #include <stdexcept>
+#include <string>
 
 namespace tajs::renderer
     {
@@ -226,7 +227,9 @@ namespace tajs::renderer
                                                                         );
         if (FAILED(signature_result) && errors)
             {
-            throw std::runtime_error(static_cast <const char *>(errors -> GetBufferPointer()));
+            throw std::runtime_error(
+                                     std::string(static_cast <const char *>(errors -> GetBufferPointer()), errors -> GetBufferSize())
+                                    );
             }
         check(signature_result, "Serialize frame root signature");
         check(

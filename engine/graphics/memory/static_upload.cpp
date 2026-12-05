@@ -3,7 +3,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 
-#include <cstring>
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -54,8 +54,7 @@ namespace tajs::graphics
         auto * output = static_cast <std::byte *>(mapped);
         for (const auto & request : requests)
             {
-            std::memcpy(output, request . bytes . data(), request . bytes . size());
-            output += request . bytes . size();
+            output = std::ranges::copy(request . bytes, output) . out;
             }
         const D3D12_RANGE written{0, bytes};
         staging -> Unmap(0, &written);

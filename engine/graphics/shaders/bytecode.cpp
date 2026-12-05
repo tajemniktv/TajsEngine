@@ -16,8 +16,7 @@ namespace tajs::graphics
             throw std::runtime_error("Could not open shader bytecode " + path . filename() . string() + ".");
             }
         std::vector <std::byte> bytes(static_cast <std::size_t>(length));
-        input . seekg(0);
-        if (!input . read(reinterpret_cast <char *>(bytes . data()), length))
+        if (!input . seekg(0) || !input . read(reinterpret_cast <char *>(bytes . data()), length))
             {
             core::log_path(core::LogLevel::Error, "shaders", "Could not read shader bytecode", path);
             throw std::runtime_error("Could not read shader bytecode " + path . filename() . string() + ".");
