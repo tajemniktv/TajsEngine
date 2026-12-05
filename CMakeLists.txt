@@ -1,4 +1,5 @@
 cmake_minimum_required(VERSION 4.4)
+set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded CACHE STRING "MSVC ABI object debug information format")
 project(TajsEngine LANGUAGES CXX)
 
 if(NOT WIN32 OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
@@ -21,6 +22,8 @@ endif()
 if(NOT target_architecture MATCHES "^(x64|x86_64|amd64)$")
     message(FATAL_ERROR "TajsEngine requires a Windows x64 target.")
 endif()
+
+include(cmake/TajsToolchain.cmake)
 
 add_subdirectory(engine)
 
@@ -107,11 +110,20 @@ function(tajs_shader source entry stage)
         set(shader_defines "-DTAJS_EXTENDED_MATERIAL_BINDINGS=1")
     endif()
     set(output "${CMAKE_CURRENT_BINARY_DIR}/shaders/${entry}${variant}.dxil")
+    set(reflection_args)
+    set(reflection_byproducts)
+    if(TAJS_SLANG_REFLECTION)
+        set(reflection_args -reflection-json "${output}.json")
+        set(reflection_byproducts BYPRODUCTS "${output}.json")
+    endif()
     add_custom_command(OUTPUT "${output}"
+        ${reflection_byproducts}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
         COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_renderer_dir}"
             -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
-            ${shader_defines} -matrix-layout-row-major -depfile "${output}.d" -o "${output}"
+            ${shader_defines} -matrix-layout-row-major -fp-mode precise
+            "-O${tajs_slang_optimization}" "-g${tajs_slang_debug_info}" ${reflection_args}
+            -depfile "${output}.d" -o "${output}"
         DEPENDS "${source}" "${SLANG_COMPILER}"
         DEPFILE "${output}.d"
         VERBATIM

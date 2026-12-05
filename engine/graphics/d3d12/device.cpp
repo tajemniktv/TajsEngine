@@ -25,12 +25,27 @@ void check(HRESULT result, const char *operation) {
 }
 
 Device::Device(HWND window, bool warp, bool validation) {
-    if (validation) {
+    bool debug_layer = false;
+    bool request_debug_layer = validation;
+#ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
+    request_debug_layer = true;
+#endif
+    if (request_debug_layer) {
         ComPtr<ID3D12Debug1> debug;
-        check(D3D12GetDebugInterface(IID_PPV_ARGS(&debug)), "Enable D3D12 Graphics Tools");
-        debug->EnableDebugLayer();
-        debug->SetEnableGPUBasedValidation(TRUE);
-        enable_device_removed_diagnostics();
+        const HRESULT result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+        if (validation) {
+            check(result, "Enable D3D12 Graphics Tools");
+        }
+        if (SUCCEEDED(result)) {
+            debug->EnableDebugLayer();
+            debug_layer = true;
+            if (validation) {
+                debug->SetEnableGPUBasedValidation(TRUE);
+                enable_device_removed_diagnostics();
+            }
+        } else {
+            core::log(core::LogLevel::Warning, "d3d12", "Debug layer unavailable. Install Windows Graphics Tools to enable it.");
+        }
     }
 
     ComPtr<IDXGIFactory6> factory;
@@ -54,8 +69,9 @@ Device::Device(HWND window, bool warp, bool validation) {
     if (window) {
         swap_chain_.emplace(native(), *factory.Get(), commands_->native(), window, color_format);
     }
-    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | GPU validation {}",
-                     warp ? "WARP" : "Hardware", window ? "windowed" : "offscreen", validation ? "on" : "off");
+    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | debug layer {} | GPU validation {}",
+                     warp ? "WARP" : "Hardware", window ? "windowed" : "offscreen",
+                     debug_layer ? "on" : "off", validation ? "on" : "off");
     DXGI_ADAPTER_DESC description{};
     if (adapter_ && SUCCEEDED(adapter_->GetDesc(&description))) {
         constexpr unsigned mib = 1024 * 1024;

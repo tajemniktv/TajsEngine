@@ -234,7 +234,7 @@ def build_fingerprint(exe, assets):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--exe", type=Path, default=ROOT / "cmake-build-release" / "TajsEngine.exe",
+    parser.add_argument("--exe", type=Path, default=ROOT / "cmake-build-clang-release" / "TajsEngine.exe",
                         help="Staged or installed TajsEngine.exe")
     parser.add_argument("--out", type=Path, default=ROOT / ".codex" / "temp" / "benchmarks",
                         help="Parent directory for uniquely named runs")

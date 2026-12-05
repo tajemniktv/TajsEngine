@@ -23,7 +23,7 @@ The report includes per-stage GPU times, local-memory telemetry after upload whe
 ## Capture reports
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\projects\Lab\Content\Levels\Cornell.tlevel --technique ray --output lighting --linear --capture-dir .codex\temp\cornell --capture-report .codex\temp\cornell\capture.json
+.\cmake-build-clang-release\TajsEngine.exe --scene .\projects\Lab\Content\Levels\Cornell.tlevel --technique ray --output lighting --linear --capture-dir .codex\temp\cornell --capture-report .codex\temp\cornell\capture.json
 ```
 
 The capture report uses `schema_version: 1`. Each scene records residency and upload stats. Each capture records the output, requested and effective providers for the output and individual features, fallback reasons, reference sample counts, and artifact paths. Stage entries describe the final captured frame and distinguish work that executed, cached work, and work the view did not require. A stage's `milliseconds` is null when it has no measured duration. `--timings` also prints human-readable timing lines.

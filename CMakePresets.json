@@ -6,22 +6,68 @@
   },
   "configurePresets": [
     {
-      "name": "debug",
-      "displayName": "Debug (Ninja)",
+      "name": "ninja-zen3",
+      "hidden": true,
       "generator": "Ninja",
-      "binaryDir": "${sourceDir}/cmake-build-debug",
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "clang-cl",
+        "CMAKE_LINKER_TYPE": "LLD",
+        "TAJS_CPU_TARGET": "zen3"
+      }
+    },
+    {
+      "name": "debug",
+      "displayName": "Debug (clang-cl, Zen 3)",
+      "inherits": "ninja-zen3",
+      "binaryDir": "${sourceDir}/cmake-build-clang-debug",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Debug"
       }
     },
     {
-      "name": "release",
-      "displayName": "Release (Ninja)",
+      "name": "development",
+      "displayName": "Development (clang-cl, Zen 3)",
       "inherits": "debug",
-      "binaryDir": "${sourceDir}/cmake-build-release",
+      "binaryDir": "${sourceDir}/cmake-build-clang-development",
+      "cacheVariables": {
+        "CMAKE_BUILD_TYPE": "RelWithDebInfo"
+      }
+    },
+    {
+      "name": "release",
+      "displayName": "Release (clang-cl, Zen 3)",
+      "inherits": "debug",
+      "binaryDir": "${sourceDir}/cmake-build-clang-release",
       "cacheVariables": {
         "CMAKE_BUILD_TYPE": "Release"
       }
+    },
+    {
+      "name": "msvc-x64",
+      "hidden": true,
+      "cacheVariables": {
+        "CMAKE_CXX_COMPILER": "cl",
+        "CMAKE_LINKER_TYPE": "DEFAULT",
+        "TAJS_CPU_TARGET": "x64"
+      }
+    },
+    {
+      "name": "msvc-debug",
+      "displayName": "Debug (MSVC, x64)",
+      "inherits": ["msvc-x64", "debug"],
+      "binaryDir": "${sourceDir}/cmake-build-debug"
+    },
+    {
+      "name": "msvc-development",
+      "displayName": "Development (MSVC, x64)",
+      "inherits": ["msvc-x64", "development"],
+      "binaryDir": "${sourceDir}/cmake-build-development"
+    },
+    {
+      "name": "msvc-release",
+      "displayName": "Release (MSVC, x64)",
+      "inherits": ["msvc-x64", "release"],
+      "binaryDir": "${sourceDir}/cmake-build-release"
     }
   ],
   "buildPresets": [
@@ -30,8 +76,24 @@
       "configurePreset": "debug"
     },
     {
+      "name": "development",
+      "configurePreset": "development"
+    },
+    {
       "name": "release",
       "configurePreset": "release"
+    },
+    {
+      "name": "msvc-debug",
+      "configurePreset": "msvc-debug"
+    },
+    {
+      "name": "msvc-development",
+      "configurePreset": "msvc-development"
+    },
+    {
+      "name": "msvc-release",
+      "configurePreset": "msvc-release"
     }
   ]
 }

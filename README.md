@@ -4,18 +4,18 @@ TajsEngine is a standalone Direct3D 12 editor for real-time rendering experiment
 
 ## Build on Windows x64
 
-Use CMake 4.4 or newer, Ninja, the Windows SDK, MSVC with C++23 support, and `slangc` with DXIL support. The Vulkan SDK ships the shader compiler used for local builds. Put it on `PATH` or configure with `-DSLANG_COMPILER=C:/path/to/slangc.exe`. Open a Visual Studio Developer PowerShell before running these commands.
+Use CMake 4.4 or newer, Ninja, the Windows SDK, the Visual Studio C++ tools, and `slangc` with DXIL support. The Vulkan SDK ships the shader compiler used for local builds. Put it on `PATH` or configure with `-DSLANG_COMPILER=C:/path/to/slangc.exe`. Run the following commands in a Visual Studio x64 Developer PowerShell.
 
 ```powershell
-cmake --preset debug
-cmake --build --preset debug
-.\cmake-build-debug\TajsEngine.exe
+cmake --preset development
+cmake --build --preset development
+.\cmake-build-clang-development\TajsEngine.exe
 ```
 
-Use the `release` configure and build presets for an optimized build. CMake compiles Slang to Shader Model 6.0 DXIL and packages the shader bytecode with the editor.
+Choose `debug`, `development` (`RelWithDebInfo` with assertions), or `release` for clang-cl and LLD targeting Zen 3. Install the **C++ Clang tools for Windows** Visual Studio component or put `clang-cl` and `lld-link` on `PATH`. Use `msvc-debug`, `msvc-development`, or `msvc-release` for baseline x64 builds with MSVC. Each preset has its own Ninja build directory. CMake compiles Slang to Shader Model 6.0 DXIL and packages the bytecode with the editor. The [toolchain reference](docs/toolchain.md) lists profile settings, overrides, and measurements.
 
 ```powershell
-cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\TajemnikTV\TajsEngine"
+cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\TajemnikTV\TajsEngine"
 ```
 
 ## Edit a level
@@ -62,8 +62,8 @@ The editor retains the latest 2,048 session messages for Output Log, including s
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
 ```powershell
-.\cmake-build-debug\TajsEngine.exe --scene .\projects\Lab\Lab.tproject --all-levels --capture-dir .codex\temp\captures
-ctest --test-dir cmake-build-debug --output-on-failure
+.\cmake-build-clang-debug\TajsEngine.exe --scene .\projects\Lab\Lab.tproject --all-levels --capture-dir .codex\temp\captures
+ctest --test-dir cmake-build-clang-debug --output-on-failure
 ```
 
 Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/lab-benchmarks.md#capture-reports) with the effective providers, pass execution, timings, and artifact paths.
@@ -73,7 +73,7 @@ Use `--scene FILE` to open a project or native level. Captures require an explic
 Use `--list-properties` to discover keys for file-based authoring. Find entity IDs in the Level's `graph.entities` array. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\Study\Content\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-scene .\Study\Content\Levels\Main.tlevel
+.\cmake-build-clang-release\TajsEngine.exe --scene .\Study\Content\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-scene .\Study\Content\Levels\Main.tlevel
 ```
 
 See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.
@@ -93,7 +93,7 @@ Lab’s Cornell scene combines point and spot lights with matte, metallic, and e
 The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors** and **Surface IDs** show the camera surface inputs used by temporal antialiasing. The viewport shows the active output provider and reports fallbacks. [Repeatable Lab benchmarks](docs/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a larger scene.
 
 ```powershell
-./cmake-build-release/TajsEngine.exe --scene ./projects/Lab/Lab.tproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
+./cmake-build-clang-release/TajsEngine.exe --scene ./projects/Lab/Lab.tproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
 ```
 
 The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.

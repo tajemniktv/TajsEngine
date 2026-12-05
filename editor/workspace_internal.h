@@ -51,12 +51,14 @@ struct Workspace::State {
         float pending = 0;
     };
     struct CachePreferencesForm {
+        CachePreferencesForm();
         assets::DerivedDataPreferences draft;
         std::wstring budget;
         std::wstring status;
         std::uint64_t used_bytes = 0;
     };
     struct Modal {
+        Modal();
         std::wstring title;
         std::wstring message;
         std::wstring error;
@@ -235,5 +237,9 @@ struct Workspace::State {
     std::optional<ui::Point> splitter_start;
     WorkspacePreferences before_split;
 };
+
+// Define these after State is complete so clang-cl can check optional::emplace constraints.
+inline Workspace::State::CachePreferencesForm::CachePreferencesForm() = default;
+inline Workspace::State::Modal::Modal() = default;
 
 } // namespace tajs::editor
