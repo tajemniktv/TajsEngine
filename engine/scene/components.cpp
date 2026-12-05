@@ -1,4 +1,5 @@
 #include "engine/scene/components.h"
+#include "engine/scene/native_level.h"
 
 #include "engine/scene/material_edit.h"
 
@@ -313,23 +314,23 @@ assets::PrefabAsset capture_prefab(const SceneDocument &document, EntityId root)
             entry.position = {};
         }
     }
-    std::ostringstream output;
-    write_scene(output, prefab);
-    return {std::move(output).str(), scene_asset_references(prefab)};
+    return {encode_native_graph(prefab), scene_asset_references(prefab)};
 }
 
 std::vector<EntityId> instantiate_prefab(SceneDocument &document, const assets::PrefabAsset &prefab,
                                          const assets::AssetDatabase &database, EntityId parent, XMFLOAT3 offset) {
     if (!valid_point(offset)) throw std::invalid_argument("A prefab placement needs a finite offset.");
     if (parent) static_cast<void>(require_entity(document, parent));
-    std::istringstream source(prefab.scene);
-    auto parsed = parse_scene(source, {}, &database);
-    if (parsed.objects.empty()) throw std::invalid_argument("A prefab needs at least one entity.");
+    const auto start = prefab.scene.find_first_not_of(" \t\r\n");
+    auto parsed = start != std::string::npos && prefab.scene[start] == '{'
+        ? decode_native_graph(prefab.scene) : decode_legacy_composition(prefab.scene);
+    if (parsed.objects.empty()) throw std::invalid_argument("A reusable composition needs at least one entity.");
     auto references = prefab.references;
     std::ranges::sort(references);
     if (scene_asset_references(parsed) != references) {
-        throw std::invalid_argument("Prefab dependency metadata does not match its entity references.");
+        throw std::invalid_argument("Composition dependency metadata does not match its entity references.");
     }
+    resolve_scene_assets(parsed, database);
     auto next = document.next_entity_id;
     std::unordered_map<EntityId, EntityId> remapping;
     std::vector<EntityId> roots;

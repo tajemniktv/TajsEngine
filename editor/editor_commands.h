@@ -23,7 +23,7 @@ enum class Action : unsigned {
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
     ResetMaterial = 611, CommitMaterialProperty = 621, ToggleTransformSpace = 630, ToggleDiagnostics,
-    MinimizeWindow, ToggleMaximizeWindow
+    MinimizeWindow, ToggleMaximizeWindow, EngineSettings
 };
 
 struct EditorCommand {

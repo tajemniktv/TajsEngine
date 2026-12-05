@@ -266,7 +266,8 @@ void write_project(std::ostream &target, const Project &project, const std::file
 SceneDocument read_scene(const std::filesystem::path &path);
 SceneDocument read_scene(const std::filesystem::path &path, const assets::AssetDatabase &assets);
 SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location = {},
-                          const assets::AssetDatabase *assets = nullptr);
+                          const assets::AssetDatabase *assets = nullptr, bool resolve_assets = true);
+void validate_scene_metadata(const SceneDocument &document);
 void write_scene(std::ostream &target, const SceneDocument &document,
                  const std::filesystem::path &destination = {});
 void save_project_file(const std::filesystem::path &path, const Project &project);

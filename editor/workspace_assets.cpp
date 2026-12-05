@@ -23,8 +23,13 @@ namespace {
 
 std::wstring_view kind_label(AssetKind kind) {
     constexpr std::array labels{L"Static mesh", L"Material", L"Material instance", L"Texture 2D",
-                                L"Environment texture", L"Prefab", L"Level"};
+                                L"Environment texture", L"Blueprint", L"Level"};
     return labels.at(static_cast<unsigned>(kind));
+}
+
+std::wstring_view kind_label(const AssetRecord &record) {
+    const auto *composition = record.get<assets::PrefabAsset>();
+    return composition && composition->role == assets::CompositionRole::Scene ? L"Scene" : kind_label(record.kind());
 }
 
 bool material_kind(AssetKind kind) {
@@ -151,7 +156,8 @@ void Workspace::State::open_asset_actions(const AssetRecord &record, Box at) {
     const auto kind = record.kind();
     const auto send_intent = [this, id](AssetAction action) { send_asset({.action = action, .asset = id}); };
     std::vector<MenuItem> items;
-    if (placeable_kind(kind)) items.push_back({"asset.place", L"Place in scene", [send_intent] { send_intent(AssetAction::Place); }});
+    if (placeable_kind(kind)) items.push_back({"asset.place", kind == AssetKind::Prefab ? L"Place editable copy" : L"Place in level",
+                                              [send_intent] { send_intent(AssetAction::Place); }});
     if (kind == AssetKind::Prefab) {
         const auto entity = object ? object->id : 0;
         items.push_back({"asset.update_prefab", L"Update from selected hierarchy", [this, id, entity] {
@@ -212,7 +218,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
     const bool sidebar = b.width >= 560 && b.height - toolbar_y >= 155;
     const float sidebar_width = sidebar ? 130.f : 0;
     const float start = sidebar_width + 9;
-    constexpr std::array categories{L"All assets", L"Meshes", L"Materials", L"Textures", L"Prefabs", L"Levels"};
+    constexpr std::array categories{L"All assets", L"Meshes", L"Materials", L"Textures", L"Scenes & Blueprints", L"Levels"};
     constexpr std::array category_icons{Icon::Folder, Icon::Box, Icon::Material, Icon::Image, Icon::Hierarchy, Icon::Log};
     const auto select_category = [this](unsigned index) {
         native_asset_filter = static_cast<AssetFilter>(index);
@@ -262,14 +268,20 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
     };
     tool("content.asset_create", L"Create or import asset", 0, Icon::Plus, [this, b, controls_x, search_y] {
         const auto entity = object ? object->id : 0;
-        const auto create = [this, entity](AssetKind kind, std::wstring name) {
-            ask_asset_text(L"Create " + std::wstring(kind_label(kind)), std::move(name), [this, kind, entity](std::wstring value) {
-                send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity});
+        const auto create = [this, entity](AssetKind kind, std::wstring name,
+                                          assets::CompositionRole role = assets::CompositionRole::Blueprint) {
+            const auto label = role == assets::CompositionRole::Scene ? L"Scene" : kind_label(kind);
+            ask_asset_text(L"Create " + std::wstring(label), std::move(name), [this, kind, entity, role](std::wstring value) {
+                send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value),
+                            .entity = entity, .composition_role = role});
             });
         };
         std::vector<MenuItem> items{
             {"content.asset_new.material", L"New material", [create] { create(AssetKind::Material, L"Material"); }},
-            {"content.asset_new.prefab", L"Prefab from selected entity", [create] { create(AssetKind::Prefab, L"Prefab"); }, entity != 0},
+            {"content.asset_new.prefab", L"Blueprint from selected hierarchy", [create] { create(AssetKind::Prefab, L"Blueprint"); }, entity != 0},
+            {"content.asset_new.scene", L"Scene from selected hierarchy", [create] {
+                create(AssetKind::Prefab, L"Scene", assets::CompositionRole::Scene);
+            }, entity != 0 && active_scene.extension() == L".tlevel"},
             {"content.asset_new.level", L"Register current level", [create, name = active_scene.stem().wstring()] {
                 create(AssetKind::Level, name);
             }, active_scene.extension() == L".scene"},
@@ -301,7 +313,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
     std::vector<const AssetRecord *> matching;
     for (const auto &record : native_assets.records()) {
         if (fits_filter(record.kind()) && (matches(wide(record.name), asset_search) ||
-                matches(record.folder.generic_wstring(), asset_search) || matches(kind_label(record.kind()), asset_search))) {
+                matches(record.folder.generic_wstring(), asset_search) || matches(kind_label(record), asset_search))) {
             matching.push_back(&record);
         }
     }
@@ -330,7 +342,7 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
         const Box tile{(i % columns) * cell, (i / columns) * row - assets_y, cell - 5, row - 5};
         auto &widget = button(list, "content.asset." + assets::asset_id_string(id), tile, wide(record.name),
             [this, id] { inspect_asset(id); }, true, selected_asset, grid ? Role::GridItem : Role::TreeItem);
-        widget.value = std::wstring(kind_label(kind));
+        widget.value = std::wstring(kind_label(record));
         auto original = widget.on_input;
         widget.on_input = [this, id, kind, original = std::move(original)](Item &self, const InputEvent &event) {
             if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
@@ -393,7 +405,7 @@ void Workspace::State::build_entity_components(Item &parent, Box area, const sce
             const auto *anchor = tree.find("details.components.add");
             if (!anchor) return;
             open_menu("menu.entity.add_component", anchor->bounds, {
-                {"component.add.mesh-renderer", components.mesh_renderer ? L"Replace mesh renderer asset" : L"Mesh renderer",
+                {"component.add.mesh-renderer", components.mesh_renderer ? L"Replace static mesh asset" : L"Static Mesh Component",
                     [this, entity] {
                         open_asset_choices("menu.entity.mesh_asset", "details.components.add",
                             [](const AssetRecord &candidate) { return candidate.kind() == AssetKind::StaticMesh; },
@@ -442,7 +454,7 @@ void Workspace::State::build_entity_components(Item &parent, Box area, const sce
         y += 32;
     };
     if (components.mesh_renderer) {
-        attached("mesh-renderer", L"Mesh renderer", asset_name(native_assets, components.mesh_renderer->mesh, L"No mesh assigned"), Icon::Box);
+        attached("mesh-renderer", L"Static Mesh Component", asset_name(native_assets, components.mesh_renderer->mesh, L"No mesh assigned"), Icon::Box);
     }
     if (components.light) {
         const auto &light = *components.light;
@@ -480,7 +492,7 @@ void Workspace::State::build_mesh_slots(Item &parent, Box area, const scene::Sce
     if (!mesh) return;
     const auto mesh_id = component.mesh;
     const auto entity = selected_object.id;
-    auto &slots = region(parent, "details.mesh_component", Role::Group, area, L"Mesh renderer", header);
+    auto &slots = region(parent, "details.mesh_component", Role::Group, area, L"Static Mesh Component", header);
     style_button(button(slots, "details.mesh_component.open", {4, 2, area.width - 8, 26}, wide(record->name),
                         [this, mesh_id] { inspect_asset(mesh_id); }, true, false, Role::Button, L"Inspect mesh asset"),
                  Icon::Box, false, false, true);
@@ -532,7 +544,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     const auto authored = material ? native_assets.resolve_authored_material(id) : assets::MaterialAsset{};
     const auto record_name = wide(record->name);
     const auto preview = asset_thumbnail(id);
-    const auto kind_text = std::wstring(kind_label(kind));
+    const auto kind_text = std::wstring(kind_label(*record));
     const Box area{9, 37, b.width - 22, std::max(0.f, b.height - 44)};
     constexpr float row = 28;
     const auto section_for = [](unsigned index) {
@@ -598,7 +610,8 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     if (can_act) {
         const auto action = environment_asset ? AssetAction::SetEnvironment : level ? AssetAction::OpenLevel : AssetAction::Place;
         style_button(button(list, "asset_inspector.primary", {0, y, w, 25},
-            environment_asset ? L"Use as scene environment" : level ? L"Open level" : L"Place in scene",
+            environment_asset ? L"Use as level environment" : level ? L"Open level" :
+            prefab ? L"Place editable copy" : L"Place in level",
             [this, action, id] { send_asset({.action = action, .asset = id}); }), Icon::Plus);
         y += row;
     }

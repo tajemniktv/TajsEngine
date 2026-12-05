@@ -584,8 +584,14 @@ void Workspace::State::build_header(Item &root) {
         style_button(command(title, {controls + 190, 8, 128, 28}, L"Scene settings", Action::Settings,
                              true, page == Panel::SceneSettings), Icon::Settings, page == Panel::SceneSettings);
     }
-    style_button(command(title, {width - 154, 8, 30, 28}, L"Editor settings", Action::EditorSettings),
-                 Icon::Settings, false, true, true);
+    style_button(button(title, "title.preferences", {width - 154, 8, 30, 28}, L"Preferences", [this] {
+        if (const auto *anchor = tree.find("title.preferences")) {
+            open_menu("menu.preferences", anchor->bounds, {
+                {"preferences.editor", L"Editor preferences", [this] { send({Action::EditorSettings}); }},
+                {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }}
+            });
+        }
+    }), Icon::Settings, false, true, true);
     style_button(button(title, "title.minimize", {width - 118, 8, 32, 28}, L"Minimize window", [this] {
         PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
     }), Icon::Minimize, false, true, true);

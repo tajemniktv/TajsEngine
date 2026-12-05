@@ -1,0 +1,27 @@
+{
+  "id": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
+  "kind": "static_mesh",
+  "name": "Painted perforated panel",
+  "payload": {
+    "geometry": {
+      "bytes": 319,
+      "sha256": "fd69bf8c09ead7daa581811770c7018d2dd0747e969300f537f26d94ba99be3d"
+    },
+    "geometry_version": 1,
+    "material_slots": [
+      {
+        "material": "8b5ae02f-a990-4dde-8cd3-82dbbc397332",
+        "name": "Painted metal"
+      }
+    ],
+    "primitive_slots": [
+      0
+    ]
+  },
+  "revision": 1,
+  "schema_version": 1,
+  "source": {
+    "object": "mesh:name:Painted perforated panel",
+    "path": "../textured.gltf"
+  }
+}

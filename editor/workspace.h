@@ -54,6 +54,7 @@ struct AssetEvent {
     scene::EntityId entity = 0;
     std::uint64_t scene_session = 0;
     std::optional<assets::AssetTextureBinding> texture_binding{};
+    assets::CompositionRole composition_role = assets::CompositionRole::Blueprint;
 };
 
 
@@ -102,6 +103,7 @@ public:
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond);
     void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
+    void show_engine_preferences();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(const scene::SceneDocument &document, int selection);
     std::optional<scene::MaterialProperty> material_reset_menu();

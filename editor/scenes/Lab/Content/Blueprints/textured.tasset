@@ -1,0 +1,69 @@
+{
+  "id": "6de28360-57d3-4cbc-93da-1adcf9b2b67e",
+  "kind": "composition",
+  "name": "textured",
+  "payload": {
+    "graph": {
+      "entities": [
+        {
+          "id": 1,
+          "name": "textured",
+          "position": [
+            0.0,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "components": {
+            "static_mesh": {
+              "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          },
+          "id": 2,
+          "name": "Left panel",
+          "parent": 1,
+          "position": [
+            -1.3200000524520874,
+            0.0,
+            0.0
+          ]
+        },
+        {
+          "components": {
+            "static_mesh": {
+              "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
+              "scale": [
+                1.0,
+                1.0,
+                1.0
+              ]
+            }
+          },
+          "id": 3,
+          "name": "Right panel",
+          "parent": 1,
+          "position": [
+            1.3200000524520874,
+            0.0,
+            0.0
+          ]
+        }
+      ],
+      "next_entity_id": 4,
+      "schema_version": 1
+    }
+  },
+  "revision": 1,
+  "role": "blueprint",
+  "schema_version": 1,
+  "source": {
+    "object": "prefab",
+    "path": "../textured.gltf"
+  }
+}

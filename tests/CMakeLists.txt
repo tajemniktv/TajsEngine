@@ -183,3 +183,14 @@ add_test(NAME assets.native_import
             "-DFIXTURE=${PROJECT_SOURCE_DIR}/editor/scenes/textured.gltf"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/native_import.cmake"
 )
+add_test(NAME assets.native_storage
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-storage"
+            "-DFIXTURE=${PROJECT_SOURCE_DIR}/editor/scenes/textured.gltf"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/native_storage.cmake"
+)
+add_executable(tajs_native_store_test native_store.cpp)
+target_link_libraries(tajs_native_store_test PRIVATE Tajs::Engine)
+add_test(NAME assets.native_transactions
+    COMMAND tajs_native_store_test "${CMAKE_CURRENT_BINARY_DIR}/native-transactions"
+)

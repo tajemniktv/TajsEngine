@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/assets/derived_data_preferences.h"
+
 #include "editor/workspace.h"
 #include "editor/workspace_layout.h"
 #include "engine/core/log.h"
@@ -48,6 +50,12 @@ struct Workspace::State {
         std::string id;
         float pending = 0;
     };
+    struct CachePreferencesForm {
+        assets::DerivedDataPreferences draft;
+        std::wstring budget;
+        std::wstring status;
+        std::uint64_t used_bytes = 0;
+    };
     struct Modal {
         std::wstring title;
         std::wstring message;
@@ -59,6 +67,7 @@ struct Workspace::State {
         std::wstring entry;
         std::wstring confirm_button;
         EditorPreferences draft;
+        std::optional<CachePreferencesForm> cache_preferences;
         DirectX::XMFLOAT3 color{};
     };
     struct OutlinerRow {
@@ -133,6 +142,7 @@ struct Workspace::State {
     void close_menu();
     void build_menu(Item &root);
     void build_modal(Item &root);
+    void build_cache_preferences(Item &dialog, float width);
     void finish_modal(unsigned choice);
     void build_header(Item &root);
     void build_viewport(Item &root);

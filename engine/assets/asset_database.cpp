@@ -344,6 +344,15 @@ void AssetDatabase::check_edit(const AssetRecord &record) const {
     }
 }
 
+AssetId new_asset_id() { return generate_asset_id(); }
+
+AssetDatabase AssetDatabase::from_records(std::span<const AssetRecord> records) {
+    AssetDatabase database;
+    for (const auto &record : records) database.insert(record);
+    database.validate();
+    return database;
+}
+
 void AssetDatabase::insert(AssetRecord record) {
     const auto [index, added] = indices_.emplace(record.id, records_.size());
     if (!added) throw std::runtime_error("Duplicate asset identity.");
@@ -704,6 +713,45 @@ MaterialAsset read_material(AssetReader &in, const MaterialMask &active) {
     return material;
 }
 
+void write_mesh_geometry(AssetWriter &out, const MeshAsset &mesh) {
+    out.text(mesh.source_mesh_name);
+    out.count(mesh.source_primitive_index);
+    out.boolean(mesh.source_name_unique);
+    out.integer(mesh.texcoord_mask);
+    out.integer<std::uint8_t>(static_cast<std::uint8_t>(mesh.tangent_texcoord));
+    out.vector(mesh.min);
+    out.vector(mesh.max);
+    out.count(mesh.vertices.size());
+    for (const auto &vertex : mesh.vertices) {
+        out.vector(vertex.position);
+        out.vector(vertex.normal);
+        out.vector(vertex.uv);
+        out.vector(vertex.tangent);
+        out.vector(vertex.uv1);
+    }
+    out.count(mesh.indices.size());
+    for (const auto index : mesh.indices) out.integer(index);
+}
+
+std::shared_ptr<const MeshAsset> read_mesh_geometry(AssetReader &in) {
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->source_mesh_name = in.text();
+    mesh->source_primitive_index = in.integer<std::uint32_t>();
+    mesh->source_name_unique = in.boolean();
+    mesh->texcoord_mask = in.integer<std::uint8_t>();
+    mesh->tangent_texcoord = in.integer<std::uint8_t>();
+    mesh->min = in.vector<DirectX::XMFLOAT3>();
+    mesh->max = in.vector<DirectX::XMFLOAT3>();
+    mesh->vertices.resize(in.count(14 * sizeof(float)));
+    for (auto &vertex : mesh->vertices) {
+        vertex = {in.vector<DirectX::XMFLOAT3>(), in.vector<DirectX::XMFLOAT3>(), in.vector<DirectX::XMFLOAT2>(),
+                  in.vector<DirectX::XMFLOAT4>(), in.vector<DirectX::XMFLOAT2>()};
+    }
+    mesh->indices.resize(in.count(4));
+    for (auto &index : mesh->indices) index = in.integer<std::uint32_t>();
+    return mesh;
+}
+
 void write_mesh(AssetWriter &out, const StaticMeshAsset &asset) {
     out.count(asset.slots.size());
     for (const auto &slot : asset.slots) {
@@ -713,24 +761,7 @@ void write_mesh(AssetWriter &out, const StaticMeshAsset &asset) {
     out.count(asset.primitives.size());
     for (const auto &primitive : asset.primitives) {
         out.integer<std::uint32_t>(primitive.slot);
-        const auto &mesh = *primitive.mesh;
-        out.text(mesh.source_mesh_name);
-        out.count(mesh.source_primitive_index);
-        out.boolean(mesh.source_name_unique);
-        out.integer(mesh.texcoord_mask);
-        out.integer<std::uint8_t>(static_cast<std::uint8_t>(mesh.tangent_texcoord));
-        out.vector(mesh.min);
-        out.vector(mesh.max);
-        out.count(mesh.vertices.size());
-        for (const auto &vertex : mesh.vertices) {
-            out.vector(vertex.position);
-            out.vector(vertex.normal);
-            out.vector(vertex.uv);
-            out.vector(vertex.tangent);
-            out.vector(vertex.uv1);
-        }
-        out.count(mesh.indices.size());
-        for (const auto index : mesh.indices) out.integer(index);
+        write_mesh_geometry(out, *primitive.mesh);
     }
 }
 
@@ -741,22 +772,7 @@ StaticMeshAsset read_mesh(AssetReader &in) {
     asset.primitives.resize(in.count(47));
     for (auto &primitive : asset.primitives) {
         primitive.slot = in.integer<std::uint32_t>();
-        auto mesh = std::make_shared<MeshAsset>();
-        mesh->source_mesh_name = in.text();
-        mesh->source_primitive_index = in.integer<std::uint32_t>();
-        mesh->source_name_unique = in.boolean();
-        mesh->texcoord_mask = in.integer<std::uint8_t>();
-        mesh->tangent_texcoord = in.integer<std::uint8_t>();
-        mesh->min = in.vector<DirectX::XMFLOAT3>();
-        mesh->max = in.vector<DirectX::XMFLOAT3>();
-        mesh->vertices.resize(in.count(14 * sizeof(float)));
-        for (auto &vertex : mesh->vertices) {
-            vertex = {in.vector<DirectX::XMFLOAT3>(), in.vector<DirectX::XMFLOAT3>(), in.vector<DirectX::XMFLOAT2>(),
-                      in.vector<DirectX::XMFLOAT4>(), in.vector<DirectX::XMFLOAT2>()};
-        }
-        mesh->indices.resize(in.count(4));
-        for (auto &index : mesh->indices) index = in.integer<std::uint32_t>();
-        primitive.mesh = std::move(mesh);
+        primitive.mesh = read_mesh_geometry(in);
     }
     return asset;
 }
@@ -827,6 +843,27 @@ AssetPayload read_payload(AssetReader &in, AssetKind kind, const std::filesystem
 }
 
 } // namespace
+
+void write_static_mesh_bulk(std::ostream &output, const StaticMeshAsset &asset) {
+    AssetWriter writer(output);
+    writer.count(asset.primitives.size());
+    for (const auto &primitive : asset.primitives) {
+        if (!primitive.mesh) throw std::invalid_argument("A static mesh primitive is missing geometry.");
+        check_mesh(*primitive.mesh);
+        write_mesh_geometry(writer, *primitive.mesh);
+    }
+}
+
+std::vector<std::shared_ptr<const MeshAsset>> read_static_mesh_bulk(std::istream &input, std::uint64_t size) {
+    AssetReader reader(input, size);
+    std::vector<std::shared_ptr<const MeshAsset>> meshes(reader.count(43));
+    for (auto &mesh : meshes) {
+        mesh = read_mesh_geometry(reader);
+        check_mesh(*mesh);
+    }
+    if (!reader.at_end()) throw std::runtime_error("Unexpected trailing data in static mesh geometry.");
+    return meshes;
+}
 
 AssetDatabase load_asset_database(const std::filesystem::path &path) {
     if (path.empty() || !std::filesystem::exists(path)) return {};

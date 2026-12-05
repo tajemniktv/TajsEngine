@@ -1,4 +1,5 @@
 #include "tools/capture/capture.h"
+#include "engine/scene/native_project.h"
 
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
@@ -164,10 +165,17 @@ CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem
         throw std::invalid_argument("Capture requires a directory and nonzero dimensions.");
     }
     const auto destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
-    const auto input = options.scene.empty() ? assets / L"lab.tajsproject" : options.scene;
+    const auto input = options.scene.empty() ? assets / L"Lab" / L"Lab.tproject" : options.scene;
     std::vector<std::filesystem::path> scenes;
     std::optional<assets::AssetDatabase> database;
-    if (scene::is_project(input)) {
+    if (scene::is_native_project(input)) {
+        const scene::NativeProject project(input);
+        if (options.scene.empty()) {
+            for (const auto &level : project.levels()) scenes.push_back(level.path);
+        } else {
+            scenes = {project.startup_level()};
+        }
+    } else if (scene::is_project(input)) {
         auto project = scene::read_project(input);
         if (!project.native_database.empty()) database.emplace(assets::load_asset_database(project.native_database));
         scenes = options.scene.empty() ? std::move(project.scenes) : std::vector{std::move(project.startup_scene)};

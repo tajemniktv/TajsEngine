@@ -19,6 +19,31 @@ using scene::MaterialPropertyUnit;
 
 namespace {
 
+constexpr double gibibyte = 1024.0 * 1024.0 * 1024.0;
+constexpr double mebibyte = 1024.0 * 1024.0;
+
+std::wstring budget_value(std::uint64_t bytes) {
+    return std::format(L"{:.9g}", static_cast<double>(bytes) / gibibyte);
+}
+
+std::wstring cache_size(std::uint64_t bytes) {
+    if (!bytes) return L"0 MiB";
+    if (bytes < mebibyte) return std::format(L"{:.1f} KiB", static_cast<double>(bytes) / 1024.0);
+    if (bytes < gibibyte) return std::format(L"{:.1f} MiB", static_cast<double>(bytes) / mebibyte);
+    return std::format(L"{:.2f} GiB", static_cast<double>(bytes) / gibibyte);
+}
+
+std::uint64_t read_budget(std::wstring_view value, std::uint64_t original) {
+    if (value == budget_value(original)) return original;
+    const std::wstring text(value);
+    wchar_t *end = nullptr;
+    const auto bytes = std::wcstold(text.c_str(), &end) * gibibyte;
+    if (end == text.c_str() || *end || !std::isfinite(bytes) || bytes < 1 || bytes >= std::ldexp(1.0L, 64)) {
+        throw std::invalid_argument("Enter a positive cache budget in GiB.");
+    }
+    return static_cast<std::uint64_t>(bytes);
+}
+
 constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
 constexpr std::array shape_names{L"Box", L"Column", L"Mesh", L"Point light", L"Spotlight", L"Group"};
 constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference", L"Camera"};
@@ -984,9 +1009,26 @@ void Workspace::show_preferences(EditorPreferences value, std::function<void(Edi
     s.tree.focus({});
     s.close_menu();
     auto &modal = s.modal.emplace();
-    modal.title = L"Editor settings";
+    modal.title = L"Editor preferences";
     modal.draft = value;
     modal.apply = std::move(apply);
+    s.request();
+}
+
+void Workspace::show_engine_preferences() {
+    auto &s = *state_;
+    s.commit_edit(false);
+    s.tree.cancel();
+    s.tree.focus({});
+    s.close_menu();
+    auto &modal = s.modal.emplace();
+    modal.title = L"Engine preferences";
+    const auto loaded = assets::load_derived_data_preferences();
+    auto &form = modal.cache_preferences.emplace();
+    form.draft = loaded.preferences;
+    form.budget = budget_value(form.draft.budget_bytes);
+    form.used_bytes = assets::derived_data_usage(assets::derived_data_options());
+    if (!loaded.diagnostic.empty()) modal.message = wide("Using default settings. " + loaded.diagnostic);
     s.request();
 }
 
@@ -1006,7 +1048,25 @@ void Workspace::show_color_picker(DirectX::XMFLOAT3 value, std::function<void(Di
 void Workspace::State::finish_modal(unsigned choice) {
     if (!modal) return;
     commit_edit(choice != 0);
-    if (choice == 0 && !modal->error.empty()) return;
+    if (choice == 0 && modal->cache_preferences) {
+        try {
+            auto &form = *modal->cache_preferences;
+            form.draft.budget_bytes = read_budget(form.budget, form.draft.budget_bytes);
+            auto effective = assets::effective_derived_data_options(form.draft);
+            if (!form.draft.directory.empty() && !assets::derived_data_directory_override() &&
+                !assets::derived_data_directory_usable(effective)) {
+                throw std::invalid_argument("Choose an available directory for the cache.");
+            }
+            assets::save_derived_data_preferences(form.draft);
+            assets::set_derived_data_options(std::move(effective));
+        } catch (const std::exception &error) {
+            modal->error = wide(error.what());
+            request();
+            return;
+        }
+    } else if (choice == 0 && !modal->error.empty()) {
+        return;
+    }
     tree.focus({});
     auto finished = std::exchange(modal, std::nullopt);
     request();
@@ -1014,6 +1074,76 @@ void Workspace::State::finish_modal(unsigned choice) {
     else if (choice == 0 && finished->apply) finished->apply(finished->draft);
     else if (choice == 0 && finished->apply_color) finished->apply_color(finished->color);
     else if (choice == 0 && finished->apply_text) finished->apply_text(std::move(finished->entry));
+}
+
+void Workspace::State::build_cache_preferences(Item &dialog, float w) {
+    auto &form = *modal->cache_preferences;
+    const auto effective = assets::derived_data_options();
+    const bool usable = assets::derived_data_directory_usable(effective);
+    const bool overridden = assets::derived_data_directory_override().has_value();
+    label(dialog, "ddc.category", {16, 45, w - 32, 24}, L"Derived Data Cache", text, true);
+    button(dialog, "ddc.enabled", {16, 76, w - 32, 27}, L"Enable cache", [this] {
+        auto &draft = modal->cache_preferences->draft;
+        draft.enabled = !draft.enabled;
+        request();
+    }, true, false, Role::Toggle, form.draft.enabled ? L"On" : L"Off");
+
+    label(dialog, "ddc.budget.label", {17, 111, w - 145, 27}, L"Disk budget (GiB)");
+    edit_field(dialog, "ddc.budget", {w - 120, 111, 104, 27}, L"Disk budget in GiB", form.budget, [this](std::wstring value) {
+        modal->cache_preferences->budget = std::move(value);
+        modal->error.clear();
+        request();
+    });
+    label(dialog, "ddc.directory.label", {17, 145, w - 34, 20},
+          overridden ? L"Cache location set by TAJSENGINE_DERIVED_DATA" : L"Cache location (blank uses the default)");
+    if (overridden) {
+        label(dialog, "ddc.directory.override", {17, 167, w - 34, 27}, effective.directory.wstring(), muted);
+        tooltips["ddc.directory.override"] = effective.directory.wstring();
+    } else {
+        edit_field(dialog, "ddc.directory", {16, 167, w - 32, 27}, L"Cache location",
+                   form.draft.directory.wstring(), [this](std::wstring value) {
+            modal->cache_preferences->draft.directory = std::filesystem::path(std::move(value));
+            modal->error.clear();
+            request();
+        });
+    }
+
+    const auto details = !usable ? L"Cache location unavailable" :
+                         (effective.enabled ? L"Enabled · " : L"Disabled · ") + cache_size(form.used_bytes) +
+                         L" used of " + cache_size(effective.budget_bytes);
+    label(dialog, "ddc.usage", {17, 201, w - 34, 22}, details, usable ? text : warning);
+    if (!overridden) {
+        const auto location = effective.directory.empty() ? L"No cache location" : effective.directory.wstring();
+        label(dialog, "ddc.effective_directory", {17, 225, w - 34, 22}, location, muted);
+        tooltips["ddc.effective_directory"] = location;
+    }
+    label(dialog, "ddc.eviction", {17, 248, w - 34, 22}, L"Least recently used products are evicted over budget.", muted);
+
+    button(dialog, "ddc.clear", {16, 279, 110, 27}, L"Clear cache", [this] {
+        auto &form = *modal->cache_preferences;
+        const auto current = assets::derived_data_options();
+        const auto removed = assets::clear_derived_data(current);
+        form.used_bytes = assets::derived_data_usage(current);
+        form.status = removed ? L"Removed " + cache_size(removed)
+                              : form.used_bytes == 0 ? L"Cache is empty" : L"Cache is busy or could not be cleared";
+        request();
+    }, usable);
+    button(dialog, "ddc.refresh", {133, 279, 115, 27}, L"Refresh usage", [this] {
+        modal->cache_preferences->used_bytes = assets::derived_data_usage(assets::derived_data_options());
+        modal->cache_preferences->status.clear();
+        request();
+    }, usable);
+    button(dialog, "ddc.reset", {255, 279, 136, 27}, L"Reset to defaults", [this] {
+        commit_edit(true);
+        auto &form = *modal->cache_preferences;
+        form.draft = {};
+        form.budget = budget_value(form.draft.budget_bytes);
+        modal->error.clear();
+        request();
+    });
+    const auto &cache_message = form.status.empty() ? modal->message : form.status;
+    label(dialog, "ddc.status", {17, 309, w - 34, 23}, cache_message, form.status.empty() ? warning : muted);
+    tooltips["ddc.status"] = cache_message;
 }
 
 void Workspace::State::build_modal(Item &root) {
@@ -1035,16 +1165,19 @@ void Workspace::State::build_modal(Item &root) {
     backdrop.on_input = [](Item &, const InputEvent &) { return InputReply::Handled; };
     root.add(std::move(backdrop));
     const bool options = static_cast<bool>(modal->apply);
+    const bool cache_preferences = modal->cache_preferences.has_value();
     const bool pick = static_cast<bool>(modal->apply_color);
     const bool text_prompt = static_cast<bool>(modal->apply_text);
     const bool confirm = !modal->confirm_button.empty();
     const auto w = std::min(490.0f, width - 24);
-    const auto h = options ? 322.0f : pick ? 208.0f : 170.0f;
+    const auto h = cache_preferences ? 400.0f : options ? 322.0f : pick ? 208.0f : 170.0f;
     auto &dialog = region(root, "modal", Role::Dialog, {(width - w) * .5f, (height - h) * .5f, w, h}, modal->title);
     dialog.block_input = true;
     label(dialog, "modal.title", {16, 10, w - 32, 28}, modal->title, accent, true);
     float y = 48;
-    if (options) {
+    if (cache_preferences) {
+        build_cache_preferences(dialog, w);
+    } else if (options) {
         const auto toggle = [&](std::string id, std::wstring name, bool EditorPreferences::*member) {
             button(dialog, std::move(id), {16, y, w - 32, 27}, std::move(name),
                    [this, member] { modal->draft.*member = !(modal->draft.*member); request(); },
@@ -1124,7 +1257,7 @@ void Workspace::State::build_modal(Item &root) {
     if (confirm) {
         button(dialog, "modal.confirm", {w - 169, button_y, 74, 27}, modal->confirm_button,
                [this] { finish_modal(0); }, true, true);
-    } else if (!options && !pick && !text_prompt) {
+    } else if (!options && !cache_preferences && !pick && !text_prompt) {
         button(dialog, "modal.save", {w - 247, button_y, 70, 27}, L"Save", [this] { finish_modal(0); }, true, true);
         button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, L"Discard", [this] { finish_modal(1); });
     } else {

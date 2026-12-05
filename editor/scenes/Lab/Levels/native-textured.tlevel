@@ -1,0 +1,110 @@
+{
+  "format": "tajs-level",
+  "schema_version": 1,
+  "id": "f3129143-84dc-45e7-a764-c10562ac785b",
+  "name": "native-textured",
+  "revision": 1,
+  "settings": {
+    "render": {
+      "shadow_technique": 0,
+      "ambient_occlusion": true,
+      "screen_reflections": false,
+      "exposure_ev": 0.0,
+      "ao_radius_m": 1.149999976158142,
+      "ao_intensity": 2.4000000953674316,
+      "reflection_range_m": 28.0,
+      "reflection_strength": 0.3499999940395355,
+      "shadow_filter_scale": 1.0,
+      "gpu_frustum_culling": true,
+      "reference_samples": 32,
+      "reference_bounces": 3,
+      "ray_ambient_occlusion": false,
+      "hybrid_reflections": false,
+      "temporal_antialiasing": false,
+      "diffuse_probes": false,
+      "probe_spacing_m": 1.25,
+      "probe_radius_m": 12.0,
+      "probe_strength": 1.0
+    },
+    "legacy_camera": {
+      "position": [
+        -1.7395036220550537,
+        1.1182522773742676,
+        -6.212512493133545
+      ],
+      "yaw_radians": 0.2730085253715515,
+      "pitch_radians": -0.1716281771659851,
+      "near_m": 0.05000000074505806,
+      "far_m": 250.0,
+      "vertical_fov_degrees": 56.25
+    },
+    "legacy_sun": {
+      "direction_to_light": [
+        -0.6200000047683716,
+        0.949999988079071,
+        -0.47999998927116394
+      ],
+      "color": [
+        2.7300000190734863,
+        2.359999895095825,
+        1.8200000524520874
+      ],
+      "illuminance_lux": 2.3996739387512207
+    }
+  },
+  "graph": {
+    "schema_version": 1,
+    "next_entity_id": 4,
+    "entities": [
+      {
+        "id": 1,
+        "name": "textured",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ]
+      },
+      {
+        "id": 2,
+        "name": "Left panel",
+        "position": [
+          -1.3200000524520874,
+          0.0,
+          0.0
+        ],
+        "parent": 1,
+        "components": {
+          "static_mesh": {
+            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          }
+        }
+      },
+      {
+        "id": 3,
+        "name": "Right panel",
+        "position": [
+          1.3200000524520874,
+          0.0,
+          0.0
+        ],
+        "parent": 1,
+        "components": {
+          "static_mesh": {
+            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
+            "scale": [
+              1.0,
+              1.0,
+              1.0
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

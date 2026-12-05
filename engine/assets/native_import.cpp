@@ -175,7 +175,7 @@ AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path 
     }
     scene::resolve_scene_assets(definition, staged);
     auto prefab = scene::capture_prefab(definition, root_id);
-    const auto result = store(staged, source, "prefab", utf8_stem(source), L"Prefabs", std::move(prefab), reimport);
+    const auto result = store(staged, source, "prefab", utf8_stem(source), L"Blueprints", std::move(prefab), reimport);
     database = std::move(staged);
     return result;
 }

@@ -1,0 +1,20 @@
+{
+  "id": "3db4da59-a0e8-449a-8a00-b67afc11f79b",
+  "kind": "texture_2d",
+  "name": "Painted marks",
+  "payload": {
+    "color_space": "automatic",
+    "compression": "none",
+    "generate_mips": true,
+    "image": {
+      "bytes": 89,
+      "sha256": "c837dc62799f29e8cb34cdc3210768119d6e3e672ad8849afb90677edc13814b"
+    }
+  },
+  "revision": 1,
+  "schema_version": 1,
+  "source": {
+    "object": "texture:name:Painted marks",
+    "path": "../textured.gltf"
+  }
+}

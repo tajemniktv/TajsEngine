@@ -1,4 +1,5 @@
 #include "engine/scene/document.h"
+#include "engine/scene/native_project.h"
 #include "engine/scene/components.h"
 #include "engine/core/log.h"
 
@@ -1048,7 +1049,10 @@ void write_project(std::ostream &target, const Project &project, const std::file
     }
 }
 
-SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location, const assets::AssetDatabase *database) {
+void validate_scene_metadata(const SceneDocument &document) { validate_document_metadata(document); }
+
+SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location,
+                          const assets::AssetDatabase *database, bool resolve_assets) {
     SceneDocument document;
     const auto directory = location.empty() ? std::filesystem::path{} : std::filesystem::absolute(location).parent_path();
     MeshSources mesh_sources;
@@ -1188,7 +1192,7 @@ SceneDocument parse_scene(std::istream &source, const std::filesystem::path &loc
     assign_legacy_ids(document, explicit_ids);
     try {
         validate_document_metadata(document);
-        if (!scene_asset_references(document).empty()) {
+        if (resolve_assets && !scene_asset_references(document).empty()) {
             if (database) {
                 resolve_scene_assets(document, *database);
             } else if (!document.asset_database.empty()) {
@@ -1205,6 +1209,7 @@ SceneDocument parse_scene(std::istream &source, const std::filesystem::path &loc
 
 namespace {
 SceneDocument load_scene(const std::filesystem::path &path, const assets::AssetDatabase *database) try {
+    if (is_native_project(path) || is_native_level(path)) return read_native_scene(path);
     if (is_project(path)) {
         const auto project = read_project(path);
         if (!database && !project.native_database.empty()) {

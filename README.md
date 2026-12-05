@@ -22,7 +22,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 
 | Input | Action |
 | --- | --- |
-| File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
+| File → Open | Open a `.tproject` or `.tlevel`, or import glTF/GLB |
 | Scene tabs and + | Switch or start a scene. Close the active tab to return to another scene, or use the scene menu to reopen it |
 | File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement |
 | Content (bottom left) or Ctrl+Space | Browse and author project assets, or inspect materials and textures used by the current scene |
@@ -69,7 +69,7 @@ ctest --test-dir cmake-build-debug --output-on-failure
 
 Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/lab-benchmarks.md#capture-reports) with the effective providers, pass execution, timings, and artifact paths.
 
-Use `--scene FILE` to open or capture a project, native scene, or glTF/GLB. The textured scene in the Lab shows two instances of one glTF mesh. Save imported scenes as `.scene` files to keep their source references and per-instance edits. Keep the referenced glTF and its resources alongside the project.
+Use `--scene FILE` to open or capture a project, native Level, or glTF/GLB. Import through the Content Browser to create native assets that work even after moving the original source. The Lab's native textured level shows two placements of one mesh. [Asset and level authoring](docs/asset-authoring.md)
 
 Use `--list-properties` to discover keys for file-based authoring. The entity ID is the number after `id` in a saved scene. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
 
@@ -94,7 +94,7 @@ Lab’s Cornell scene combines point and spot lights with matte, metallic, and e
 The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors** and **Surface IDs** show the camera surface inputs used by temporal antialiasing. The viewport shows the active output provider and reports fallbacks. [Repeatable Lab benchmarks](docs/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a larger scene.
 
 ```powershell
-./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/lab.tajsproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
+./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/Lab/Lab.tproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
 ```
 
 The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.

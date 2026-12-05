@@ -16,7 +16,7 @@
 
 TajsEngine targets Windows x64. The native editor and the offscreen capture mode use the same engine library (`Tajs::Engine`). CMake checks that engine sources have no editor includes. Ninja reads Slang depfiles so changes to an imported module rebuild its dependent shader entries and descriptor variants.
 
-The scene document is the authoritative representation of authored entities, components, and world settings. The project asset database owns reusable meshes, materials, textures, and prefabs. Scene components reference these by persistent ID. The editor owns selection by entity ID, undo history, interactive camera controls, and local editor preferences. The renderer publishes GPU data from resolved scenes. Each host chooses window presentation or an offscreen render for capture.
+The level document is the authoritative representation of authored entities, components, and world settings. Independently stored assets own reusable meshes, materials, textures, and composition graphs. Level components reference them by persistent ID. The project registry indexes metadata and dependencies, and required payloads resolve independently of source files. The editor owns selection by entity ID, undo history, interactive camera controls, and local editor preferences. The renderer publishes GPU data from evaluated scene inputs. Each host chooses window presentation or an offscreen render for capture.
 
 The editor and file-based CLI share scene authoring and validation by entity ID. The editor applies the resulting document through its publication and undo flow. File-based property batches validate all edits before saving an authored document. Undo history identifies the saved document state. The [editor UI contracts](editor-ui.md) cover components, commands, selection, editing, and panel docking.
 
@@ -85,7 +85,7 @@ The graphics layer publishes GPU timestamp intervals after the frame fence compl
 
 ## Scene files
 
-Editor and capture hosts open the same startup level from the version 4 `.tajsproject` manifest. The manifest identifies the native asset sidecar when the project has one. Scenes serialize asset IDs, named slot assignments, and component data. The Content drawer imports glTF/GLB as native assets and a prefab. The capture tool can also read glTF/GLB directly for source inspection. See [asset and scene authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts.
+Editor and capture hosts open the startup Level by ID from a `.tproject` descriptor. `.tlevel` files serialize asset IDs, named slot assignments, and component data. `.tasset` files store reusable authored assets with project-owned immutable bulk for large payloads. The Content Browser imports glTF/GLB as native assets and a Blueprint. The capture tool can also read glTF/GLB directly for source inspection. See [asset and level authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts.
 
 Scene entities can reference a parent by stable ID. Local translation and an optional affine basis compose into a world transform used by the renderer, lights, picking, and motion history. Transform groups publish no geometry. Primitive dimensions and imported mesh basis remain intrinsic to the entity’s own geometry. Reparent and promote-on-delete operations preserve world placement. Existing flat scenes remain valid.
 

@@ -20,9 +20,11 @@ namespace {
 constexpr wchar_t class_name[] = L"TajsEngineEditor";
 constexpr wchar_t scene_filter[] = L"TajsEngine scene (*.scene)\0*.scene\0";
 constexpr wchar_t project_filter[] = L"TajsEngine project (*.tajsproject)\0*.tajsproject\0";
-constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tajsproject;*.scene;*.gltf;*.glb\0"
-                                  L"TajsEngine project (*.tajsproject)\0*.tajsproject\0"
-                                  L"TajsEngine scene (*.scene)\0*.scene\0"
+constexpr wchar_t native_level_filter[] = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
+constexpr wchar_t native_project_filter[] = L"TajsEngine project (*.tproject)\0*.tproject\0";
+constexpr wchar_t open_filter[] = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.tajsproject;*.scene;*.gltf;*.glb\0"
+                                  L"TajsEngine projects\0*.tproject;*.tajsproject\0"
+                                  L"TajsEngine levels\0*.tlevel;*.scene\0"
                                   L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
 constexpr wchar_t capture_filter[] = L"PNG image (*.png)\0*.png\0";
 constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
@@ -191,7 +193,7 @@ void Window::title(const std::wstring &text) const {
 }
 
 std::filesystem::path Window::select_scene() const {
-    return file_dialog(false, open_filter, L"scene", {});
+    return file_dialog(false, open_filter, nullptr, {});
 }
 
 std::filesystem::path Window::select_mesh_asset() const {
@@ -206,12 +208,14 @@ void Window::wait_for_events(DWORD timeout) const {
     MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
 }
 
-std::filesystem::path Window::select_scene_destination(const std::wstring &filename) const {
-    return file_dialog(true, scene_filter, L"scene", filename);
+std::filesystem::path Window::select_scene_destination(const std::wstring &filename, bool native) const {
+    return native ? file_dialog(true, native_level_filter, L"tlevel", filename)
+                  : file_dialog(true, scene_filter, L"scene", filename);
 }
 
-std::filesystem::path Window::select_project_destination(const std::wstring &filename) const {
-    return file_dialog(true, project_filter, L"tajsproject", filename);
+std::filesystem::path Window::select_project_destination(const std::wstring &filename, bool native) const {
+    return native ? file_dialog(true, native_project_filter, L"tproject", filename)
+                  : file_dialog(true, project_filter, L"tajsproject", filename);
 }
 
 std::filesystem::path Window::select_environment() const {

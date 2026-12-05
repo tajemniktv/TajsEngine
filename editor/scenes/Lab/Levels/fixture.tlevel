@@ -1,0 +1,183 @@
+{
+  "format": "tajs-level",
+  "schema_version": 1,
+  "id": "decd987a-57eb-4147-9a97-381702b90d75",
+  "name": "fixture",
+  "revision": 1,
+  "settings": {
+    "render": {
+      "shadow_technique": 0,
+      "ambient_occlusion": true,
+      "screen_reflections": false,
+      "exposure_ev": 0.0,
+      "ao_radius_m": 1.149999976158142,
+      "ao_intensity": 2.4000000953674316,
+      "reflection_range_m": 28.0,
+      "reflection_strength": 0.3499999940395355,
+      "shadow_filter_scale": 1.0,
+      "gpu_frustum_culling": true,
+      "reference_samples": 32,
+      "reference_bounces": 3,
+      "ray_ambient_occlusion": false,
+      "hybrid_reflections": false,
+      "temporal_antialiasing": false,
+      "diffuse_probes": false,
+      "probe_spacing_m": 1.25,
+      "probe_radius_m": 12.0,
+      "probe_strength": 1.0
+    },
+    "legacy_camera": {
+      "position": [
+        5.800000190734863,
+        4.0,
+        -7.199999809265137
+      ],
+      "yaw_radians": -0.6518691182136536,
+      "pitch_radians": -0.34168699383735657,
+      "near_m": 0.05000000074505806,
+      "far_m": 250.0,
+      "vertical_fov_degrees": 56.25
+    },
+    "legacy_sun": {
+      "direction_to_light": [
+        -0.75,
+        0.8199999928474426,
+        -0.5
+      ],
+      "color": [
+        2.7300000190734863,
+        2.359999895095825,
+        1.8200000524520874
+      ],
+      "illuminance_lux": 2.3996739387512207
+    }
+  },
+  "graph": {
+    "schema_version": 1,
+    "next_entity_id": 6,
+    "entities": [
+      {
+        "id": 1,
+        "name": "Ground",
+        "position": [
+          0.0,
+          -0.11999999731779099,
+          0.0
+        ],
+        "legacy_primitive": {
+          "kind": "box",
+          "size_m": [
+            12.0,
+            0.23999999463558197,
+            11.0
+          ],
+          "material": {
+            "color": [
+              0.47999998927116394,
+              0.49000000953674316,
+              0.5199999809265137
+            ]
+          }
+        }
+      },
+      {
+        "id": 2,
+        "name": "Terracotta block",
+        "position": [
+          -1.399999976158142,
+          0.75,
+          0.20000000298023224
+        ],
+        "legacy_primitive": {
+          "kind": "box",
+          "size_m": [
+            1.399999976158142,
+            1.5,
+            1.399999976158142
+          ],
+          "material": {
+            "color": [
+              0.6600000262260437,
+              0.27000001072883606,
+              0.17000000178813934
+            ]
+          }
+        }
+      },
+      {
+        "id": 3,
+        "name": "Blue block",
+        "position": [
+          1.2999999523162842,
+          0.3499999940395355,
+          -0.44999998807907104
+        ],
+        "legacy_primitive": {
+          "kind": "box",
+          "size_m": [
+            1.0,
+            0.699999988079071,
+            1.0
+          ],
+          "material": {
+            "color": [
+              0.15000000596046448,
+              0.3700000047683716,
+              0.4699999988079071
+            ],
+            "roughness": 0.3499999940395355,
+            "metallic": 0.44999998807907104
+          }
+        }
+      },
+      {
+        "id": 4,
+        "name": "Low beam",
+        "position": [
+          -0.10000000149011612,
+          0.15000000596046448,
+          2.5
+        ],
+        "legacy_primitive": {
+          "kind": "box",
+          "size_m": [
+            3.700000047683716,
+            0.30000001192092896,
+            0.6000000238418579
+          ],
+          "material": {
+            "color": [
+              0.3100000023841858,
+              0.4000000059604645,
+              0.28999999165534973
+            ]
+          }
+        }
+      },
+      {
+        "id": 5,
+        "name": "Test column",
+        "position": [
+          1.2000000476837158,
+          0.0,
+          1.25
+        ],
+        "legacy_primitive": {
+          "kind": "column",
+          "size_m": [
+            0.23999999463558197,
+            2.1500000953674316,
+            0.23999999463558197
+          ],
+          "material": {
+            "color": [
+              0.6700000166893005,
+              0.5199999809265137,
+              0.25
+            ]
+          }
+        }
+      }
+    ]
+  }
+}

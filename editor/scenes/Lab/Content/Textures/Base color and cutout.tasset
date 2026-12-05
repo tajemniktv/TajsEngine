@@ -1,0 +1,20 @@
+{
+  "id": "a1250f08-902a-4cb8-a628-513ba6af2d61",
+  "kind": "texture_2d",
+  "name": "Base color and cutout",
+  "payload": {
+    "color_space": "automatic",
+    "compression": "none",
+    "generate_mips": true,
+    "image": {
+      "bytes": 104,
+      "sha256": "0d1480475edb6ccfcc001f837ad3a148182703c3079dcbac5c805739b8a98e1c"
+    }
+  },
+  "revision": 1,
+  "schema_version": 1,
+  "source": {
+    "object": "texture:name:Base color and cutout",
+    "path": "../textured.gltf"
+  }
+}

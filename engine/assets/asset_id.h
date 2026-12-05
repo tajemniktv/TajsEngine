@@ -21,5 +21,6 @@ struct AssetIdHash {
 
 std::string asset_id_string(AssetId id);
 AssetId parse_asset_id(std::string_view text);
+AssetId new_asset_id();
 
 } // namespace tajs::assets

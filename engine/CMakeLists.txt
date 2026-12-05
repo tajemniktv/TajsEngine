@@ -1,8 +1,11 @@
 add_library(tajs_engine STATIC
     assets/asset_database.cpp
     assets/derived_data.cpp
+    assets/derived_data_preferences.cpp
     assets/gltf.cpp
     assets/native_import.cpp
+    assets/native_asset_codec.cpp
+    assets/native_asset_store.cpp
     core/log.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
@@ -44,6 +47,8 @@ add_library(tajs_engine STATIC
     scene/components.cpp
     scene/document.cpp
     scene/material_edit.cpp
+    scene/native_level.cpp
+    scene/native_project.cpp
     scene/transforms.cpp
     ui/tajs_ui.cpp
     ui/d3d12_compositor.cpp
@@ -55,6 +60,7 @@ add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
+target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
 target_link_libraries(tajs_engine PRIVATE bcrypt d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
 if(MSVC)

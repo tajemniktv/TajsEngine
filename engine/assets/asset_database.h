@@ -7,6 +7,7 @@
 #include <array>
 #include <bitset>
 #include <filesystem>
+#include <iosfwd>
 #include <optional>
 #include <span>
 #include <string_view>
@@ -65,9 +66,12 @@ struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;
 };
 
+enum class CompositionRole { Blueprint, Scene };
+
 struct PrefabAsset {
     std::string scene;
     std::vector<AssetId> references;
+    CompositionRole role = CompositionRole::Blueprint;
 };
 
 struct LevelAsset {
@@ -114,6 +118,7 @@ public:
     SurfaceMaterial resolve_material(AssetId id) const;
     MaterialAsset resolve_authored_material(AssetId id) const;
     void validate() const;
+    static AssetDatabase from_records(std::span<const AssetRecord> records);
 
 private:
     friend AssetDatabase load_asset_database(const std::filesystem::path &path);
@@ -128,5 +133,7 @@ private:
 
 AssetDatabase load_asset_database(const std::filesystem::path &path);
 void save_asset_database(const std::filesystem::path &path, const AssetDatabase &database);
+void write_static_mesh_bulk(std::ostream &output, const StaticMeshAsset &asset);
+std::vector<std::shared_ptr<const MeshAsset>> read_static_mesh_bulk(std::istream &input, std::uint64_t size);
 
 } // namespace tajs::assets
