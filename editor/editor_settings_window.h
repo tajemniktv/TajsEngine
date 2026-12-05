@@ -24,6 +24,8 @@ private:
     EditorPreferences read() const;
 
     HWND window_ = nullptr;
+    HFONT body_ = nullptr;
+    HFONT heading_ = nullptr;
     std::function<void(EditorPreferences)> apply_;
 };
 

@@ -6,6 +6,7 @@
 #include <dwmapi.h>
 #include <commctrl.h>
 
+#include <iterator>
 #include <string_view>
 
 namespace tajs::editor::theme {
@@ -24,6 +25,24 @@ inline constexpr COLORREF live = RGB(129, 200, 190);
 inline constexpr COLORREF warning = RGB(239, 159, 118);
 inline constexpr wchar_t font[] = L"Segoe UI Variable";
 
+inline constexpr int space_small = 4;
+inline constexpr int space = 8;
+inline constexpr int space_large = 16;
+inline constexpr int control_height = 28;
+inline constexpr int corner_diameter = 12;
+
+enum class FontRole { Body, Heading, Title };
+
+inline int pixels(int size, UINT dpi) {
+    return MulDiv(size, static_cast<int>(dpi), USER_DEFAULT_SCREEN_DPI);
+}
+
+inline HFONT create_font(FontRole role, UINT dpi = USER_DEFAULT_SCREEN_DPI) {
+    return CreateFontW(-pixels(role == FontRole::Title ? 17 : 15, dpi), 0, 0, 0,
+                       role == FontRole::Body ? FW_NORMAL : FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET,
+                       0, 0, CLEARTYPE_QUALITY, 0, font);
+}
+
 inline void title_bar(HWND window) {
     DwmSetWindowAttribute(window, DWMWA_CAPTION_COLOR, &chrome, sizeof(chrome));
     DwmSetWindowAttribute(window, DWMWA_TEXT_COLOR, &text, sizeof(text));
@@ -34,7 +53,7 @@ inline void fill(HDC dc, RECT rect, COLORREF color) {
     FillRect(dc, &rect, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
 }
 
-inline void rounded(HDC dc, RECT rect, COLORREF color, int radius = 12) {
+inline void rounded(HDC dc, RECT rect, COLORREF color, int radius = corner_diameter) {
     const auto brush = SelectObject(dc, GetStockObject(DC_BRUSH));
     const auto pen = SelectObject(dc, GetStockObject(NULL_PEN));
     SetDCBrushColor(dc, color);
@@ -50,6 +69,42 @@ inline void label(HDC dc, HFONT font_handle, RECT rect, std::wstring_view value,
     DrawTextW(dc, value.data(), static_cast<int>(value.size()), &rect,
               align | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX | DT_END_ELLIPSIS);
     SelectObject(dc, previous);
+}
+
+struct ButtonStyle {
+    bool selected = false;
+    bool pressed = false;
+    bool focused = false;
+    bool disabled = false;
+    bool primary = false;
+    COLORREF surface = panel;
+};
+
+inline ButtonStyle button_style(const DRAWITEMSTRUCT &item, COLORREF surface = panel) {
+    return {.pressed = (item.itemState & ODS_SELECTED) != 0,
+            .focused = (item.itemState & ODS_FOCUS) != 0,
+            .disabled = (item.itemState & ODS_DISABLED) != 0,
+            .surface = surface};
+}
+
+inline void paint_button(HDC dc, HFONT typeface, RECT rect, std::wstring_view caption, ButtonStyle style) {
+    const bool accented = !style.disabled && !style.pressed && (style.primary || style.selected);
+    const auto background = style.disabled ? style.surface : style.pressed ? selected : accented ? accent : field;
+    const auto foreground = style.disabled ? muted : accented ? canvas : text;
+    fill(dc, rect, style.surface);
+    rounded(dc, rect, background);
+    label(dc, typeface, {rect.left + space_small, rect.top, rect.right - space_small, rect.bottom}, caption,
+          foreground, DT_CENTER);
+    if (style.focused) {
+        fill(dc, {rect.left + space, rect.bottom - 3, rect.right - space, rect.bottom - 2},
+             accented ? canvas : accent);
+    }
+}
+
+inline bool is_text_field(HWND control) {
+    wchar_t class_name[8]{};
+    return control && GetClassNameW(control, class_name, static_cast<int>(std::size(class_name))) == 4 &&
+           CompareStringOrdinal(class_name, 4, L"EDIT", 4, TRUE) == CSTR_EQUAL;
 }
 
 inline LRESULT CALLBACK combo_message(HWND control, UINT message, WPARAM wparam, LPARAM lparam, UINT_PTR, DWORD_PTR) {

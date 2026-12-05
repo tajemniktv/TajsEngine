@@ -2,6 +2,7 @@
 
 #include "editor/editor_theme.h"
 #include "editor/scene_tools.h"
+#include "editor/ui_dialog.h"
 #include "engine/platform/window_appearance.h"
 
 #include <charconv>
@@ -55,14 +56,15 @@ LRESULT CALLBACK paint_checkbox(HWND window, UINT message, WPARAM wparam, LPARAM
     return 0;
 }
 
-HWND control(HWND parent, const wchar_t *type, const wchar_t *text, int id, DWORD style, int x, int y, int width, int height) {
+HWND control(HWND parent, HFONT font, const wchar_t *type, const wchar_t *text, int id, DWORD style,
+             int x, int y, int width, int height) {
     const auto child = CreateWindowExW(0, type, text, WS_CHILD | WS_VISIBLE | style, x, y, width, height,
                                        parent, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
                                        GetModuleHandleW(nullptr), nullptr);
     if (!child) {
         throw std::runtime_error("Could not create an editor settings control.");
     }
-    SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(GetStockObject(DEFAULT_GUI_FONT)), FALSE);
+    SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(font ? font : GetStockObject(DEFAULT_GUI_FONT)), FALSE);
     if ((style & BS_TYPEMASK) == BS_AUTOCHECKBOX && wcscmp(type, L"BUTTON") == 0) {
         SetWindowSubclass(child, paint_checkbox, 1, 0);
     }
@@ -121,25 +123,28 @@ void EditorSettingsWindow::show(HWND owner, const EditorPreferences &preferences
         throw std::runtime_error("Could not open Editor Settings.");
     }
     theme::title_bar(window_);
+    const auto dpi = GetDpiForWindow(window_);
+    body_ = theme::create_font(theme::FontRole::Body, dpi);
+    heading_ = theme::create_font(theme::FontRole::Heading, dpi);
 
     try {
         constexpr DWORD checkbox = WS_TABSTOP | BS_AUTOCHECKBOX;
-        control(window_, L"STATIC", L"Viewport", 0, 0, 21, 16, 220, 24);
-        control(window_, L"BUTTON", L"Render viewport in real time", realtime, checkbox, 21, 49, 394, 24);
-        control(window_, L"BUTTON", L"VSync", vsync, checkbox, 21, 78, 394, 24);
-        control(window_, L"BUTTON", L"Show GPU timings", timings, checkbox, 21, 107, 394, 24);
-        control(window_, L"STATIC", L"Frame limit (FPS, 0 for unlimited)", 0, 0, 21, 153, 272, 22);
-        const auto limit = control(window_, L"EDIT", L"", frame_limit, WS_TABSTOP | ES_NUMBER | ES_RIGHT,
+        control(window_, heading_, L"STATIC", L"Viewport", 0, 0, 21, 16, 220, 24);
+        control(window_, body_, L"BUTTON", L"Render viewport in real time", realtime, checkbox, 21, 49, 394, 24);
+        control(window_, body_, L"BUTTON", L"VSync", vsync, checkbox, 21, 78, 394, 24);
+        control(window_, body_, L"BUTTON", L"Show GPU timings", timings, checkbox, 21, 107, 394, 24);
+        control(window_, body_, L"STATIC", L"Frame limit (FPS, 0 for unlimited)", 0, 0, 21, 153, 272, 22);
+        const auto limit = control(window_, body_, L"EDIT", L"", frame_limit, WS_TABSTOP | ES_NUMBER | ES_RIGHT,
                                    321, 151, 96, 26);
         SendMessageW(limit, EM_SETLIMITTEXT, 4, 0);
-        control(window_, L"STATIC", L"Fly speed (m/s)", 0, 0, 21, 192, 240, 22);
-        const auto speed = control(window_, L"EDIT", L"", fly_speed, WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
+        control(window_, body_, L"STATIC", L"Fly speed (m/s)", 0, 0, 21, 192, 240, 22);
+        const auto speed = control(window_, body_, L"EDIT", L"", fly_speed, WS_TABSTOP | ES_AUTOHSCROLL | ES_RIGHT,
                                    321, 190, 96, 26);
         SendMessageW(speed, EM_SETLIMITTEXT, 32, 0);
-        control(window_, L"BUTTON", L"Always show meters", meters, checkbox, 21, 238, 394, 24);
-        control(window_, L"BUTTON", L"Restore defaults", restore, WS_TABSTOP | BS_OWNERDRAW, 21, 284, 132, 31);
-        control(window_, L"BUTTON", L"Apply", IDOK, WS_TABSTOP | BS_OWNERDRAW, 245, 284, 82, 31);
-        control(window_, L"BUTTON", L"Close", IDCANCEL, WS_TABSTOP | BS_OWNERDRAW, 335, 284, 82, 31);
+        control(window_, body_, L"BUTTON", L"Always show meters", meters, checkbox, 21, 238, 394, 24);
+        control(window_, body_, L"BUTTON", L"Restore defaults", restore, WS_TABSTOP | BS_OWNERDRAW, 21, 284, 132, 31);
+        control(window_, body_, L"BUTTON", L"Apply", IDOK, WS_TABSTOP | BS_OWNERDRAW, 245, 284, 82, 31);
+        control(window_, body_, L"BUTTON", L"Close", IDCANCEL, WS_TABSTOP | BS_OWNERDRAW, 335, 284, 82, 31);
     } catch (...) {
         DestroyWindow(window_);
         throw;
@@ -212,18 +217,12 @@ LRESULT EditorSettingsWindow::message(UINT type, WPARAM wparam, LPARAM lparam) {
     }
     if (type == WM_DRAWITEM) {
         const auto &item = *reinterpret_cast<const DRAWITEMSTRUCT *>(lparam);
-        const bool primary = item.CtlID == IDOK;
-        const bool pressed = (item.itemState & ODS_SELECTED) != 0;
-        theme::fill(item.hDC, item.rcItem, theme::chrome);
-        theme::rounded(item.hDC, item.rcItem, pressed ? theme::selected : primary ? theme::accent : theme::field);
+        auto style = theme::button_style(item, theme::chrome);
+        style.primary = item.CtlID == IDOK;
         wchar_t text[64]{};
         GetWindowTextW(item.hwndItem, text, static_cast<int>(std::size(text)));
-        theme::label(item.hDC, static_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT)), item.rcItem, text,
-                     primary && !pressed ? theme::canvas : theme::text, DT_CENTER);
-        if (item.itemState & ODS_FOCUS) {
-            theme::fill(item.hDC, {5, item.rcItem.bottom - 3, item.rcItem.right - 5, item.rcItem.bottom - 2},
-                        primary && !pressed ? theme::canvas : theme::accent);
-        }
+        const auto font = reinterpret_cast<HFONT>(SendMessageW(item.hwndItem, WM_GETFONT, 0, 0));
+        theme::paint_button(item.hDC, font, item.rcItem, text, style);
         return TRUE;
     }
     if (type == WM_COMMAND && HIWORD(wparam) == BN_CLICKED) {
@@ -232,7 +231,7 @@ LRESULT EditorSettingsWindow::message(UINT type, WPARAM wparam, LPARAM lparam) {
                 try {
                     apply_(read());
                 } catch (const std::exception &error) {
-                    MessageBoxW(window_, wide(error.what()).c_str(), L"Editor Settings", MB_OK | MB_ICONERROR);
+                    show_editor_error(window_, L"Editor Settings", wide(error.what()));
                 }
                 return 0;
             case IDCANCEL: DestroyWindow(window_); return 0;
@@ -240,6 +239,8 @@ LRESULT EditorSettingsWindow::message(UINT type, WPARAM wparam, LPARAM lparam) {
         }
     } else if (type == WM_NCDESTROY) {
         const auto window = std::exchange(window_, nullptr);
+        DeleteObject(std::exchange(body_, nullptr));
+        DeleteObject(std::exchange(heading_, nullptr));
         RemovePropW(window, platform::native_appearance_property);
         SetWindowLongPtrW(window, GWLP_USERDATA, 0);
         return DefWindowProcW(window, type, wparam, lparam);

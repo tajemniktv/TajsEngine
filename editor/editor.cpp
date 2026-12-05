@@ -1,8 +1,10 @@
 #include "editor/editor.h"
 
+#include "editor/editor_commands.h"
 #include "editor/editor_settings_window.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
+#include "editor/ui_dialog.h"
 #include "editor/workspace.h"
 #include "engine/assets/gltf.h"
 #include "engine/core/log.h"
@@ -44,6 +46,11 @@ struct Edit {
     SceneDocument document;
     Selection selection;
     std::uint64_t revision = 0;
+};
+
+struct HistoryEntry {
+    Edit snapshot;
+    Selection return_selection;
 };
 
 struct Move {
@@ -340,6 +347,7 @@ private:
         camera_ = bookmark_ = current_.document.camera;
         workspace_.set_status({});
         sync_document();
+        workspace_.set_scene_session(scene_session_);
     }
 
     bool dirty() const {
@@ -351,9 +359,8 @@ private:
         if (!dirty()) {
             return true;
         }
-        const int answer = MessageBoxW(window_.handle(), L"Save changes to this scene before leaving it?",
-                                       L"TajsEngine", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON1);
-        return answer == IDNO || (answer == IDYES && save(false));
+        const auto answer = ask_to_save(window_.handle(), L"Save changes to \u201C" + name_ + L"\u201D before leaving?");
+        return answer == UnsavedDecision::Discard || (answer == UnsavedDecision::Save && save(false));
     }
 
     bool save(bool use_picker) {
@@ -381,6 +388,8 @@ private:
         return true;
     }
 
+    enum class ProjectSave { SaveAs, Catalog };
+
     bool finish_before_project_change() {
         if (!finish_before_leaving()) {
             return false;
@@ -388,12 +397,12 @@ private:
         if (!project_assets_dirty_) {
             return true;
         }
-        const int answer = MessageBoxW(window_.handle(), L"Save changes to the project asset catalog?",
-                                       L"TajsEngine", MB_YESNOCANCEL | MB_ICONQUESTION | MB_DEFBUTTON1);
-        return answer == IDNO || (answer == IDYES && save_project(false));
+        const auto answer = ask_to_save(window_.handle(), L"Save changes to the project asset catalog before leaving?");
+        return answer == UnsavedDecision::Discard || (answer == UnsavedDecision::Save && save_project(ProjectSave::Catalog));
     }
 
-    bool save_project(bool choose_destination = true) {
+    bool save_project(ProjectSave mode = ProjectSave::SaveAs) {
+        const bool choose_destination = mode == ProjectSave::SaveAs;
         const auto filename = project_path_.empty() ? L"Project.tajsproject" : project_path_.filename().wstring();
         const auto destination = choose_destination || project_path_.empty() || bundled(project_path_)
             ? window_.select_project_destination(filename) : project_path_;
@@ -406,18 +415,18 @@ private:
         if (bundled(destination)) {
             throw std::runtime_error("Save a copy of the project outside the installed assets folder.");
         }
-        if ((active_scene_.empty() || dirty()) && !save(false)) {
+        if (choose_destination && (active_scene_.empty() || dirty()) && !save(false)) {
             return false;
         }
         auto project = project_;
         if (choose_destination || project.name.empty()) {
             project.name = utf8(destination.stem().wstring());
         }
-        if (choose_destination || project.startup_scene.empty()) {
+        if (choose_destination) {
             project.startup_scene = active_scene_;
-        }
-        if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
-            project.scenes.push_back(active_scene_);
+            if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
+                project.scenes.push_back(active_scene_);
+            }
         }
         scene::save_project_file(destination, project);
         project_ = std::move(project);
@@ -582,14 +591,18 @@ private:
     }
 
     int selection_index() const {
-        if (current_.selection.directional_light) {
+        return selection_index(current_.selection);
+    }
+
+    int selection_index(Selection selection) const {
+        if (selection.directional_light) {
             return light_selection;
         }
-        if (current_.selection.id == 0) {
+        if (selection.id == 0) {
             return no_selection;
         }
         const auto &objects = current_.document.objects;
-        const auto selected = std::ranges::find(objects, current_.selection.id, &SceneObject::id);
+        const auto selected = std::ranges::find(objects, selection.id, &SceneObject::id);
         return selected == objects.end() ? no_selection : static_cast<int>(selected - objects.begin());
     }
 
@@ -634,13 +647,13 @@ private:
         redraw_ = true;
     }
 
-    void remember(Edit previous) {
-        undo_.push_back(std::move(previous));
+    std::uint64_t record_edit(Edit previous, Selection after) {
+        undo_.push_back({std::move(previous), after});
         if (undo_.size() > 64) {
             undo_.pop_front();
         }
         redo_.clear();
-        current_.revision = next_revision_++;
+        return next_revision_++;
     }
 
     void change(SceneDocument document, Selection selection, bool update_geometry = true) {
@@ -650,8 +663,8 @@ private:
             (ray_scene && !renderer::frame_needs_ray_scene(frame_))) {
             publish_scene(document, ray_scene);
         }
-        remember(std::move(current_));
-        current_ = {std::move(document), selection, current_.revision};
+        const auto revision = record_edit(std::move(current_), selection);
+        current_ = {std::move(document), selection, revision};
         frame_ = frame;
         sync_camera_clip();
         workspace_.set_status({});
@@ -662,16 +675,18 @@ private:
         }
     }
 
-    void restore(std::deque<Edit> &from, std::deque<Edit> &to) {
+    void restore(std::deque<HistoryEntry> &from, std::deque<HistoryEntry> &to) {
         finish_move(false);
         if (from.empty()) {
             return;
         }
-        const auto frame = effective_frame(from.back().document);
-        publish_scene(from.back().document, renderer::frame_needs_ray_scene(frame));
-        const auto next_entity_id = std::max(current_.document.next_entity_id, from.back().document.next_entity_id);
-        to.push_back(std::move(current_));
-        current_ = std::move(from.back());
+        auto &entry = from.back();
+        const auto frame = effective_frame(entry.snapshot.document);
+        publish_scene(entry.snapshot.document, renderer::frame_needs_ray_scene(frame));
+        const auto next_entity_id = std::max(current_.document.next_entity_id, entry.snapshot.document.next_entity_id);
+        to.push_back({std::move(current_), entry.snapshot.selection});
+        to.back().snapshot.selection = entry.return_selection;
+        current_ = std::move(entry.snapshot);
         from.pop_back();
         current_.document.next_entity_id = next_entity_id;
         frame_ = frame;
@@ -808,11 +823,12 @@ private:
         const unsigned roughness = static_cast<unsigned>(Field::Roughness);
         const unsigned first_light_value = static_cast<unsigned>(Field::LightRed);
         const unsigned last_light_value = static_cast<unsigned>(Field::SpotOuter);
-        if (field == roughness || field == static_cast<unsigned>(Field::Metallic) ||
-            (field >= static_cast<unsigned>(Field::Opacity) && field < static_cast<unsigned>(Field::OpticalX))) {
-            if (object && scene::has_geometry(object->shape) &&
-                edit_material_field(document, *object, static_cast<Field>(field), value)) {
-                change(std::move(document), current_.selection);
+        if (field == roughness || field == static_cast<unsigned>(Field::Metallic)) {
+            if (object && scene::has_geometry(object->shape)) {
+                const auto property = field == roughness ? scene::MaterialProperty::Roughness : scene::MaterialProperty::Metallic;
+                if (set_material_value(document, *object, property, 0, value)) {
+                    change(std::move(document), current_.selection);
+                }
             }
             return;
         }
@@ -844,6 +860,7 @@ private:
             throw std::runtime_error("Dimensions and scale must be greater than zero.");
         }
         if (*component == updated) {
+            sync_inspector();
             return;
         }
         *component = updated;
@@ -855,65 +872,49 @@ private:
         change(std::move(document), current_.selection);
     }
 
-    bool edit_material_field(SceneDocument &document, const SceneObject &object, Field field, const std::wstring &text) {
-        using scene::MaterialProperty;
-        struct Scalar {
-            Field field;
-            MaterialProperty property;
-            float assets::SurfaceMaterial::*member;
-        };
-        static constexpr Scalar scalars[]{
-            {Field::Roughness, MaterialProperty::Roughness, &assets::SurfaceMaterial::roughness},
-            {Field::Metallic, MaterialProperty::Metallic, &assets::SurfaceMaterial::metallic},
-            {Field::Opacity, MaterialProperty::Opacity, &assets::SurfaceMaterial::opacity},
-            {Field::AlphaCutoff, MaterialProperty::AlphaCutoff, &assets::SurfaceMaterial::alpha_cutoff},
-            {Field::NormalScale, MaterialProperty::NormalScale, &assets::SurfaceMaterial::normal_scale},
-            {Field::OcclusionStrength, MaterialProperty::OcclusionStrength, &assets::SurfaceMaterial::occlusion_strength},
-        };
-        if (const auto scalar = std::ranges::find(scalars, field, &Scalar::field); scalar != std::end(scalars)) {
-            if (displayed_value(object.material.*(scalar->member)) == text) {
+    bool set_material_value(SceneDocument &document, const SceneObject &object, scene::MaterialProperty property,
+                            unsigned component, const std::wstring &text) const {
+        const auto &metadata = scene::material_property_metadata(property);
+        const bool distance = metadata.unit == scene::MaterialPropertyUnit::Meters;
+        auto value = scene::material_property_value(object, property);
+        if (auto *toggle = std::get_if<bool>(&value)) {
+            *toggle = !*toggle;
+        } else {
+            auto &channel = metadata.kind == scene::MaterialPropertyKind::Color
+                            ? axis(std::get<XMFLOAT3>(value), component) : std::get<float>(value);
+            if (displayed_value(channel, distance) == text) {
                 return false;
             }
-            return scene::set_material_property(document, object.id, scalar->property,
-                                                number_from(text, std::numeric_limits<float>::max()));
+            const auto next = distance ? scene::parse_distance_meters(utf8(text))
+                                       : number_from(text, std::numeric_limits<float>::max());
+            if (next == channel) {
+                return false;
+            }
+            channel = next;
         }
-        auto emission = object.material.emission;
-        auto &channel = axis(emission, static_cast<unsigned>(field) - static_cast<unsigned>(Field::EmissionRed));
-        if (displayed_value(channel) == text) {
-            return false;
-        }
-        channel = number_from(text, std::numeric_limits<float>::max());
-        return scene::set_material_property(document, object.id, MaterialProperty::Emission, emission);
+        return scene::set_material_property(document, object.id, property, value);
     }
 
-    void edit_optical_material(const Event &event) {
-        using scene::MaterialProperty;
-        const int index = selection_index();
-        if (index < 0 || !scene::has_geometry(current_.document.objects[index].shape)) {
+    void edit_material_property(const Event &event) {
+        const auto index = selection_index();
+        if (index < 0 || event.entity != current_.selection.id || event.material_property >= scene::material_property_count) {
             return;
         }
-        auto document = current_.document;
-        const auto &object = document.objects[index];
-        const auto property = static_cast<MaterialProperty>(event.material_property);
-        auto value = scene::material_property_value(object, property);
-        if (auto *scalar = std::get_if<float>(&value)) {
-            const bool distance = property == MaterialProperty::Thickness || property == MaterialProperty::AttenuationDistance;
-            if (displayed_value(*scalar, distance) == event.value) {
-                return;
-            }
-            *scalar = distance ? scene::parse_distance_meters(utf8(event.value))
-                               : number_from(event.value, std::numeric_limits<float>::max());
-        } else if (auto *color = std::get_if<XMFLOAT3>(&value)) {
-            auto &channel = axis(*color, static_cast<unsigned>(event.index) - static_cast<unsigned>(Field::OpticalX));
-            if (displayed_value(channel) == event.value) {
-                return;
-            }
-            channel = number_from(event.value, std::numeric_limits<float>::max());
+        const auto property = static_cast<scene::MaterialProperty>(event.material_property);
+        const auto &object = current_.document.objects[index];
+        if (!scene::material_property_available(object, property)) {
+            return;
+        }
+        const auto &metadata = scene::material_property_metadata(property);
+        if (metadata.kind == scene::MaterialPropertyKind::Texture) {
+            edit_material_texture(property);
         } else {
-            return;
-        }
-        if (scene::set_material_property(document, object.id, property, value)) {
-            change(std::move(document), current_.selection);
+            auto document = current_.document;
+            if (set_material_value(document, object, property, static_cast<unsigned>(event.index), event.value)) {
+                change(std::move(document), current_.selection);
+            } else {
+                sync_inspector();
+            }
         }
     }
 
@@ -1031,6 +1032,9 @@ private:
     }
 
     void dispatch(const Event &event) {
+        if (event.scene_session && event.scene_session != scene_session_) {
+            return;
+        }
         finish_move(false);
         switch (event.action) {
             case Action::Open: workspace_.show_open_menu(); break;
@@ -1045,7 +1049,10 @@ private:
                 redraw_ = true;
                 break;
             case Action::FrameSelection: frame_selection(); break;
-            case Action::ToggleObjectVisibility: toggle_object_visibility(event.index); break;
+            case Action::ToggleObjectVisibility:
+                toggle_object_visibility(event.scene_session
+                    ? selection_index({event.entity, event.index == light_selection}) : event.index);
+                break;
             case Action::ShowAllObjects: change_viewport_visibility({}, false); break;
             case Action::OpenFile:
                 if (const auto path = window_.select_scene(); !path.empty() &&
@@ -1113,28 +1120,20 @@ private:
             case Action::SelectObject:
                 if (event.index == light_selection) {
                     select({0, true});
-                } else if (event.index >= 0 && static_cast<std::size_t>(event.index) < current_.document.objects.size()) {
-                    select({current_.document.objects[event.index].id});
+                } else if (selection_index({event.entity}) >= 0) {
+                    select({event.entity});
                 }
                 break;
             case Action::CommitField:
-                if (cancel_field_ != event.index) {
+                if (event.entity == current_.selection.id && selection_index() != no_selection) {
                     try {
-                        if (event.material_property != 0) {
-                            edit_optical_material(event);
-                        } else {
-                            change_field(static_cast<unsigned>(event.index), event.value);
-                        }
+                        change_field(static_cast<unsigned>(event.index), event.value);
                     } catch (...) {
                         sync_inspector();
                         throw;
                     }
-                } else {
-                    sync_inspector();
                 }
-                cancel_field_ = -1;
                 break;
-            case Action::CancelField: cancel_field_ = event.index; break;
             case Action::OpenColor:
                 if (const int index = selection_index(); index >= 0 &&
                     scene::has_geometry(current_.document.objects[index].shape)) {
@@ -1147,36 +1146,17 @@ private:
                 }
                 break;
             case Action::EditMaterial: workspace_.show_panel(Workspace::Panel::Material); break;
-            case Action::MaterialSurface: workspace_.show_material_page(Workspace::MaterialPage::Surface); break;
-            case Action::MaterialOptics: workspace_.show_material_page(Workspace::MaterialPage::Optics); break;
-            case Action::MaterialTextures: workspace_.show_material_page(Workspace::MaterialPage::Textures); break;
+            case Action::MaterialSurface: workspace_.show_material_page(MaterialPage::Surface); break;
+            case Action::MaterialOptics: workspace_.show_material_page(MaterialPage::Optics); break;
+            case Action::MaterialTextures: workspace_.show_material_page(MaterialPage::Textures); break;
             case Action::ResetMaterial: reset_material(); break;
-            case Action::ToggleOpticalValue:
-                if (const int index = selection_index(); index >= 0 && scene::has_geometry(current_.document.objects[index].shape) &&
-                    event.index == static_cast<int>(scene::MaterialProperty::Unlit)) {
-                    auto document = current_.document;
-                    const auto &object = document.objects[index];
-                    if (scene::set_material_property(document, object.id, scene::MaterialProperty::Unlit, !object.material.unlit)) {
-                        change(std::move(document), current_.selection);
-                    }
+            case Action::CommitMaterialProperty:
+                try {
+                    edit_material_property(event);
+                } catch (...) {
+                    sync_inspector();
+                    throw;
                 }
-                break;
-            case Action::ToggleMaterialSidedness:
-                if (const int index = selection_index(); index >= 0 && current_.document.objects[index].shape == Shape::Mesh) {
-                    auto document = current_.document;
-                    const auto &object = document.objects[index];
-                    if (scene::set_material_property(document, object.id, scene::MaterialProperty::DoubleSided,
-                                                     !object.material.double_sided)) {
-                        change(std::move(document), current_.selection);
-                    }
-                }
-                break;
-            case Action::MaterialBaseColorTexture:
-            case Action::MaterialMetallicRoughnessTexture:
-            case Action::MaterialNormalTexture:
-            case Action::MaterialOcclusionTexture:
-            case Action::MaterialEmissiveTexture:
-                edit_material_texture(static_cast<scene::MaterialProperty>(event.index));
                 break;
             case Action::ToggleLightShadows:
                 if (const int index = selection_index(); index >= 0 &&
@@ -1294,14 +1274,7 @@ private:
                     change(std::move(document), current_.selection, false);
                 }
                 break;
-            case Action::CancelExposure:
-                cancel_exposure_ = true;
-                break;
             case Action::CommitExposure:
-                if (std::exchange(cancel_exposure_, false)) {
-                    sync_view();
-                    break;
-                }
                 change_render_number(exposure, event.value);
                 break;
             case Action::CommitRenderParameter: {
@@ -1334,18 +1307,10 @@ private:
                 dispatch({Action::SetOutput, static_cast<int>(viewport_outputs[index])});
             }
         }
-        constexpr std::pair<unsigned, Action> bindings[] = {
-            {'V', Action::SelectTool}, {'G', Action::MoveTool}, {'F', Action::FrameSelection},
-            {VK_DELETE, Action::DeleteObject}, {VK_F5, Action::Bookmark},
-            {VK_HOME, Action::RestoreCamera}, {VK_END, Action::ResetCamera}
-        };
-        for (const auto &[key, action] : bindings) {
-            if (window_.take_key(key)) {
-                dispatch({action});
+        for (const auto &command : editor_commands()) {
+            if (command.scope == CommandScope::Viewport && window_.take_key(command.key)) {
+                dispatch({command.action, command.action == Action::ToggleObjectVisibility ? selection_index() : 0});
             }
-        }
-        if (window_.take_key('H') && selection_index() != no_selection) {
-            dispatch({Action::ToggleObjectVisibility, selection_index()});
         }
         if (window_.take_key(VK_ESCAPE)) {
             finish_move(true);
@@ -1425,7 +1390,7 @@ private:
             current_ = std::move(move.before);
             publish_scene(current_.document, renderer::frame_needs_ray_scene(frame_));
         } else if (move.changed) {
-            remember(std::move(move.before));
+            current_.revision = record_edit(std::move(move.before), current_.selection);
         }
         sync_document();
     }
@@ -1436,7 +1401,7 @@ private:
     graphics::Device graphics_;
     Renderer renderer_;
     Edit current_;
-    std::deque<Edit> undo_, redo_;
+    std::deque<HistoryEntry> undo_, redo_;
     std::optional<Move> move_;
     std::optional<Bounds> selection_bounds_;
     std::unordered_set<scene::EntityId> hidden_objects_;
@@ -1455,12 +1420,10 @@ private:
     EditorPreferences preferences_;
     EditorSettingsWindow settings_window_;
     std::filesystem::path preferences_path_;
-    int cancel_field_ = -1;
     bool move_tool_ = false;
     bool redraw_ = true;
     bool closed_ = false;
     bool no_ao_override_ = false;
-    bool cancel_exposure_ = false;
 };
 
 } // namespace

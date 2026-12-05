@@ -9,6 +9,7 @@
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -56,6 +57,47 @@ void read_layout_size(std::string_view value, int &size) {
     if (error == std::errc{} && position == end && pixels >= 100 && pixels <= 4096) {
         size = pixels;
     }
+}
+
+std::optional<DockSide> read_dock_side(std::string_view value, bool allow_bottom = false) {
+    if (value == "left") {
+        return DockSide::Left;
+    }
+    if (value == "right") {
+        return DockSide::Right;
+    }
+    if (allow_bottom && value == "bottom") {
+        return DockSide::Bottom;
+    }
+    return std::nullopt;
+}
+
+void read_dock_panel(std::string_view value, DockPanel &panel) {
+    if (value == "outliner") {
+        panel = DockPanel::Outliner;
+    } else if (value == "details") {
+        panel = DockPanel::Details;
+    } else if (value == "content") {
+        panel = DockPanel::Content;
+    }
+}
+
+std::string_view dock_side_name(DockSide side) {
+    switch (side) {
+        case DockSide::Left: return "left";
+        case DockSide::Right: return "right";
+        case DockSide::Bottom: return "bottom";
+    }
+    return "left";
+}
+
+std::string_view dock_panel_name(DockPanel panel) {
+    switch (panel) {
+        case DockPanel::Outliner: return "outliner";
+        case DockPanel::Details: return "details";
+        case DockPanel::Content: return "content";
+    }
+    return "outliner";
 }
 
 [[noreturn]] void throw_file_error(const char *operation, const std::filesystem::path &path, DWORD error) {
@@ -118,6 +160,14 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
             open_error ? open_error : std::make_error_code(std::errc::io_error));
     }
 
+    auto &workspace = preferences.workspace;
+    bool swap_sides = false;
+    int outliner_width = workspace.left_dock_width;
+    int details_width = workspace.right_dock_width;
+    int left_dock_width = 0;
+    int right_dock_width = 0;
+    std::optional<DockSide> outliner_dock;
+    std::optional<DockSide> details_dock;
     std::string line;
     bool first_line = true;
     while (std::getline(source, line)) {
@@ -142,9 +192,13 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
             } else if (key == "vsync") {
                 read_boolean(value, preferences.vsync);
             } else if (key == "outliner_width") {
-                read_layout_size(value, preferences.workspace.outliner_width);
+                read_layout_size(value, outliner_width);
             } else if (key == "details_width") {
-                read_layout_size(value, preferences.workspace.details_width);
+                read_layout_size(value, details_width);
+            } else if (key == "left_dock_width") {
+                read_layout_size(value, left_dock_width);
+            } else if (key == "right_dock_width") {
+                read_layout_size(value, right_dock_width);
             } else if (key == "assets_height") {
                 read_layout_size(value, preferences.workspace.assets_height);
             } else if (key == "output_log_height") {
@@ -158,7 +212,21 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
             } else if (key == "output_log_visible") {
                 read_boolean(value, preferences.workspace.output_log_visible);
             } else if (key == "swap_sides") {
-                read_boolean(value, preferences.workspace.swap_sides);
+                read_boolean(value, swap_sides);
+            } else if (key == "outliner_dock") {
+                if (const auto side = read_dock_side(value)) {
+                    outliner_dock = side;
+                }
+            } else if (key == "details_dock") {
+                if (const auto side = read_dock_side(value)) {
+                    details_dock = side;
+                }
+            } else if (key == "content_dock") {
+                workspace.content_dock = read_dock_side(value, true).value_or(workspace.content_dock);
+            } else if (key == "left_dock_tab") {
+                read_dock_panel(value, workspace.left_dock_tab);
+            } else if (key == "right_dock_tab") {
+                read_dock_panel(value, workspace.right_dock_tab);
             } else if (key == "scene_settings_tab") {
                 read_boolean(value, preferences.workspace.scene_settings);
             } else if (key == "frame_limit" && !value.empty()) {
@@ -171,8 +239,12 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
             }
         }
     }
-    if (preferences.workspace.output_log_visible) {
-        preferences.workspace.assets_visible = false;
+    workspace.left_dock_width = left_dock_width ? left_dock_width : swap_sides ? details_width : outliner_width;
+    workspace.right_dock_width = right_dock_width ? right_dock_width : swap_sides ? outliner_width : details_width;
+    workspace.outliner_dock = outliner_dock.value_or(swap_sides ? DockSide::Right : DockSide::Left);
+    workspace.details_dock = details_dock.value_or(swap_sides ? DockSide::Left : DockSide::Right);
+    if (workspace.output_log_visible && workspace.content_dock == DockSide::Bottom) {
+        workspace.assets_visible = false;
     }
     if (source.bad() || !source.eof()) {
         throw std::filesystem::filesystem_error("Read editor preferences", path,
@@ -195,12 +267,15 @@ bool store_editor_preferences(const std::filesystem::path &path, const EditorPre
         contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
     }
     const auto &workspace = preferences.workspace;
-    contents += std::format("outliner_width={}\ndetails_width={}\nassets_height={}\noutput_log_height={}\n"
+    contents += std::format("left_dock_width={}\nright_dock_width={}\nassets_height={}\noutput_log_height={}\n"
                             "outliner_visible={}\ndetails_visible={}\nassets_visible={}\noutput_log_visible={}\n"
-                            "swap_sides={}\nscene_settings_tab={}\n",
-                            workspace.outliner_width, workspace.details_width, workspace.assets_height, workspace.output_log_height,
+                            "outliner_dock={}\ndetails_dock={}\ncontent_dock={}\nleft_dock_tab={}\nright_dock_tab={}\n"
+                            "scene_settings_tab={}\n",
+                            workspace.left_dock_width, workspace.right_dock_width, workspace.assets_height, workspace.output_log_height,
                             workspace.outliner_visible, workspace.details_visible, workspace.assets_visible, workspace.output_log_visible,
-                            workspace.swap_sides, workspace.scene_settings);
+                            dock_side_name(workspace.outliner_dock), dock_side_name(workspace.details_dock),
+                            dock_side_name(workspace.content_dock), dock_panel_name(workspace.left_dock_tab),
+                            dock_panel_name(workspace.right_dock_tab), workspace.scene_settings);
 
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path());

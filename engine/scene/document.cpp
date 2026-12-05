@@ -179,27 +179,27 @@ void read_object_options(std::istream &input, SceneObject &object, const std::fi
     while (!at_end(input)) {
         std::string option;
         input >> option;
-        const auto field = std::ranges::find(option_names, option);
+        const auto field = std::ranges::find(material_properties, option, &MaterialPropertyMetadata::name);
         if (option == "surface" && has_geometry(object.shape) && !is_mesh &&
             !material_options.test(index(MaterialProperty::Roughness)) &&
             !material_options.test(index(MaterialProperty::Metallic))) {
             set_value(object, MaterialProperty::Roughness, read_material_number(input));
             set_value(object, MaterialProperty::Metallic, read_material_number(input));
             material_options.set(index(MaterialProperty::Roughness)).set(index(MaterialProperty::Metallic));
-        } else if (field != option_names.end() && has_geometry(object.shape)) {
-            const auto slot = static_cast<std::size_t>(field - option_names.begin());
+        } else if (field != material_properties.end() && has_geometry(object.shape)) {
+            const auto slot = static_cast<std::size_t>(field - material_properties.begin());
             const auto property = static_cast<MaterialProperty>(slot);
             if (material_options.test(slot) || (!is_mesh && property == MaterialProperty::BaseColor)) {
                 throw std::runtime_error(std::format("Repeated material option '{}'.", option));
             }
-            if (is_texture(property)) {
+            if (field->kind == MaterialPropertyKind::Texture) {
                 if (!images) {
                     throw std::runtime_error(std::format("The mesh has no UVs for material option '{}'.", option));
                 }
                 read_texture_option(input, object, property, directory, *images);
-            } else if (const auto current = material_property_value(object, property); std::holds_alternative<Point>(current)) {
+            } else if (field->kind == MaterialPropertyKind::Color) {
                 set_value(object, property, read_point(input));
-            } else if (std::holds_alternative<bool>(current)) {
+            } else if (field->kind == MaterialPropertyKind::Toggle) {
                 bool enabled = false;
                 read_flag(input, enabled);
                 set_value(object, property, enabled);
@@ -544,7 +544,7 @@ void write_material_options(std::ostream &target, const SceneObject &object,
         if (!material_overridden(object, property)) {
             continue;
         }
-        target << "   " << option_names[slot] << ' ';
+        target << "   " << material_properties[slot].name << ' ';
         if (is_texture(property)) {
             const auto &binding = material_texture(object, property);
             if (binding.image) {

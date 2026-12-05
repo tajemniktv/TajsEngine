@@ -86,24 +86,21 @@ void validate(float amount, MaterialProperty property) {
     if (!std::isfinite(amount)) {
         throw std::runtime_error("Enter a finite material value.");
     }
-    switch (property) {
-        case MaterialProperty::NormalScale:
-        case MaterialProperty::CoatNormalScale:
+    switch (material_property_metadata(property).range) {
+        case MaterialPropertyRange::Finite:
+        case MaterialPropertyRange::NotNumeric:
             return;
-        case MaterialProperty::IndexOfRefraction:
+        case MaterialPropertyRange::IndexOfRefraction:
             if (amount != 0 && amount < 1) {
                 throw std::runtime_error("Index of refraction must be at least 1, or 0 for the glTF compatibility mode.");
             }
             return;
-        case MaterialProperty::AlphaCutoff:
-        case MaterialProperty::Thickness:
-        case MaterialProperty::AttenuationDistance:
-        case MaterialProperty::Dispersion:
+        case MaterialPropertyRange::Nonnegative:
             if (amount < 0) {
                 throw std::runtime_error("This material factor must be nonnegative.");
             }
             return;
-        default:
+        case MaterialPropertyRange::UnitInterval:
             if (amount < 0 || amount > 1) {
                 throw std::runtime_error("This material factor must be between 0 and 1.");
             }
@@ -111,7 +108,7 @@ void validate(float amount, MaterialProperty property) {
 }
 
 void validate(XMFLOAT3 color, MaterialProperty property) {
-    const bool allow_hdr = property == MaterialProperty::Emission || property == MaterialProperty::SpecularColor;
+    const bool allow_hdr = material_property_metadata(property).range == MaterialPropertyRange::Nonnegative;
     for (float channel : {color.x, color.y, color.z}) {
         if (!std::isfinite(channel) || channel < 0 || (!allow_hdr && channel > 1)) {
             throw std::runtime_error(allow_hdr ? "Material color channels must be finite and nonnegative." :

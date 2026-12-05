@@ -1,4 +1,5 @@
 #include "editor/workspace.h"
+
 #include "editor/editor_theme.h"
 
 #include "editor/scene_tools.h"
@@ -30,7 +31,6 @@ constexpr COLORREF accent = theme::accent;
 constexpr COLORREF selected_fill = theme::selected;
 
 constexpr int toolbar_height = WorkspaceLayout::toolbar_height;
-constexpr int top = WorkspaceLayout::dock_top;
 constexpr int bar = WorkspaceLayout::viewport_bar_height;
 constexpr int status_height = WorkspaceLayout::status_height;
 constexpr int pane_padding = 14;
@@ -44,22 +44,20 @@ constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned asset_list_id = 459;
 constexpr unsigned outliner_search_id = 460;
 constexpr unsigned asset_search_id = 461;
-constexpr unsigned optical_choice_id = 462;
-constexpr unsigned texture_group_id = 463;
 constexpr unsigned render_field_base = 470;
 constexpr unsigned field_base = 500;
-constexpr unsigned material_field_base = 700;
+constexpr unsigned dock_tab_base = 680;
 constexpr int visibility_width = 34;
 constexpr UINT_PTR exposure_subclass = 100;
 constexpr UINT_PTR render_subclass_base = 200;
 
-constexpr int exposure_y = top + 203;
-constexpr int shadow_technique_y = top + 228;
-constexpr int ao_toggle_y = top + 191;
-constexpr int ray_ao_toggle_y = top + 227;
-constexpr int reflection_toggle_y = top + 349;
-constexpr int hybrid_reflection_y = top + 389;
-constexpr int temporal_antialiasing_y = top + 248;
+constexpr int exposure_y = 203;
+constexpr int shadow_technique_y = 228;
+constexpr int ao_toggle_y = 191;
+constexpr int ray_ao_toggle_y = 227;
+constexpr int reflection_toggle_y = 349;
+constexpr int hybrid_reflection_y = 389;
+constexpr int temporal_antialiasing_y = 248;
 
 struct RenderSetting {
     const wchar_t *label;
@@ -69,20 +67,20 @@ struct RenderSetting {
 };
 
 constexpr std::array render_settings{
-    RenderSetting{L"Radius", &FrameOptions::ao_radius, top + 264, true},
-    RenderSetting{L"Strength", &FrameOptions::ao_intensity, top + 300},
-    RenderSetting{L"Maximum distance", &FrameOptions::reflection_range, top + 430, true},
-    RenderSetting{L"Strength", &FrameOptions::reflection_strength, top + 461},
-    RenderSetting{L"Filter scale", &FrameOptions::shadow_filter_scale, top + 270},
-    RenderSetting{L"Scale (cd/m\u00B2)", nullptr, top + 430},
-    RenderSetting{L"Yaw (\u00B0)", nullptr, top + 461},
-    RenderSetting{L"Sample limit", nullptr, top + 173},
-    RenderSetting{L"Maximum bounces", nullptr, top + 212},
-    RenderSetting{L"Near clip", nullptr, top + 173, true},
-    RenderSetting{L"Far clip", nullptr, top + 212, true},
-    RenderSetting{L"Probe spacing", &FrameOptions::probe_spacing, top + 230, true},
-    RenderSetting{L"Trace radius", &FrameOptions::probe_radius, top + 268, true},
-    RenderSetting{L"Strength", &FrameOptions::probe_strength, top + 306},
+    RenderSetting{L"Radius", &FrameOptions::ao_radius, 264, true},
+    RenderSetting{L"Strength", &FrameOptions::ao_intensity, 300},
+    RenderSetting{L"Maximum distance", &FrameOptions::reflection_range, 430, true},
+    RenderSetting{L"Strength", &FrameOptions::reflection_strength, 461},
+    RenderSetting{L"Filter scale", &FrameOptions::shadow_filter_scale, 270},
+    RenderSetting{L"Scale (cd/m\u00B2)", nullptr, 430},
+    RenderSetting{L"Yaw (\u00B0)", nullptr, 461},
+    RenderSetting{L"Sample limit", nullptr, 173},
+    RenderSetting{L"Maximum bounces", nullptr, 212},
+    RenderSetting{L"Near clip", nullptr, 173, true},
+    RenderSetting{L"Far clip", nullptr, 212, true},
+    RenderSetting{L"Probe spacing", &FrameOptions::probe_spacing, 230, true},
+    RenderSetting{L"Trace radius", &FrameOptions::probe_radius, 268, true},
+    RenderSetting{L"Strength", &FrameOptions::probe_strength, 306},
 };
 static_assert(render_settings.size() == static_cast<unsigned>(RenderParameter::Count));
 
@@ -91,57 +89,10 @@ constexpr std::array shape_labels{L"Box", L"Column", L"Mesh", L"Point light", L"
 constexpr std::array shape_glyphs{L"\u25A1", L"\u25CB", L"\u25C7", L"\u2609", L"\u25B3", L"\u229E"};
 constexpr std::array light_color_fields{Field::LightRed, Field::LightGreen, Field::LightBlue};
 constexpr std::array light_direction_fields{Field::LightDirectionX, Field::LightDirectionY, Field::LightDirectionZ};
-constexpr std::array emission_fields{Field::EmissionRed, Field::EmissionGreen, Field::EmissionBlue};
 using scene::MaterialProperty;
-struct MaterialFieldPair {
-    Field left, right;
-    MaterialProperty left_property, right_property;
-    int y;
-};
-constexpr std::array material_pairs{
-    MaterialFieldPair{Field::Roughness, Field::Metallic, MaterialProperty::Roughness, MaterialProperty::Metallic, 198},
-    MaterialFieldPair{Field::Opacity, Field::AlphaCutoff, MaterialProperty::Opacity, MaterialProperty::AlphaCutoff, 251},
-    MaterialFieldPair{Field::NormalScale, Field::OcclusionStrength, MaterialProperty::NormalScale, MaterialProperty::OcclusionStrength, 304},
-};
-constexpr std::array material_labels{L"Base color", L"Roughness", L"Metallic", L"Emission", L"Mask opacity",
-                                     L"Mask cutoff (0 off)", L"Normal map scale", L"Occlusion weight", L"Double-sided",
-                                     L"Index of refraction", L"Specular strength", L"Specular color",
-                                     L"Coat strength", L"Coat roughness", L"Coat normal scale",
-                                     L"Sheen color", L"Sheen roughness", L"Transmission", L"Thickness",
-                                     L"Attenuation color", L"Attenuation distance", L"Diffuse transmission",
-                                     L"Diffuse transmission color", L"Dispersion", L"Unlit",
-                                     L"Base color map", L"Metallic / roughness map", L"Normal map", L"Occlusion map",
-                                     L"Emission map", L"Specular strength map", L"Specular color map", L"Coat strength map",
-                                     L"Coat roughness map", L"Coat normal map", L"Sheen color map", L"Sheen roughness map",
-                                     L"Transmission map", L"Thickness map", L"Diffuse transmission map",
-                                     L"Diffuse transmission color map"};
-static_assert(material_labels.size() == static_cast<unsigned>(MaterialProperty::Count));
-constexpr std::array material_texture_buttons{Action::MaterialBaseColorTexture, Action::MaterialMetallicRoughnessTexture,
-    Action::MaterialNormalTexture, Action::MaterialOcclusionTexture, Action::MaterialEmissiveTexture};
-constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
-struct TextureGroup {
-    const wchar_t *label;
-    unsigned first;
-    unsigned count;
-};
-constexpr std::array texture_groups{
-    TextureGroup{L"Base surface", 0, 5}, TextureGroup{L"Specular and coat", 5, 5},
-    TextureGroup{L"Sheen", 10, 2}, TextureGroup{L"Transmission", 12, 4},
-};
-static_assert(texture_groups.back().first + texture_groups.back().count == scene::material_texture_count);
-constexpr auto optical_field = static_cast<unsigned>(Field::OpticalX);
 
-bool optical_distance(MaterialProperty property) {
-    return property == MaterialProperty::Thickness || property == MaterialProperty::AttenuationDistance;
-}
-
-constexpr unsigned edit_field_id(unsigned index) {
-    constexpr auto first_material_field = static_cast<unsigned>(Field::Opacity);
-    return index < first_material_field ? field_base + index : material_field_base + index - first_material_field;
-}
-
-int light_color_top(int selection) {
-    return top + (selection == light_selection ? 163 : 213);
+int light_color_y(int selection) {
+    return selection == light_selection ? 163 : 213;
 }
 
 unsigned number(Action action) {
@@ -239,12 +190,9 @@ private:
 
 Workspace::Workspace(platform::Window &window) : window_(window) {
     theme::title_bar(window_.handle());
-    body_ = CreateFontW(-15, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
-                       CLEARTYPE_QUALITY, 0, theme::font);
-    heading_ = CreateFontW(-15, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
-                          CLEARTYPE_QUALITY, 0, theme::font);
-    title_ = CreateFontW(-17, 0, 0, 0, FW_SEMIBOLD, FALSE, FALSE, FALSE, DEFAULT_CHARSET, 0, 0,
-                        CLEARTYPE_QUALITY, 0, theme::font);
+    body_ = theme::create_font(theme::FontRole::Body);
+    heading_ = theme::create_font(theme::FontRole::Heading);
+    title_ = theme::create_font(theme::FontRole::Title);
     field_background_ = CreateSolidBrush(control_fill);
     panel_background_ = CreateSolidBrush(panel);
 
@@ -255,7 +203,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::Open, L"File");
         button(Action::AddMenu, L"+ Add");
         button(Action::LayoutMenu, L"Layout");
-        button(Action::ToggleViewportFocus, L"Focus view");
+        button(Action::ToggleViewportFocus, L"Focus");
         button(Action::FrameSelection, L"Frame");
         button(Action::Save, L"Save");
         button(Action::Undo, L"Undo");
@@ -280,22 +228,14 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::MaterialSurface, L"Surface");
         button(Action::MaterialOptics, L"Optics");
         button(Action::MaterialTextures, L"Textures");
-        button(Action::ToggleOpticalValue, L"Unlit");
-        button(Action::ToggleMaterialSidedness, L"Double-sided");
         button(Action::ResetMaterial, L"Reset overrides...");
-        for (const auto action : material_texture_buttons) {
-            button(action, L"");
-        }
-        optical_choice_ = combo(optical_choice_id);
-        for (unsigned index = first_optical_property; index < first_optical_property + optical_property_count; ++index) {
-            SendMessageW(optical_choice_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(material_labels[index]));
-        }
-        SendMessageW(optical_choice_, CB_SETCURSEL, 0, 0);
-        texture_group_ = combo(texture_group_id);
-        for (const auto &group : texture_groups) {
-            SendMessageW(texture_group_, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>(group.label));
-        }
-        SendMessageW(texture_group_, CB_SETCURSEL, 0, 0);
+        material_inspector_.open(window_.handle(), window_.viewport(), body_, heading_,
+                                 [this](scene::EntityId entity, MaterialProperty property, unsigned channel,
+                                        std::wstring value) {
+            Event edit{Action::CommitMaterialProperty, static_cast<int>(channel), std::move(value),
+                       static_cast<unsigned>(property), entity};
+            queue_scene_event(std::move(edit));
+        });
         button(Action::ToggleLightShadows, L"Cast shadows");
         button(Action::UseCamera, L"Set scene camera");
         indirect_effects_ = control(L"BUTTON", L"AO / Reflections", indirect_effects_id, BS_OWNERDRAW | WS_TABSTOP);
@@ -358,38 +298,30 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         };
         outliner_search_ = search(outliner_search_id, L"Find objects");
         asset_search_ = search(asset_search_id, L"Find assets");
+        constexpr std::array dock_tab_labels{L"Outliner", L"Details", L"Content"};
+        for (unsigned index = 0; index < dock_tabs_.size(); ++index) {
+            dock_tabs_[index] = control(L"BUTTON", dock_tab_labels[index], dock_tab_base + index, BS_OWNERDRAW | WS_TABSTOP);
+        }
         for (unsigned index = 0; index < fields_.size(); ++index) {
-            HWND field = control(L"EDIT", L"", edit_field_id(index), ES_AUTOHSCROLL | WS_TABSTOP);
+            HWND field = control(L"EDIT", L"", field_base + index, ES_AUTOHSCROLL | WS_TABSTOP);
             SendMessageW(field, EM_SETLIMITTEXT, index == 0 ? 96 : 24, 0);
             SendMessageW(field, EM_SETMARGINS, EC_LEFTMARGIN | EC_RIGHTMARGIN, MAKELPARAM(7, 6));
             SetWindowSubclass(field, edit_message, index, reinterpret_cast<DWORD_PTR>(this));
             fields_[index] = field;
         }
-        ACCEL shortcuts[] = {
-            {FVIRTKEY | FCONTROL, 'O', static_cast<WORD>(number(Action::OpenFile))},
-            {FVIRTKEY | FCONTROL, 'S', static_cast<WORD>(number(Action::Save))},
-            {FVIRTKEY | FCONTROL | FSHIFT, 'S', static_cast<WORD>(number(Action::SaveAs))},
-            {FVIRTKEY | FCONTROL, 'Z', static_cast<WORD>(number(Action::Undo))},
-            {FVIRTKEY | FCONTROL, 'Y', static_cast<WORD>(number(Action::Redo))},
-            {FVIRTKEY | FCONTROL, VK_OEM_COMMA, static_cast<WORD>(number(Action::EditorSettings))},
-            {FVIRTKEY | FCONTROL, 'F', static_cast<WORD>(number(Action::SearchOutliner))},
-            {FVIRTKEY | FCONTROL, 'L', static_cast<WORD>(number(Action::ToggleOutputLog))},
-            {FVIRTKEY | FCONTROL, VK_SPACE, static_cast<WORD>(number(Action::ShowAssets))},
-            {FVIRTKEY, VK_F7, static_cast<WORD>(number(Action::ViewModeMenu))},
-            {FVIRTKEY, VK_F11, static_cast<WORD>(number(Action::ToggleViewportFocus))},
-            {FVIRTKEY, VK_F12, static_cast<WORD>(number(Action::Capture))}
-        };
+        auto shortcuts = editor_accelerators();
         window_.set_shortcuts(shortcuts);
         output_log_.create(window_.handle(), body_, heading_);
         scene_tabs_.create(window_.handle(), body_, [this](int index) { events_.push_back({Action::OpenProjectScene, index}); },
                            [this] { events_.push_back({Action::ProjectScenes, 1}); });
+        layout();
         sync_panels();
         sync_asset_browser();
-        layout();
     } catch (...) {
         window_.set_handler({});
         scene_tabs_.close();
         output_log_.close();
+        material_inspector_.close();
         DeleteObject(body_);
         DeleteObject(heading_);
         DeleteObject(title_);
@@ -400,6 +332,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
 }
 
 Workspace::~Workspace() {
+    material_inspector_.close();
     view_picker_.close();
     scene_tabs_.close();
     output_log_.close();
@@ -508,8 +441,35 @@ void Workspace::layout() {
         const auto &drawer = regions_.output_log;
         positions.place(output_log_.handle(), drawer.left, drawer.top, drawer.right - drawer.left, drawer.bottom - drawer.top);
     }
+    layout_dock_tabs(positions);
     positions.apply();
     InvalidateRect(window_.handle(), nullptr, FALSE);
+}
+
+void Workspace::layout_dock_tabs(WorkspacePositions &positions) {
+    std::array<bool, 3> visible{};
+    for (const auto &column : {regions_.left_dock, regions_.right_dock}) {
+        if (IsRectEmpty(&column.tabs)) {
+            continue;
+        }
+        const auto &tabs = column.tabs;
+        constexpr int padding = 6;
+        const int width = tabs.right - tabs.left - padding;
+        for (unsigned index = 0; index < column.count; ++index) {
+            const auto tab_index = static_cast<unsigned>(column.panels[index]);
+            const auto tab = dock_tabs_[tab_index];
+            const int start = width * static_cast<int>(index) / static_cast<int>(column.count);
+            const int end = width * static_cast<int>(index + 1) / static_cast<int>(column.count);
+            positions.place(tab, tabs.left + start + padding, tabs.top + 4, end - start - padding, tabs.bottom - tabs.top - 7);
+            visible[tab_index] = true;
+        }
+    }
+    for (unsigned index = 0; index < dock_tabs_.size(); ++index) {
+        ShowWindow(dock_tabs_[index], visible[index] ? SW_SHOWNA : SW_HIDE);
+        if (visible[index]) {
+            InvalidateRect(dock_tabs_[index], nullptr, FALSE);
+        }
+    }
 }
 
 void Workspace::layout_outliner(WorkspacePositions &positions, RECT pane) {
@@ -522,19 +482,29 @@ void Workspace::layout_outliner(WorkspacePositions &positions, RECT pane) {
 }
 
 void Workspace::layout_assets(WorkspacePositions &positions, RECT pane) {
-    positions.place(asset_search_, pane.left + 104, pane.top + 9, pane.right - pane.left - 302, 26);
-    positions.place(button_handle(Action::ImportAsset), pane.right - 191, pane.top + 9, 53, 26);
-    positions.place(button_handle(Action::PlaceAsset), pane.right - 133, pane.top + 9, 50, 26);
-    positions.place(button_handle(Action::ReimportAsset), pane.right - 78, pane.top + 9, 68, 26);
-    positions.place(asset_list_, pane.left + 7, pane.top + 45, pane.right - pane.left - 14, pane.bottom - pane.top - 51);
+    const bool drawer = layout_preferences_.content_dock == DockSide::Bottom;
+    const int width = pane.right - pane.left;
+    const int actions_y = pane.top + (drawer ? 9 : 66);
+    const int list_y = pane.top + (drawer ? 45 : 103);
+    positions.place(asset_search_, pane.left + (drawer ? 104 : 8), pane.top + (drawer ? 9 : 35),
+                    width - (drawer ? 302 : 16), 26);
+    positions.place(button_handle(Action::ImportAsset), pane.right - 191, actions_y, 53, 26);
+    positions.place(button_handle(Action::PlaceAsset), pane.right - 133, actions_y, 50, 26);
+    positions.place(button_handle(Action::ReimportAsset), pane.right - 78, actions_y, 68, 26);
+    positions.place(asset_list_, pane.left + 7, list_y, width - 14, pane.bottom - list_y - 6);
 }
 
 void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
+    const int top = pane.top;
     const int side = pane.left + pane_padding;
     const int side_content_width = pane.right - side - pane_padding;
     const int axis_width = (side_content_width - 12) / 3;
     const int axis_pitch = axis_width + 6;
     const int pair_width = (side_content_width - 8) / 2;
+    const auto pair = [&](Field left, Field right, int y) {
+        positions.place(fields_[static_cast<unsigned>(left)], side, y, pair_width, 29);
+        positions.place(fields_[static_cast<unsigned>(right)], side + pair_width + 8, y, pair_width, 29);
+    };
     positions.place(button_handle(Action::Inspector), side, top + 6, pair_width, 28);
     positions.place(button_handle(Action::Settings), side + pair_width + 8, top + 6, pair_width, 28);
     positions.place(fields_[0], side, top + 92, side_content_width, 29);
@@ -542,45 +512,17 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
         positions.place(fields_[1 + axis], side + axis * axis_pitch, top + (selection_ == light_selection ? 126 : 176), axis_width, 29);
         positions.place(fields_[4 + axis], side + axis * axis_pitch, top + 256, axis_width, 29);
     }
-    if (panel_ != Panel::Material) {
-        positions.place(button_handle(Action::OpenColor), side, top + 321, side_content_width, 32);
-    }
-    const auto pair = [&](Field a, Field b, int y) {
-        positions.place(fields_[static_cast<unsigned>(a)], side, y, pair_width, 29);
-        positions.place(fields_[static_cast<unsigned>(b)], side + pair_width + 8, y, pair_width, 29);
-    };
-    if (panel_ != Panel::Material) {
-        pair(Field::Roughness, Field::Metallic, top + 381);
-    }
+    positions.place(button_handle(Action::OpenColor), side, top + 321, side_content_width, 32);
+    pair(Field::Roughness, Field::Metallic, top + 381);
     positions.place(button_handle(Action::EditMaterial), side, top + 417, side_content_width, 28);
     positions.place(button_handle(Action::MaterialSurface), side, top + 101, axis_width, 27);
     positions.place(button_handle(Action::MaterialOptics), side + axis_pitch, top + 101, axis_width, 27);
     positions.place(button_handle(Action::MaterialTextures), side + 2 * axis_pitch, top + 101, axis_width, 27);
     positions.place(button_handle(Action::ResetMaterial), side, pane.bottom - 30, side_content_width, 26);
-    if (panel_ == Panel::Material) {
-        positions.place(button_handle(Action::OpenColor), side, top + 139, side_content_width, 29);
-        for (const auto &row : material_pairs) {
-            pair(row.left, row.right, top + row.y);
-        }
-        for (int axis = 0; axis < 3; ++axis) {
-            positions.place(fields_[static_cast<unsigned>(emission_fields[axis])], side + axis * axis_pitch,
-                            top + 381, axis_width, 29);
-        }
-        positions.place(button_handle(Action::ToggleMaterialSidedness), side, top + 419, side_content_width, 27);
-        positions.place(optical_choice_, side, top + 141, side_content_width, 245);
-        positions.place(texture_group_, side, top + 140, side_content_width, 145);
-        positions.place(button_handle(Action::ToggleOpticalValue), side, top + 213, side_content_width, 30);
-        const bool color = std::holds_alternative<DirectX::XMFLOAT3>(optical_values_[optical_property_]);
-        for (unsigned channel = 0; channel < 3; ++channel) {
-            positions.place(fields_[optical_field + channel], side + static_cast<int>(channel) * axis_pitch,
-                            top + 214, color ? axis_width : side_content_width, 29);
-        }
-        for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
-            positions.place(button_handle(material_texture_buttons[slot]), side, top + 199 + 51 * slot,
-                            side_content_width, 28);
-        }
-    }
-    const auto color_start = light_color_top(selection_);
+    constexpr int material_start = 138;
+    positions.place(material_inspector_.handle(), side, top + material_start, side_content_width,
+                    std::max(0, static_cast<int>(pane.bottom) - top - material_start - 40));
+    const auto color_start = top + light_color_y(selection_);
     for (int axis = 0; axis < 3; ++axis) {
         positions.place(fields_[static_cast<unsigned>(light_color_fields[axis])], side + axis * axis_pitch, color_start + 39, axis_width, 29);
         positions.place(fields_[static_cast<unsigned>(light_direction_fields[axis])], side + axis * axis_pitch, top + 381, axis_width, 29);
@@ -596,17 +538,17 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
     positions.place(indirect_effects_, side, top + 153, tab_width, 28);
     positions.place(indirect_probes_, side + tab_width + 8, top + 153, tab_width, 28);
     positions.place(button_handle(Action::ToggleDiffuseProbes), side, top + 191, side_content_width, 32);
-    positions.place(technique_choice_, side, shadow_technique_y, side_content_width, 160);
-    positions.place(button_handle(Action::ToggleOcclusion), side, ao_toggle_y, side_content_width, 32);
-    positions.place(button_handle(Action::ToggleRayOcclusion), side, ray_ao_toggle_y, side_content_width, 32);
-    positions.place(button_handle(Action::ToggleReflections), side, reflection_toggle_y, side_content_width, 32);
-    positions.place(button_handle(Action::ToggleHybridReflections), side, hybrid_reflection_y, side_content_width, 32);
+    positions.place(technique_choice_, side, top + shadow_technique_y, side_content_width, 160);
+    positions.place(button_handle(Action::ToggleOcclusion), side, top + ao_toggle_y, side_content_width, 32);
+    positions.place(button_handle(Action::ToggleRayOcclusion), side, top + ray_ao_toggle_y, side_content_width, 32);
+    positions.place(button_handle(Action::ToggleReflections), side, top + reflection_toggle_y, side_content_width, 32);
+    positions.place(button_handle(Action::ToggleHybridReflections), side, top + hybrid_reflection_y, side_content_width, 32);
     for (unsigned index = 0; index < render_fields_.size(); ++index) {
-        positions.place(render_fields_[index], side + side_content_width - setting_value_width, render_settings[index].y,
+        positions.place(render_fields_[index], side + side_content_width - setting_value_width, top + render_settings[index].y,
               setting_value_width, 29);
     }
-    positions.place(exposure_field_, side + side_content_width - setting_value_width, exposure_y, setting_value_width, 29);
-    positions.place(button_handle(Action::ToggleTemporalAntialiasing), side, temporal_antialiasing_y, side_content_width, 32);
+    positions.place(exposure_field_, side + side_content_width - setting_value_width, top + exposure_y, setting_value_width, 29);
+    positions.place(button_handle(Action::ToggleTemporalAntialiasing), side, top + temporal_antialiasing_y, side_content_width, 32);
     positions.place(button_handle(Action::ChooseEnvironment), side, top + 391, 164, 30);
     positions.place(button_handle(Action::ClearEnvironment), side + 172, top + 391, 80, 30);
     positions.place(button_handle(Action::ToggleGpuCulling), side, top + 169, side_content_width, 32);
@@ -621,6 +563,15 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
         case WM_SIZE:
             layout();
             return std::nullopt;
+        case WM_MOUSEWHEEL: {
+            const auto material = material_inspector_.handle();
+            const POINT cursor{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+            const auto hovered = WindowFromPoint(cursor);
+            if (IsWindowVisible(material) && (hovered == material || IsChild(material, hovered))) {
+                return SendMessageW(material, type, wparam, lparam);
+            }
+            return std::nullopt;
+        }
         case WM_SETCURSOR: {
             POINT point{};
             GetCursorPos(&point);
@@ -685,10 +636,15 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
         case WM_COMMAND: {
             const unsigned command = LOWORD(wparam);
             const unsigned notice = HIWORD(wparam);
-            if (command == outliner_id && notice == LBN_SELCHANGE) {
+            if (command >= dock_tab_base && command < dock_tab_base + dock_tabs_.size() && notice == BN_CLICKED) {
+                activate_dock_panel(static_cast<DockPanel>(command - dock_tab_base));
+            } else if (command == outliner_id && notice == LBN_SELCHANGE) {
                 const auto row = static_cast<int>(SendMessageW(outliner_, LB_GETCURSEL, 0, 0));
                 if (row >= 0 && static_cast<std::size_t>(row) < object_rows_.size()) {
-                    events_.push_back({Action::SelectObject, objects_[object_rows_[row]].object});
+                    const auto &object = objects_[object_rows_[row]];
+                    Event select{Action::SelectObject, object.object};
+                    select.entity = object.entity;
+                    queue_scene_event(std::move(select));
                 }
             } else if (command == outliner_id && notice == LBN_DBLCLK) {
                 events_.push_back({Action::FrameSelection});
@@ -722,70 +678,41 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
                 if (row >= 0) {
                     events_.push_back({Action::SetTechnique, row});
                 }
-            } else if (command == optical_choice_id && notice == CBN_SELCHANGE) {
-                const auto row = SendMessageW(optical_choice_, CB_GETCURSEL, 0, 0);
-                if (row >= 0 && static_cast<std::size_t>(row) < optical_values_.size()) {
-                    optical_property_ = static_cast<unsigned>(row);
-                    refresh_optical_fields();
-                    sync_panels();
-                    layout();
-                }
-            } else if (command == texture_group_id && notice == CBN_SELCHANGE) {
-                const auto row = SendMessageW(texture_group_, CB_GETCURSEL, 0, 0);
-                if (row >= 0 && static_cast<std::size_t>(row) < texture_groups.size()) {
-                    material_texture_group_ = static_cast<unsigned>(row);
-                    refresh_material_textures();
-                    sync_panels();
-                    InvalidateRect(window_.handle(), &regions_.details, FALSE);
-                }
             } else if (command == exposure_id && notice == EN_KILLFOCUS) {
-                wchar_t value[32]{};
-                GetWindowTextW(exposure_field_, value, static_cast<int>(std::size(value)));
-                events_.push_back({Action::CommitExposure, 0, value});
+                if (auto value = control_text(exposure_field_); value != display_number(frame_.exposure_ev)) {
+                    queue_scene_event({Action::CommitExposure, 0, std::move(value)});
+                }
             } else if (command >= render_field_base && command < render_field_base + render_fields_.size()) {
                 if (notice == EN_KILLFOCUS) {
                     const auto index = command - render_field_base;
                     wchar_t value[32]{};
                     GetWindowTextW(render_fields_[index], value, static_cast<int>(std::size(value)));
                     if (value != render_parameter_text(index)) {
-                        events_.push_back({Action::CommitRenderParameter, static_cast<int>(index), value});
+                        queue_scene_event({Action::CommitRenderParameter, static_cast<int>(index), value});
                     }
                 }
             } else if (const auto field = std::ranges::find(fields_, reinterpret_cast<HWND>(lparam)); field != fields_.end()) {
                 if (notice == EN_KILLFOCUS) {
                     const auto index = static_cast<unsigned>(field - fields_.begin());
-                    const auto property = index >= optical_field ? first_optical_property + optical_property_ : 0;
-                    events_.push_back({Action::CommitField, static_cast<int>(index), control_text(*field), property});
+                    if (auto value = control_text(*field); value != field_values_[index]) {
+                        Event commit{Action::CommitField, static_cast<int>(index), std::move(value)};
+                        commit.entity = selection_entity_;
+                        queue_scene_event(std::move(commit));
+                    }
                 }
             } else if (notice <= 1) {
                 const HWND focused = GetFocus();
-                if (notice == 1 && command == number(Action::Undo) &&
-                    (focused == outliner_search_ || focused == asset_search_ || focused == output_log_.search_handle())) {
-                    SendMessageW(focused, EM_UNDO, 0, 0);
-                    return 0;
-                }
-                if (notice == 1 && (focused == exposure_field_ ||
-                                    std::ranges::find(fields_, focused) != fields_.end() ||
-                                    std::ranges::find(render_fields_, focused) != render_fields_.end())) {
+                if (notice == 1 && theme::is_text_field(focused)) {
                     if (command == number(Action::Undo)) {
                         SendMessageW(focused, EM_UNDO, 0, 0);
                         return 0;
                     }
+                    if (command == number(Action::Redo)) {
+                        return 0;
+                    }
                     SetFocus(window_.viewport());
                 }
-                const auto action = static_cast<Action>(command);
-                const auto slot = std::ranges::find(material_texture_buttons, action);
-                if (slot != material_texture_buttons.end()) {
-                    const auto &group = texture_groups[material_texture_group_];
-                    const auto row = static_cast<unsigned>(slot - material_texture_buttons.begin());
-                    if (row < group.count) {
-                        events_.push_back({action, static_cast<int>(first_texture_property + group.first + row)});
-                    }
-                } else if (action == Action::ToggleOpticalValue) {
-                    events_.push_back({action, static_cast<int>(first_optical_property + optical_property_)});
-                } else {
-                    events_.push_back({action});
-                }
+                events_.push_back({static_cast<Action>(command)});
             }
             return 0;
         }
@@ -851,28 +778,34 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     label(dc, title_, {47, 0, 143, toolbar_height - 4}, L"TajsEngine", text);
     label(dc, body_, {548, 0, client.right - 344, toolbar_height - 4}, project_name_, muted, DT_CENTER);
 
-    for (const auto &pane : {regions_.outliner, regions_.details, regions_.assets}) {
+    for (auto pane : {regions_.outliner, regions_.details, regions_.assets}) {
         if (!IsRectEmpty(&pane)) {
+            const auto &tabs = pane.left == regions_.left_dock.tabs.left ? regions_.left_dock.tabs : regions_.right_dock.tabs;
+            if (!IsRectEmpty(&tabs) && tabs.left == pane.left && tabs.bottom == pane.top) {
+                pane.top = tabs.top;
+            }
             rounded(dc, pane, panel);
         }
     }
     const auto &tree = regions_.outliner;
     if (!IsRectEmpty(&tree)) {
-        label(dc, heading_, {tree.left + 12, top, tree.right - 86, top + 37}, L"Outliner", text);
+        label(dc, heading_, {tree.left + 12, tree.top, tree.right - 86, tree.top + 37}, L"Outliner", text);
         const auto total = std::to_wstring(objects_.size());
         const auto count = object_rows_.size() == objects_.size() ? total + L" objects" :
                            std::to_wstring(object_rows_.size()) + L" / " + total;
-        label(dc, body_, {tree.right - 86, top, tree.right - 12, top + 37}, count, muted, DT_RIGHT);
+        label(dc, body_, {tree.right - 86, tree.top, tree.right - 12, tree.top + 37}, count, muted, DT_RIGHT);
         if (object_rows_.empty()) {
-            label(dc, body_, {tree.left + 12, top + 78, tree.right - 10, top + 106}, L"No matching objects", muted);
+            label(dc, body_, {tree.left + 12, tree.top + 78, tree.right - 10, tree.top + 106}, L"No matching objects", muted);
         }
     }
     const auto &assets = regions_.assets;
     if (!IsRectEmpty(&assets)) {
-        label(dc, heading_, {assets.left + 12, assets.top, assets.left + 102, assets.top + 44}, L"Content", text);
-        fill(dc, {assets.left + 8, assets.top + 41, assets.right - 8, assets.top + 42}, line);
+        const bool drawer = layout_preferences_.content_dock == DockSide::Bottom;
+        const int separator = assets.top + (drawer ? 41 : 99);
+        label(dc, heading_, {assets.left + 12, assets.top, assets.left + 102, assets.top + (drawer ? 44 : 34)}, L"Content", text);
+        fill(dc, {assets.left + 8, separator, assets.right - 8, separator + 1}, line);
         if (asset_rows_.empty()) {
-            label(dc, body_, {assets.left + 13, assets.top + 48, assets.right - 12, assets.top + 82},
+            label(dc, body_, {assets.left + 13, separator + 7, assets.right - 12, separator + 41},
                   assets_.empty() ? L"Import a glTF mesh to add it to this project." : L"No matching assets", muted);
         }
     }
@@ -883,7 +816,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     fill(dc, {view.left, view.top - 1, view.right, view.top}, line);
     const bool wide_view = view.right - view.left >= 620;
     if (wide_view) {
-        label(dc, body_, {view.left + 379, top, view.right - 12, view.top}, timing_label_, theme::live, DT_RIGHT);
+        label(dc, body_, {view.left + 379, regions_.view_header.top, view.right - 12, view.top}, timing_label_, theme::live, DT_RIGHT);
     }
     const int footer_end = regions_.view_footer.bottom;
     const int context_end = wide_view || timing_compact_.empty() ? view.right - 12 : view.right - 129;
@@ -900,7 +833,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     if (!IsRectEmpty(&regions_.details)) {
         paint_details(dc);
     }
-    for (const auto &splitter : {regions_.outliner_splitter, regions_.details_splitter}) {
+    for (const auto &splitter : {regions_.left_dock.splitter, regions_.right_dock.splitter}) {
         if (!IsRectEmpty(&splitter)) {
             const int x = (splitter.left + splitter.right) / 2;
             const int y = (splitter.top + splitter.bottom) / 2;
@@ -925,6 +858,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
 }
 
 void Workspace::paint_details(HDC dc) const {
+    const int top = regions_.details.top;
     const int side = regions_.details.left + pane_padding;
     const int end = regions_.details.right - pane_padding;
     const int axis_width = (end - side - 12) / 3;
@@ -946,7 +880,7 @@ void Workspace::paint_details(HDC dc) const {
               selection_ == light_selection ? L"Direction toward the light" : local_position_ ? L"Local position" : L"Position", text);
         const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
         if (selection_ == light_selection || local_light) {
-            const int color_start = light_color_top(selection_);
+            const int color_start = top + light_color_y(selection_);
             label(dc, heading_, {side, color_start, end, color_start + 24}, L"Light color (linear)", text);
             for (int axis = 0; axis < 3; ++axis) {
                 label(dc, body_, {side + axis * axis_pitch, color_start + 21, side + axis * axis_pitch + axis_width, color_start + 40},
@@ -991,72 +925,24 @@ void Workspace::paint_details(HDC dc) const {
 }
 
 void Workspace::paint_material(HDC dc, int side, int end) const {
+    const int top = regions_.details.top;
     label(dc, heading_, {side, top + 47, end, top + 72}, L"Material", accent);
     label(dc, body_, {side, top + 73, end, top + 94}, material_name_, muted);
-    const auto property_label = [&](MaterialProperty property, RECT area) {
-        const auto index = static_cast<unsigned>(property);
-        label(dc, body_, area, material_labels[index], material_overrides_[index] ? accent : muted);
-    };
-    if (material_page_ == MaterialPage::Textures) {
-        const auto &group = texture_groups[material_texture_group_];
-        for (unsigned slot = 0; slot < group.count; ++slot) {
-            const int y = top + 179 + 51 * slot;
-            property_label(static_cast<MaterialProperty>(first_texture_property + group.first + slot), {side, y, end, y + 20});
-        }
-        return;
-    }
-    if (material_page_ == MaterialPage::Optics) {
-        const auto property = static_cast<MaterialProperty>(first_optical_property + optical_property_);
-        if (std::holds_alternative<DirectX::XMFLOAT3>(optical_values_[optical_property_])) {
-            const int axis_width = (end - side - 12) / 3;
-            for (int axis = 0; axis < 3; ++axis) {
-                const int x = side + axis * (axis_width + 6);
-                label(dc, body_, {x, top + 193, x + axis_width, top + 214}, std::wstring_view(L"RGB" + axis, 1), muted);
-            }
-        } else if (property != MaterialProperty::Unlit) {
-            property_label(property, {side, top + 190, end, top + 211});
-        }
-        const wchar_t *hint = nullptr;
-        switch (property) {
-            case MaterialProperty::AttenuationDistance: hint = L"0 m means infinite distance."; break;
-            case MaterialProperty::IndexOfRefraction: hint = L"0 selects legacy specular compatibility."; break;
-            case MaterialProperty::Transmission: hint = L"Path Reference traces scene refraction."; break;
-            case MaterialProperty::Thickness: hint = L"Positive thickness selects a closed volume."; break;
-            case MaterialProperty::Dispersion: hint = L"Path Reference evaluates dispersion."; break;
-            default: break;
-        }
-        if (hint) {
-            label(dc, body_, {side, top + 253, end, top + 277}, hint, muted);
-        }
-        return;
-    }
-    const int second = side + (end - side - 8) / 2 + 8;
-    for (const auto &row : material_pairs) {
-        const int y = top + row.y - 21;
-        property_label(row.left_property, {side, y, second - 8, y + 21});
-        property_label(row.right_property, {second, y, end, y + 21});
-    }
-    label(dc, heading_, {side, top + 340, end, top + 361}, L"Emission (cd/m\u00B2)",
-          material_overrides_[static_cast<unsigned>(MaterialProperty::Emission)] ? accent : text);
-    const int axis_width = (end - side - 12) / 3;
-    for (int axis = 0; axis < 3; ++axis) {
-        const int x = side + axis * (axis_width + 6);
-        label(dc, body_, {x, top + 361, x + axis_width, top + 381}, std::wstring_view(L"RGB" + axis, 1), muted);
-    }
 }
 
 void Workspace::paint_settings(HDC dc, int side) const {
+    const int top = regions_.details.top;
     const int end = regions_.details.right - pane_padding;
     const auto parameter = [&](RenderParameter parameter) {
         const auto &setting = render_settings[static_cast<unsigned>(parameter)];
-        label(dc, body_, {side, setting.y, end - setting_value_width - 8, setting.y + 29}, setting.label, muted);
+        label(dc, body_, {side, top + setting.y, end - setting_value_width - 8, top + setting.y + 29}, setting.label, muted);
     };
     label(dc, heading_, {side, top + 52, end, top + 80}, L"Render settings", text);
     label(dc, body_, {side, top + 82, end, top + 107}, L"Saved with this scene", muted);
     switch (category_) {
         case SettingsCategory::Lighting:
             label(dc, heading_, {side, top + 171, end, top + 199}, L"Shadows", text);
-            label(dc, body_, {side, top + 202, end, shadow_technique_y}, L"Technique", muted);
+            label(dc, body_, {side, top + 202, end, top + shadow_technique_y}, L"Technique", muted);
             parameter(RenderParameter::ShadowFilterScale);
             if (!IsWindowEnabled(render_fields_[static_cast<unsigned>(RenderParameter::ShadowFilterScale)])) {
                 label(dc, body_, {side, top + 301, end, top + 326}, L"Filtered and contact-hardening only", muted);
@@ -1083,7 +969,7 @@ void Workspace::paint_settings(HDC dc, int side) const {
             break;
         case SettingsCategory::Display:
             label(dc, heading_, {side, top + 171, end, top + 199}, L"Tone mapping", text);
-            label(dc, body_, {side, exposure_y, side + 160, exposure_y + 29}, L"Exposure (EV)", muted);
+            label(dc, body_, {side, top + exposure_y, side + 160, top + exposure_y + 29}, L"Exposure (EV)", muted);
             break;
         case SettingsCategory::Geometry:
             break;
@@ -1167,14 +1053,15 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             std::pair{Action::ToggleTemporalAntialiasing, frame_.temporal_antialiasing},
             std::pair{Action::ToggleDiffuseProbes, frame_.diffuse_probes},
             std::pair{Action::ToggleLightShadows, light_shadows_},
-            std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling},
-            std::pair{Action::ToggleMaterialSidedness, material_double_sided_},
-            std::pair{Action::ToggleOpticalValue, std::get_if<bool>(&optical_values_[optical_property_]) &&
-                                                std::get<bool>(optical_values_[optical_property_])}
+            std::pair{Action::ToggleGpuCulling, frame_.gpu_frustum_culling}
         };
         const auto toggle = std::ranges::find(toggles, action, &std::pair<Action, bool>::first);
-        const bool active = action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
-                            (action == Action::ShowAssets && layout_preferences_.assets_visible && !focus_viewport_) ||
+        const auto active_tab = [&](const DockColumn &dock) {
+            return dock.count > 1 && item.CtlID == dock_tab_base + static_cast<unsigned>(dock.active);
+        };
+        const bool active_dock_tab = active_tab(regions_.left_dock) || active_tab(regions_.right_dock);
+        const bool active = active_dock_tab || action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
+                            (action == Action::ShowAssets && !IsRectEmpty(&regions_.assets)) ||
                             (action == Action::ToggleOutputLog && layout_preferences_.output_log_visible && !focus_viewport_) ||
                             (action == Action::ToggleViewportFocus && focus_viewport_) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
@@ -1188,21 +1075,25 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         POINT origin{};
         MapWindowPoints(item.hwndItem, window_.handle(), &origin, 1);
         const bool on_panel = PtInRect(&regions_.outliner, origin) || PtInRect(&regions_.details, origin) ||
-                              PtInRect(&regions_.assets, origin);
-        fill(dc, rect, action == Action::ToggleOutputLog ? theme::canvas : on_panel ? panel : frame_color);
-        const auto background = active ? accent : (item.itemState & ODS_SELECTED) ? selected_fill :
-                                enabled ? control_fill : on_panel ? panel : frame_color;
-        rounded(dc, rect, background);
-        if (action == Action::OpenColor) {
-            fill(dc, {rect.left + 9, rect.top + 7, rect.left + 39, rect.bottom - 7}, color_);
-        }
+                              PtInRect(&regions_.assets, origin) || PtInRect(&regions_.left_dock.tabs, origin) ||
+                              PtInRect(&regions_.right_dock.tabs, origin);
+        const auto surface = action == Action::ToggleOutputLog ? theme::canvas : on_panel ? panel : frame_color;
         wchar_t caption[256]{};
         const auto length = GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
         const std::wstring_view value(caption, static_cast<std::size_t>(length));
-        const bool texture_slot = action >= Action::MaterialBaseColorTexture && action <= Action::MaterialEmissiveTexture;
-        if (action == Action::ViewModeMenu || texture_slot) {
-            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value,
-                  texture_slot ? (enabled ? text : muted) : accent);
+        if (action != Action::ViewModeMenu && toggle == toggles.end()) {
+            auto style = theme::button_style(item, surface);
+            style.selected = active;
+            theme::paint_button(dc, heading_, rect, value, style);
+            if (action == Action::OpenColor) {
+                fill(dc, {rect.left + 9, rect.top + 7, rect.left + 39, rect.bottom - 7}, color_);
+            }
+            return;
+        }
+        fill(dc, rect, surface);
+        rounded(dc, rect, item.itemState & ODS_SELECTED ? selected_fill : enabled ? control_fill : surface);
+        if (action == Action::ViewModeMenu) {
+            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value, accent);
             const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
             SetDCPenColor(dc, enabled ? accent : muted);
             const int x = rect.right - 13;
@@ -1210,12 +1101,10 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
             const POINT caret[]{{x - 4, y - 2}, {x, y + 2}, {x + 4, y - 2}};
             Polyline(dc, caret, 3);
             SelectObject(dc, pen);
-        } else if (toggle != toggles.end()) {
-            label(dc, body_, {rect.left + 10, rect.top, rect.right - 51, rect.bottom}, value, text);
-            label(dc, heading_, {rect.right - 45, rect.top, rect.right - 10, rect.bottom},
-                  toggle->second ? L"On" : L"Off", toggle->second ? accent : muted, DT_RIGHT);
         } else {
-            label(dc, heading_, rect, value, active ? theme::canvas : enabled ? text : muted, DT_CENTER);
+            label(dc, body_, {rect.left + 10, rect.top, rect.right - 51, rect.bottom}, value, enabled ? text : muted);
+            label(dc, heading_, {rect.right - 45, rect.top, rect.right - 10, rect.bottom},
+                  toggle->second ? L"On" : L"Off", enabled && toggle->second ? accent : muted, DT_RIGHT);
         }
     }
     if (item.itemState & ODS_FOCUS) {
@@ -1229,6 +1118,11 @@ std::vector<Event> Workspace::take_events() {
     return std::exchange(events_, {});
 }
 
+void Workspace::queue_scene_event(Event event) {
+    event.scene_session = scene_session_;
+    events_.push_back(std::move(event));
+}
+
 void Workspace::set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden) {
     object_shapes_.clear();
     object_shapes_.reserve(document.objects.size());
@@ -1237,12 +1131,12 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
     }
     objects_.clear();
     objects_.reserve(document.objects.size() + 1);
-    objects_.push_back({light_selection, 0, L"Directional light", sun_hidden});
+    objects_.push_back({light_selection, 0, 0, L"Directional light", sun_hidden});
     for (const auto &entry : scene_outliner(document)) {
         const auto &object = document.objects[entry.object];
         auto title = object.name.empty() ? std::wstring(shape_labels[static_cast<unsigned>(object.shape)]) + L" " +
                                            std::to_wstring(entry.object + 1) : wide(object.name);
-        objects_.push_back({static_cast<int>(entry.object), entry.depth, std::move(title),
+        objects_.push_back({static_cast<int>(entry.object), object.id, entry.depth, std::move(title),
                             !hidden.empty() && hidden[entry.object] != 0});
     }
     refresh_outliner(true);
@@ -1273,7 +1167,7 @@ void Workspace::refresh_outliner(bool preserve_scroll) {
         SendMessageW(outliner_, WM_SETREDRAW, TRUE, 0);
         InvalidateRect(outliner_, nullptr, FALSE);
     }
-    ShowWindow(outliner_, !object_rows_.empty() && layout_preferences_.outliner_visible && !focus_viewport_ ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(outliner_, !object_rows_.empty() && !IsRectEmpty(&regions_.outliner) ? SW_SHOWNA : SW_HIDE);
 }
 
 void Workspace::select_outliner_row() {
@@ -1284,33 +1178,27 @@ void Workspace::select_outliner_row() {
 }
 
 void Workspace::set_field(Field id, const std::wstring &value, bool visible) {
-    const auto field = fields_[static_cast<unsigned>(id)];
+    const auto index = static_cast<unsigned>(id);
+    const auto field = fields_[index];
+    field_values_[index] = value;
     if (GetFocus() != field) {
         SetWindowTextW(field, value.c_str());
     }
     field_visible_[static_cast<unsigned>(id)] = visible;
-    ShowWindow(field, visible && !focus_viewport_ && layout_preferences_.details_visible && field_on_panel(id)
+    ShowWindow(field, visible && !IsRectEmpty(&regions_.details) && panel_ == Panel::Inspector
               ? SW_SHOWNOACTIVATE : SW_HIDE);
 }
 
-bool Workspace::field_on_panel(Field field) const {
-    if (panel_ == Panel::Inspector) {
-        return field < Field::Opacity;
-    }
-    if (panel_ != Panel::Material) {
-        return false;
-    }
-    if (material_page_ == MaterialPage::Optics) {
-        return field >= Field::OpticalX;
-    }
-    return material_page_ == MaterialPage::Surface &&
-           (field == Field::Roughness || field == Field::Metallic || (field >= Field::Opacity && field < Field::OpticalX));
-}
-
 void Workspace::set_inspector(const scene::SceneDocument &document, int selection) {
-    selection_ = selection;
-    select_outliner_row();
     const auto *object = selection >= 0 ? &document.objects[selection] : nullptr;
+    const auto entity = object ? object->id : 0;
+    if ((entity != selection_entity_ || (selection == light_selection) != (selection_ == light_selection)) &&
+        std::ranges::find(fields_, GetFocus()) != fields_.end()) {
+        SetFocus(window_.viewport());
+    }
+    selection_ = selection;
+    selection_entity_ = entity;
+    select_outliner_row();
     local_position_ = object && object->parent != 0;
     const auto position = object ? object->position : document.direction_to_light;
     const auto size = object ? object->size : DirectX::XMFLOAT3{};
@@ -1320,13 +1208,12 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const bool surface = object && scene::has_geometry(object->shape);
     material_name_ = surface ? wide(object->name) : L"";
     material_surface_ = surface;
-    material_mesh_ = surface && object->shape == scene::Shape::Mesh;
-    material_double_sided_ = material_mesh_ && object->material.double_sided;
     if (!material_surface_ && panel_ == Panel::Material) {
         panel_ = Panel::Inspector;
     }
     if (!material_surface_) {
         material_page_ = MaterialPage::Surface;
+        material_inspector_.set_page(material_page_);
     }
     for (unsigned index = 0; index < material_overrides_.size(); ++index) {
         material_overrides_[index] = surface && scene::material_overridden(*object, static_cast<MaterialProperty>(index));
@@ -1348,36 +1235,8 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::Depth, size_text(size.z), surface && object->shape != scene::Shape::Column);
     set_field(Field::Roughness, surface ? display_number(object->material.roughness) : L"", surface);
     set_field(Field::Metallic, surface ? display_number(object->material.metallic) : L"", surface);
-    set_field(Field::Opacity, surface ? display_number(object->material.opacity) : L"", surface);
-    set_field(Field::AlphaCutoff, surface ? display_number(object->material.alpha_cutoff) : L"", surface);
-    set_field(Field::NormalScale, surface ? display_number(object->material.normal_scale) : L"", surface);
-    set_field(Field::OcclusionStrength, surface ? display_number(object->material.occlusion_strength) : L"", surface);
-    const auto emission = surface ? object->material.emission : DirectX::XMFLOAT3{};
-    set_field(Field::EmissionRed, display_number(emission.x), surface);
-    set_field(Field::EmissionGreen, display_number(emission.y), surface);
-    set_field(Field::EmissionBlue, display_number(emission.z), surface);
     color_ = surface ? swatch(object->material.base_color) : 0;
-    for (unsigned index = 0; index < optical_values_.size(); ++index) {
-        const auto property = static_cast<MaterialProperty>(first_optical_property + index);
-        optical_values_[index] = surface ? scene::material_property_value(*object, property) : scene::MaterialValue{};
-    }
-    refresh_optical_fields();
-    for (unsigned slot = 0; slot < material_texture_names_.size(); ++slot) {
-        const auto property = static_cast<MaterialProperty>(first_texture_property + slot);
-        const bool available = material_surface_ && scene::material_property_available(*object, property);
-        std::wstring name = L"No compatible UVs";
-        if (available) {
-            const auto &source = scene::material_texture_source(*object, property);
-            if (!source.empty()) {
-                name = source.filename().wstring();
-            } else {
-                name = scene::material_texture(*object, property).image ? L"Inherited from glTF" : L"No texture";
-            }
-        }
-        material_texture_names_[slot] = std::move(name);
-        material_texture_available_[slot] = available;
-    }
-    refresh_material_textures();
+    material_inspector_.set_object(surface ? object : nullptr, always_meters_);
     EnableWindow(button_handle(Action::ResetMaterial), std::ranges::any_of(material_overrides_, std::identity{}));
     const auto light_color = local_light ? object->light.color : document.directional_color;
     set_field(Field::LightRed, display_number(light_color.x), show_light);
@@ -1558,38 +1417,12 @@ void Workspace::show_material_page(MaterialPage page) {
         return;
     }
     material_page_ = page;
+    material_inspector_.set_page(page);
     sync_panels();
     for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures}) {
         InvalidateRect(button_handle(action), nullptr, FALSE);
     }
     InvalidateRect(window_.handle(), &regions_.details, FALSE);
-}
-
-void Workspace::refresh_optical_fields() {
-    const auto &value = optical_values_[optical_property_];
-    const auto property = static_cast<MaterialProperty>(first_optical_property + optical_property_);
-    const auto *color = std::get_if<DirectX::XMFLOAT3>(&value);
-    const auto *factor = std::get_if<float>(&value);
-    if (factor) {
-        const auto number_text = optical_distance(property) ? scene::format_distance_meters(*factor, always_meters_)
-                                                             : display_number(*factor);
-        set_field(Field::OpticalX, number_text, material_surface_);
-    } else {
-        set_field(Field::OpticalX, color ? display_number(color->x) : L"", material_surface_ && color);
-    }
-    set_field(Field::OpticalY, color ? display_number(color->y) : L"", material_surface_ && color);
-    set_field(Field::OpticalZ, color ? display_number(color->z) : L"", material_surface_ && color);
-    InvalidateRect(button_handle(Action::ToggleOpticalValue), nullptr, FALSE);
-}
-
-void Workspace::refresh_material_textures() {
-    const auto &group = texture_groups[material_texture_group_];
-    for (unsigned row = 0; row < group.count; ++row) {
-        const auto slot = group.first + row;
-        const auto handle = button_handle(material_texture_buttons[row]);
-        SetWindowTextW(handle, material_texture_names_[slot].c_str());
-        EnableWindow(handle, material_texture_available_[slot]);
-    }
 }
 
 Workspace::MaterialTextureAction Workspace::material_texture_menu(const scene::SceneObject &object,
@@ -1599,10 +1432,8 @@ Workspace::MaterialTextureAction Workspace::material_texture_menu(const scene::S
     AppendMenuW(menu, MF_STRING, choose, L"Choose image...");
     AppendMenuW(menu, MF_STRING | (scene::material_texture(object, property).image ? 0 : MF_GRAYED), clear, L"Clear texture");
     AppendMenuW(menu, MF_STRING | (scene::material_overridden(object, property) ? 0 : MF_GRAYED), reset, L"Restore inherited texture");
-    const auto &group = texture_groups[material_texture_group_];
-    const auto slot = static_cast<unsigned>(property) - first_texture_property - group.first;
     RECT anchor{};
-    GetWindowRect(slot < group.count ? button_handle(material_texture_buttons[slot]) : texture_group_, &anchor);
+    GetWindowRect(material_inspector_.property_control(property), &anchor);
     const auto item = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
                                      0, window_.handle(), nullptr);
     DestroyMenu(menu);
@@ -1618,7 +1449,7 @@ std::optional<MaterialProperty> Workspace::material_reset_menu() {
     const auto menu = CreatePopupMenu();
     for (unsigned index = 0; index < material_overrides_.size(); ++index) {
         if (material_overrides_[index]) {
-            AppendMenuW(menu, MF_STRING, index + 1, material_labels[index]);
+            AppendMenuW(menu, MF_STRING, index + 1, scene::material_properties[index].label);
         }
     }
     constexpr auto reset_all = static_cast<unsigned>(MaterialProperty::Count) + 1;
@@ -1633,12 +1464,9 @@ std::optional<MaterialProperty> Workspace::material_reset_menu() {
 }
 
 void Workspace::sync_panels() {
-    const bool details_visible = !focus_viewport_ && layout_preferences_.details_visible;
+    const bool details_visible = !IsRectEmpty(&regions_.details);
     const bool inspect = details_visible && panel_ == Panel::Inspector;
     const bool material = details_visible && panel_ == Panel::Material;
-    const bool surface = material && material_page_ == MaterialPage::Surface;
-    const bool optics = material && material_page_ == MaterialPage::Optics;
-    const bool textures = material && material_page_ == MaterialPage::Textures;
     const auto details = button_handle(Action::Inspector);
     const auto details_caption = panel_ == Panel::Material ? L"\u2039 Details" : L"Details";
     if (control_text(details) != details_caption) {
@@ -1647,27 +1475,18 @@ void Workspace::sync_panels() {
     ShowWindow(details, details_visible ? SW_SHOWNA : SW_HIDE);
     ShowWindow(button_handle(Action::Settings), details_visible ? SW_SHOWNA : SW_HIDE);
     for (unsigned index = 0; index < fields_.size(); ++index) {
-        ShowWindow(fields_[index], details_visible && field_visible_[index] && field_on_panel(static_cast<Field>(index))
+        ShowWindow(fields_[index], inspect && field_visible_[index]
                    ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
     ShowWindow(button_handle(Action::UseCamera), inspect ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool local_light = selection_ >= 0 && scene::is_local_light(object_shapes_[selection_]);
-    ShowWindow(button_handle(Action::OpenColor), material_surface_ && (inspect || surface)
+    ShowWindow(button_handle(Action::OpenColor), material_surface_ && inspect
                ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(button_handle(Action::EditMaterial), inspect && material_surface_ ? SW_SHOWNOACTIVATE : SW_HIDE);
     for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures, Action::ResetMaterial}) {
         ShowWindow(button_handle(action), material ? SW_SHOWNOACTIVATE : SW_HIDE);
     }
-    ShowWindow(button_handle(Action::ToggleMaterialSidedness), surface && material_mesh_
-               ? SW_SHOWNOACTIVATE : SW_HIDE);
-    ShowWindow(optical_choice_, optics ? SW_SHOWNOACTIVATE : SW_HIDE);
-    const bool optical_toggle = optics && std::holds_alternative<bool>(optical_values_[optical_property_]);
-    ShowWindow(button_handle(Action::ToggleOpticalValue), optical_toggle ? SW_SHOWNOACTIVATE : SW_HIDE);
-    ShowWindow(texture_group_, textures ? SW_SHOWNOACTIVATE : SW_HIDE);
-    for (unsigned slot = 0; slot < material_texture_buttons.size(); ++slot) {
-        ShowWindow(button_handle(material_texture_buttons[slot]),
-                   textures && slot < texture_groups[material_texture_group_].count ? SW_SHOWNOACTIVATE : SW_HIDE);
-    }
+    ShowWindow(material_inspector_.handle(), material ? SW_SHOWNOACTIVATE : SW_HIDE);
     ShowWindow(button_handle(Action::ToggleLightShadows), inspect && local_light ? SW_SHOWNOACTIVATE : SW_HIDE);
     const bool scene_visible = details_visible && panel_ == Panel::SceneSettings;
     const bool lighting = scene_visible && category_ == SettingsCategory::Lighting;
@@ -1802,13 +1621,16 @@ void Workspace::show_parent_menu(const scene::SceneDocument &document, int selec
 
 void Workspace::show_open_menu() {
     const HMENU menu = CreatePopupMenu();
-    AppendMenuW(menu, MF_STRING, number(Action::OpenFile), L"Open...\tCtrl+O");
-    AppendMenuW(menu, MF_STRING, number(Action::NewScene), L"New Scene");
+    const auto item = [&](Action action) {
+        AppendMenuW(menu, MF_STRING, number(action), command_menu_label(action).c_str());
+    };
+    item(Action::OpenFile);
+    item(Action::NewScene);
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
-    AppendMenuW(menu, MF_STRING, number(Action::Save), L"Save scene\tCtrl+S");
-    AppendMenuW(menu, MF_STRING, number(Action::SaveAs), L"Save scene as...\tCtrl+Shift+S");
-    AppendMenuW(menu, MF_STRING, number(Action::SaveProject), L"Save project...");
-    AppendMenuW(menu, MF_STRING, number(Action::OpenLab), L"Open Lab Project");
+    item(Action::Save);
+    item(Action::SaveAs);
+    item(Action::SaveProject);
+    item(Action::OpenLab);
 
     RECT source{};
     GetWindowRect(button_handle(Action::Open), &source);
@@ -1925,8 +1747,8 @@ scene::AssetId Workspace::selected_asset() const {
 }
 
 void Workspace::sync_asset_browser() {
-    const bool assets_visible = !focus_viewport_ && layout_preferences_.assets_visible;
-    const auto outliner = !focus_viewport_ && layout_preferences_.outliner_visible ? SW_SHOWNA : SW_HIDE;
+    const bool assets_visible = !IsRectEmpty(&regions_.assets);
+    const auto outliner = IsRectEmpty(&regions_.outliner) ? SW_HIDE : SW_SHOWNA;
     for (const auto action : {Action::ChooseParent, Action::DeleteObject}) {
         ShowWindow(button_handle(action), outliner);
     }
@@ -1966,7 +1788,9 @@ LRESULT CALLBACK Workspace::outliner_message(HWND list, UINT message, WPARAM wpa
     auto &self = *reinterpret_cast<Workspace *>(context);
     if (message == WM_KEYDOWN && wparam == 'H') {
         if (!(lparam & (1L << 30)) && self.selection_ != no_selection) {
-            self.events_.push_back({Action::ToggleObjectVisibility, self.selection_});
+            Event event{Action::ToggleObjectVisibility, self.selection_};
+            event.entity = self.selection_entity_;
+            self.queue_scene_event(std::move(event));
         }
         return 0;
     }
@@ -1983,9 +1807,11 @@ LRESULT CALLBACK Workspace::outliner_message(HWND list, UINT message, WPARAM wpa
             const auto &object = self.objects_[self.object_rows_[row]];
             if (message == WM_RBUTTONUP) {
                 const int selection = object.object;
+                const auto entity = object.entity;
                 const HMENU menu = CreatePopupMenu();
                 if (selection >= 0) {
-                    AppendMenuW(menu, MF_STRING, number(Action::FrameSelection), L"Frame selection\tF");
+                    AppendMenuW(menu, MF_STRING, number(Action::FrameSelection),
+                                command_menu_label(Action::FrameSelection).c_str());
                 }
                 AppendMenuW(menu, MF_STRING, number(Action::ToggleObjectVisibility),
                             object.hidden ? L"Show in viewport\tH" : L"Hide in viewport\tH");
@@ -1993,7 +1819,8 @@ LRESULT CALLBACK Workspace::outliner_message(HWND list, UINT message, WPARAM wpa
                 if (selection >= 0) {
                     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
                     AppendMenuW(menu, MF_STRING, number(Action::ChooseParent), L"Set parent...");
-                    AppendMenuW(menu, MF_STRING, number(Action::DeleteObject), L"Delete");
+                    AppendMenuW(menu, MF_STRING, number(Action::DeleteObject),
+                                command_menu_label(Action::DeleteObject).c_str());
                 }
                 auto anchor = point;
                 ClientToScreen(list, &anchor);
@@ -2003,15 +1830,21 @@ LRESULT CALLBACK Workspace::outliner_message(HWND list, UINT message, WPARAM wpa
                 if (chosen) {
                     const auto action = static_cast<Action>(chosen);
                     if (action != Action::ToggleObjectVisibility && action != Action::ShowAllObjects) {
-                        self.events_.push_back({Action::SelectObject, selection});
+                        Event select{Action::SelectObject, selection};
+                        select.entity = entity;
+                        self.queue_scene_event(std::move(select));
                     }
-                    self.events_.push_back({action, selection});
+                    Event selected_action{action, selection};
+                    selected_action.entity = entity;
+                    self.queue_scene_event(std::move(selected_action));
                 }
                 return 0;
             }
             if (point.x >= rect.right - visibility_width) {
                 if (message == WM_LBUTTONDOWN) {
-                    self.events_.push_back({Action::ToggleObjectVisibility, object.object});
+                    Event event{Action::ToggleObjectVisibility, object.object};
+                    event.entity = object.entity;
+                    self.queue_scene_event(std::move(event));
                 }
                 return 0;
             }
@@ -2027,9 +1860,10 @@ LRESULT CALLBACK Workspace::edit_message(HWND field, UINT type, WPARAM wparam, L
         if (wparam == VK_ESCAPE) {
             if (id >= render_subclass_base) {
                 SetWindowTextW(field, workspace.render_parameter_text(static_cast<unsigned>(id - render_subclass_base)).c_str());
+            } else if (id == exposure_subclass) {
+                SetWindowTextW(field, display_number(workspace.frame_.exposure_ev).c_str());
             } else {
-                workspace.events_.push_back({id == exposure_subclass ? Action::CancelExposure : Action::CancelField,
-                                         static_cast<int>(id)});
+                SetWindowTextW(field, workspace.field_values_[id].c_str());
             }
         }
         SetFocus(workspace.window_.viewport());

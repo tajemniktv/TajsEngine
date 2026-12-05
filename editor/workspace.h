@@ -1,5 +1,7 @@
 #pragma once
 
+#include "editor/editor_commands.h"
+#include "editor/material_inspector.h"
 #include "editor/render_preferences.h"
 #include "editor/output_log.h"
 #include "editor/project_scene_tabs.h"
@@ -19,31 +21,10 @@ namespace tajs::editor {
 constexpr int no_selection = -1;
 constexpr int light_selection = -2;
 
-enum class Action : unsigned {
-    AddGroup = 520, ChooseParent, SetParent,
-    Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
-    Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
-    Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
-    ShowOutliner, ShowAssets, ImportAsset, PlaceAsset, ReimportAsset,
-    ToggleOcclusion = 304, ToggleReflections, ResetSettings = 307,
-    AddPointLight = 309, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
-    ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
-    ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
-    SelectObject = 400, CommitField, CancelField, SetOutput, SetTechnique, CommitExposure, CancelExposure,
-    CommitRenderParameter, OpenProjectScene,
-    AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
-    ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
-    EditMaterial, ResetMaterial, ToggleMaterialSidedness, MaterialSurface, MaterialTextures,
-    MaterialBaseColorTexture, MaterialMetallicRoughnessTexture, MaterialNormalTexture, MaterialOcclusionTexture,
-    MaterialEmissiveTexture, MaterialOptics, ToggleOpticalValue
-};
-
 enum class Field : unsigned {
     Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
     LightRed, LightGreen, LightBlue, LightIntensity, LightRange,
-    LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter,
-    Opacity, AlphaCutoff, NormalScale, OcclusionStrength, EmissionRed, EmissionGreen, EmissionBlue,
-    OpticalX, OpticalY, OpticalZ, Count
+    LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter, Count
 };
 enum class RenderParameter : unsigned {
     AoRadius, AoIntensity, ReflectionRange, ReflectionStrength, ShadowFilterScale, EnvironmentStrength, EnvironmentYaw,
@@ -55,6 +36,8 @@ struct Event {
     int index = 0;
     std::wstring value{};
     unsigned material_property = 0;
+    scene::EntityId entity = 0;
+    std::uint64_t scene_session = 0;
 };
 
 class WorkspacePositions;
@@ -67,6 +50,7 @@ public:
     Workspace &operator=(const Workspace &) = delete;
 
     std::vector<Event> take_events();
+    void set_scene_session(std::uint64_t session) { scene_session_ = session; }
     void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
@@ -97,12 +81,11 @@ public:
     enum class MaterialTextureAction { None, Choose, Clear, Reset };
     MaterialTextureAction material_texture_menu(const scene::SceneObject &object, scene::MaterialProperty property);
     std::optional<scene::MaterialProperty> material_reset_menu();
-    enum class MaterialPage { Surface, Optics, Textures };
     void show_material_page(MaterialPage page);
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
-    enum class Splitter { None, Outliner, Details, Drawer };
+    enum class Splitter { None, LeftDock, RightDock, Drawer };
 
     struct Button {
         Action action;
@@ -111,6 +94,7 @@ private:
 
     struct ObjectRow {
         int object;
+        scene::EntityId entity;
         unsigned depth;
         std::wstring name;
         bool hidden;
@@ -122,16 +106,19 @@ private:
     };
 
     HWND button(Action action, const wchar_t *label);
+    void queue_scene_event(Event event);
     HWND control(const wchar_t *type, const wchar_t *text, unsigned id, DWORD style);
     HWND combo(unsigned id);
     HWND number_field(unsigned id, UINT_PTR subclass);
     HWND button_handle(Action action) const;
     std::optional<LRESULT> message(UINT type, WPARAM wparam, LPARAM lparam);
     void layout();
+    void layout_dock_tabs(WorkspacePositions &positions);
     void layout_details(WorkspacePositions &positions, RECT pane);
     void layout_outliner(WorkspacePositions &positions, RECT pane);
     void layout_assets(WorkspacePositions &positions, RECT pane);
     void apply_layout(WorkspacePreferences preferences);
+    void activate_dock_panel(DockPanel panel);
     Splitter splitter_at(POINT point) const;
     void update_splitter(POINT point);
     void refresh_outliner(bool preserve_scroll);
@@ -142,12 +129,9 @@ private:
     void paint_content(HDC dc, const RECT &client) const;
     void paint_details(HDC dc) const;
     void paint_material(HDC dc, int side, int end) const;
-    void refresh_optical_fields();
-    void refresh_material_textures();
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
-    bool field_on_panel(Field field) const;
     void sync_panels();
     void sync_asset_browser();
     void refresh_settings();
@@ -164,23 +148,13 @@ private:
     platform::Window &window_;
     std::vector<Button> buttons_;
     std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
+    std::array<std::wstring, static_cast<unsigned>(Field::Count)> field_values_{};
     std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
     std::wstring material_name_;
     std::array<bool, static_cast<unsigned>(scene::MaterialProperty::Count)> material_overrides_{};
     bool material_surface_ = false;
-    bool material_mesh_ = false;
-    bool material_double_sided_ = false;
-    static constexpr auto first_optical_property = static_cast<unsigned>(scene::MaterialProperty::IndexOfRefraction);
-    static constexpr auto optical_property_count = static_cast<unsigned>(scene::MaterialProperty::Unlit) -
-                                                   first_optical_property + 1;
-    std::array<scene::MaterialValue, optical_property_count> optical_values_{};
-    std::array<std::wstring, scene::material_texture_count> material_texture_names_{};
-    std::array<bool, scene::material_texture_count> material_texture_available_{};
+    MaterialInspector material_inspector_;
     MaterialPage material_page_ = MaterialPage::Surface;
-    unsigned optical_property_ = 0;
-    unsigned material_texture_group_ = 0;
-    HWND optical_choice_ = nullptr;
-    HWND texture_group_ = nullptr;
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     HWND outliner_ = nullptr;
     HWND asset_list_ = nullptr;
@@ -220,6 +194,7 @@ private:
     OutputLog output_log_;
     ProjectSceneTabs scene_tabs_;
     WorkspacePreferences layout_preferences_;
+    std::array<HWND, 3> dock_tabs_{};
     WorkspaceLayout regions_;
     bool focus_viewport_ = false;
     Splitter dragging_ = Splitter::None;
@@ -227,6 +202,8 @@ private:
     RECT drag_guide_{};
     WorkspacePreferences drag_preferences_;
     int selection_ = no_selection;
+    scene::EntityId selection_entity_ = 0;
+    std::uint64_t scene_session_ = 0;
     bool dirty_ = false;
     bool move_tool_ = false;
     Panel panel_ = Panel::Inspector;

@@ -353,17 +353,11 @@ void OutputLog::paint_control(const DRAWITEMSTRUCT &item) const {
         }
         return;
     }
-    const bool active = item.CtlID == Follow && following_;
-    const bool enabled = !(item.itemState & ODS_DISABLED);
-    theme::fill(item.hDC, area, theme::panel);
-    theme::rounded(item.hDC, area, active ? theme::accent : enabled ? theme::field : theme::panel, 8);
+    auto style = theme::button_style(item);
+    style.selected = item.CtlID == Follow && following_;
     wchar_t caption[24]{};
     GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
-    theme::label(item.hDC, heading_, area, caption, active ? theme::canvas : enabled ? theme::text : theme::muted, DT_CENTER);
-    if (item.itemState & ODS_FOCUS) {
-        theme::fill(item.hDC, {area.left + 7, area.bottom - 2, area.right - 7, area.bottom - 1},
-                    active ? theme::canvas : theme::accent);
-    }
+    theme::paint_button(item.hDC, heading_, area, caption, style);
 }
 
 LRESULT OutputLog::notify(NMHDR &header) {

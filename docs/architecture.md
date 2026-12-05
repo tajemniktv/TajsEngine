@@ -17,7 +17,7 @@ TajsEngine targets Windows x64. The native editor and the offscreen capture mode
 
 The scene document is the authoritative representation of the camera, light, objects, materials, and authored render settings. The editor owns selection by entity ID, undo history, interactive camera controls, and local editor preferences. The renderer derives GPU data from the document. Each host chooses window presentation or an offscreen render for capture.
 
-The Details panel and file-based CLI share the scene's roughness edit and validation by entity ID. The editor applies the resulting document through its normal publication and undo flow. File-based authoring works on saved data. Undo history identifies the saved document state, while a future live editing client would need a separate monotonic session revision to detect stale snapshots.
+The material inspector and file-based CLI share roughness editing and validation by entity ID. The editor applies the resulting document through its publication and undo flow. File-based authoring works on saved data. Undo history identifies the saved document state, while a future live editing client would need a separate monotonic session revision to detect stale snapshots. The [editor UI contracts](editor-ui.md) cover components, commands, selection, editing, and panel docking.
 
 `Tajs::Capture` drives the offscreen renderer with saved scene data and returns the artifacts and final frame diagnostics to its caller. The CLI writes the capture report and the Lab benchmark reads it.
 

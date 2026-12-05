@@ -36,14 +36,17 @@ endif()
 
 add_executable(TajsEngine
     editor/main.cpp
+    editor/material_inspector.cpp
     editor/output_log.cpp
     editor/project_scene_tabs.cpp
     editor/editor.cpp
+    editor/editor_commands.cpp
     editor/editor_settings_window.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/scrollbars.cpp
     editor/tajsengine.manifest
+    editor/ui_dialog.cpp
     editor/viewport_views.cpp
     editor/workspace.cpp
     editor/workspace_layout.cpp

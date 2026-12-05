@@ -25,14 +25,14 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
 | Top scene tabs or Scenes | Switch between scenes in the active project. The active tab marks unsaved changes, and switching prompts before leaving an edited scene |
 | Add / Parent | Create objects, lights, or groups. Reparent from the Outliner while preserving world placement |
-| Content or Ctrl+Space | Open the searchable project mesh drawer to import, place, or reimport glTF/GLB |
+| Content or Ctrl+Space | Open the searchable project asset panel to import, place, or reimport glTF/GLB |
 | Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
-| Layout / F11 | Choose a workspace preset, swap or hide docks, or enter temporary viewport focus. Drag the gaps between panels to resize them |
+| Layout / F11 | Place or hide panels, choose a preset, or enter temporary viewport focus. Panels on the same side share tabs. Drag a dock divider to resize it |
 | Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
-| Details → Edit material | Author surface factors, emission, texture overrides, and optical material layers |
+| Details → Edit material | Edit materials directly in the Surface, Optics, and Textures tabs |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
@@ -47,6 +47,8 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 The editor opens **TajsEngine Lab** by default and starts in Cornell. The project includes Courtyard, the shadow and textured glTF fixtures, and [three scenes for comparing materials](docs/materials.md#lab-scenes). File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
+
+See the [editor UI contracts](docs/editor-ui.md) for reusable controls, design tokens, and editing behavior.
 
 The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
 
