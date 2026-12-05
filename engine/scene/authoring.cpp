@@ -270,7 +270,8 @@ namespace tajs::scene
             {
             try
                 {
-                changed |= apply_property_edit(staged, edit);
+                if (apply_property_edit(staged, edit))
+                    changed = true;
                 }
             catch (const std::exception & error)
                 {

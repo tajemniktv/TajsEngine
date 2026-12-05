@@ -156,16 +156,43 @@ void run(const fs::path &base) {
     const auto journal = root / L".tajs-native-transaction";
     fs::create_directory(journal);
     const auto relative = published.lexically_relative(root).generic_string();
-    write_text(journal / L"journal", "tajs_native_transaction 1\n\"" + relative + "\" \"" + relative +
-               "\"\n\"\" \"Content/Partial.tasset\"\n");
+    const std::string signature = "tajs_native_transaction 1\n";
+    const auto replacement = "\"" + relative + "\" \"" + relative + "\"";
+    const auto removed = store.find(copy)->path;
+    const auto deletion = "\"" + removed.lexically_relative(root).generic_string() + "\" \"\"\n";
+    const std::string addition = "\"\" \"Content/Partial.tasset\"\n";
     fs::rename(published, journal / L"old-0");
+    fs::rename(removed, journal / L"old-1");
     write_text(published, "partially published replacement");
     write_text(root / L"Content/Partial.tasset", "partially published create");
+    write_text(journal / L"old-9.123.456.tmp", "interrupted temporary file");
+
+    const auto reopen = [&] { scene::NativeProject incomplete(descriptor); };
+    const std::string_view orphan = "backup has no journal operation";
+    expect_failure(reopen, orphan);
+    write_text(journal / L"journal", signature);
+    expect_failure(reopen, "Incomplete native project transaction journal");
+    write_text(journal / L"journal", signature + replacement);
+    expect_failure(reopen, "Invalid native project transaction operation");
+    write_text(journal / L"journal", signature + replacement + "\n");
+    expect_failure(reopen, orphan);
+    write_text(journal / L"journal", signature + replacement + "\n" + addition);
+    expect_failure(reopen, orphan);
+    require(fs::exists(journal / L"old-0") && fs::exists(journal / L"old-1") && fs::exists(journal / L"journal"),
+            "An incomplete transaction journal must preserve the rollback backups.");
+
+    write_text(journal / L"journal", signature + replacement + "\n" + deletion + addition);
 
     scene::NativeProject reopened(descriptor);
     require(!fs::exists(journal) && !fs::exists(root / L"Content/Partial.tasset") &&
-            reopened.asset_store().load(mesh).revision == 2,
+            fs::exists(removed) && reopened.asset_store().load(mesh).revision == 2,
             "Reopening did not recover an interrupted multi-file save.");
+
+    fs::create_directory(journal);
+    write_text(journal / L"committed", "committed\n");
+    write_text(journal / L"old-0", "obsolete backup");
+    reopen();
+    require(!fs::exists(journal), "Reopening did not finish cleaning up a committed transaction.");
     const auto opened = scene::open_level(descriptor);
     const auto placement = std::ranges::find(opened.document.objects, "Placed triangle", &scene::SceneObject::name);
     const auto evaluated = scene::evaluate_world(opened.document, opened.assets);

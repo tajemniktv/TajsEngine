@@ -30,6 +30,7 @@ namespace tajs::assets
 
         constexpr std::array <char, 8> magic{'T', 'A', 'J', 'S', 'D', 'D', 'C', '2'};
         constexpr std::uint64_t        header_size      = magic . size() + Digest{} . size();
+        constexpr auto                 stream_limit     = static_cast <std::uint64_t>((std::numeric_limits <std::streamsize>::max)());
         constexpr std::uint64_t        per_image_budget = 64ull * 1024 * 1024;
         constexpr auto                 touch_interval   = std::chrono::minutes(10);
         constexpr std::wstring_view    prefix           = L"tajs-ddc-v2-";
@@ -477,7 +478,7 @@ namespace tajs::assets
                 )
             {
             const auto path = location . directory / product_name(location . key);
-            if (!regular_cache_file(path))
+            if (product_header . size() > stream_limit - header_size || !regular_cache_file(path))
                 return std::nullopt;
             std::ifstream input(path, std::ios::binary | std::ios::ate);
             const auto    bytes   = input . tellg();
@@ -486,17 +487,18 @@ namespace tajs::assets
                 static_cast <std::uint64_t>(bytes) > location . budget || !input . seekg(0))
                 return std::nullopt;
             const auto size = static_cast <std::uint64_t>(bytes) - minimum;
-            if (size > maximum_data_bytes || size > (std::numeric_limits <std::size_t>::max)())
+            std::vector <std::uint8_t> data;
+            if (size > maximum_data_bytes || size > data . max_size() || size > stream_limit)
                 return std::nullopt;
             std::array < char, magic . size() > signature{};
             Digest expected{};
-            if (!input . read(signature . data(), signature . size()) || signature != magic ||
-                !input . read(reinterpret_cast <char *>(expected . data()), expected . size()) ||
-                (!product_header . empty() && !input . read(reinterpret_cast <char *>(product_header . data()), product_header . size())))
+            if (!input . read(signature . data(), static_cast <std::streamsize>(signature . size())) || signature != magic ||
+                !input . read(reinterpret_cast <char *>(expected . data()), static_cast <std::streamsize>(expected . size())) ||
+                (!product_header . empty() && !input . read(
+                    reinterpret_cast <char *>(product_header . data()), static_cast <std::streamsize>(product_header . size()))))
                 {
                 return std::nullopt;
                 }
-            std::vector <std::uint8_t> data;
             try
                 {
                 data . resize(static_cast <std::size_t>(size));
@@ -517,9 +519,13 @@ namespace tajs::assets
 
         void store_product(const ProductLocation & location, Bytes product_header, Bytes data)
             {
-            const auto bytes = header_size + product_header . size() + data . size();
-            if (bytes > location . budget)
+            const auto limit = std::min(location . budget, stream_limit);
+            if (limit < header_size || product_header . size() > limit - header_size)
                 return;
+            const auto overhead = header_size + product_header . size();
+            if (data . size() > limit - overhead)
+                return;
+            const auto bytes = overhead + data . size();
             const auto fingerprint = hash_product(location . key, product_header, data);
             if (!fingerprint)
                 return;
@@ -541,18 +547,19 @@ namespace tajs::assets
                                             path,
                                             [&](std::ostream & output)
                                                 {
-                                                output . write(magic . data(), magic . size());
+                                                output . write(magic . data(), static_cast <std::streamsize>(magic . size()));
                                                 output . write(
                                                                reinterpret_cast <const char *>(fingerprint -> data()),
-                                                               fingerprint -> size()
+                                                               static_cast <std::streamsize>(fingerprint -> size())
                                                               );
                                                 if (!product_header . empty())
                                                     output . write(
                                                                    reinterpret_cast <const char *>(product_header . data()),
-                                                                   product_header . size()
+                                                                   static_cast <std::streamsize>(product_header . size())
                                                                   );
                                                 if (!data . empty())
-                                                    output . write(reinterpret_cast <const char *>(data . data()), data . size());
+                                                    output . write(reinterpret_cast <const char *>(data . data()),
+                                                                    static_cast <std::streamsize>(data . size()));
                                                 }
                                            );
                 }

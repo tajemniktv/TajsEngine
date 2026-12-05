@@ -1140,7 +1140,7 @@ namespace tajs::assets
                                                            "Material"
                                                           );
             std::unordered_map <const cgltf_material *, std::shared_ptr <const SurfaceMaterial>> surfaces;
-            std::vector <bool>                                                                   visited(data . nodes_count);
+            std::vector <std::uint8_t>                                                           visited(data . nodes_count);
             std::size_t                                                                          vertices = 0;
             std::size_t                                                                          indices  = 0;
             while (!pending . empty())
@@ -1148,11 +1148,11 @@ namespace tajs::assets
                 const auto [node, parent, parent_node] = pending . back();
                 pending . pop_back();
                 const auto node_index = cgltf_node_index(&data, node);
-                if (visited[node_index])
+                if (visited[node_index] != 0U)
                     {
                     throw std::runtime_error("A glTF scene references a node more than once.");
                     }
-                visited[node_index] = true;
+                visited[node_index] = 1U;
 
                 std::array < float, 16 > source{};
                 cgltf_node_transform_local(node, source . data());

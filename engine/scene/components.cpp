@@ -124,8 +124,9 @@ namespace tajs::scene
                     }
                 const auto & basis       = component . basis;
                 const auto   determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
-                if (!std::isfinite(determinant) || determinant == 0 || basis . _14 || basis . _24 || basis . _34 ||
-                    basis . _41 || basis . _42 || basis . _43 || basis . _44 != 1)
+                if (!std::isfinite(determinant) || determinant == 0.0f ||
+                    basis . _14 != 0.0f || basis . _24 != 0.0f || basis . _34 != 0.0f ||
+                    basis . _41 != 0.0f || basis . _42 != 0.0f || basis . _43 != 0.0f || basis . _44 != 1.0f)
                     {
                     throw std::invalid_argument("A static mesh requires an invertible affine basis without translation.");
                     }

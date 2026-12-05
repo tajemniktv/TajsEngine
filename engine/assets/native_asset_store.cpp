@@ -233,9 +233,8 @@ namespace tajs::assets
                 throw std::runtime_error("Could not read the file size of " + path_text(path));
                 }
             std::string text(static_cast <std::size_t>(size), '\0');
-            file . seekg(0);
-            if (!file . read(text . data(), static_cast <std::streamsize>(text . size())) ||
-                file . peek() != std::char_traits <char>::eof())
+            if (!file . seekg(0) || !file . read(text . data(), static_cast <std::streamsize>(text . size())) ||
+                file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Could not read the complete file: " + path_text(path));
                 }
@@ -298,8 +297,7 @@ namespace tajs::assets
             {
             std::istringstream contents(read_text(journal));
             std::string        signature;
-            std::getline(contents, signature);
-            if (signature != "tajs_native_transaction 1")
+            if (!std::getline(contents, signature) || signature != "tajs_native_transaction 1")
                 throw std::runtime_error("Invalid native project transaction journal.");
             std::vector <FileEdit> edits;
             std::string            line;
@@ -307,7 +305,7 @@ namespace tajs::assets
                 {
                 std::istringstream fields(line);
                 std::string        previous, destination;
-                if (!(fields >> std::quoted(previous) >> std::quoted(destination)) ||
+                if (contents . eof() || !(fields >> std::quoted(previous) >> std::quoted(destination)) ||
                     (previous . empty() && destination . empty()) || !(fields >> std::ws) . eof())
                     {
                     throw std::runtime_error("Invalid native project transaction operation.");
@@ -320,6 +318,8 @@ namespace tajs::assets
                                   }
                                  );
                 }
+            if (!contents . eof() || contents . bad() || edits . empty())
+                throw std::runtime_error("Incomplete native project transaction journal.");
             check_edits(edits);
             return edits;
             }
@@ -343,8 +343,10 @@ namespace tajs::assets
             if (!present(directory))
                 return;
             check_project_path_components(root, transaction_directory);
-            const auto journal   = directory / L"journal";
-            const auto committed = directory / L"committed";
+            const auto journal     = directory / L"journal";
+            const auto committed   = directory / L"committed";
+            const bool uncommitted = !present(committed);
+            std::unordered_set <fs::path> backups;
             for (const auto & entry : fs::directory_iterator(directory))
                 {
                 const DWORD attributes = file_attributes(entry . path());
@@ -354,10 +356,19 @@ namespace tajs::assets
                     {
                     throw std::runtime_error("Unexpected file in the native project recovery directory: " + path_text(entry . path()));
                     }
+                if (uncommitted && name . starts_with(L"old-") && !name . ends_with(L".tmp"))
+                    static_cast <void>(backups . insert(entry . path()));
                 }
-            if (present(journal) && !present(committed))
+            if (uncommitted)
                 {
-                const auto edits = read_journal(root, journal);
+                const auto edits = present(journal) ? read_journal(root, journal) : std::vector <FileEdit>{};
+                for (std::size_t index = 0; index < edits . size() && !backups . empty(); ++index)
+                    {
+                    if (!edits[index] . previous . empty())
+                        static_cast <void>(backups . erase(staged_path(directory, L"old-", index)));
+                    }
+                if (!backups . empty())
+                    throw std::runtime_error("A native project transaction backup has no journal operation.");
                 for (std::size_t index = edits . size(); index-- > 0;)
                     {
                     const auto & edit   = edits[index];
@@ -373,12 +384,15 @@ namespace tajs::assets
                         }
                     }
                 }
-            // Remove the journal before staging files. If we are interrupted during cleanup, the
-            // next reader sees a transaction with no outstanding moves.
+            // After rollback there are no backups left to restore. For a committed transaction,
+            // keep the commit marker until all backups are gone in case cleanup is interrupted.
             fs::remove(journal);
-            fs::remove(committed);
             for (const auto & entry : fs::directory_iterator(directory))
-                fs::remove(entry . path());
+                {
+                if (entry . path() != committed)
+                    fs::remove(entry . path());
+                }
+            fs::remove(committed);
             fs::remove(directory);
             }
 
@@ -400,6 +414,7 @@ namespace tajs::assets
             try
                 {
                 std::ostringstream journal;
+                journal . exceptions(std::ios::badbit | std::ios::failbit);
                 journal << "tajs_native_transaction 1\n";
                 for (std::size_t index = 0; index < edits . size(); ++index)
                     {
