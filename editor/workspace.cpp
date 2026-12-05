@@ -769,7 +769,7 @@ namespace tajs::editor
 
     void Workspace::State::request(bool needs_layout)
         {
-        rebuild |= needs_layout;
+        rebuild = rebuild || needs_layout;
         repaint = present_dirty = true;
         }
 
@@ -898,7 +898,11 @@ namespace tajs::editor
                             L"Minimize window",
                             [this]
                                 {
-                                PostMessageW(window . handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                                if (!PostMessageW(window . handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0))
+                                    {
+                                    status = L"Could not minimize the window.";
+                                    request();
+                                    }
                                 }
                            ),
                      Icon::Minimize,
@@ -915,7 +919,12 @@ namespace tajs::editor
                             maximized ? L"Restore window" : L"Maximize window",
                             [this]
                                 {
-                                PostMessageW(window . handle(), WM_SYSCOMMAND, IsZoomed(window . handle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                                const bool restore = IsZoomed(window . handle()) != FALSE;
+                                if (!PostMessageW(window . handle(), WM_SYSCOMMAND, restore ? SC_RESTORE : SC_MAXIMIZE, 0))
+                                    {
+                                    status = restore ? L"Could not restore the window." : L"Could not maximize the window.";
+                                    request();
+                                    }
                                 }
                            ),
                      maximized ? Icon::Restore : Icon::Maximize,

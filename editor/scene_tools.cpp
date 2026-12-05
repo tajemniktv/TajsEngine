@@ -53,7 +53,7 @@ namespace tajs::editor
             BoundingBox box;
             XMStoreFloat3(&box . Center, (min + max) * 0.5f);
             XMStoreFloat3(&box . Extents, (max - min) * 0.5f);
-            float distance;
+            float distance = 0.0f;
             if (!box . Intersects(origin, direction, distance))
                 {
                 return std::numeric_limits <float>::infinity();
@@ -124,7 +124,7 @@ namespace tajs::editor
     ViewportScene viewport_scene(const scene::LevelDocument & authored, const std::unordered_set <scene::EntityId> & hidden)
         {
         ViewportScene result;
-        std::size_t   hidden_count = 0;
+        bool          has_hidden = false;
         if (!hidden . empty())
             {
             result . hidden . resize(authored . objects . size());
@@ -132,14 +132,15 @@ namespace tajs::editor
             for (const auto & entry : scene_outliner(authored))
                 {
                 ancestry . resize(entry . depth);
-                const bool inherited            = !ancestry . empty() && ancestry . back();
-                const bool invisible            = inherited || hidden . contains(authored . objects[entry . object] . id);
-                result . hidden[entry . object] = invisible;
-                ancestry . push_back(invisible);
-                hidden_count += invisible;
+                const bool inherited = !ancestry . empty() && ancestry . back() != 0;
+                const bool invisible = inherited || hidden . contains(authored . objects[entry . object] . id);
+                const auto flag      = invisible ? std::uint8_t{1} : std::uint8_t{0};
+                result . hidden[entry . object] = flag;
+                ancestry . push_back(flag);
+                has_hidden = has_hidden || invisible;
                 }
             }
-        if (hidden_count == 0)
+        if (!has_hidden)
             {
             return result;
             }
@@ -197,7 +198,7 @@ namespace tajs::editor
         for (const auto & light : world . local_lights)
             {
             const BoundingSphere marker{light . position, scene::local_light_marker_radius};
-            float                distance;
+            float                distance = 0.0f;
             if (marker . Intersects(XMLoadFloat3(&ray . origin), XMLoadFloat3(&ray . direction), distance))
                 {
                 consider(light . entity, std::max(distance, 0.0f));

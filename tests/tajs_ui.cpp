@@ -51,6 +51,29 @@ void draw_list() {
            "a stroke remains visible and independently colored over a transparent fill");
 }
 
+void draw_list_rejects_invalid_geometry() {
+    DrawList list;
+    const float nan = std::numeric_limits<float>::quiet_NaN();
+    const float infinity = std::numeric_limits<float>::infinity();
+    const float maximum = std::numeric_limits<float>::max();
+    const Rect bounds{10, 10, 20, 20};
+    const auto white = rgb(0xffffff);
+    list.push_clip({0, 0, 100, 100});
+    list.rectangle({nan, 10, 20, 20}, white);
+    list.rectangle({maximum, 10, maximum, 20}, white);
+    list.image(bounds, 42, {0, 0, infinity, 1});
+    list.text(bounds, L"Invalid size", infinity, white);
+    list.push_clip({nan, 0, 100, 100});
+    list.push_clip(bounds);
+    list.rectangle(bounds, white);
+    expect(list.commands().empty(), "invalid geometry and nested invalid clips do not emit draw commands");
+    list.pop_clip();
+    list.pop_clip();
+    list.rectangle(bounds, white, nan);
+    expect(list.commands().size() == 1 && list.commands().front().radius == 0 &&
+           list.commands().front().clip == Rect{0, 0, 100, 100}, "popping an invalid clip restores the surrounding clip");
+}
+
 void text_editing() {
     const TextLine proportional(L"Wi", 26);
     const float wide = proportional.caret(1).x;
@@ -296,6 +319,7 @@ void overlay_and_column() {
 int main() {
     try {
         draw_list();
+        draw_list_rejects_invalid_geometry();
         text_editing();
         text_layout_rejects_invalid_scale();
         layout_and_scroll();

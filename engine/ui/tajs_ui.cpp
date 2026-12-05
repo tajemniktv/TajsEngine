@@ -16,6 +16,12 @@ namespace tajs::ui
         constexpr std::uint32_t escape_key  = 0x1b;
         constexpr float         scroll_step = 42;
 
+        bool finite_rect(Rect bounds)
+            {
+            return std::isfinite(bounds . x) && std::isfinite(bounds . y) &&
+                   std::isfinite(bounds . right()) && std::isfinite(bounds . bottom());
+            }
+
         float extent(Size size, Axis axis)
             {
             return axis == Axis::Horizontal ? size . width : size . height;
@@ -632,7 +638,7 @@ namespace tajs::ui
 
     void DrawList::push_clip(Rect bounds)
         {
-        clips_ . push_back(intersect(clip(), bounds));
+        clips_ . push_back(finite_rect(bounds) ? intersect(clip(), bounds) : Rect{});
         }
 
     void DrawList::pop_clip()
@@ -645,7 +651,7 @@ namespace tajs::ui
 
     bool DrawList::visible(Rect bounds, Color color) const
         {
-        return color . a > 0 && !intersect(bounds, clip()) . empty();
+        return color . a > 0 && finite_rect(bounds) && !intersect(bounds, clip()) . empty();
         }
 
     void DrawList::rectangle(Rect bounds, Color color, float radius, Color stroke)
@@ -659,7 +665,7 @@ namespace tajs::ui
                                   .bounds = bounds,
                                   .clip   = clip(),
                                   .color  = color,
-                                  .radius = std::clamp(radius, 0.0f, maximum),
+                                  .radius = std::isnan(radius) ? 0.0f : std::clamp(radius, 0.0f, maximum),
                                   .stroke = stroke
                                   }
                                  );
@@ -668,7 +674,7 @@ namespace tajs::ui
 
     void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float radius)
         {
-        if (texture && visible(bounds, color))
+        if (texture && finite_rect(uv) && visible(bounds, color))
             {
             const auto maximum = std::min(bounds . width, bounds . height) * .5f;
             commands_ . push_back(
@@ -679,7 +685,7 @@ namespace tajs::ui
                                   .color   = color,
                                   .texture = texture,
                                   .uv      = uv,
-                                  .radius  = std::clamp(radius, 0.0f, maximum)
+                                  .radius  = std::isnan(radius) ? 0.0f : std::clamp(radius, 0.0f, maximum)
                                   }
                                  );
             }
@@ -687,7 +693,7 @@ namespace tajs::ui
 
     void DrawList::text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold, Font font)
         {
-        if (!text . empty() && size > 0 && visible(bounds, color))
+        if (!text . empty() && std::isfinite(size) && size > 0 && visible(bounds, color))
             {
             commands_ . push_back(
                                   {

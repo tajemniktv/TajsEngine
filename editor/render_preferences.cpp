@@ -390,10 +390,10 @@ namespace tajs::editor
                     try
                         {
                         edit_editor_setting(preferences, *setting, input);
-                        has_left_dock_width  |= key == "left_dock_width";
-                        has_right_dock_width |= key == "right_dock_width";
-                        has_outliner_dock    |= key == "outliner_dock";
-                        has_details_dock     |= key == "details_dock";
+                        has_left_dock_width  = has_left_dock_width || key == "left_dock_width";
+                        has_right_dock_width = has_right_dock_width || key == "right_dock_width";
+                        has_outliner_dock    = has_outliner_dock || key == "outliner_dock";
+                        has_details_dock     = has_details_dock || key == "details_dock";
                         }
                     catch (const std::invalid_argument &)
                         {

@@ -13,6 +13,7 @@
 #include <cmath>
 #include <limits>
 #include <stdexcept>
+#include <system_error>
 #include <utility>
 
 namespace tajs::platform
@@ -35,6 +36,12 @@ namespace tajs::platform
             {
             SetCapture(window);
             return GetCapture() == window;
+            }
+
+        DWORD set_window_long(HWND window, int index, LONG_PTR value)
+            {
+            SetLastError(ERROR_SUCCESS);
+            return SetWindowLongPtrW(window, index, value) == 0 ? GetLastError() : ERROR_SUCCESS;
             }
 
         POINT raw_mouse_position(const RAWMOUSE & mouse)
@@ -73,7 +80,12 @@ namespace tajs::platform
             }
         constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         RECT            desired{0, 0, 1440, 840};
-        AdjustWindowRect(&desired, style, menu != nullptr);
+        if (!AdjustWindowRect(&desired, style, menu != nullptr))
+            {
+            const auto error = GetLastError();
+            DestroyMenu(menu);
+            throw std::system_error(static_cast <int>(error), std::system_category(), "Could not size the viewer window");
+            }
         window_ = CreateWindowExW(
                                   0,
                                   class_name,
@@ -94,7 +106,8 @@ namespace tajs::platform
             throw std::runtime_error("Could not create the viewer window.");
             }
         const BOOL dark_title = TRUE;
-        DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title));
+        if (const auto result = DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, sizeof(dark_title)); FAILED(result))
+            core::log_format(core::LogLevel::Debug, "window", "Dark title bar unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
         }
 
     Window::~Window()
@@ -119,7 +132,8 @@ namespace tajs::platform
         if (!activate)
             {
             const auto style = GetWindowLongPtrW(window_, GWL_EXSTYLE);
-            SetWindowLongPtrW(window_, GWL_EXSTYLE, style | WS_EX_NOACTIVATE);
+            if (const auto error = set_window_long(window_, GWL_EXSTYLE, style | WS_EX_NOACTIVATE); error != ERROR_SUCCESS)
+                throw std::system_error(static_cast <int>(error), std::system_category(), "Could not set the viewer window activation style");
             }
         ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
         if (activate)
@@ -133,21 +147,16 @@ namespace tajs::platform
 
     void Window::use_client_caption(PointTest draggable, PointTest maximize_button)
         {
+        const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
+        if (const auto error = set_window_long(window_, GWL_STYLE, style & ~WS_CAPTION); error != ERROR_SUCCESS)
+            throw std::system_error(static_cast <int>(error), std::system_category(), "Could not set the viewer window caption style");
         caption_drag_     = std::move(draggable);
         caption_maximize_ = std::move(maximize_button);
-        const auto style  = GetWindowLongPtrW(window_, GWL_STYLE);
-        SetWindowLongPtrW(window_, GWL_STYLE, style & ~WS_CAPTION);
         const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
-        DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
-        SetWindowPos(
-                     window_,
-                     nullptr,
-                     0,
-                     0,
-                     0,
-                     0,
-                     SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED
-                    );
+        if (const auto result = DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners)); FAILED(result))
+            core::log_format(core::LogLevel::Debug, "window", "Rounded window corners unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
+        if (!SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED))
+            throw std::system_error(static_cast <int>(GetLastError()), std::system_category(), "Could not refresh the viewer window frame");
         }
 
     void Window::set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret)
@@ -255,10 +264,8 @@ namespace tajs::platform
     SIZE Window::client_size() const
         {
         RECT rect{};
-        if (!IsIconic(window_))
-            {
-            GetClientRect(window_, &rect);
-            }
+        if (IsIconic(window_) || !GetClientRect(window_, &rect))
+            return {};
         return {rect . right, rect . bottom};
         }
 
@@ -270,7 +277,8 @@ namespace tajs::platform
 
     void Window::title(const std::wstring & text) const
         {
-        SetWindowTextW(window_, text . c_str());
+        if (!SetWindowTextW(window_, text . c_str()))
+            core::log_format(core::LogLevel::Debug, "window", "Window title update failed (error {})", GetLastError());
         }
 
     std::filesystem::path Window::select_scene() const
@@ -290,7 +298,8 @@ namespace tajs::platform
 
     void Window::wait_for_events(DWORD timeout) const
         {
-        MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
+        if (MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
+            throw std::system_error(static_cast <int>(GetLastError()), std::system_category(), "Could not wait for viewer window messages");
         }
 
     std::filesystem::path Window::select_scene_destination(const std::wstring & filename) const
@@ -349,9 +358,11 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (message == WM_NCCREATE)
             {
             auto * window     = static_cast <Window *>(reinterpret_cast <CREATESTRUCTW *>(lparam) -> lpCreateParams);
+            if (!window || set_window_long(hwnd, GWLP_USERDATA, reinterpret_cast <LONG_PTR>(window)) != ERROR_SUCCESS)
+                return FALSE;
             window -> window_ = hwnd;
-            SetPropW(hwnd, native_appearance_property, reinterpret_cast <HANDLE>(1));
-            SetWindowLongPtrW(hwnd, GWLP_USERDATA, reinterpret_cast <LONG_PTR>(window));
+            if (!SetPropW(hwnd, native_appearance_property, reinterpret_cast <HANDLE>(1)))
+                core::log_format(core::LogLevel::Debug, "window", "Native appearance marker unavailable (error {})", GetLastError());
             }
         auto * window = reinterpret_cast <Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
         return window ? window -> on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
@@ -426,7 +437,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             case WM_DPICHANGED:
                 {
                 const auto & bounds = *reinterpret_cast <RECT *>(lparam);
-                SetWindowPos(
+                if (!SetWindowPos(
                              window_,
                              nullptr,
                              bounds . left,
@@ -434,12 +445,14 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                              bounds . right - bounds . left,
                              bounds . bottom - bounds . top,
                              SWP_NOACTIVATE | SWP_NOZORDER
-                            );
+                            ))
+                    core::log_format(core::LogLevel::Warning, "window", "DPI window resize failed (error {})", GetLastError());
                 redraw_ = true;
                 return 0;
                 }
             case WM_CLOSE:
-                DestroyWindow(window_);
+                if (!DestroyWindow(window_))
+                    core::log_format(core::LogLevel::Warning, "window", "Window close failed (error {})", GetLastError());
                 return 0;
             case WM_DESTROY:
                 PostQuitMessage(0);
@@ -455,7 +468,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 {
                 auto &     limits       = *reinterpret_cast <MINMAXINFO *>(lparam);
                 const UINT window_dpi   = GetDpiForWindow(window_);
-                const UINT dpi          = window_dpi ? window_dpi : USER_DEFAULT_SCREEN_DPI;
+                const int  dpi          = window_dpi > 0 && window_dpi <= static_cast <UINT>(std::numeric_limits <int>::max()) ?
+                                              static_cast <int>(window_dpi) : USER_DEFAULT_SCREEN_DPI;
                 limits . ptMinTrackSize = {MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
                 MONITORINFO monitor{};
                 monitor . cbSize = sizeof(monitor);
@@ -469,7 +483,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                         // Maximize those invisible margins beyond the work area so the client reaches its edges.
                         const auto style          = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
                         const auto extended_style = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
-                        AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, dpi);
+                        if (!AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, static_cast <UINT>(dpi)))
+                            outer = work;
                         }
                     limits . ptMaxPosition      = {outer . left - monitor . rcMonitor . left, outer . top - monitor . rcMonitor . top};
                     limits . ptMaxSize          = {outer . right - outer . left, outer . bottom - outer . top};
@@ -527,7 +542,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
         if (std::exchange(raw_mouse_registered_, false))
             {
             const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, RIDEV_REMOVE, nullptr};
-            RegisterRawInputDevices(&device, 1, sizeof(device));
+            if (!RegisterRawInputDevices(&device, 1, sizeof(device)))
+                core::log_format(core::LogLevel::Debug, "window", "Raw mouse removal failed (error {})", GetLastError());
             }
         }
 

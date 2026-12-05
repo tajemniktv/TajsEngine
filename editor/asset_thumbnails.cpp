@@ -11,7 +11,8 @@
 #include <algorithm>
 #include <array>
 #include <cmath>
-#include <cstring>
+#include <span>
+#include <stdexcept>
 
 namespace tajs::editor
     {
@@ -38,6 +39,8 @@ namespace tajs::editor
 
         std::uint8_t display(float value)
             {
+            if (std::isnan(value))
+                return 0;
             value            = std::clamp(value, 0.0f, 1.0f);
             const float srgb = value <= 0.0031308f ? 12.92f * value : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
             return static_cast <std::uint8_t>(std::lround(255 * srgb));
@@ -99,10 +102,17 @@ namespace tajs::editor
                     const float area      = edge(a . x, a . y, b, c);
                     if (!std::isfinite(area) || std::abs(area) < 0.00001f)
                         continue;
-                    const auto left = std::max(0, static_cast <int>(std::floor(std::min({a . x, b . x, c . x}))));
-                    const auto right = std::min(extent - 1, static_cast <int>(std::ceil(std::max({a . x, b . x, c . x}))));
-                    const auto top = std::max(0, static_cast <int>(std::floor(std::min({a . y, b . y, c . y}))));
-                    const auto bottom = std::min(extent - 1, static_cast <int>(std::ceil(std::max({a . y, b . y, c . y}))));
+                    const auto min_x = std::floor(std::min({a . x, b . x, c . x}));
+                    const auto max_x = std::ceil(std::max({a . x, b . x, c . x}));
+                    const auto min_y = std::floor(std::min({a . y, b . y, c . y}));
+                    const auto max_y = std::ceil(std::max({a . y, b . y, c . y}));
+                    constexpr auto last_pixel = static_cast <float>(extent - 1);
+                    if (max_x < 0 || min_x > last_pixel || max_y < 0 || min_y > last_pixel)
+                        continue;
+                    const auto left   = static_cast <int>(std::max(0.0f, min_x));
+                    const auto right  = static_cast <int>(std::min(last_pixel, max_x));
+                    const auto top    = static_cast <int>(std::max(0.0f, min_y));
+                    const auto bottom = static_cast <int>(std::min(last_pixel, max_y));
                     const auto normal = XMVector3Normalize(XMVector3Cross(points[1] - points[0], points[2] - points[0]));
                     const float light = 0.26f + 0.74f * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27f, 0.69f, -0.67f, 0))));
                     const auto base = instance . color;
@@ -116,17 +126,19 @@ namespace tajs::editor
                         {
                         for (int x = left; x <= right; ++x)
                             {
-                            const float u = edge(x + .5f, y + .5f, b, c) / area;
-                            const float v = edge(x + .5f, y + .5f, c, a) / area;
+                            const auto  sample_x = static_cast <float>(x) + .5f;
+                            const auto  sample_y = static_cast <float>(y) + .5f;
+                            const float u = edge(sample_x, sample_y, b, c) / area;
+                            const float v = edge(sample_x, sample_y, c, a) / area;
                             const float w = 1 - u - v;
-                            if (std::min({u, v, w}) < 0)
+                            if (!(u >= 0 && v >= 0 && w >= 0))
                                 continue;
                             const float z     = u * a . z + v * b . z + w * c . z;
-                            const auto  pixel = y * extent + x;
-                            if (z >= depth[pixel])
+                            const auto  pixel = static_cast <std::size_t>(y * extent + x);
+                            if (!std::isfinite(z) || z >= depth[pixel])
                                 continue;
                             depth[pixel] = z;
-                            std::ranges::copy(color, result . pixels . begin() + pixel * 4);
+                            std::ranges::copy(color, result . pixels . data() + pixel * 4);
                             }
                         }
                     }
@@ -136,16 +148,17 @@ namespace tajs::editor
 
         platform::RgbaImage square_thumbnail(const platform::RgbaImage & image)
             {
+            const auto row_bytes = static_cast <std::size_t>(image . width) * 4;
+            if (image . width > extent || image . height > extent || image . pixels . size() != row_bytes * image . height)
+                throw std::invalid_argument("Invalid asset thumbnail image dimensions.");
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
+            const auto          source = std::span(image . pixels);
             const auto          x = (extent - image . width) / 2;
             const auto          y = (extent - image . height) / 2;
             for (unsigned row = 0; row < image . height; ++row)
                 {
-                std::memcpy(
-                            result . pixels . data() + ((y + row) * extent + x) * 4,
-                            image . pixels . data() + row * image . width * 4,
-                            image . width * 4
-                           );
+                auto * destination = result . pixels . data() + ((y + row) * extent + x) * 4;
+                static_cast <void>(std::ranges::copy(source . subspan(row * row_bytes, row_bytes), destination));
                 }
             return result;
             }
@@ -261,10 +274,12 @@ namespace tajs::editor
                 const platform::RgbaImage & image
                 )
             {
+            constexpr std::size_t row_bytes = extent * 4;
+            const auto            pixels    = std::as_bytes(std::span(image . pixels));
             std::vector <std::byte> padded(extent * pitch);
             for (unsigned y = 0; y < extent; ++y)
                 {
-                std::memcpy(padded . data() + y * pitch, image . pixels . data() + y * extent * 4, extent * 4);
+                static_cast <void>(std::ranges::copy(pixels . subspan(y * row_bytes, row_bytes), padded . data() + y * pitch));
                 }
             auto staging = device . upload(padded);
             auto texture = graphics::create_texture_2d(

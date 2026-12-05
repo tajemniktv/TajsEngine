@@ -1,4 +1,5 @@
 #include "engine/platform/system_utilization.h"
+#include "engine/core/log.h"
 
 #include <pdh.h>
 #include <pdhmsg.h>
@@ -7,12 +8,14 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
+#include <cstddef>
 #include <cstdint>
 #include <format>
 #include <map>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <string_view>
-#include <vector>
 
 namespace tajs::platform
     {
@@ -25,7 +28,11 @@ namespace tajs::platform
             ~Query()
                 {
                 if (handle)
-                    PdhCloseQuery(handle);
+                        {
+                        if (const auto status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
+                            core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
+                                             static_cast <DWORD>(status));
+                        }
                 }
             };
 
@@ -55,7 +62,7 @@ namespace tajs::platform
                        -1;
             }
 
-        int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::vector <std::uint64_t> & buffer)
+        int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity)
             {
             DWORD size  = 0;
             DWORD count = 0;
@@ -64,9 +71,23 @@ namespace tajs::platform
                 {
                 return -1;
                 }
-            buffer . resize((size + sizeof(std::uint64_t) - 1) / sizeof(std::uint64_t));
-            const auto values = reinterpret_cast <PDH_FMT_COUNTERVALUE_ITEM_W *>(buffer . data());
-            if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, values) != ERROR_SUCCESS)
+            if (size > capacity)
+                {
+                // PDH packs its records and their instance names into one byte buffer.
+                try
+                    {
+                    buffer = std::make_unique_for_overwrite <std::byte[]>(size);
+                    }
+                catch (const std::bad_alloc &)
+                    {
+                    return -1;
+                    }
+                capacity = size;
+                }
+            size = capacity;
+            const auto values = reinterpret_cast <PDH_FMT_COUNTERVALUE_ITEM_W *>(buffer . get());
+            if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, values) != ERROR_SUCCESS ||
+                size > capacity || count > size / sizeof(*values))
                 {
                 return -1;
                 }
@@ -128,7 +149,8 @@ namespace tajs::platform
                                                      static_cast <std::uint32_t>(adapter -> LowPart)
                                                     );
                           }
-                      std::vector <std::uint64_t> buffer;
+                      std::unique_ptr <std::byte[]> buffer;
+                      DWORD                        capacity = 0;
                       std::mutex                  mutex;
                       std::condition_variable_any wake;
                       std::unique_lock            lock(mutex);
@@ -141,7 +163,7 @@ namespace tajs::platform
                               break;
                           const bool collected = PdhCollectQueryData(query . handle) == ERROR_SUCCESS;
                           cpu_ . store(collected ? cpu_load(cpu) : -1);
-                          gpu_ . store(collected ? gpu_load(gpu, adapter_name, buffer) : -1);
+                          gpu_ . store(collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1);
                           }
                       }
                  ) {}

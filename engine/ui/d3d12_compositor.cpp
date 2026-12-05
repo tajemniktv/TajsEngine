@@ -12,7 +12,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstddef>
-#include <cstring>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -55,7 +55,7 @@ namespace tajs::ui
             const auto edge = [scale](float value, unsigned limit, bool trailing)
                 {
                 const float pixel = value * scale;
-                return static_cast <LONG>(std::clamp(trailing ? std::ceil(pixel) : std::floor(pixel), 0.0f, float(limit)));
+                return static_cast <LONG>(std::clamp(trailing ? std::ceil(pixel) : std::floor(pixel), 0.0f, static_cast <float>(limit)));
                 };
             return {
                     edge(area . x, width, false),
@@ -217,11 +217,16 @@ namespace tajs::ui
             {
             if (dest . width <= 0 || dest . height <= 0 || clip . left >= clip . right || clip . top >= clip . bottom)
                 return;
-            const auto  first  = static_cast <unsigned>(vertices . size());
             const float l      = dest . x * x_scale - 1;
             const float t      = 1 - dest . y * y_scale;
             const float r      = l + dest . width * x_scale;
             const float b      = t - dest . height * y_scale;
+            if (!std::isfinite(l) || !std::isfinite(t) || !std::isfinite(r) || !std::isfinite(b))
+                return;
+            constexpr auto maximum_vertices = std::numeric_limits <UINT>::max() / sizeof(Vertex);
+            if (vertices . size() > maximum_vertices - 6)
+                throw std::length_error("TajsUI vertex buffer exceeds the D3D12 size limit.");
+            const auto  first  = static_cast <unsigned>(vertices . size());
             const float u      = uv . x + uv . width;
             const float v      = uv . y + uv . height;
             const auto  vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y)
@@ -308,8 +313,10 @@ namespace tajs::ui
                 std::span <const ImageBinding> images
                 )
             {
-            if (!width || !height || scale <= 0)
+            if (!width || !height || !std::isfinite(scale) || scale <= 0)
                 return;
+            if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
+                throw std::invalid_argument("TajsUI destination exceeds the D3D12 texture size limit.");
             const auto begin = std::chrono::steady_clock::now();
             const auto slot  = device . command_slot();
             auto &     timer = timers[slot];
@@ -332,8 +339,8 @@ namespace tajs::ui
             commands . ClearRenderTargetView(dest, clear, 0, nullptr);
             vertices . clear();
             batches . clear();
-            const auto x_scale = 2 * scale / width;
-            const auto y_scale = 2 * scale / height;
+            const auto x_scale = 2.0f * scale / static_cast <float>(width);
+            const auto y_scale = 2.0f * scale / static_cast <float>(height);
             if (images . size() >= descriptors_per_frame)
                 throw std::length_error("Too many TajsUI images in a frame.");
             for (const auto & draw : list . commands())
@@ -422,7 +429,7 @@ namespace tajs::ui
             const D3D12_RANGE read_range{0, 0};
             void *            mapped = nullptr;
             check(vertex_upload . buffer -> Map(0, &read_range, &mapped), "Map TajsUI vertices");
-            std::memcpy(mapped, data . data(), data . size());
+            static_cast <void>(std::ranges::copy(data, static_cast <std::byte *>(mapped)));
             const D3D12_RANGE write_range{0, data . size()};
             vertex_upload . buffer -> Unmap(0, &write_range);
             const auto base       = slot * descriptors_per_frame;

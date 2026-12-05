@@ -121,7 +121,7 @@ namespace tajs::editor
                 {
                 ++first;
                 }
-            float      result;
+            float      result = 0.0f;
             const auto [parsed, error] = std::from_chars(first, last, result);
             if (error != std::errc{} || parsed != last || !std::isfinite(result))
                 {
@@ -2321,9 +2321,13 @@ namespace tajs::editor
                     const auto * focus = workspace_ . semantic_tree() . focused();
                     if (focus && focus -> role == ui::Role::TextField)
                         return false;
-                    const float forward = static_cast <float>(window_ . down('W') - window_ . down('S'));
-                    const float right   = static_cast <float>(window_ . down('D') - window_ . down('A'));
-                    const float up      = static_cast <float>(window_ . down('E') - window_ . down('Q'));
+                    const auto key_axis = [this](int positive, int negative)
+                        {
+                        return (window_ . down(positive) ? 1.0f : 0.0f) - (window_ . down(negative) ? 1.0f : 0.0f);
+                        };
+                    const float forward = key_axis('W', 'S');
+                    const float right   = key_axis('D', 'A');
+                    const float up      = key_axis('E', 'Q');
                     if (move_ || (mouse . x == 0 && mouse . y == 0 && forward == 0 && right == 0 && up == 0))
                         {
                         return false;
@@ -2457,7 +2461,7 @@ namespace tajs::editor
                         {
                         return scale_delta((uniform -> start_y - pixel . y) / 74);
                         }
-                    XMVECTOR delta;
+                    XMVECTOR delta = XMVectorZero();
                     if (const auto * axis = std::get_if <AxisDrag>(&move . constraint))
                         {
                         const auto distance = axis_drag_distance(*axis, move . object_start, camera_, pixel, viewport);

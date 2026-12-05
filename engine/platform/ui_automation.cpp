@@ -1,14 +1,19 @@
 #include "engine/platform/ui_automation.h"
+#include "engine/core/log.h"
 
 #include <oleauto.h>
 #include <UIAutomation.h>
+#include <wrl/client.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <bit>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <mutex>
+#include <new>
 #include <utility>
 
 namespace tajs::platform
@@ -18,6 +23,7 @@ namespace tajs::platform
         using ui::Action;
         using ui::Role;
         using ui::SemanticNode;
+        using Microsoft::WRL::ComPtr;
 
         struct Snapshot
             {
@@ -137,7 +143,7 @@ namespace tajs::platform
             return tree;
             }
 
-        HRESULT post(const std::string & id, Action action, std::wstring_view value = {})
+        HRESULT post(const std::string & id, Action action, std::wstring_view value = {}) noexcept try
             {
             const auto   lock = std::scoped_lock(mutex);
             const auto * node = tree -> find(id);
@@ -156,6 +162,14 @@ namespace tajs::platform
                 }
             return S_OK;
             }
+        catch (const std::bad_alloc &)
+            {
+            return E_OUTOFMEMORY;
+            }
+        catch (...)
+            {
+            return E_FAIL;
+            }
         };
 
     namespace
@@ -167,9 +181,25 @@ namespace tajs::platform
                                public IValueProvider
             {
             public:
-                Provider(std::shared_ptr <UiAutomation::State> state, std::string id = {})
-                    : state_(std::move(state)),
-                      id_(std::move(id)) {}
+                template <typename Interface>
+                static HRESULT create(const std::shared_ptr <UiAutomation::State> & state, std::string_view id,
+                                      Interface ** result) noexcept
+                    {
+                    *result = nullptr;
+                    try
+                        {
+                        *result = new Provider(state, id);
+                        return S_OK;
+                        }
+                    catch (const std::bad_alloc &)
+                        {
+                        return E_OUTOFMEMORY;
+                        }
+                    catch (...)
+                        {
+                        return E_FAIL;
+                        }
+                    }
 
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void ** result) override
                     {
@@ -225,9 +255,11 @@ namespace tajs::platform
                     if (!node)
                         return UIA_E_ELEMENTNOTAVAILABLE;
                     if (pattern == UIA_InvokePatternId && supports(*node, Action::Activate))
-                        return QueryInterface(__uuidof(IInvokeProvider), reinterpret_cast <void **>(result));
+                        *result = static_cast <IInvokeProvider *>(this);
                     if (pattern == UIA_ValuePatternId && supports(*node, Action::SetValue))
-                        return QueryInterface(__uuidof(IValueProvider), reinterpret_cast <void **>(result));
+                        *result = static_cast <IValueProvider *>(this);
+                    if (*result)
+                        AddRef();
                     return S_OK;
                     }
 
@@ -339,7 +371,7 @@ namespace tajs::platform
                             }
                         }
                     if (target)
-                        *result = provider(*tree, *target);
+                        return fragment(*tree, *target, result);
                     return S_OK;
                     }
 
@@ -349,26 +381,25 @@ namespace tajs::platform
                     if (id_ . empty())
                         return S_OK;
                     std::uint64_t id = 14695981039346656037ull;
-                    for (unsigned char ch : id_)
-                        id = (id ^ ch) * 1099511628211ull;
-                    const LONG values[]{
+                    for (char ch : id_)
+                        id = (id ^ static_cast <unsigned char>(ch)) * 1099511628211ull;
+                    const std::array <LONG, 3> values{
                             UiaAppendRuntimeId,
                             std::bit_cast <LONG>(static_cast <std::uint32_t>(id >> 32)),
                             std::bit_cast <LONG>(static_cast <std::uint32_t>(id))
                             };
-                    auto *    array = SafeArrayCreateVector(VT_I4, 0, 3);
+                    std::unique_ptr <SAFEARRAY, decltype(&SafeArrayDestroy)> array(
+                        SafeArrayCreateVector(VT_I4, 0, static_cast <ULONG>(values . size())), SafeArrayDestroy);
                     if (!array)
                         return E_OUTOFMEMORY;
-                    for (LONG i = 0; i < 3; ++i)
+                    for (std::size_t i = 0; i < values . size(); ++i)
                         {
+                        auto index = static_cast <LONG>(i);
                         auto value = values[i];
-                        if (const auto status = SafeArrayPutElement(array, &i, &value); FAILED(status))
-                            {
-                            SafeArrayDestroy(array);
+                        if (const auto status = SafeArrayPutElement(array . get(), &index, &value); FAILED(status))
                             return status;
-                            }
                         }
-                    *result = array;
+                    *result = array . release();
                     return S_OK;
                     }
 
@@ -394,8 +425,7 @@ namespace tajs::platform
 
     HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot ** result) override
                     {
-                    *result = new Provider(state_);
-                    return S_OK;
+                    return create(state_, {}, result);
                     }
 
     HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment ** result) override
@@ -409,10 +439,7 @@ namespace tajs::platform
                     for (auto it = tree -> nodes . rbegin(); it != tree -> nodes . rend(); ++it)
                         {
                         if (it -> bounds . contains(location))
-                            {
-                            *result = provider(*tree, *it);
-                            break;
-                            }
+                            return fragment(*tree, *it, result);
                         }
                     return S_OK;
                     }
@@ -423,7 +450,7 @@ namespace tajs::platform
                     const auto tree  = state_ -> snapshot();
                     const auto focus = std::ranges::find(tree -> nodes, true, &SemanticNode::focused);
                     if (focus != tree -> nodes . end())
-                        *result = provider(*tree, *focus);
+                        return fragment(*tree, *focus, result);
                     return S_OK;
                     }
 
@@ -453,6 +480,9 @@ namespace tajs::platform
                     }
 
             private:
+                Provider(const std::shared_ptr <UiAutomation::State> & state, std::string_view id)
+                    : state_(state), id_(id) {}
+
                 const SemanticNode * element(const Snapshot & tree) const
                     {
                     if (!state_ -> window || tree . nodes . empty())
@@ -460,9 +490,10 @@ namespace tajs::platform
                     return id_ . empty() ? &tree . nodes . front() : tree . find(id_);
                     }
 
-                IRawElementProviderFragment * provider(const Snapshot & tree, const SemanticNode & node) const
+                HRESULT fragment(const Snapshot & tree, const SemanticNode & node, IRawElementProviderFragment ** result) const
                     {
-                    return new Provider(state_, node . id == tree . nodes . front() . id ? std::string{} : node . id);
+                    const std::string_view id = node . id;
+                    return create(state_, id == tree . nodes . front() . id ? std::string_view{} : id, result);
                     }
 
                 std::shared_ptr <UiAutomation::State> state_;
@@ -482,10 +513,10 @@ namespace tajs::platform
             return 0;
         state_ -> requested = true;
         publish(tree);
-        auto *     provider = new Provider(state_);
-        const auto result   = UiaReturnRawElementProvider(state_ -> window . load(), wparam, lparam, provider);
-        provider -> Release();
-        return result;
+        ComPtr <Provider> provider;
+        if (FAILED(Provider::create(state_, {}, provider . GetAddressOf())))
+            return 0;
+        return UiaReturnRawElementProvider(state_ -> window . load(), wparam, lparam, provider . Get());
         }
 
     void UiAutomation::publish(const ui::Tree & tree)
@@ -512,9 +543,13 @@ namespace tajs::platform
         }
         if (changed && !focus . empty() && UiaClientsAreListening())
             {
-            auto * provider = new Provider(state_, focus);
-            UiaRaiseAutomationEvent(provider, UIA_AutomationFocusChangedEventId);
-            provider -> Release();
+            ComPtr <Provider> provider;
+            auto status = Provider::create(state_, focus, provider . GetAddressOf());
+            if (SUCCEEDED(status))
+                status = UiaRaiseAutomationEvent(provider . Get(), UIA_AutomationFocusChangedEventId);
+            if (FAILED(status))
+                core::log_format(core::LogLevel::Debug, "accessibility", "Focus notification failed (HRESULT 0x{:08X})",
+                                 static_cast <std::uint32_t>(status));
             }
         }
 
