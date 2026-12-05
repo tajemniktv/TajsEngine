@@ -290,6 +290,9 @@ public:
             renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
             const XMFLOAT2 viewport{static_cast<float>(size.cx), static_cast<float>(size.cy)};
             overlay_.clear();
+            if (frame_.output != Output::ShadowMap) {
+                draw_view_orientation(camera_, viewport, overlay_);
+            }
             if (const auto gizmo = viewport_gizmo(viewport)) {
                 const auto axis = move_ ? std::get_if<TranslateConstraint>(&move_->constraint) : nullptr;
                 draw_translate_gizmo(*gizmo, viewport, axis ? std::optional{axis->axis} : std::nullopt, overlay_);

@@ -1,5 +1,6 @@
 #include "editor/workspace.h"
 
+#include "editor/editor_icons.h"
 #include "editor/editor_controls.h"
 #include "editor/editor_shortcuts.h"
 #include "editor/editor_theme.h"
@@ -44,6 +45,9 @@ constexpr unsigned settings_category_id = 454;
 constexpr unsigned indirect_effects_id = 457;
 constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned asset_list_id = 459;
+constexpr unsigned asset_grid_id = 464;
+constexpr int asset_card_width = 134;
+constexpr int asset_card_height = 91;
 constexpr unsigned asset_search_id = 461;
 constexpr unsigned render_field_base = 470;
 constexpr unsigned field_base = 500;
@@ -154,7 +158,7 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
     try {
         toolbar_icons_.open(window_.handle(), body_);
         button(Action::Open, L"File");
-        button(Action::AddMenu, L"+ Add");
+        button(Action::AddMenu, L"Add");
         button(Action::LayoutMenu, L"Layout");
         button(Action::ToggleViewportFocus, L"Toggle viewport focus");
         button(Action::FrameSelection, L"Frame selection");
@@ -243,6 +247,11 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
                              LBS_NOINTEGRALHEIGHT | WS_VSCROLL | WS_TABSTOP);
         theme::style_scrollbars(asset_list_);
         SendMessageW(asset_list_, LB_SETITEMHEIGHT, 0, 28);
+        asset_grid_ = control(L"LISTBOX", L"", asset_grid_id, LBS_NOTIFY | LBS_OWNERDRAWFIXED | LBS_HASSTRINGS |
+                              LBS_NOINTEGRALHEIGHT | LBS_MULTICOLUMN | WS_HSCROLL | WS_TABSTOP);
+        SendMessageW(asset_grid_, LB_SETCOLUMNWIDTH, asset_card_width, 0);
+        SendMessageW(asset_grid_, LB_SETITEMHEIGHT, 0, asset_card_height);
+        theme::style_scrollbars(asset_grid_);
         asset_search_ = controls::search_field(window_.handle(), body_, asset_search_id, L"Find assets");
         constexpr std::array dock_tab_labels{L"Outliner", L"Details", L"Content"};
         for (unsigned index = 0; index < dock_tabs_.size(); ++index) {
@@ -348,20 +357,20 @@ void Workspace::layout() {
     positions.place(window_.viewport(), view.left, view.top, view.right - view.left, view.bottom - view.top);
     positions.place(scene_tabs_.handle(), WorkspaceLayout::gap, toolbar_height,
                     client.right - 2 * WorkspaceLayout::gap, WorkspaceLayout::scene_tabs_height);
-    positions.place(button_handle(Action::ToggleOutputLog), 8, client.bottom - status_height + 2, 96, 23);
-    positions.place(button_handle(Action::ShowAssets), 108, client.bottom - status_height + 2, 72, 23);
+    positions.place(button_handle(Action::ToggleOutputLog), 8, client.bottom - status_height + 2, 112, 23);
+    positions.place(button_handle(Action::ShowAssets), 124, client.bottom - status_height + 2, 94, 23);
     const auto top_button = [&](Action action, int x, int width) {
-        positions.place(button_handle(action), x, 10, width, 31);
+        positions.place(button_handle(action), x, WorkspaceLayout::title_height + 5, width, 30);
     };
-    top_button(Action::Open, 148, 56);
-    top_button(Action::Save, 208, 32);
-    top_button(Action::Undo, 248, 32);
-    top_button(Action::Redo, 284, 32);
-    top_button(Action::AddMenu, 324, 66);
-    top_button(Action::ProjectScenes, 394, 70);
-    top_button(Action::LayoutMenu, client.right - 201, 62);
-    top_button(Action::ToggleViewportFocus, client.right - 135, 32);
-    top_button(Action::EditorSettings, client.right - 93, 83);
+    top_button(Action::Open, 14, 63);
+    top_button(Action::Save, 85, 78);
+    top_button(Action::Undo, 175, 32);
+    top_button(Action::Redo, 210, 32);
+    top_button(Action::AddMenu, 254, 74);
+    top_button(Action::ProjectScenes, 336, 91);
+    top_button(Action::LayoutMenu, client.right - 239, 83);
+    top_button(Action::ToggleViewportFocus, client.right - 148, 32);
+    top_button(Action::EditorSettings, client.right - 108, 94);
 
     const int view_y = regions_.view_header.top + 6;
     positions.place(button_handle(Action::ViewModeMenu), view.left + 8, view_y, 170, 28);
@@ -432,6 +441,13 @@ void Workspace::layout_assets(WorkspacePositions &positions, RECT pane) {
     positions.place(button_handle(Action::PlaceAsset), pane.right - 144, actions_y, 50, 26);
     positions.place(button_handle(Action::ReimportAsset), pane.right - 89, actions_y, 79, 26);
     positions.place(asset_list_, pane.left + 7, list_y, width - 14, pane.bottom - list_y - 6);
+    positions.place(asset_grid_, pane.left + 8, list_y, width - 16, pane.bottom - list_y - 7);
+    if (drawer) {
+        const int card_height = std::clamp(static_cast<int>(pane.bottom) - list_y - 23, 50, asset_card_height);
+        if (SendMessageW(asset_grid_, LB_GETITEMHEIGHT, 0, 0) != card_height) {
+            SendMessageW(asset_grid_, LB_SETITEMHEIGHT, 0, card_height);
+        }
+    }
 }
 
 void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
@@ -452,7 +468,7 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
     positions.place(details_sections_.handle(DetailsSection::Dimensions), side, rows.dimensions, side_content_width, 28);
     positions.place(details_sections_.handle(DetailsSection::Material), side, rows.material, side_content_width, 28);
     positions.place(details_sections_.handle(DetailsSection::Light), side, rows.light, side_content_width, 28);
-    positions.place(fields_[0], side, top + 75, side_content_width, 27);
+    positions.place(fields_[0], side, top + 51, side_content_width - 98, 29);
     for (int axis = 0; axis < 3; ++axis) {
         positions.place(fields_[1 + axis], side + axis * axis_pitch, rows.transform + 49, axis_width, 27);
         positions.place(fields_[4 + axis], side + axis * axis_pitch, rows.dimensions + 49, axis_width, 27);
@@ -595,7 +611,11 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
             } else if (command == asset_search_id && notice == EN_CHANGE) {
                 refresh_assets(selected_asset(), false);
                 InvalidateRect(window_.handle(), &regions_.assets, FALSE);
-            } else if (command == asset_list_id && (notice == LBN_SELCHANGE || notice == LBN_DBLCLK)) {
+            } else if ((command == asset_list_id || command == asset_grid_id) &&
+                       (notice == LBN_SELCHANGE || notice == LBN_DBLCLK)) {
+                const bool grid = command == asset_grid_id;
+                const auto row = SendMessageW(grid ? asset_grid_ : asset_list_, LB_GETCURSEL, 0, 0);
+                SendMessageW(grid ? asset_list_ : asset_grid_, LB_SETCURSEL, row, 0);
                 sync_asset_browser();
                 if (notice == LBN_DBLCLK && selected_asset() != 0 && !assets_busy_) {
                     events_.push_back({Action::PlaceAsset});
@@ -713,11 +733,14 @@ HDC Workspace::paint_buffer(HDC destination, const RECT &client) {
 
 void Workspace::paint_content(HDC dc, const RECT &client) const {
     fill(dc, client, theme::canvas);
-    fill(dc, {0, 0, client.right, toolbar_height - 5}, frame_color);
-    rounded(dc, {14, 12, 39, 37}, theme::field, 10);
-    label(dc, heading_, {14, 11, 39, 37}, L"T", accent, DT_CENTER);
-    label(dc, title_, {47, 0, 143, toolbar_height - 4}, L"TajsEngine", text);
-    label(dc, body_, {476, 0, client.right - 213, toolbar_height - 4}, project_name_, muted, DT_CENTER);
+    constexpr auto title_height = WorkspaceLayout::title_height;
+    fill(dc, {0, 0, client.right, toolbar_height}, frame_color);
+    fill(dc, {0, title_height - 1, client.right, title_height}, line);
+    rounded(dc, {14, 6, 36, 28}, accent, 7);
+    label(dc, heading_, {14, 6, 36, 28}, L"T", theme::canvas, DT_CENTER);
+    label(dc, title_, {45, 0, 136, title_height}, L"TajsEngine", text);
+    fill(dc, {140, 9, 141, title_height - 9}, line);
+    label(dc, body_, {152, 0, client.right - 16, title_height}, project_name_, muted);
 
     for (auto pane : {regions_.outliner, regions_.details, regions_.assets}) {
         if (!IsRectEmpty(&pane)) {
@@ -725,7 +748,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
             if (!IsRectEmpty(&tabs) && tabs.left == pane.left && tabs.bottom == pane.top) {
                 pane.top = tabs.top;
             }
-            rounded(dc, pane, panel);
+            theme::framed(dc, pane, panel);
         }
     }
     outliner_.paint_header(dc);
@@ -741,20 +764,29 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
         }
     }
 
-    rounded(dc, regions_.view_header, frame_color);
-    rounded(dc, regions_.view_footer, frame_color);
     const auto &view = regions_.viewport;
-    fill(dc, {view.left, view.top - 1, view.right, view.top}, line);
+    auto viewport_shell = regions_.view_header;
+    viewport_shell.bottom = regions_.view_footer.bottom;
+    theme::framed(dc, viewport_shell, frame_color);
+    fill(dc, {view.left - 1, view.top - 1, view.right + 1, view.bottom + 1}, theme::canvas);
     const int readout_start = view.left + (move_tool_ ? 367 : 299);
     const bool header_has_space = view.right - readout_start >= 172;
     const auto footer = regions_.view_footer;
     int warning_end = footer.right - 106;
     if (!timing_label_.empty()) {
         if (header_has_space) {
-            label(dc, body_, {readout_start, regions_.view_header.top, view.right - 12, view.top},
-                  timing_label_, theme::live, DT_RIGHT);
+            const auto previous_font = SelectObject(dc, body_);
+            SIZE extent{};
+            GetTextExtentPoint32W(dc, timing_label_.data(), static_cast<int>(timing_label_.size()), &extent);
+            SelectObject(dc, previous_font);
+            const int end = view.right - 7;
+            const RECT badge{std::max(readout_start, end - static_cast<int>(extent.cx) - 18),
+                             regions_.view_header.top + 7, end, view.top - 7};
+            theme::framed(dc, badge, theme::canvas, 8);
+            label(dc, body_, {badge.left + 4, badge.top, badge.right - 4, badge.bottom}, timing_label_, theme::live, DT_CENTER);
         } else {
-            const int timing_start = warning_end - 166;
+            const int warning_space = producer_status_.empty() ? 12 : 100;
+            const int timing_start = std::max(static_cast<int>(footer.left) + warning_space, warning_end - 220);
             label(dc, body_, {timing_start, footer.top, warning_end, footer.bottom},
                   timing_label_, theme::live, DT_RIGHT);
             warning_end = timing_start - 10;
@@ -782,7 +814,7 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     const auto hint = frame_.output == Output::ShadowMap ? L"Select objects in the Outliner." : L"";
     const auto info = status_.empty() ? std::wstring_view(hint) : std::wstring_view(status_);
     if (!info.empty()) {
-        label(dc, body_, {192, client.bottom - status_height, client.right - 14, client.bottom}, info, muted);
+        label(dc, body_, {230, client.bottom - status_height, client.right - 14, client.bottom}, info, muted);
     }
     if (dragging_ != Splitter::None) {
         fill(dc, drag_guide_, theme::accent);
@@ -806,7 +838,14 @@ void Workspace::paint_details(HDC dc) const {
         label(dc, body_, {side, top + 79, end, top + 103}, frame_.output == Output::ShadowMap ?
               L"Select an object in the Outliner." : L"Select in the viewport or Outliner.", muted);
     } else {
-        label(dc, heading_, {side, top + 45, end, top + 72}, object_kind_, accent);
+        if (selection_ == light_selection) {
+            label(dc, heading_, {side, top + 45, end, top + 73}, object_kind_, text);
+        } else {
+            const RECT badge{end - 90, top + 53, end, top + 78};
+            rounded(dc, badge, theme::chrome, 8);
+            label(dc, body_, {badge.left + 4, badge.top, badge.right - 4, badge.bottom},
+                  object_kind_, muted, DT_CENTER);
+        }
         const auto rows = details_sections_.rows(top, selection_ == light_selection);
         const auto columns = [&](int y, const std::array<std::wstring_view, 3> &names, int count = 3) {
             for (int axis = 0; axis < count; ++axis) {
@@ -911,7 +950,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         return;
     }
     const HDC dc = item.hDC;
-    if (item.CtlID == asset_list_id) {
+    if (item.CtlID == asset_list_id || item.CtlID == asset_grid_id) {
         fill(dc, item.rcItem, panel);
         if (item.itemID == static_cast<UINT>(-1)) {
             return;
@@ -924,7 +963,29 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         SendMessageW(item.hwndItem, LB_GETTEXT, item.itemID, reinterpret_cast<LPARAM>(value.data()));
         value.resize(static_cast<std::size_t>(length));
         const auto rect = item.rcItem;
-        if (item.itemState & ODS_SELECTED) {
+        const bool selected = (item.itemState & ODS_SELECTED) != 0;
+        if (item.CtlID == asset_grid_id) {
+            const RECT card{rect.left + 3, rect.top + 3, rect.right - 5, rect.bottom - 4};
+            if (selected) {
+                rounded(dc, card, accent, 12);
+                auto inset = card;
+                InflateRect(&inset, -1, -1);
+                rounded(dc, inset, theme::selected, 10);
+            } else {
+                theme::framed(dc, card, theme::chrome);
+            }
+            const int x = (card.left + card.right) / 2;
+            const int icon_y = (card.top + card.bottom - 22) / 2;
+            const int radius = card.bottom - card.top >= 69 ? 17 : 10;
+            icons::mesh(dc, x, icon_y, radius, selected ? accent : muted);
+            label(dc, body_, {card.left + 7, card.bottom - 25, card.right - 7, card.bottom - 3}, value,
+                  selected ? text : muted, DT_CENTER);
+            if (item.itemState & ODS_FOCUS) {
+                fill(dc, {card.left + 8, card.bottom - 3, card.right - 8, card.bottom - 2}, accent);
+            }
+            return;
+        }
+        if (selected) {
             rounded(dc, {rect.left + 3, rect.top + 1, rect.right - 3, rect.bottom - 1}, control_fill, 8);
             fill(dc, {rect.left + 3, rect.top + 7, rect.left + 5, rect.bottom - 7}, accent);
         }
@@ -1563,31 +1624,36 @@ void Workspace::set_assets(const scene::Project &project, scene::AssetId selecte
 
 void Workspace::refresh_assets(scene::AssetId selected, bool preserve_scroll) {
     const auto query = control_text(asset_search_);
-    const auto scroll = preserve_scroll ? SendMessageW(asset_list_, LB_GETTOPINDEX, 0, 0) : 0;
-    const bool visible = IsWindowVisible(asset_list_);
-    if (visible) {
-        SendMessageW(asset_list_, WM_SETREDRAW, FALSE, 0);
-    }
-    SendMessageW(asset_list_, LB_RESETCONTENT, 0, 0);
     asset_rows_.clear();
     for (std::size_t index = 0; index < assets_.size(); ++index) {
         const auto &asset = assets_[index];
         if (!contains(asset.name, query)) {
             continue;
         }
-        const auto row = SendMessageW(asset_list_, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(asset.name.c_str()));
-        if (row < 0) {
-            break;
-        }
         asset_rows_.push_back(index);
-        if (asset.id == selected) {
-            SendMessageW(asset_list_, LB_SETCURSEL, row, 0);
-        }
     }
-    SendMessageW(asset_list_, LB_SETTOPINDEX, scroll, 0);
-    if (visible) {
-        SendMessageW(asset_list_, WM_SETREDRAW, TRUE, 0);
-        InvalidateRect(asset_list_, nullptr, FALSE);
+    for (const auto control : {asset_list_, asset_grid_}) {
+        const auto scroll = preserve_scroll ? SendMessageW(control, LB_GETTOPINDEX, 0, 0) : 0;
+        const bool visible = IsWindowVisible(control);
+        if (visible) {
+            SendMessageW(control, WM_SETREDRAW, FALSE, 0);
+        }
+        SendMessageW(control, LB_RESETCONTENT, 0, 0);
+        for (const auto index : asset_rows_) {
+            const auto &asset = assets_[index];
+            const auto row = SendMessageW(control, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(asset.name.c_str()));
+            if (row < 0) {
+                break;
+            }
+            if (asset.id == selected) {
+                SendMessageW(control, LB_SETCURSEL, row, 0);
+            }
+        }
+        SendMessageW(control, LB_SETTOPINDEX, scroll, 0);
+        if (visible) {
+            SendMessageW(control, WM_SETREDRAW, TRUE, 0);
+            InvalidateRect(control, nullptr, FALSE);
+        }
     }
     sync_asset_browser();
     InvalidateRect(window_.handle(), &regions_.assets, FALSE);
@@ -1599,7 +1665,8 @@ void Workspace::set_assets_busy(bool busy) {
 }
 
 scene::AssetId Workspace::selected_asset() const {
-    const auto row = SendMessageW(asset_list_, LB_GETCURSEL, 0, 0);
+    const auto control = layout_preferences_.content_dock == DockSide::Bottom ? asset_grid_ : asset_list_;
+    const auto row = SendMessageW(control, LB_GETCURSEL, 0, 0);
     return row >= 0 && static_cast<std::size_t>(row) < asset_rows_.size() ? assets_[asset_rows_[row]].id : 0;
 }
 
@@ -1614,7 +1681,10 @@ void Workspace::sync_asset_browser() {
         EnableWindow(button_handle(action), !assets_busy_ && (action == Action::ImportAsset || selected_asset() != 0));
     }
     ShowWindow(asset_search_, assets_visible ? SW_SHOWNA : SW_HIDE);
-    ShowWindow(asset_list_, assets_visible && !asset_rows_.empty() ? SW_SHOWNA : SW_HIDE);
+    const bool grid = layout_preferences_.content_dock == DockSide::Bottom;
+    const bool show_catalog = assets_visible && !asset_rows_.empty();
+    ShowWindow(asset_list_, show_catalog && !grid ? SW_SHOWNA : SW_HIDE);
+    ShowWindow(asset_grid_, show_catalog && grid ? SW_SHOWNA : SW_HIDE);
     InvalidateRect(button_handle(Action::ShowAssets), nullptr, FALSE);
 }
 

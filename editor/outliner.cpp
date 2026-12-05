@@ -182,7 +182,7 @@ bool Outliner::paint_row(const DRAWITEMSTRUCT &item) const {
     if (const auto row = row_at(static_cast<int>(item.itemID))) {
         const bool selected = (item.itemState & ODS_SELECTED) != 0;
         if (selected) {
-            theme::rounded(dc, {rect.left + 3, rect.top + 1, rect.right - 3, rect.bottom - 1}, theme::field, 8);
+            theme::rounded(dc, {rect.left + 3, rect.top + 1, rect.right - 3, rect.bottom - 1}, theme::selected, 8);
             theme::fill(dc, {rect.left + 3, rect.top + 7, rect.left + 5, rect.bottom - 7}, theme::accent);
         }
         const int indent = std::min<int>(std::max(0L, rect.right - rect.left - 132),

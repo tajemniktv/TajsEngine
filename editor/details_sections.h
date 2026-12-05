@@ -50,7 +50,7 @@ public:
     };
 
     Rows rows(int top, bool directional) const {
-        const auto transform = top + (directional ? 77 : 111);
+        const auto transform = top + (directional ? 81 : 91);
         const auto next = transform + (open(DetailsSection::Transform) ? 84 : 34);
         return {transform, next, next + (open(DetailsSection::Dimensions) ? 84 : 34), next};
     }

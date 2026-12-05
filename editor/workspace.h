@@ -149,6 +149,7 @@ private:
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     Outliner outliner_;
     HWND asset_list_ = nullptr;
+    HWND asset_grid_ = nullptr;
     HWND asset_search_ = nullptr;
     HWND technique_choice_ = nullptr;
     HWND exposure_field_ = nullptr;

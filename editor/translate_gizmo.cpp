@@ -214,4 +214,40 @@ void draw_translate_gizmo(const TranslateGizmo &gizmo, XMFLOAT2 viewport, std::o
     shape.diamond(gizmo.center, 4, center_color);
 }
 
+void draw_view_orientation(const scene::Camera &camera, XMFLOAT2 viewport,
+                           std::vector<renderer::OverlayTriangle> &triangles) {
+    if (viewport.x < 95 || viewport.y < 95) {
+        return;
+    }
+    constexpr std::array colors{0xffa197efu, 0xffacdcb1u, 0xffe9bbabu};
+    constexpr float extent = 26;
+    const XMFLOAT2 center{41, viewport.y - 41};
+    const auto orientation = camera.view();
+    GizmoDrawing shape(viewport, triangles);
+    std::optional<unsigned> depth_axis;
+    for (unsigned axis = 0; axis < colors.size(); ++axis) {
+        const auto direction = orientation.r[axis];
+        const XMFLOAT2 projected{XMVectorGetX(direction), -XMVectorGetY(direction)};
+        const float length = std::hypot(projected.x, projected.y);
+        if (length < 0.21f) {
+            depth_axis = axis;
+            continue;
+        }
+        const auto tip = offset(center, projected, extent);
+        const auto caption = offset(tip, projected, 9 / length);
+        shape.stroke(center, tip, 2, outline);
+        shape.stroke(center, tip, 0.9f, colors[axis]);
+        shape.diamond(tip, 2.8f, colors[axis]);
+        shape.axis_label(axis, caption, 1.8f, outline);
+        shape.axis_label(axis, caption, 0.8f, colors[axis]);
+    }
+    shape.diamond(center, 3, outline);
+    shape.diamond(center, 1.7f, depth_axis ? colors[*depth_axis] : 0xffd3c8b8u);
+    if (depth_axis) {
+        const XMFLOAT2 caption{center.x - 10, center.y + 10};
+        shape.axis_label(*depth_axis, caption, 1.8f, outline);
+        shape.axis_label(*depth_axis, caption, 0.8f, colors[*depth_axis]);
+    }
+}
+
 } // namespace tajs::editor

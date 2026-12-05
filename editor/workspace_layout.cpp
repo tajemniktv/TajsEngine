@@ -109,13 +109,20 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
                                      Layout::minimum_viewport_height - Layout::gap);
         const int height = std::clamp(log ? preferences.output_log_height : preferences.assets_height, minimum, maximum);
         auto &drawer = log ? result.output_log : result.assets;
-        drawer = {viewport_left, bottom - height, viewport_right, bottom};
+        const bool under_outliner = !IsRectEmpty(&result.outliner) && result.outliner.right < viewport_left;
+        drawer = {under_outliner ? left : viewport_left, bottom - height, viewport_right, bottom};
         view_end = drawer.top - Layout::gap;
-        result.drawer_splitter = {viewport_left, view_end, viewport_right, drawer.top};
+        result.drawer_splitter = {drawer.left, view_end, viewport_right, drawer.top};
+        if (under_outliner) {
+            result.outliner.bottom = view_end;
+            result.left_dock.splitter.bottom = view_end;
+        }
     }
     result.view_header = {viewport_left, top, viewport_right, top + Layout::viewport_bar_height};
-    result.viewport = {viewport_left, result.view_header.bottom, viewport_right, view_end - Layout::viewport_footer_height};
-    result.view_footer = {viewport_left, result.viewport.bottom, viewport_right, view_end};
+    const int footer_top = view_end - Layout::viewport_footer_height;
+    result.viewport = {viewport_left + Layout::viewport_inset, result.view_header.bottom,
+                       viewport_right - Layout::viewport_inset, footer_top};
+    result.view_footer = {viewport_left, footer_top, viewport_right, view_end};
     return result;
 }
 

@@ -11,13 +11,13 @@
 
 namespace tajs::editor::theme {
 
-// Catppuccin Frappé, https://catppuccin.com/palette/
-inline constexpr COLORREF canvas = RGB(35, 38, 52);
-inline constexpr COLORREF chrome = RGB(41, 44, 60);
-inline constexpr COLORREF panel = RGB(48, 52, 70);
-inline constexpr COLORREF field = RGB(65, 69, 89);
-inline constexpr COLORREF border = RGB(81, 87, 109);
-inline constexpr COLORREF selected = RGB(98, 104, 128);
+// Frappé foreground colors over the workspace's violet-tinted surfaces.
+inline constexpr COLORREF canvas = RGB(26, 26, 40);
+inline constexpr COLORREF chrome = RGB(32, 32, 48);
+inline constexpr COLORREF panel = RGB(40, 41, 58);
+inline constexpr COLORREF field = RGB(55, 56, 76);
+inline constexpr COLORREF border = RGB(66, 67, 88);
+inline constexpr COLORREF selected = RGB(84, 71, 111);
 inline constexpr COLORREF text = RGB(198, 208, 245);
 inline constexpr COLORREF muted = RGB(165, 173, 206);
 inline constexpr COLORREF accent = RGB(202, 158, 230);
@@ -60,6 +60,15 @@ inline void rounded(HDC dc, RECT rect, COLORREF color, int radius = corner_diame
     RoundRect(dc, rect.left, rect.top, rect.right, rect.bottom, radius, radius);
     SelectObject(dc, pen);
     SelectObject(dc, brush);
+}
+
+inline void framed(HDC dc, RECT rect, COLORREF color, int diameter = corner_diameter) {
+    if (IsRectEmpty(&rect)) {
+        return;
+    }
+    rounded(dc, rect, border, diameter);
+    InflateRect(&rect, -1, -1);
+    rounded(dc, rect, color, diameter - 2);
 }
 
 inline void label(HDC dc, HFONT font_handle, RECT rect, std::wstring_view value, COLORREF color, UINT align = DT_LEFT) {

@@ -36,5 +36,7 @@ std::optional<DirectX::XMFLOAT3> translate_on_axis(const TranslateConstraint &co
 bool hit_gizmo_center(const TranslateGizmo &gizmo, DirectX::XMFLOAT2 pixel);
 void draw_translate_gizmo(const TranslateGizmo &gizmo, DirectX::XMFLOAT2 viewport,
                           std::optional<unsigned> active_axis, std::vector<renderer::OverlayTriangle> &triangles);
+void draw_view_orientation(const scene::Camera &camera, DirectX::XMFLOAT2 viewport,
+                           std::vector<renderer::OverlayTriangle> &triangles);
 
 } // namespace tajs::editor

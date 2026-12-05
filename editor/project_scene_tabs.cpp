@@ -217,23 +217,22 @@ bool ProjectSceneTabs::draw(const DRAWITEMSTRUCT &item) const {
     const bool current = !overflow && tabs_[visible_[slot]].current;
     const bool pressed = (item.itemState & ODS_SELECTED) != 0;
     theme::fill(dc, area, theme::chrome);
-    theme::rounded(dc, area, pressed ? theme::selected : current ? theme::field : theme::panel, 8);
+    if (pressed || current || overflow) {
+        theme::rounded(dc, area, pressed ? theme::selected : current ? theme::accent : theme::panel, 8);
+    }
 
     const bool unsaved = current && dirty_;
     const auto caption = overflow ? std::wstring_view(L"More scenes") : std::wstring_view(tabs_[visible_[slot]].label);
     theme::label(dc, font_, {area.left + 9, area.top, area.right - (unsaved ? 19 : 9), area.bottom},
-                 caption, current ? theme::text : theme::muted);
+                 caption, current && !pressed ? theme::canvas : current ? theme::text : theme::muted);
     if (unsaved) {
         const int y = (area.top + area.bottom) / 2;
-        theme::rounded(dc, {area.right - 12, y - 3, area.right - 6, y + 3}, theme::warning, 6);
-    }
-    if (current) {
-        theme::rounded(dc, {area.left + 6, area.bottom - 3, area.right - 6, area.bottom - 1}, theme::accent, 2);
+        theme::rounded(dc, {area.right - 12, y - 3, area.right - 6, y + 3}, pressed ? theme::warning : theme::canvas, 6);
     }
     if (item.itemState & ODS_FOCUS) {
         RECT focus = area;
         InflateRect(&focus, -2, -2);
-        SetDCBrushColor(dc, theme::accent);
+        SetDCBrushColor(dc, current && !pressed ? theme::canvas : theme::accent);
         FrameRect(dc, &focus, static_cast<HBRUSH>(GetStockObject(DC_BRUSH)));
     }
     return true;

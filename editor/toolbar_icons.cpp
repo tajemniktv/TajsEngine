@@ -13,10 +13,11 @@ struct Tool {
     Action action;
     const wchar_t *hint;
     bool icon = true;
+    bool caption = false;
 };
 
 constexpr std::array tools{
-    Tool{Action::Save, L"Save scene (Ctrl+S)"},
+    Tool{Action::Save, L"Save scene (Ctrl+S)", true, true},
     Tool{Action::Undo, L"Undo (Ctrl+Z)"},
     Tool{Action::Redo, L"Redo (Ctrl+Y)"},
     Tool{Action::ToggleViewportFocus, L"Toggle viewport focus (F11)"},
@@ -24,8 +25,12 @@ constexpr std::array tools{
     Tool{Action::MoveTool, L"Move tool (G)"},
     Tool{Action::FrameSelection, L"Frame selection (F)"},
     Tool{Action::ToggleTransformSpace, L"Toggle between world and local move axes", false},
-    Tool{Action::ShowAssets, L"Project content (Ctrl+Space)", false},
-    Tool{Action::ToggleOutputLog, L"Output log (Ctrl+L)", false},
+    Tool{Action::ShowAssets, L"Project content (Ctrl+Space)", true, true},
+    Tool{Action::ToggleOutputLog, L"Output log (Ctrl+L)", true, true},
+    Tool{Action::ProjectScenes, L"Browse project scenes", true, true},
+    Tool{Action::LayoutMenu, L"Workspace layout", true, true},
+    Tool{Action::EditorSettings, L"Editor settings (Ctrl+,)", true, true},
+    Tool{Action::AddMenu, L"Add to the scene", true, true},
     Tool{Action::ViewModeMenu, L"Choose viewport output (F7)", false},
     Tool{Action::ChooseParent, L"Set parent"},
     Tool{Action::DeleteObject, L"Delete selection (Delete)"},
@@ -34,7 +39,7 @@ constexpr std::array tools{
 void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color) {
     const int x = (bounds.left + bounds.right) / 2;
     const int y = (bounds.top + bounds.bottom) / 2;
-    const auto pen = CreatePen(PS_SOLID, 2, color);
+    const auto pen = CreatePen(PS_SOLID, 1, color);
     if (!pen) {
         return;
     }
@@ -96,6 +101,35 @@ void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color) {
             line(std::array{POINT{-7,-4}, POINT{7,-4}});
             line(std::array{POINT{-2,-5}, POINT{-2,-7}, POINT{2,-7}, POINT{2,-5}});
             break;
+        case Action::ShowAssets:
+            line(std::array{POINT{-7,-4}, POINT{-2,-4}, POINT{0,-2}, POINT{7,-2},
+                            POINT{7,5}, POINT{-7,5}, POINT{-7,-4}});
+            break;
+        case Action::ToggleOutputLog:
+            Rectangle(dc, x - 7, y - 5, x + 8, y + 6);
+            line(std::array{POINT{-5,-2}, POINT{-2,0}, POINT{-5,2}});
+            line(std::array{POINT{0,2}, POINT{5,2}});
+            break;
+        case Action::ProjectScenes:
+            Rectangle(dc, x - 4, y - 6, x + 8, y + 3);
+            line(std::array{POINT{-7,-2}, POINT{-7,6}, POINT{4,6}});
+            break;
+        case Action::LayoutMenu:
+            Rectangle(dc, x - 7, y - 6, x + 8, y + 7);
+            line(std::array{POINT{-2,-6}, POINT{-2,6}});
+            line(std::array{POINT{-2,2}, POINT{7,2}});
+            break;
+        case Action::EditorSettings:
+            for (int offset : {-5, 0, 5}) {
+                const int thumb = offset == 0 ? 2 : -2;
+                line(std::array{POINT{-7,offset}, POINT{7,offset}});
+                Rectangle(dc, x + thumb - 1, y + offset - 1, x + thumb + 2, y + offset + 2);
+            }
+            break;
+        case Action::AddMenu:
+            line(std::array{POINT{-6,0}, POINT{6,0}});
+            line(std::array{POINT{0,-6}, POINT{0,6}});
+            break;
         default:
             break;
     }
@@ -155,7 +189,15 @@ bool ToolbarIcons::paint(const DRAWITEMSTRUCT &item, Action action, theme::Butto
     const bool accent = !style.disabled && !style.pressed && (style.primary || style.selected);
     const auto color = style.disabled ? theme::muted : accent ? theme::canvas : theme::text;
     theme::paint_button(item.hDC, font_, item.rcItem, L"", style);
-    draw_icon(item.hDC, item.rcItem, action, color);
+    if (tool->caption) {
+        const auto area = item.rcItem;
+        draw_icon(item.hDC, {area.left + 6, area.top, area.left + 24, area.bottom}, action, color);
+        wchar_t caption[64]{};
+        GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
+        theme::label(item.hDC, font_, {area.left + 29, area.top, area.right - 7, area.bottom}, caption, color);
+    } else {
+        draw_icon(item.hDC, item.rcItem, action, color);
+    }
     return true;
 }
 

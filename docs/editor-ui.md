@@ -8,8 +8,8 @@ The Win64 editor uses native windows and controls with Catppuccin Frappé stylin
 
 | Token | Value | Use |
 | --- | --- | --- |
-| Canvas / chrome / panel | `#232634` / `#292C3C` / `#303446` | Workspace background, toolbars, and panel surfaces |
-| Field / border / selected | `#414559` / `#51576D` / `#626880` | Inputs, separators, and pressed or highlighted rows |
+| Canvas / chrome / panel | `#1A1A28` / `#202030` / `#28293A` | Workspace background, toolbars, and panel surfaces |
+| Field / border / selected | `#37384C` / `#424358` / `#54476F` | Inputs, separators, and pressed or highlighted rows |
 | Text / muted | `#C6D0F5` / `#A5ADCE` | Labels and secondary text |
 | Accent / live / warning | `#CA9EE6` / `#81C8BE` / `#EF9F76` | Primary actions and focus, live status, and warnings |
 | Type | Segoe UI Variable, 15 px body and headings, 17 px title | Regular body, semibold headings and title at 96 DPI |
@@ -28,7 +28,7 @@ The Outliner and viewport share one entity selection. Entity IDs identify the ta
 
 While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Toolbar Undo and Redo operate on scene history.
 
-In **Move**, drag a labeled X, Y, or Z handle to translate along that axis. **World / Local** or **L** switches the gizmo orientation. The center handle moves in the ground plane. Parented entities still show parent-local fields in Details, and the drag readout shows the resulting world position. The gizmo is a viewport overlay and stays out of PNG and offscreen captures.
+The axis marker in the lower left shows the camera's orientation in world space. In **Move**, drag a labeled X, Y, or Z handle to translate along that axis. **World / Local** or **L** switches the gizmo orientation. The center handle moves in the ground plane. Parented entities still show parent-local fields in Details, and the drag readout shows the resulting world position. The marker and gizmo are viewport overlays and stay out of PNG and offscreen captures.
 
 ## Property editing and transactions
 
@@ -52,6 +52,6 @@ Both edit flags can appear in the same batch, and edits apply in command-line or
 
 ## Workspace docking
 
-Use the **Layout** menu to place the Outliner and Details in either side dock. Content can also use the bottom drawer. Panels sharing a side have tabs and a shared splitter. The bottom left holds the **Output Log** and **Content** launchers. Resizing, selecting a dock tab, and changing placement or visibility update the editor's workspace preferences. **Focus** temporarily hides the panels. Resetting the layout puts the Outliner on the left and Details on the right, with Content and Output Log closed.
+Use the **Layout** menu to place the Outliner and Details in either side dock. Content shows asset cards in the bottom drawer and a list in a side dock. Panels sharing a side have tabs and a shared splitter. The bottom left holds the **Output Log** and **Content** launchers. With Outliner active on the left, the bottom drawer spans both the Outliner and the viewport. Resizing, selecting a dock tab, and changing placement or visibility update the editor's workspace preferences. **Focus** temporarily hides the panels. Resetting the layout puts the Outliner on the left and Details on the right, with Content and Output Log closed.
 
 Dock rectangles and splitters belong to `workspace_layout`. The Outliner owns its controls, search, row drawing, and input translation. The workspace coordinates placement and forwards entity actions to the editing session. Workspace layout is saved with editor preferences and is independent of scene save and undo.
