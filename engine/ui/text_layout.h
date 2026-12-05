@@ -14,7 +14,8 @@ struct TextLayoutStats {
 };
 
 IDWriteFactory &text_factory();
-Microsoft::WRL::ComPtr<IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font, bool semibold = false);
+Microsoft::WRL::ComPtr<IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size,
+                                                    bool semibold = false, Font font = Font::Interface);
 TextLayoutStats text_layout_stats();
 
 struct TextLine {

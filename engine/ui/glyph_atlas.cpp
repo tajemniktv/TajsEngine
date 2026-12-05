@@ -132,7 +132,7 @@ void GlyphAtlas::append_run(const DWRITE_GLYPH_RUN &run, float x, float y, float
 void GlyphAtlas::shape(const DrawCommand &text, float dpi, std::vector<GlyphQuad> &output) {
     output.clear();
     if (text.text.empty() || text.bounds.width <= 0 || text.bounds.height <= 0) return;
-    const auto layout = text_layout(text.text, {text.bounds.width, text.bounds.height}, text.font_size, text.semibold);
+    const auto layout = text_layout(text.text, {text.bounds.width, text.bounds.height}, text.font_size, text.semibold, text.font);
     Sink sink(*this, dpi, output);
     const HRESULT result = layout->Draw(nullptr, &sink, text.bounds.x, text.bounds.y);
     if (sink.error) std::rethrow_exception(sink.error);

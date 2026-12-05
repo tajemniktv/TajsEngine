@@ -17,15 +17,10 @@ using namespace ui;
 
 namespace {
 constexpr std::array pane_names{L"Outliner", L"Details", L"Content"};
-constexpr ui::Rect viewport_tools{7, 7, 344, 33};
+constexpr auto viewport_overlay = ui::rgb(0x181829, .88f);
 constexpr float full_toolbar_width = 1160;
 constexpr float compact_title_width = 980;
-constexpr float title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 464); }
-
-ui::Rect viewport_toolbar(ui::Rect viewport) {
-    return {viewport.x + viewport_tools.x, viewport.y + viewport_tools.y,
-            std::max(0.f, std::min(viewport_tools.width, viewport.width - 14)), viewport_tools.height};
-}
+constexpr float title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 478); }
 
 std::wstring percentage(int value) {
     return value < 0 ? L"\u2014" : std::format(L"{}%", value);
@@ -72,14 +67,9 @@ Workspace::State::Item Workspace::State::node(std::string id, Role role, Box b, 
 }
 
 void Workspace::State::surface(DrawList &out, Box b, Color color, bool outline) {
-    const float radius = std::min(6.0f, std::min(b.width, b.height) * .25f);
-    if (outline) {
-        out.rectangle(b, border, radius);
-        b = {b.x + 1, b.y + 1, b.width - 2, b.height - 2};
-    }
-    if (b.width > 0 && b.height > 0) {
-        out.rectangle(b, color, std::max(0.0f, radius - (outline ? 1.0f : 0.0f)));
-    }
+    auto stroke = outline ? border : Color{0, 0, 0, 0};
+    stroke.a *= color.a;
+    out.rectangle(b, color, std::min(9.0f, std::min(b.width, b.height) * .28f), stroke);
 }
 
 void Workspace::State::caption(DrawList &out, Box b, std::wstring_view value, Color color, bool heading) {
@@ -88,6 +78,41 @@ void Workspace::State::caption(DrawList &out, Box b, std::wstring_view value, Co
         out.text(b, value, heading ? 15.0f : 13.0f, color, heading);
         out.pop_clip();
     }
+}
+
+void Workspace::State::draw_icon(DrawList &out, Box b, Icon icon, Color color, float size) {
+    if (icon == Icon::None) return;
+    const auto glyph = static_cast<wchar_t>(icon);
+    out.text(b, std::wstring_view(&glyph, 1), size, color, false, Font::Symbol);
+}
+
+void Workspace::State::style_button(Item &item, Icon icon, bool active, bool icon_only, bool quiet, bool dropdown) {
+    item.on_paint = [icon, active, icon_only, quiet, dropdown](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        const auto foreground = !self.enabled ? ui::rgb(0x777f9d) : active ? canvas : text;
+        if (active || self.hovered || self.focused || (!quiet && self.enabled)) {
+            const auto fill = active ? accent : self.hovered ? selected : field;
+            const auto stroke = self.focused ? (active ? text : accent) : quiet && !active ? Color{0, 0, 0, 0} : border;
+            out.rectangle(b, fill, 7, stroke);
+        }
+        if (icon_only) {
+            draw_icon(out, b, icon, foreground);
+            return;
+        }
+        draw_icon(out, {b.x + 5, b.y, 25, b.height}, icon, foreground);
+        if (dropdown) draw_icon(out, {b.right() - 22, b.y, 18, b.height}, Icon::ChevronDown, foreground, 10);
+        const auto left = icon != Icon::None ? 32.f : 10.f;
+        const bool toggle = self.role == Role::Toggle && (self.value == L"On" || self.value == L"Off");
+        if (toggle) {
+            const bool checked = self.value == L"On";
+            const Box track{b.right() - 37, b.y + (b.height - 13) / 2, 27, 13};
+            out.rectangle(track, checked && self.enabled ? selected : canvas, 6, checked && self.enabled ? accent : border);
+            out.rectangle({track.x + (checked ? 14.f : 3.f), track.y + 2, 9, 9}, foreground, 5);
+        }
+        const auto trailing = dropdown ? 24.f : toggle ? 43.f : 6.f;
+        caption(out, {b.x + left, b.y, b.width - left - trailing, b.height}, self.label, foreground);
+    };
+    if (!item.label.empty() && icon_only) tooltips.try_emplace(item.id, item.label);
 }
 
 Workspace::State::Item &Workspace::State::region(Item &parent, std::string id, Role role, Box b, std::wstring name, Color color) {
@@ -108,16 +133,7 @@ Workspace::State::Item &Workspace::State::button(Item &parent, std::string id, B
     auto item = node(std::move(id), role, b, std::move(title));
     item.enabled = enabled;
     item.value = std::move(value);
-    item.on_paint = [active](const Item &self, DrawList &out) {
-        const auto fill = active ? accent : (self.hovered ? selected : field);
-        surface(out, self.bounds, fill, self.focused);
-        auto b = self.bounds;
-        b.x += 8;
-        b.width -= 15;
-        std::wstring title = self.label;
-        if (!self.value.empty() && self.role == Role::Toggle) title += L"  " + self.value;
-        caption(out, b, title, !self.enabled ? muted : active ? canvas : text);
-    };
+    style_button(item, Icon::None, active, false, role == Role::MenuItem);
     ui::bind_button(item, std::move(activate));
     if (!item.label.empty() && !item.value.empty() && item.role != Role::Toggle) tooltips[item.id] = item.value;
     return parent.add(std::move(item));
@@ -176,7 +192,7 @@ Workspace::State::Item &Workspace::State::edit_field(Item &parent, std::string i
     item.focusable = true;
     item.actions = {ui::Action::Focus, ui::Action::SetValue};
     item.on_paint = [this](const Item &self, DrawList &out) {
-        surface(out, self.bounds, field, self.focused);
+        out.rectangle(self.bounds, field, 7, self.focused ? accent : border);
         const auto b = Box{self.bounds.x + 6, self.bounds.y, self.bounds.width - 12, self.bounds.height};
         const auto *current = edit && edit->id == self.id ? &*edit : nullptr;
         if (current && !b.empty()) {
@@ -348,7 +364,8 @@ void Workspace::State::slider(Item &parent, std::string id, Box b, std::wstring 
         const auto y = b.y + b.height * .5f;
         surface(out, {b.x + 5, y - 2, b.width - 10, 4}, border);
         surface(out, {b.x + 5, y - 2, (b.width - 10) * f, 4}, accent);
-        surface(out, {b.x + 1 + (b.width - 10) * f, y - 5, 9, 10}, self.enabled ? accent : muted, self.focused);
+        out.rectangle({b.x + (b.width - 10) * f, y - 5, 10, 10}, self.enabled ? text : muted, 5,
+                      self.focused ? text : self.enabled ? accent : border);
     };
     item.on_input = [this, value, commit](Item &self, const InputEvent &event) {
         const auto relative = [&] {
@@ -529,105 +546,223 @@ void Workspace::State::apply_layout(WorkspacePreferences value, bool persist) {
 
 void Workspace::State::build_header(Item &root) {
     auto &title = region(root, "workspace.title", Role::Group, {0, 0, width, 44}, L"Title bar", header);
-    label(title, "title.brand", {16, 0, 140, 44}, L"T  TajsEngine", text, true);
-    command(title, {171, 8, 72, 28}, L"File  \u2304", Action::Open);
+    title.on_paint = [](const Item &self, DrawList &out) {
+        out.rectangle(self.bounds, header);
+        out.rectangle({0, self.bounds.bottom() - 1, self.bounds.width, 1}, border);
+    };
+    label(title, "title.brand", {18, 0, 149, 44}, L"TajsEngine", text, true).on_paint = [](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        out.rectangle({b.x, b.y + 9, 26, 26}, selected, 7, ui::rgb(0x745491));
+        out.text({b.x + 8, b.y, 15, b.height}, L"T", 17, text, true);
+        out.text({b.x + 36, b.y, b.width - 36, b.height}, self.label, 18, text, true);
+    };
+    style_button(command(title, {171, 8, 72, 28}, L"File", Action::Open), Icon::None, false, false, false, true);
     if (width >= full_toolbar_width) {
-        command(title, {252, 8, 67, 28}, L"Save", Action::Save);
-        auto &undo = command(title, {326, 8, 36, 28}, L"\u21b6", Action::Undo, can_undo);
+        style_button(command(title, {251, 8, 76, 28}, L"Save", Action::Save), Icon::Save);
+        auto &undo = command(title, {333, 8, 32, 28}, L"Undo", Action::Undo, can_undo);
+        style_button(undo, Icon::Undo, false, true, true);
         tooltips[undo.id] = L"Undo (Ctrl+Z)";
-        auto &redo = command(title, {368, 8, 36, 28}, L"\u21b7", Action::Redo, can_redo);
+        auto &redo = command(title, {368, 8, 32, 28}, L"Redo", Action::Redo, can_redo);
+        style_button(redo, Icon::Redo, false, true, true);
         tooltips[redo.id] = L"Redo (Ctrl+Y)";
-        button(title, "title.add", {412, 8, 74, 28}, L"+ Add  \u2304", [this] { send({Action::AddMenu}); });
+        style_button(button(title, "title.add", {410, 8, 88, 28}, L"Add", [this] { send({Action::AddMenu}); }),
+                     Icon::Plus, false, false, false, true);
     }
     const float controls = title_tools_start(width);
-    const float label_x = std::max(width >= full_toolbar_width ? 506.f : 254.f, width * .5f - 110);
-    if (controls > label_x + 90) {
-        label(title, "title.project", {label_x, 0, std::min(200.f, controls - label_x - 10), 44}, project_name);
+    const auto name_width = TextLine(project_name, 27).width() + 4;
+    const float label_x = std::max(width >= full_toolbar_width ? 507.f : 254.f, (width - name_width) / 2);
+    if (controls > label_x + 70) {
+        label(title, "title.project", {label_x, 0, controls - label_x - 8, 44}, project_name, muted);
     }
-    command(title, {controls, 8, 57, 28}, L"Focus", Action::ToggleViewportFocus, true, focus_viewport);
-    command(title, {controls + 63, 8, 68, 28}, L"Editor", Action::EditorSettings);
-    command(title, {controls + 137, 8, 63, 28}, L"Layout", Action::LayoutMenu);
+    const bool compact = width < compact_title_width;
+    style_button(command(title, {controls, 8, 76, 28}, L"Layout", Action::LayoutMenu), Icon::Layout);
+    style_button(command(title, {controls + 80, 8, compact ? 46.f : 105.f, 28}, L"Focus view", Action::ToggleViewportFocus,
+                         true, focus_viewport), Icon::Focus, focus_viewport, compact);
     if (width >= compact_title_width) {
-        command(title, {controls + 206, 8, 127, 28}, L"Scene settings", Action::Settings, true, page == Panel::SceneSettings);
+        style_button(command(title, {controls + 190, 8, 128, 28}, L"Scene settings", Action::Settings,
+                             true, page == Panel::SceneSettings), Icon::Settings, page == Panel::SceneSettings);
     }
-    button(title, "title.minimize", {width - 118, 8, 32, 28}, L"\u2212", [this] {
+    style_button(command(title, {width - 154, 8, 30, 28}, L"Editor settings", Action::EditorSettings),
+                 Icon::Settings, false, true, true);
+    style_button(button(title, "title.minimize", {width - 118, 8, 32, 28}, L"Minimize window", [this] {
         PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
-    }).value = L"Minimize window";
-    button(title, "title.maximize", {width - 80, 8, 32, 28}, IsZoomed(window.handle()) ? L"\u2750" : L"\u25a1", [this] {
+    }), Icon::Minimize, false, true, true);
+    const bool maximized = IsZoomed(window.handle());
+    style_button(button(title, "title.maximize", {width - 80, 8, 32, 28}, maximized ? L"Restore window" : L"Maximize window", [this] {
         PostMessageW(window.handle(), WM_SYSCOMMAND, IsZoomed(window.handle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
-    }).value = IsZoomed(window.handle()) ? L"Restore window" : L"Maximize window";
-    command(title, {width - 42, 8, 32, 28}, L"\u00d7", Action::Close).value = L"Close window";
+    }), maximized ? Icon::Restore : Icon::Maximize, false, true, true);
+    style_button(command(title, {width - 42, 8, 32, 28}, L"Close window", Action::Close), Icon::Close, false, true, true);
 
     auto &tabs = region(root, "workspace.scenes", Role::TabList, {7, 48, width - 14, 31}, L"Scene tabs", header);
     tabs.clip_children = true;
     float x = 4;
+    const auto shown = [this](const std::filesystem::path &path) {
+        return std::ranges::find(closed_scene_tabs, path) == closed_scene_tabs.end();
+    };
+    const auto next = std::ranges::find_if(project.scenes, [&](const auto &path) { return path != active_scene && shown(path); });
+    const int next_index = next == project.scenes.end() ? -1 : static_cast<int>(next - project.scenes.begin());
+    const auto close_scene = [this, &tabs, next_index](float left, std::wstring_view name) {
+        auto &close = button(tabs, "scene.close-active", {left, 4, 22, 23}, L"Close " + std::wstring(name) + L" tab",
+                             [this, next_index] { send({Action::CloseProjectSceneTab, next_index}, true); });
+        style_button(close, Icon::Close, false, true, true);
+        close.on_paint = [](const Item &self, DrawList &out) {
+            if (self.hovered || self.focused) out.rectangle(self.bounds, ui::rgb(0xe7c6fa), 5, self.focused ? canvas : accent);
+            else out.rectangle(self.bounds, accent);
+            draw_icon(out, self.bounds, Icon::Close, canvas, 12);
+        };
+    };
     bool active_found = false;
     for (std::size_t i = 0; i < project.scenes.size(); ++i) {
+        if (!shown(project.scenes[i])) continue;
         auto name = project.scenes[i].stem().wstring();
         const auto active = project.scenes[i] == active_scene;
-        active_found |= active;
         if (active && dirty) name += L" *";
-        const float tab_width = std::clamp(23.0f + TextLine(name, 27).width(), 68.0f, 150.0f);
-        if (x + tab_width > width - 100) break;
-        button(tabs, "scene.tab." + utf8(project.scenes[i].generic_wstring()), {x, 2, tab_width, 27}, std::move(name),
-               [this, i] { send({Action::OpenProjectScene, static_cast<int>(i)}); }, true, active, Role::Tab);
+        const float text_width = std::clamp(22.f + TextLine(name, 27).width(), 72.f, 152.f);
+        const float tab_width = text_width + (active ? 24.f : 0.f);
+        const float reserved = active || active_found ? 0.f : 154.f;
+        if (x + tab_width > width - 93 - reserved) continue;
+        auto &tab = button(tabs, "scene.tab." + utf8(project.scenes[i].generic_wstring()), {x, 2, tab_width, 27}, name,
+                           [this, i, active] { if (!active) send({Action::OpenProjectScene, static_cast<int>(i)}); },
+                           true, active, Role::Tab);
+        style_button(tab, Icon::None, active, false, true);
+        if (active) {
+            active_found = true;
+            close_scene(x + text_width, project.scenes[i].stem().wstring());
+        }
         x += tab_width + 4;
     }
-    if (!active_found && x + 120 < width - 100 && !scene_name.empty()) {
+    if (!active_found && x + 148 < width - 85 && !scene_name.empty()) {
         auto name = scene_name + (dirty ? L" *" : L"");
-        button(tabs, "scene.current", {x, 2, 116, 27}, std::move(name), [] {}, true, true, Role::Tab);
-        x += 120;
+        const bool closable = !active_scene.empty() || dirty;
+        const auto active_width = closable ? 148.f : 124.f;
+        button(tabs, "scene.current", {x, 2, active_width, 27}, std::move(name), [] {}, true, true, Role::Tab);
+        if (closable) close_scene(x + active_width - 24, scene_name);
+        x += active_width + 4;
     }
     if (project.scenes.size() > 0) {
-        button(tabs, "scene.browse", {x, 2, 72, 27}, L"Scenes", [this] { send({Action::ProjectScenes, 1}); });
-        x += 77;
+        style_button(button(tabs, "scene.browse", {x, 2, 33, 27}, L"Browse project scenes",
+                            [this] { send({Action::ProjectScenes, 1}); }), Icon::More, false, true, true);
+        x += 36;
     }
-    command(tabs, {x, 2, 30, 27}, L"+", Action::NewScene).value = L"New scene";
+    style_button(command(tabs, {x, 2, 30, 27}, L"New scene", Action::NewScene), Icon::Plus, false, true, true);
 }
 
 void Workspace::State::build_viewport(Item &root) {
     const auto v = box(regions_.viewport);
-    const auto top = box(regions_.view_header);
-    const auto foot = box(regions_.view_footer);
     if (v.width <= 0 || v.height <= 0) return;
 
-    region(root, "viewport.frame", Role::Panel,
-           {top.x, top.y, top.width, foot.y + foot.height - top.y}, L"Viewport");
+    region(root, "viewport.frame", Role::Panel, box(regions_.viewport_frame), L"Viewport");
     auto image = node("viewport.image", Role::Image, v, L"Live scene viewport");
     image.on_paint = [](const Item &self, DrawList &out) {
         surface(out, self.bounds, canvas);
-        out.image(self.bounds, Workspace::viewport_texture);
+        out.image(self.bounds, Workspace::viewport_texture, {0, 0, 1, 1}, {1, 1, 1, 1}, 8);
     };
     root.add(std::move(image));
-    const auto toolbar_bounds = viewport_toolbar(v);
-    auto &bar = region(root, "viewport.toolbar", Role::Group, toolbar_bounds, L"Viewport controls", header);
-    bar.clip_children = true;
+
+    constexpr float inset = 10;
+    constexpr float gap = 8;
+    constexpr float band = 35;
+    constexpr float performance_width = 152;
+    const float left = v.x + inset;
+    const float top_row = v.y + inset;
+    const float right = v.right() - inset;
+    const float available = right - left;
+    if (available < 148 || v.height < 2 * band + 2 * inset) return;
+    const float middle = v.x + v.width * .5f;
+    const float tools_width = move_tool ? 154.0f : 72.0f;
+    const bool tools_on_top = available >= 156 + gap + tools_width;
+    const float output_width = std::min(214.0f, tools_on_top ? available - gap - tools_width : available);
+    const bool performance_on_top = available >= output_width + tools_width + performance_width + 2 * gap;
+    const float tools_left = tools_on_top ? std::clamp(middle - tools_width * .5f, left + output_width + gap,
+        right - tools_width - (performance_on_top ? performance_width + gap : 0)) : left;
+    const float tools_top = tools_on_top ? top_row : top_row + band + gap;
+    const float performance_top = performance_on_top ? top_row : tools_top + band + gap;
+    const auto group = [&](std::string id, Box bounds, std::wstring title) -> Item & {
+        auto &item = region(root, std::move(id), Role::Group, bounds, std::move(title), viewport_overlay);
+        item.block_input = true;
+        item.clip_children = true;
+        return item;
+    };
+    const auto icon_button = [&](Item &parent, Box bounds, Action action, Icon icon, std::wstring name,
+                                 std::wstring hint, bool enabled = true, bool active = false) {
+        auto &widget = command(parent, bounds, std::move(name), action, enabled, active);
+        style_button(widget, icon, active, true, true);
+        tooltips[widget.id] = std::move(hint);
+    };
+
+    auto &output_group = group("viewport.output", {left, top_row, output_width, band}, L"Viewport output");
     const auto output = renderer::outputs[static_cast<unsigned>(frame.output)].name;
-    const float output_width = std::clamp(toolbar_bounds.width - (move_tool ? 174 : 113), 64.f, 167.f);
-    auto &output_button = command(bar, {3, 3, output_width, 27}, std::wstring(L"Output  ") + output, Action::ViewModeMenu);
+    auto &output_button = command(output_group, {3, 3, output_width - 6, band - 6},
+                                  std::wstring(L"Output: ") + output, Action::ViewModeMenu);
     output_button.value = output;
     tooltips[output_button.id] = L"Choose viewport output (F7). " + std::wstring(view_catalog::hint(frame.output).legend);
-    const auto icon = [&](Box b, Action action, std::wstring glyph, std::wstring name, std::wstring hint, bool enabled, bool active) {
-        auto &widget = command(bar, b, std::move(name), action, enabled, active);
-        tooltips[widget.id] = std::move(hint);
-        widget.on_paint = [glyph = std::move(glyph), active](const Item &self, DrawList &out) {
-            const auto b = self.bounds;
-            surface(out, b, active ? accent : self.hovered ? selected : field, self.focused);
-            caption(out, {b.x + 9, b.y, b.width - 12, b.height}, glyph, self.enabled ? active ? canvas : text : muted);
-        };
+    output_button.on_paint = [](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        if (self.hovered || self.focused) surface(out, b, selected, self.focused);
+        draw_icon(out, {b.x + 4, b.y, 22, b.height}, Icon::Image);
+        draw_icon(out, {b.right() - 24, b.y, 21, b.height}, Icon::ChevronDown, muted, 13);
+        const Box title{b.x + 30, b.y, b.width - 56, b.height};
+        const auto &display = TextLine(self.label, b.height).width() <= title.width ? self.label : self.value;
+        caption(out, title, display);
     };
-    icon({output_width + 8, 3, 30, 27}, Action::SelectTool, L"\u2196", L"Select", L"Select tool (V)", true, !move_tool);
-    icon({output_width + 43, 3, 30, 27}, Action::MoveTool, L"\u2725", L"Move", L"Move tool (G)", true, move_tool);
-    icon({output_width + 78, 3, 32, 27}, Action::FrameSelection, L"\u25a3", L"Frame selection", L"Frame selection (F)", selection >= 0, false);
+
+    auto &tools = group("viewport.toolbar", {tools_left, tools_top, tools_width, band}, L"Scene tools");
+    icon_button(tools, {3, 3, 33, 29}, Action::SelectTool, Icon::Select, L"Select", L"Select tool (V)", true, !move_tool);
+    icon_button(tools, {36, 3, 33, 29}, Action::MoveTool, Icon::Move, L"Move", L"Move tool (G)", true, move_tool);
     if (move_tool) {
-        command(bar, {output_width + 115, 3, 58, 27}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
-        tooltips[action_id(Action::ToggleTransformSpace)] = L"Toggle local or world transform axes (L)";
+        auto &space = command(tools, {72, 3, 79, 29}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
+        style_button(space, Icon::Globe, false, false, true);
+        tooltips[space.id] = L"Switch between local and world transform axes (L)";
     }
-    const float badge_y = top.y + 5;
-    label(root, "viewport.timing", {v.x + v.width - 210, badge_y, 204, 28}, timing, live);
-    label(root, "viewport.fallback", {top.x + 9, badge_y, std::max(0.0f, v.width - 224), 28}, fallback, warning);
-    auto &bottom = region(root, "viewport.footer", Role::Group, {foot.x, foot.y, foot.width, foot.height}, L"Viewport actions", header);
-    command(bottom, {foot.width * .5f - 52, 4, 104, 24}, L"Save PNG", Action::Capture);
+
+    auto badge = node("viewport.metrics", Role::Group,
+                      {right - performance_width, performance_top, performance_width, 43}, L"Viewport performance");
+    badge.on_paint = [this](const Item &self, DrawList &out) {
+        if (!timing.empty() || !gpu_timing.empty()) surface(out, self.bounds, viewport_overlay, true);
+    };
+    auto &performance = root.add(std::move(badge));
+    auto &cadence = label(performance, "viewport.timing", {10, 0, performance_width - 18, 24}, timing, live, true);
+    cadence.on_paint = [this](const Item &self, DrawList &out) {
+        if (!gpu_timing.empty()) caption(out, self.bounds, self.label, live, true);
+        else caption(out, {self.bounds.x, self.bounds.y + 9, self.bounds.width, self.bounds.height}, self.label, live, true);
+    };
+    auto &gpu = label(performance, "viewport.gpu_timing", {10, 22, performance_width - 18, 18}, gpu_timing, text);
+    gpu.on_paint = [this](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        caption(out, {b.x, timing.empty() ? b.y - 9 : b.y, b.width, b.height}, self.label, timing.empty() ? live : text);
+    };
+
+    const bool stack_fallback = !performance_on_top && available < performance_width + gap + 154;
+    const float fallback_top = stack_fallback ? performance_top + 43 + gap : tools_top + band + gap;
+    const float fallback_space = available - (performance_on_top || stack_fallback ? 0 : performance_width + gap);
+    const float fallback_width = std::min(375.0f, fallback_space);
+    auto &fallback_chip = label(root, "viewport.fallback", {left, fallback_top, fallback_width, 29}, fallback, warning);
+    fallback_chip.on_paint = [](const Item &self, DrawList &out) {
+        if (self.label.empty()) return;
+        const auto b = self.bounds;
+        surface(out, b, viewport_overlay, true);
+        caption(out, {b.x + 9, b.y, b.width - 18, b.height}, self.label, warning);
+    };
+
+    constexpr float footer_width = 72;
+    constexpr float sample_width = 104;
+    const bool path = frame.output == renderer::Output::PathReference;
+    const bool compact_footer = path && available < footer_width + 2 * (sample_width + gap);
+    const float bottom_row = v.bottom() - inset - band;
+    auto &bottom = group("viewport.footer", {compact_footer ? left : middle - footer_width * .5f,
+          compact_footer ? bottom_row - band - gap : bottom_row, footer_width, band}, L"Viewport actions");
+    icon_button(bottom, {3, 3, 33, 29}, Action::Capture, Icon::Camera, L"Save PNG", L"Save viewport image as PNG");
+    icon_button(bottom, {36, 3, 33, 29}, Action::FrameSelection, Icon::Frame,
+                L"Frame selection", L"Frame selection (F)", selection >= 0);
+    if (path) {
+        auto &samples = label(root, "viewport.samples", {right - sample_width, bottom_row, sample_width, band}, sample_progress);
+        samples.on_paint = [](const Item &self, DrawList &out) {
+            if (self.label.empty()) return;
+            const auto b = self.bounds;
+            surface(out, b, viewport_overlay, true);
+            caption(out, {b.x + 12, b.y, b.width - 24, b.height}, self.label, text, true);
+        };
+    }
 }
 
 void Workspace::State::build_chrome(Item &root) {
@@ -638,12 +773,13 @@ void Workspace::State::build_chrome(Item &root) {
         const auto cell = (b.width - 8) / static_cast<float>(dock->count);
         for (unsigned i = 0; i < dock->count; ++i) {
             const auto pane = dock->panels[i];
-            button(tabs, key("dock.pane", static_cast<unsigned>(pane)), {4 + i * cell, 3, cell - 3, 25},
+            auto &tab = button(tabs, key("dock.pane", static_cast<unsigned>(pane)), {4 + i * cell, 3, cell - 3, 25},
                    pane_names[static_cast<unsigned>(pane)], [this, side, pane] {
                     auto next = layout;
                     (side == DockSide::Left ? next.left_dock_tab : next.right_dock_tab) = pane;
                     apply_layout(next);
                 }, true, dock->active == pane, Role::Tab);
+            style_button(tab, Icon::None, dock->active == pane, false, true);
         }
     }
     splitter(root, box(regions_.left_dock.splitter), Splitter::LeftDock);
@@ -652,12 +788,19 @@ void Workspace::State::build_chrome(Item &root) {
     const auto tabs = box(regions_.drawer_tabs);
     if (tabs.width > 0) {
         auto &drawer = region(root, "drawer.tabs", Role::TabList, tabs, L"Drawer", header);
-        command(drawer, {8, 4, 103, 27}, L"Content", Action::ShowAssets, true, layout.assets_visible);
-        command(drawer, {118, 4, 106, 27}, L"Output Log", Action::ToggleOutputLog, true, layout.output_log_visible);
-        command(drawer, {231, 4, 112, 27}, L"Diagnostics", Action::ToggleDiagnostics, true, diagnostics_visible);
+        style_button(command(drawer, {8, 4, 103, 27}, L"Content", Action::ShowAssets, true, layout.assets_visible),
+                     Icon::Folder, layout.assets_visible, false, true);
+        style_button(command(drawer, {118, 4, 112, 27}, L"Output Log", Action::ToggleOutputLog, true, layout.output_log_visible),
+                     Icon::Log, layout.output_log_visible, false, true);
+        style_button(command(drawer, {237, 4, 117, 27}, L"Diagnostics", Action::ToggleDiagnostics, true, diagnostics_visible),
+                     Icon::Diagnostics, diagnostics_visible, false, true);
     }
     auto &footer = region(root, "workspace.status", Role::Group, {0, height - 27, width, 27}, L"Status", header);
-    label(footer, "status.message", {14, 0, std::max(0.0f, width - 230), 27}, status, warning);
+    footer.on_paint = [](const Item &self, DrawList &out) {
+        out.rectangle(self.bounds, header);
+        out.rectangle({0, self.bounds.y, self.bounds.width, 1}, border);
+    };
+    label(footer, "status.message", {14, 0, std::max(0.0f, width - 230), 27}, status, muted);
     label(footer, "status.utilization", {width - 183, 0, 176, 27},
           std::format(L"GPU {}  \u00b7  CPU {}", percentage(system_load.gpu), percentage(system_load.cpu)), muted);
 }
@@ -748,7 +891,7 @@ void Workspace::State::arrange_workspace() {
     const RECT client{0, 0, static_cast<LONG>(width), static_cast<LONG>(height)};
     regions_ = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
     auto root = node("workspace", Role::Window, {0, 0, width, height}, L"TajsEngine");
-    root.on_paint = [](const Item &self, DrawList &out) { surface(out, self.bounds, canvas); };
+    root.on_paint = [](const Item &self, DrawList &out) { out.rectangle(self.bounds, canvas); };
     build_header(root);
     build_viewport(root);
     if (const auto b = box(regions_.outliner); b.width > 0) build_outliner(root, b);
@@ -792,8 +935,7 @@ Rect Workspace::viewport_rect() {
 bool Workspace::viewport_interactive(Point point) {
     auto &s = *state_;
     const auto v = viewport_rect();
-    return !s.modal && s.menu_id.empty() && State::inside(v, point) &&
-        !State::inside(viewport_toolbar(v), point);
+    return !s.modal && s.menu_id.empty() && State::inside(v, point);
 }
 
 bool Workspace::caption_interactive(Point p) const {
@@ -958,6 +1100,8 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     const bool update_title = s.scene_name != scene_name || s.dirty != dirty;
     if (frame.output != s.frame.output) {
         s.timing.clear();
+        s.gpu_timing.clear();
+        s.sample_progress.clear();
         s.fallback.clear();
     }
     s.scene_name = std::move(scene_name);
@@ -971,7 +1115,10 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.meters = preferences.always_meters;
     s.environment = document.environment;
     s.authored_camera = document.camera;
-    if (!s.gpu_timings && frame.output != renderer::Output::PathReference) s.timing.clear();
+    if (!s.gpu_timings) {
+        s.timing.clear();
+        s.gpu_timing.clear();
+    }
     if (update_title) s.update_title();
     s.request();
 }
@@ -1008,14 +1155,16 @@ void Workspace::set_timings(const renderer::PassTimings &timings, const renderer
     s.timings = timings;
     s.provider = provider;
     std::wstring timing;
+    std::wstring gpu_timing;
+    std::wstring sample_progress;
     if (plan.available() && plan.requested.output == renderer::Output::PathReference) {
-        timing = std::format(L"{}/{} spp", samples, plan.requested.reference_samples);
+        sample_progress = std::format(L"{}/{} spp", samples, plan.requested.reference_samples);
     }
     if (plan.available() && s.gpu_timings) {
         const auto ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0);
-        if (ms > 0) timing += (timing.empty() ? L"" : L"  \u00b7  ") + std::format(L"GPU {:.2f} ms", ms);
+        if (ms > 0) gpu_timing = std::format(L"GPU {:.2f} ms", ms);
         if (fps > 0 && plan.requested.output != renderer::Output::PathReference) {
-            timing += (timing.empty() ? L"" : L"  \u00b7  ") + std::format(L"{:.0f} FPS", fps);
+            timing = std::format(L"{:.0f} FPS  \u00b7  {:.2f} ms", fps, 1000.0f / fps);
         }
     }
     std::wstring fallback;
@@ -1025,10 +1174,15 @@ void Workspace::set_timings(const renderer::PassTimings &timings, const renderer
             break;
         }
     }
-    if (timing != s.timing || fallback != s.fallback || diagnostics_changed) {
+    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress ||
+        fallback != s.fallback || diagnostics_changed) {
         s.timing = std::move(timing);
+        s.gpu_timing = std::move(gpu_timing);
+        s.sample_progress = std::move(sample_progress);
         s.fallback = std::move(fallback);
         if (auto *readout = s.tree.find("viewport.timing")) readout->label = s.timing;
+        if (auto *readout = s.tree.find("viewport.gpu_timing")) readout->label = s.gpu_timing;
+        if (auto *readout = s.tree.find("viewport.samples")) readout->label = s.sample_progress;
         if (auto *readout = s.tree.find("viewport.fallback")) readout->label = s.fallback;
         if (diagnostics_changed && !diagnostics_layout) {
             if (auto *readout = s.tree.find("diagnostics.provider")) readout->label = L"Provider: " + s.provider;
@@ -1195,8 +1349,9 @@ void Workspace::show_view_picker() {
                          shortcut <= 9 ? shortcut : 0});
         ++shortcut;
     }
-    const auto v = viewport_rect();
-    s.open_menu("menu.viewport", {v.x + 7, v.y + 7, 167, 33}, std::move(items), true);
+    const auto viewport = viewport_rect();
+    const auto *picker = s.tree.find(action_id(Action::ViewModeMenu));
+    s.open_menu("menu.viewport", picker ? picker->bounds : viewport, std::move(items), true);
     s.arrange_workspace();
     s.tree.focus("menu.search");
 }
@@ -1206,7 +1361,18 @@ void Workspace::set_project_scene_tabs(const scene::Project &project, const std:
     if (s.project.scenes == project.scenes && s.active_scene == path) return;
     s.project.scenes = project.scenes;
     s.active_scene = path;
+    std::erase_if(s.closed_scene_tabs, [&](const auto &closed) {
+        return closed == path || std::ranges::find(project.scenes, closed) == project.scenes.end();
+    });
     s.request();
+}
+
+void Workspace::hide_project_scene_tab(const std::filesystem::path &scene) {
+    auto &s = *state_;
+    if (std::ranges::find(s.project.scenes, scene) != s.project.scenes.end()) {
+        s.closed_scene_tabs.push_back(scene);
+        s.request();
+    }
 }
 
 void Workspace::show_project_scenes(const scene::Project &project, const std::filesystem::path &active, bool from_tabs) {
@@ -1221,7 +1387,8 @@ void Workspace::show_project_scenes(const scene::Project &project, const std::fi
                          [&s, i] { s.send({Action::OpenProjectScene, static_cast<int>(i)}); }});
     }
     if (items.empty()) items.push_back({"menu.scenes.empty", L"No scenes in this project", {}, false});
-    s.open_menu("menu.scenes", from_tabs ? State::Box{40, 48, 72, 31} : State::Box{171, 8, 72, 28}, std::move(items));
+    const auto *browse = from_tabs ? s.tree.find("scene.browse") : nullptr;
+    s.open_menu("menu.scenes", browse ? browse->bounds : State::Box{171, 8, 72, 28}, std::move(items));
 }
 
 void Workspace::show_parent_menu(const scene::SceneDocument &document, int selection) {

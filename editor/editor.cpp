@@ -1320,6 +1320,18 @@ private:
                     finish_before_leaving([this, path = project_.scenes[event.index]] { open(path); });
                 }
                 break;
+            case Action::CloseProjectSceneTab:
+                finish_before_leaving([this, index = event.index, closing = active_scene_] {
+                    if (index >= 0 && static_cast<std::size_t>(index) < project_.scenes.size()) {
+                        open(project_.scenes[index]);
+                    } else {
+                        auto document = SceneDocument{};
+                        document.camera = current_.document.camera;
+                        establish(std::move(document), L"Untitled", {}, {});
+                    }
+                    workspace_.hide_project_scene_tab(closing);
+                });
+                break;
             case Action::Save: save(false); break;
             case Action::SaveAs: save(true); break;
             case Action::SaveProject: save_project(); break;

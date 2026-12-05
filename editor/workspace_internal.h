@@ -17,6 +17,16 @@ struct Workspace::State {
     using Box = ui::Rect;
     using Item = ui::Widget;
     using Color = ui::Color;
+    enum class Icon : wchar_t {
+        None = 0, Sun = 0xe706, ChevronDown = 0xe70d, Plus = 0xe710, More = 0xe712, Settings = 0xe713,
+        Link = 0xe71b, Filter = 0xe71c, Search = 0xe721, Camera = 0xe722, Reset = 0xe72c, Check = 0xe73e,
+        Delete = 0xe74d, Save = 0xe74e, Spot = 0xe754, ChevronRight = 0xe76c, Globe = 0xe774,
+        Redo = 0xe7a6, Undo = 0xe7a7, Box = 0xe7b8, Move = 0xe7c2, Select = 0xe7c9, FolderOpen = 0xe838,
+        Eye = 0xe890, Log = 0xe8a5, Grid = 0xe8a9, Folder = 0xe8b7, Image = 0xe8b9, Close = 0xe8bb,
+        Group = 0xe902, Minimize = 0xe921, Maximize = 0xe922, Restore = 0xe923, Focus = 0xe92d,
+        Layout = 0xe952, Frame = 0xe9a6, Diagnostics = 0xe9d9, Light = 0xea80, Hierarchy = 0xf168,
+        List = 0xe8fd, EyeOff = 0xed1a, Mesh = 0xe914, Material = 0xe790
+    };
 
     struct MenuItem {
         std::string id;
@@ -53,9 +63,19 @@ struct Workspace::State {
         int object = no_selection;
         unsigned depth = 0;
         std::wstring name;
-        std::wstring glyph;
+        std::optional<scene::Shape> shape;
+        DirectX::XMFLOAT3 base_color{};
         bool hidden = false;
     };
+    struct SceneTexture {
+        scene::EntityId entity;
+        int object;
+        unsigned property;
+        std::wstring name;
+        std::wstring details;
+    };
+    enum class OutlinerFilter { All, Visible, Hidden };
+    enum class ContentScope { Models, Scenes, Materials, Textures };
     enum class Category { Lighting, Indirect, Display, Geometry, Reference, Camera };
     enum class Splitter { LeftDock, RightDock, Drawer };
     enum LogLevel { All, Debug, Info, Warning, Error };
@@ -66,9 +86,9 @@ struct Workspace::State {
     static Color rgb(unsigned hex) {
         return {((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1};
     }
-    inline static const Color canvas = rgb(0x1a1a28), header = rgb(0x202030), panel = rgb(0x28293a),
-        field = rgb(0x37384c), border = rgb(0x424358), selected = rgb(0x54476f), text = rgb(0xc6d0f5),
-        muted = rgb(0xa5adce), accent = rgb(0xca9ee6), live = rgb(0x81c8be), warning = rgb(0xef9f76);
+    inline static const Color canvas = rgb(0x191a29), header = rgb(0x202132), panel = rgb(0x242637),
+        field = rgb(0x2e3044), border = rgb(0x3c3e55), selected = rgb(0x4a3c65), text = rgb(0xe2e7fa),
+        muted = rgb(0xaeb7d5), accent = rgb(0xca9ee6), live = rgb(0xa6d189), warning = rgb(0xef9f76);
 
     static Box box(RECT r) {
         return {static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right - r.left),
@@ -81,6 +101,9 @@ struct Workspace::State {
     static bool matches(std::wstring_view value, std::wstring_view query);
     static Item node(std::string id, ui::Role role, Box b, std::wstring label = {});
     static void surface(ui::DrawList &out, Box b, Color color, bool outline = false);
+    static void draw_icon(ui::DrawList &out, Box b, Icon icon, Color color = text, float size = 16);
+    void style_button(Item &item, Icon icon, bool active = false, bool icon_only = false,
+                      bool quiet = false, bool dropdown = false);
     static void caption(ui::DrawList &out, Box b, std::wstring_view value, Color color = text, bool heading = false);
     static std::string key(std::string_view group, std::size_t id);
     Item &region(Item &parent, std::string id, ui::Role role, Box b, std::wstring label = {}, Color fill = panel);
@@ -138,6 +161,10 @@ struct Workspace::State {
     bool rebuild = true, repaint = true, present_dirty = true;
     bool focus_viewport = false, diagnostics_visible = false;
     bool pin_log = true;
+    bool expand_objects = true;
+    OutlinerFilter outliner_filter = OutlinerFilter::All;
+    ContentScope content_scope = ContentScope::Models;
+    std::optional<bool> asset_grid;
     Panel page = Panel::Inspector;
     Category category = Category::Lighting;
     std::array<bool, 6> sections{false, false, true, true, false, true};
@@ -148,7 +175,7 @@ struct Workspace::State {
     bool move_tool = false, dirty = false, can_undo = false, can_redo = false, local = false, gpu_timings = true;
     bool meters = false, assets_busy = false;
     bool indirect_probes = false;
-    std::wstring scene_name, project_name, status, timing, fallback;
+    std::wstring scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     platform::SystemLoad system_load;
     renderer::FrameOptions frame;
     renderer::PassTimings timings;
@@ -157,8 +184,11 @@ struct Workspace::State {
     scene::Camera authored_camera;
     scene::Project project;
     std::filesystem::path active_scene;
+    std::vector<std::filesystem::path> closed_scene_tabs;
     scene::AssetId asset = 0;
     std::vector<OutlinerRow> outliner;
+    std::vector<SceneTexture> scene_textures;
+    std::optional<std::pair<scene::EntityId, unsigned>> reveal_texture;
     std::vector<std::size_t> visible_objects, visible_assets, visible_logs;
     float outliner_y = 0, details_y = 0, assets_y = 0, log_y = 0, menu_y = 0;
     std::wstring outliner_search, asset_search, log_search, menu_search, log_subsystem;

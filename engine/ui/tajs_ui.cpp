@@ -485,25 +485,27 @@ bool DrawList::visible(Rect bounds, Color color) const {
     return color.a > 0 && !intersect(bounds, clip()).empty();
 }
 
-void DrawList::rectangle(Rect bounds, Color color, float radius) {
-    if (visible(bounds, color)) {
+void DrawList::rectangle(Rect bounds, Color color, float radius, Color stroke) {
+    if (visible(bounds, color) || visible(bounds, stroke)) {
         const auto maximum = std::min(bounds.width, bounds.height) * .5f;
         commands_.push_back({.type = DrawType::Rectangle, .bounds = bounds, .clip = clip(), .color = color,
+                             .radius = std::clamp(radius, 0.0f, maximum), .stroke = stroke});
+    }
+}
+
+void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float radius) {
+    if (texture && visible(bounds, color)) {
+        const auto maximum = std::min(bounds.width, bounds.height) * .5f;
+        commands_.push_back({.type = DrawType::Image, .bounds = bounds, .clip = clip(),
+                             .color = color, .texture = texture, .uv = uv,
                              .radius = std::clamp(radius, 0.0f, maximum)});
     }
 }
 
-void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color) {
-    if (texture && visible(bounds, color)) {
-        commands_.push_back({.type = DrawType::Image, .bounds = bounds, .clip = clip(),
-                             .color = color, .texture = texture, .uv = uv});
-    }
-}
-
-void DrawList::text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold) {
+void DrawList::text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold, Font font) {
     if (!text.empty() && size > 0 && visible(bounds, color)) {
         commands_.push_back({.type = DrawType::Text, .bounds = bounds, .clip = clip(), .color = color,
-                             .text = std::wstring(text), .font_size = size, .semibold = semibold});
+                             .text = std::wstring(text), .font_size = size, .semibold = semibold, .font = font});
     }
 }
 

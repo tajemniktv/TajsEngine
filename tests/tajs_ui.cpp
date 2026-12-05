@@ -31,18 +31,21 @@ void draw_list() {
     list.push_clip({10, 10, 100, 100});
     list.push_clip({50, 60, 90, 80});
     list.rectangle({0, 0, 30, 30}, rgb(0xffffff));
-    list.image({20, 40, 100, 100}, 42, {0.25f, 0, 0.5f, 1});
+    list.image({20, 40, 100, 100}, 42, {0.25f, 0, 0.5f, 1}, rgb(0xffffff), 8);
     list.text({18, 70, 80, 20}, L"Surface", 14, rgb(0xccaaff), true);
     list.pop_clip();
-    list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0.5f));
+    const auto stroke = rgb(0xcaaaef, 0.75f);
+    list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0), 9, stroke);
     const auto commands = list.commands();
     expect(commands.size() == 3, "only visible draw commands survive clipping");
     expect(commands[0].type == DrawType::Image && commands[0].texture == 42 &&
            commands[0].bounds == Rect{20, 40, 100, 100} && commands[0].clip == Rect{50, 60, 60, 50} &&
-           commands[0].uv == Rect{0.25f, 0, 0.5f, 1}, "clip preserves image mapping");
+           commands[0].uv == Rect{0.25f, 0, 0.5f, 1} && commands[0].radius == 8, "clip preserves rounded image mapping");
     expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold,
            "text owns the text run and weight");
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
+    expect(commands[2].radius == 9 && commands[2].stroke == stroke && commands[2].color.a == 0,
+           "a stroke remains visible and independently colored over a transparent fill");
 }
 
 void text_editing() {

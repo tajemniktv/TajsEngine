@@ -107,7 +107,7 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
     if (!focus_viewport && (content_drawer || preferences.output_log_visible || diagnostics)) {
         const bool log = preferences.output_log_visible;
         const int minimum = log || diagnostics ? Layout::minimum_output_log : Layout::minimum_assets;
-        const int maximum = std::max(minimum, bottom - top - Layout::viewport_bar_height - Layout::viewport_footer_height -
+        const int maximum = std::max(minimum, bottom - top - 2 * Layout::viewport_inset -
                                      Layout::minimum_viewport_height - Layout::gap - Layout::drawer_tab_height);
         const int height = std::clamp(log || diagnostics ? preferences.output_log_height : preferences.assets_height,
                                       minimum, maximum);
@@ -125,11 +125,9 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
         result.drawer_tabs = {viewport_left, bottom - Layout::drawer_tab_height, viewport_right, bottom};
         view_end = result.drawer_tabs.top - Layout::gap;
     }
-    result.view_header = {viewport_left, top, viewport_right, top + Layout::viewport_bar_height};
-    const int footer_top = view_end - Layout::viewport_footer_height;
-    result.viewport = {viewport_left + Layout::viewport_inset, result.view_header.bottom,
-                       viewport_right - Layout::viewport_inset, footer_top};
-    result.view_footer = {viewport_left, footer_top, viewport_right, view_end};
+    result.viewport_frame = {viewport_left, top, viewport_right, view_end};
+    result.viewport = {viewport_left + Layout::viewport_inset, top + Layout::viewport_inset,
+                       viewport_right - Layout::viewport_inset, view_end - Layout::viewport_inset};
     return result;
 }
 

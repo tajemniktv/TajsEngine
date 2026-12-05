@@ -58,6 +58,7 @@ constexpr Color rgb(std::uint32_t packed, float alpha = 1) {
 
 using TextureId = std::uint64_t;
 enum class DrawType { Rectangle, Image, Text };
+enum class Font { Interface, Symbol };
 
 struct DrawCommand {
     DrawType type;
@@ -70,6 +71,8 @@ struct DrawCommand {
     float font_size = 0;
     bool semibold = false;
     float radius = 0;
+    Color stroke{0, 0, 0, 0};
+    Font font = Font::Interface;
 };
 
 // Commands retain painter order. Backends can batch compatible adjacent items.
@@ -78,9 +81,10 @@ public:
     void clear();
     void push_clip(Rect bounds);
     void pop_clip();
-    void rectangle(Rect bounds, Color color, float radius = 0);
-    void image(Rect bounds, TextureId texture, Rect uv = {0, 0, 1, 1}, Color color = {1, 1, 1, 1});
-    void text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold = false);
+    void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {0, 0, 0, 0});
+    void image(Rect bounds, TextureId texture, Rect uv = {0, 0, 1, 1}, Color color = {1, 1, 1, 1}, float radius = 0);
+    void text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold = false,
+              Font font = Font::Interface);
     std::span<const DrawCommand> commands() const { return commands_; }
 
 private:

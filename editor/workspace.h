@@ -64,6 +64,7 @@ public:
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
     void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
+    void hide_project_scene_tab(const std::filesystem::path &scene);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();
     void toggle_output_log();

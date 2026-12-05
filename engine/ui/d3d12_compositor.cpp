@@ -31,6 +31,8 @@ struct Vertex {
     Color color;
     std::uint32_t mode;
     float half_width, half_height, radius;
+    Color stroke;
+    float corner_x, corner_y;
 };
 
 struct Batch {
@@ -112,7 +114,9 @@ struct D3D12Compositor::Impl {
             {"TEXCOORD", 0, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"COLOR", 0, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
             {"TEXCOORD", 1, DXGI_FORMAT_R32_UINT, 0, offsetof(Vertex, mode), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
-            {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, half_width), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
+            {"TEXCOORD", 2, DXGI_FORMAT_R32G32B32_FLOAT, 0, offsetof(Vertex, half_width), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"COLOR", 1, DXGI_FORMAT_R32G32B32A32_FLOAT, 0, offsetof(Vertex, stroke), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0},
+            {"TEXCOORD", 3, DXGI_FORMAT_R32G32_FLOAT, 0, offsetof(Vertex, corner_x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0}
         };
         const auto vs = graphics::load_shader(shaders / L"UiCompositeVertex.dxil");
         const auto ps = graphics::load_shader(shaders / L"UiCompositePixel.dxil");
@@ -149,7 +153,8 @@ struct D3D12Compositor::Impl {
     }
 
     void emit(Rect dest, Rect uv, Color color, std::uint32_t mode,
-              unsigned descriptor, D3D12_RECT clip, float x_scale, float y_scale, float radius = 0) {
+              unsigned descriptor, D3D12_RECT clip, float x_scale, float y_scale, float radius = 0,
+              Color stroke = {0, 0, 0, 0}) {
         if (dest.width <= 0 || dest.height <= 0 || clip.left >= clip.right || clip.top >= clip.bottom) return;
         const auto first = static_cast<unsigned>(vertices.size());
         const float l = dest.x * x_scale - 1;
@@ -158,13 +163,13 @@ struct D3D12Compositor::Impl {
         const float b = t - dest.height * y_scale;
         const float u = uv.x + uv.width;
         const float v = uv.y + uv.height;
-        const auto vertex = [&](float x, float y, float u, float v) {
-            return Vertex{x, y, u, v, color, mode, dest.width * .5f, dest.height * .5f, radius};
+        const auto vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y) {
+            return Vertex{x, y, u, v, color, mode, dest.width * .5f, dest.height * .5f, radius, stroke, corner_x, corner_y};
         };
-        const auto tl = vertex(l, t, uv.x, uv.y);
-        const auto tr = vertex(r, t, u, uv.y);
-        const auto bl = vertex(l, b, uv.x, v);
-        const auto br = vertex(r, b, u, v);
+        const auto tl = vertex(l, t, uv.x, uv.y, -1, -1);
+        const auto tr = vertex(r, t, u, uv.y, 1, -1);
+        const auto bl = vertex(l, b, uv.x, v, -1, 1);
+        const auto br = vertex(r, b, u, v, 1, 1);
         vertices.insert(vertices.end(), {tl, tr, br, tl, br, bl});
         if (!batches.empty() && batches.back().descriptor == descriptor && same_rect(batches.back().clip, clip)) {
             batches.back().count += 6;
@@ -244,12 +249,13 @@ struct D3D12Compositor::Impl {
                 const auto binding = std::ranges::find(images, draw.texture, &ImageBinding::id);
                 if (binding != images.end() && binding->resource) {
                     const auto mode = binding->format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3u : image_mode;
+                    // Keep sampled subrect UVs independent of the rectangle's corner shape.
                     emit(draw.bounds, draw.uv, draw.color, mode, 1 + static_cast<unsigned>(binding - images.begin()),
-                         scissors(draw.clip, scale, width, height), x_scale, y_scale);
+                         scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius);
                 }
             } else {
-                emit(draw.bounds, {0, 0, 1, 1}, draw.color, draw.radius > 0 ? rounded_mode : 0, 0,
-                     scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius);
+                emit(draw.bounds, {0, 0, 1, 1}, draw.color, draw.radius > 0 || draw.stroke.a > 0 ? rounded_mode : 0, 0,
+                     scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius, draw.stroke);
             }
         }
         if (vertices.empty()) {

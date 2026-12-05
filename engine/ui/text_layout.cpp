@@ -10,16 +10,24 @@ namespace tajs::ui {
 namespace {
 using Microsoft::WRL::ComPtr;
 using graphics::check;
-using LayoutKey = std::tuple<std::wstring, float, float, float, bool>;
+using LayoutKey = std::tuple<std::wstring, float, float, float, bool, Font>;
 
 struct Cache {
     ComPtr<IDWriteFactory> factory;
-    std::map<std::pair<float, bool>, ComPtr<IDWriteTextFormat>> formats;
+    std::map<std::tuple<float, bool, Font>, ComPtr<IDWriteTextFormat>> formats;
     std::map<LayoutKey, ComPtr<IDWriteTextLayout>> layouts;
     TextLayoutStats stats;
+    const wchar_t *symbol_family = L"Segoe MDL2 Assets";
     Cache() {
         check(DWriteCreateFactory(DWRITE_FACTORY_TYPE_SHARED, __uuidof(IDWriteFactory),
                                  reinterpret_cast<IUnknown **>(factory.GetAddressOf())), "Initialize DirectWrite");
+        ComPtr<IDWriteFontCollection> fonts;
+        UINT32 index = 0;
+        BOOL has_fluent = FALSE;
+        if (SUCCEEDED(factory->GetSystemFontCollection(fonts.GetAddressOf())) &&
+            SUCCEEDED(fonts->FindFamilyName(L"Segoe Fluent Icons", &index, &has_fluent)) && has_fluent) {
+            symbol_family = L"Segoe Fluent Icons";
+        }
     }
 };
 
@@ -41,23 +49,24 @@ std::vector<DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout &layout, std::siz
 IDWriteFactory &text_factory() { return *cache().factory.Get(); }
 TextLayoutStats text_layout_stats() { return cache().stats; }
 
-ComPtr<IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font, bool semibold) {
+ComPtr<IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size, bool semibold, Font font) {
     auto &data = cache();
-    LayoutKey key{std::wstring(text), std::max(1.f, size.width), std::max(1.f, size.height), font, semibold};
+    LayoutKey key{std::wstring(text), std::max(1.f, size.width), std::max(1.f, size.height), font_size, semibold, font};
     if (const auto found = data.layouts.find(key); found != data.layouts.end()) {
         ++data.stats.hits;
         return found->second;
     }
     const auto begin = std::chrono::steady_clock::now();
     if (data.layouts.size() >= 1024) data.layouts.clear();
-    const auto [format, added] = data.formats.try_emplace(std::pair{font, semibold});
+    const auto [format, added] = data.formats.try_emplace(std::tuple{font_size, semibold, font});
     if (added) {
-        check(data.factory->CreateTextFormat(L"Segoe UI", nullptr,
+        check(data.factory->CreateTextFormat(font == Font::Symbol ? data.symbol_family : L"Segoe UI", nullptr,
               semibold ? DWRITE_FONT_WEIGHT_SEMI_BOLD : DWRITE_FONT_WEIGHT_NORMAL,
-              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font, L"", format->second.GetAddressOf()),
+              DWRITE_FONT_STYLE_NORMAL, DWRITE_FONT_STRETCH_NORMAL, font_size, L"", format->second.GetAddressOf()),
               "Create UI text format");
         format->second->SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
         format->second->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+        if (font == Font::Symbol) format->second->SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
     }
     ComPtr<IDWriteTextLayout> layout;
     check(data.factory->CreateTextLayout(text.data() ? text.data() : L"", static_cast<UINT32>(text.size()),

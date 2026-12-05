@@ -19,7 +19,7 @@ enum class Action : unsigned {
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
     ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
     SelectObject = 400, CommitField, SetOutput = 403, SetTechnique, CommitExposure,
-    CommitRenderParameter = 407, OpenProjectScene,
+    CommitRenderParameter = 407, OpenProjectScene, CloseProjectSceneTab,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
     ResetMaterial = 611, CommitMaterialProperty = 621, ToggleTransformSpace = 630, ToggleDiagnostics,

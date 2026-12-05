@@ -18,8 +18,8 @@ using scene::MaterialPropertyUnit;
 
 namespace {
 
+constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
 constexpr std::array shape_names{L"Box", L"Column", L"Mesh", L"Point light", L"Spotlight", L"Group"};
-constexpr std::array shape_glyphs{L"\u25a1", L"\u25cb", L"\u25c7", L"\u2600", L"\u25b3", L"\u25a8"};
 constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference", L"Camera"};
 constexpr std::array field_names{
     L"Name", L"X", L"Y", L"Z", L"Width", L"Height", L"Depth", L"Roughness", L"Metallic",
@@ -40,6 +40,10 @@ std::wstring color_code(DirectX::XMFLOAT3 color) {
     return std::format(L"#{:02X}{:02X}{:02X}", convert(color.x), convert(color.y), convert(color.z));
 }
 
+Color display_swatch(const std::wstring &hex) {
+    return ui::rgb(static_cast<unsigned>(std::wcstoul(hex.c_str() + 1, nullptr, 16)));
+}
+
 std::wstring level_label(core::LogLevel level) {
     constexpr std::array labels{L"Debug", L"Info", L"Warning", L"Error", L"Off"};
     return labels[static_cast<unsigned>(level)];
@@ -56,7 +60,10 @@ std::wstring log_line(const core::LogRecord &record) {
 void Workspace::State::refresh_outliner() {
     visible_objects.clear();
     for (std::size_t i = 0; i < outliner.size(); ++i) {
-        if (matches(outliner[i].name, outliner_search)) visible_objects.push_back(i);
+        const auto &row = outliner[i];
+        if (outliner_filter == OutlinerFilter::Visible && row.hidden) continue;
+        if (outliner_filter == OutlinerFilter::Hidden && !row.hidden) continue;
+        if (matches(row.name, outliner_search)) visible_objects.push_back(i);
     }
     request();
 }
@@ -64,13 +71,25 @@ void Workspace::State::refresh_outliner() {
 void Workspace::set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden) {
     auto &s = *state_;
     s.outliner.clear();
+    s.scene_textures.clear();
+    s.reveal_texture.reset();
     s.outliner.reserve(document.objects.size() + 1);
-    s.outliner.push_back({0, light_selection, 0, L"Directional light", L"\u2600", sun_hidden});
+    s.outliner.push_back({0, light_selection, 0, L"Directional light", std::nullopt, {}, sun_hidden});
     for (const auto &entry : scene_outliner(document)) {
         const auto &object = document.objects[entry.object];
         const auto shape = static_cast<unsigned>(object.shape);
         auto title = object.name.empty() ? std::wstring(shape_names[shape]) + L" " + std::to_wstring(entry.object + 1) : wide(object.name);
-        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), shape_glyphs[shape],
+        if (scene::has_geometry(object.shape)) {
+            for (unsigned i = first_texture_property; i < scene::material_property_count; ++i) {
+                const auto property = static_cast<MaterialProperty>(i);
+                if (!scene::material_texture(object, property).image) continue;
+                const auto &source = scene::material_texture_source(object, property);
+                s.scene_textures.push_back({object.id, static_cast<int>(entry.object), i,
+                    source.empty() ? L"Embedded image" : source.filename().wstring(),
+                    std::format(L"{} \u00b7 {}", title, scene::material_properties[i].label)});
+            }
+        }
+        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), object.shape, object.material.base_color,
                               entry.object < hidden.size() && hidden[entry.object] != 0});
     }
     s.refresh_outliner();
@@ -78,25 +97,89 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
 
 void Workspace::State::build_outliner(Item &root, Box b) {
     auto &dock = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
-    label(dock, "outliner.title", {12, 6, b.width - 97, 29}, L"Outliner", text, true);
-    label(dock, "outliner.count", {b.width - 90, 6, 82, 29}, std::format(L"{} objects", outliner.size()), muted);
-    edit_field(dock, "outliner.search", {10, 40, b.width - 20, 26}, L"Find objects", outliner_search,
-               [this](std::wstring value) { outliner_search = std::move(value); outliner_y = 0; refresh_outliner(); }, true, true);
+    auto &heading = label(dock, "outliner.title", {10, 5, b.width - 51, 29}, L"Outliner", text, true);
+    heading.on_paint = [](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        draw_icon(out, {b.x, b.y, 18, b.height}, Icon::Hierarchy, muted);
+        caption(out, {b.x + 26, b.y, b.width - 26, b.height}, self.label, text, true);
+    };
+    auto &more = button(dock, "outliner.more", {b.width - 36, 6, 26, 26}, L"Outliner actions", [this, b] {
+        open_menu("menu.outliner.actions", {b.right() - 36, b.y + 6, 26, 26}, {
+            {"outliner.action.add", L"Add object", [this] { send({Action::AddMenu}); }},
+            {"outliner.action.show_all", L"Show all objects", [this] { send({Action::ShowAllObjects}); }},
+        });
+    });
+    style_button(more, Icon::More, false, true, true);
+    tooltips[more.id] = more.label;
+    auto search_icon = node("", Role::None, {9, 39, 18, 26});
+    search_icon.on_paint = [](const Item &self, DrawList &out) { draw_icon(out, self.bounds, Icon::Search, muted, 14); };
+    dock.add(std::move(search_icon));
+    edit_field(dock, "outliner.search", {29, 39, b.width - 66, 26}, L"Find objects", outliner_search,
+               [this](std::wstring value) {
+                   outliner_search = std::move(value);
+                   outliner_y = 0;
+                   expand_objects = true;
+                   refresh_outliner();
+               }, true, true);
+    auto &filter = button(dock, "outliner.filter", {b.width - 35, 39, 26, 26}, L"Filter by viewport visibility", [this, b] {
+        std::vector<MenuItem> items;
+        constexpr std::array names{L"All objects", L"Visible objects", L"Hidden objects"};
+        for (unsigned i = 0; i < names.size(); ++i) {
+            const auto choice = static_cast<OutlinerFilter>(i);
+            items.push_back({key("outliner.filter", i), names[i], [this, choice] {
+                outliner_filter = choice;
+                outliner_y = 0;
+                expand_objects = true;
+                refresh_outliner();
+            }});
+        }
+        open_menu("menu.outliner.filter", {b.right() - 35, b.y + 39, 26, 26}, std::move(items));
+    });
+    style_button(filter, Icon::Filter, outliner_filter != OutlinerFilter::All, true);
+    tooltips[filter.id] = filter.label;
+
+    auto &scene_root = button(dock, "outliner.root", {8, 72, b.width - 16, 27}, L"Scene", [this] {
+        expand_objects = !expand_objects;
+        outliner_y = 0;
+        request();
+    }, true, false, Role::Toggle, expand_objects ? L"Expanded" : L"Collapsed");
+    scene_root.actions.push_back(ui::Action::Expand);
+    scene_root.actions.push_back(ui::Action::Collapse);
+    const auto activate_root = scene_root.on_action;
+    scene_root.on_action = [this, activate_root](Item &self, ui::Action action, std::wstring_view value) {
+        if (action != ui::Action::Expand && action != ui::Action::Collapse) return activate_root(self, action, value);
+        expand_objects = action == ui::Action::Expand;
+        outliner_y = 0;
+        request();
+        return true;
+    };
+    scene_root.on_paint = [open = expand_objects](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        if (self.hovered || self.focused) surface(out, b, field, self.focused);
+        draw_icon(out, {b.x, b.y, 22, b.height}, open ? Icon::ChevronDown : Icon::ChevronRight, muted, 12);
+        caption(out, {b.x + 24, b.y, 51, b.height}, self.label);
+    };
+    const auto shown = visible_objects.size();
+    auto count = shown == outliner.size() ? std::format(L"{} objects", shown)
+                                         : std::format(L"{} of {} objects", shown, outliner.size());
+    label(dock, "outliner.count", {74, 72, b.width - 86, 27}, std::move(count), muted);
     constexpr float row_height = 28;
-    const Box view{6, 73, b.width - 17, std::max(0.0f, b.height - 117)};
-    const float content = static_cast<float>(visible_objects.size()) * row_height;
+    const Box view{6, 102, b.width - 17, std::max(0.0f, b.height - 145)};
+    const auto count_rows = expand_objects ? shown : 0;
+    const float content = static_cast<float>(count_rows) * row_height;
     auto &list = scroll(dock, "outliner.entities", view, L"Scene hierarchy", outliner_y, content);
     list.role = Role::Tree;
-    if (visible_objects.empty()) label(list, "outliner.empty", {5, 0, view.width - 10, row_height}, L"No matching objects", muted);
-    const auto range = visible_items(visible_objects.size(), row_height, outliner_y, view.height);
+    if (expand_objects && shown == 0) label(list, "outliner.empty", {18, 0, view.width - 26, row_height}, L"No matching objects", muted);
+    const auto range = visible_items(count_rows, row_height, outliner_y, view.height);
+    constexpr std::array icons{Icon::Box, Icon::Box, Icon::Mesh, Icon::Light, Icon::Spot, Icon::Group};
     for (std::size_t i = range.begin; i < range.end; ++i) {
         const auto &row = outliner[visible_objects[i]];
         const float y = static_cast<float>(i) * row_height - outliner_y;
-        const auto inset = std::min(row.depth, 9U) * 10.0f;
+        const auto inset = 15.0f + std::clamp(std::min(row.depth, 9U) * 12.0f, 0.0f, std::max(0.0f, view.width - 115));
         const auto select = [this, index = row.object, id = row.entity](Action action) {
             send({action, index, {}, 0, id}, true);
         };
-        auto &widget = button(list, key("outliner.entity", row.entity), {inset, y, view.width - inset - 31, row_height - 2},
+        auto &widget = button(list, key("outliner.entity", row.entity), {inset, y, view.width - inset, row_height - 2},
                               row.name, [select] { select(Action::SelectObject); }, true, selection == row.object,
                               Role::TreeItem, row.hidden ? L"Hidden" : L"Visible");
         auto handler = widget.on_input;
@@ -111,7 +194,7 @@ void Workspace::State::build_outliner(Item &root, Box b) {
                                  [select] { select(Action::ToggleObjectVisibility); }});
                 items.push_back({"outliner.context.all", L"Show all objects", [this] { send({Action::ShowAllObjects}); }});
                 if (row.object >= 0) {
-                    items.push_back({"outliner.context.parent", L"Set parent…", [select] {
+                    items.push_back({"outliner.context.parent", L"Set parent\u2026", [select] {
                         select(Action::SelectObject);
                         select(Action::ChooseParent);
                     }});
@@ -129,21 +212,19 @@ void Workspace::State::build_outliner(Item &root, Box b) {
             }
             return handler(self, event);
         };
-        widget.on_paint = [current = selection == row.object, glyph = row.glyph](const Item &self, DrawList &out) {
+        const auto glyph = row.shape ? icons[static_cast<unsigned>(*row.shape)] : Icon::Sun;
+        widget.on_paint = [current = selection == row.object, glyph](const Item &self, DrawList &out) {
             const auto b = self.bounds;
-            if (current || self.hovered) surface(out, b, selected, self.focused);
-            caption(out, {b.x + 8, b.y, 18, b.height}, glyph, muted);
-            caption(out, {b.x + 26, b.y, b.width - 31, b.height}, self.label, self.value == L"Hidden" ? muted : text);
+            if (current || self.hovered || self.focused) surface(out, b, current ? selected : field, current || self.focused);
+            draw_icon(out, {b.x + 4, b.y, 22, b.height}, glyph, muted, 15);
+            caption(out, {b.x + 32, b.y, b.width - 64, b.height}, self.label, self.value == L"Hidden" ? muted : text);
         };
         auto &visibility = button(list, key("outliner.visibility", row.entity), {view.width - 29, y, 26, row_height - 2},
                                   row.hidden ? L"Show " + row.name : L"Hide " + row.name,
                                   [select] { select(Action::ToggleObjectVisibility); }, true, false, Role::Toggle,
                                   row.hidden ? L"Off" : L"On");
-        visibility.on_paint = [hidden = row.hidden](const Item &self, DrawList &out) {
-            if (self.hovered || self.focused) surface(out, self.bounds, selected, self.focused);
-            caption(out, {self.bounds.x + 6, self.bounds.y, 18, self.bounds.height},
-                    hidden ? L"\u2298" : L"\u25c9", hidden ? muted : live);
-        };
+        style_button(visibility, row.hidden ? Icon::EyeOff : Icon::Eye, false, true, true);
+        tooltips[visibility.id] = visibility.label;
     }
     scrollbar(dock, "outliner.scroll", {b.width - 11, view.y, 10, view.height}, outliner_y, content);
     command(dock, {9, b.height - 34, 68, 25}, L"Add", Action::AddMenu);
@@ -209,7 +290,12 @@ void Workspace::update_drag(DirectX::XMFLOAT3 position, bool dirty) {
 
 void Workspace::State::build_details(Item &root, Box b) {
     auto &dock = region(root, "dock.details", Role::Panel, b, L"Details");
-    label(dock, "details.title", {12, 5, b.width - 24, 29}, L"Details", text, true);
+    auto &heading = label(dock, "details.title", {10, 5, b.width - 22, 29}, L"Details", text, true);
+    heading.on_paint = [](const Item &self, DrawList &out) {
+        const auto b = self.bounds;
+        draw_icon(out, {b.x, b.y, 18, b.height}, Icon::List, muted);
+        caption(out, {b.x + 26, b.y, b.width - 26, b.height}, self.label, text, true);
+    };
     if (selection == no_selection) {
         label(dock, "details.empty", {12, 42, b.width - 24, 27}, L"Select an object to inspect it.", muted);
         return;
@@ -231,29 +317,31 @@ void Workspace::State::build_details(Item &root, Box b) {
             default: return 4U;
         }
     };
-    constexpr float row = 29;
-    constexpr float disclosure = 32;
-    const auto material_height = [&](unsigned section) {
-        float extent = 0;
-        if (sections[section]) {
-            for (unsigned i = 0; i < scene::material_property_count; ++i) {
-                if (section_id(static_cast<MaterialProperty>(i)) != section) continue;
-                const auto kind = scene::material_properties[i].kind;
-                extent += kind == MaterialPropertyKind::Texture ? row + 10 : kind == MaterialPropertyKind::Color ? row * 2 : row;
-            }
-        }
-        return disclosure + extent;
-    };
-    float extent = 46 + disclosure + (sections[0] ? row : 0);
-    if (geometry) extent += disclosure + (sections[1] ? row : 0) + material_height(3) + material_height(4) + material_height(5);
-    if (directional || lit) extent += disclosure + (sections[2] ? row * (spot ? 7.0f : lit ? 5.0f : 3.0f) : 0);
+    constexpr float row = 28;
+    constexpr float texture_row = 37;
+    constexpr float disclosure = 33;
+    constexpr float material_banner = 47;
+    constexpr float identity = 32;
+    std::array<float, 6> body{row, row, row * (spot ? 7.0f : lit ? 4.0f : 2.0f)};
+    for (unsigned i = 0; i < scene::material_property_count; ++i) {
+        const auto &property = scene::material_properties[i];
+        body[section_id(static_cast<MaterialProperty>(i))] += property.kind == MaterialPropertyKind::Texture ? texture_row : row;
+    }
+    const auto section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0f); };
+    float extent = identity + section_height(0);
+    if (geometry) extent += section_height(1) + material_banner + section_height(3) + section_height(4) + section_height(5);
+    if (directional || lit) extent += section_height(2);
     const Box view{10, 42, b.width - 22, std::max(0.0f, b.height - (geometry ? 79 : 48))};
+    if (geometry && reveal_texture && reveal_texture->first == entity) {
+        const auto textures_y = identity + section_height(0) + section_height(1) + material_banner + section_height(3) + section_height(4);
+        const auto property_y = textures_y + disclosure + (reveal_texture->second - first_texture_property) * texture_row;
+        details_y = std::max(textures_y, property_y - view.height * .35f);
+        reveal_texture.reset();
+    }
     auto &list = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
     const float w = view.width - 8;
     float y = -details_y;
     const auto tag = directional ? L"Directional light" : shape_names[static_cast<unsigned>(object->shape)];
-    label(list, "details.kind", {4, y, w - 6, 24}, tag, muted);
-    y += 24;
     const auto property_field = [&](Field id, Box b, std::wstring title = {}) {
         const auto index = static_cast<unsigned>(id);
         if (title.empty()) title = field_names[index];
@@ -261,13 +349,31 @@ void Workspace::State::build_details(Item &root, Box b) {
                    [this, entity, index](std::wstring value) { send({Action::CommitField, static_cast<int>(index), std::move(value), 0, entity}, true); });
     };
     if (object) {
-        property_field(Field::Name, {3, y, w - 6, 25});
-        y += 29;
+        const float tag_width = std::clamp(TextLine(tag, 24).width() + 14.0f, 48.0f, w * .50f);
+        property_field(Field::Name, {1, y, w - tag_width - 7, 25});
+        auto &kind = label(list, "details.kind", {w - tag_width, y, tag_width, 25}, tag, muted);
+        kind.on_paint = [](const Item &self, DrawList &out) {
+            const auto b = self.bounds;
+            surface(out, b, header, true);
+            caption(out, {b.x + 7, b.y, b.width - 13, b.height}, self.label, muted);
+        };
+    } else {
+        label(list, "details.kind", {4, y, w - 6, 24}, tag, muted);
     }
+    y += identity;
     const auto section = [&](unsigned index, std::wstring title) {
-        auto &widget = button(list, key("details.disclosure", index), {0, y, w, 27}, std::move(title),
+        auto card = node("", Role::None, {0, y, w, section_height(index) - 4});
+        card.on_paint = [](const Item &self, DrawList &out) { surface(out, self.bounds, header, true); };
+        list.add(std::move(card));
+        auto &widget = button(list, key("details.disclosure", index), {2, y + 2, w - 4, 25}, std::move(title),
                               [this, index] { sections[index] = !sections[index]; request(); }, true, false,
-                              Role::Toggle, sections[index] ? L"\u2304" : L"\u203a");
+                              Role::Toggle, sections[index] ? L"Expanded" : L"Collapsed");
+        widget.on_paint = [open = sections[index]](const Item &self, DrawList &out) {
+            const auto b = self.bounds;
+            surface(out, b, self.hovered || self.focused ? selected : field, self.focused);
+            draw_icon(out, {b.x + 2, b.y, 22, b.height}, open ? Icon::ChevronDown : Icon::ChevronRight, text, 12);
+            caption(out, {b.x + 25, b.y, b.width - 31, b.height}, self.label, text, true);
+        };
         widget.actions.push_back(ui::Action::Expand);
         widget.actions.push_back(ui::Action::Collapse);
         const auto normal = widget.on_action;
@@ -316,6 +422,14 @@ void Workspace::State::build_details(Item &root, Box b) {
         }
     }
     if (geometry) {
+        auto &material = label(list, "details.material.title", {1, y + 2, w - 2, 36}, L"Material", text, true);
+        material.on_paint = [fill = display_swatch(color_code(object->material.base_color))](const Item &self, DrawList &out) {
+            const auto b = self.bounds;
+            surface(out, b, panel, true);
+            surface(out, {b.x + 5, b.y + 5, 26, 26}, fill, true);
+            caption(out, {b.x + 41, b.y, b.width - 47, b.height}, self.label, text, true);
+        };
+        y += material_banner;
         constexpr std::array section_names{L"Surface", L"Optics", L"Textures"};
         for (unsigned group = 3; group <= 5; ++group) {
             if (!section(group, section_names[group - 3])) continue;
@@ -346,42 +460,40 @@ void Workspace::State::build_details(Item &root, Box b) {
                     label(list, prefix + ".label", {39, y, w - 131, 17}, title, color);
                     label(list, prefix + ".source", {39, y + 16, w - 131, 17},
                           set ? source.empty() ? L"Embedded image" : source.filename().wstring() : L"No image", muted);
-                    button(list, prefix + ".choose", {w - 89, y + 4, 26, 25}, L"\u2026",
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ChooseTexture)); }, available).value = L"Choose " + title;
+                    auto &choose = button(list, prefix + ".choose", {w - 89, y + 4, 26, 25}, L"Choose " + title,
+                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ChooseTexture)); }, available);
+                    style_button(choose, Icon::FolderOpen, false, true, true);
+                    tooltips[choose.id] = choose.label;
                     if (set) tooltips[prefix + ".choose"] = std::format(L"{} (UV {})",
                         source.empty() ? L"Embedded image" : source.wstring(), binding.texcoord);
-                    button(list, prefix + ".clear", {w - 59, y + 4, 26, 25}, L"\u00d7",
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ClearTexture)); }, available && set).value = L"Clear " + title;
-                    button(list, prefix + ".reset", {w - 29, y + 4, 26, 25}, L"\u21ba",
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ResetTexture)); }, available && overridden).value = L"Reset " + title;
-                    y += row + 10;
+                    auto &clear = button(list, prefix + ".clear", {w - 59, y + 4, 26, 25}, L"Clear " + title,
+                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ClearTexture)); }, available && set);
+                    style_button(clear, Icon::Close, false, true, true);
+                    tooltips[clear.id] = clear.label;
+                    auto &reset = button(list, prefix + ".reset", {w - 29, y + 4, 26, 25}, L"Reset " + title,
+                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ResetTexture)); }, available && overridden);
+                    style_button(reset, Icon::Reset, false, true, true);
+                    tooltips[reset.id] = reset.label;
+                    y += texture_row;
                     continue;
                 }
                 const auto value = scene::material_property_value(*object, property);
                 if (const auto *rgb = std::get_if<DirectX::XMFLOAT3>(&value)) {
                     const auto hex = color_code(*rgb);
                     label(list, prefix + ".label", {4, y, w - 114, 25}, title, color);
-                    const auto fill = ui::rgb(static_cast<unsigned>(std::wcstoul(hex.c_str() + 1, nullptr, 16)));
-                    auto &swatch = button(list, prefix + ".color", {w - 104, y, 101, 25}, hex,
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::PickColor)); }, available);
-                    swatch.value = title;
-                    swatch.on_paint = [fill](const Item &self, DrawList &out) {
+                    auto &swatch = button(list, prefix + ".color", {w - 104, y, 101, 25}, title,
+                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::PickColor)); }, available, false, Role::Button, hex);
+                    tooltips[swatch.id] = L"Edit " + title;
+                    swatch.on_paint = [fill = display_swatch(hex)](const Item &self, DrawList &out) {
                         auto b = self.bounds;
-                        caption(out, {b.x, b.y, b.width - 32, b.height}, self.label);
-                        surface(out, {b.x + b.width - 30, b.y + 4, 28, b.height - 8}, fill, true);
+                        surface(out, b, self.hovered ? selected : field, self.focused);
+                        surface(out, {b.x + 4, b.y + 4, 24, b.height - 8}, fill, true);
+                        caption(out, {b.x + 34, b.y, b.width - 39, b.height}, self.value, self.enabled ? text : muted);
                     };
-                    const std::array components{rgb->x, rgb->y, rgb->z};
-                    constexpr std::array channels{L"red", L"green", L"blue"};
-                    y += row;
-                    for (unsigned channel = 0; channel < components.size(); ++channel) {
-                        const auto cell = w / 3;
-                        edit_field(list, key(prefix, channel), {4 + channel * cell, y, cell - 8, 25},
-                                   title + L" " + channels[channel], number(components[channel]),
-                                   [commit, channel](std::wstring value) { commit(channel, std::move(value)); }, available);
-                    }
                 } else if (const auto *toggle = std::get_if<bool>(&value)) {
-                    button(list, prefix, {0, y, w, 25}, title, [commit, next = !*toggle] { commit(0, next ? L"true" : L"false"); },
-                           available, false, Role::Toggle, *toggle ? L"On" : L"Off");
+                    button(list, prefix, {2, y, w - 4, 25}, title,
+                        [commit, next = !*toggle] { commit(0, next ? L"true" : L"false"); },
+                        available, false, Role::Toggle, *toggle ? L"On" : L"Off");
                 } else if (const auto *number_value = std::get_if<float>(&value)) {
                     const bool scrubbable = metadata.range == MaterialPropertyRange::UnitInterval && w >= 220;
                     label(list, prefix + ".label", {4, y, scrubbable ? w * .48f : w - 106, 25}, title, color);
@@ -423,63 +535,195 @@ void Workspace::State::refresh_assets() {
     for (std::size_t i = 0; i < project.assets.size(); ++i) {
         if (matches(project.assets[i].source.filename().wstring(), asset_search)) visible_assets.push_back(i);
     }
-    if (std::ranges::none_of(visible_assets, [this](auto i) { return project.assets[i].id == asset; })) asset = 0;
+    if (content_scope == ContentScope::Models &&
+        std::ranges::none_of(visible_assets, [this](auto i) { return project.assets[i].id == asset; })) asset = 0;
     request();
 }
 
 void Workspace::State::build_content(Item &root, Box b) {
     auto &dock = region(root, "dock.content", Role::Panel, b, L"Content");
-    const bool grid = layout.content_dock == DockSide::Bottom;
+    const bool bottom = layout.content_dock == DockSide::Bottom;
+    const bool grid = asset_grid.value_or(bottom);
+    const float toolbar_y = bottom ? 8.0f : 36.0f;
+    const bool sidebar = b.width >= 560 && b.height >= toolbar_y + 135;
+    const bool models = content_scope == ContentScope::Models;
+    const float library_width = sidebar ? 162.f : 0.f;
+    const float toolbar_x = library_width + 10;
+    const float search_y = toolbar_y + (sidebar ? 0.0f : 31.0f);
+    constexpr std::array scope_names{L"Models", L"Project scenes", L"Scene materials", L"Scene textures"};
+    constexpr std::array scope_icons{Icon::Box, Icon::Hierarchy, Icon::Material, Icon::Image};
+    const auto scope_index = static_cast<unsigned>(content_scope);
+    const auto change_scope = [this](unsigned index) {
+        content_scope = static_cast<ContentScope>(index);
+        assets_y = 0;
+        refresh_assets();
+    };
     const auto search = [this](std::wstring value) { asset_search = std::move(value); assets_y = 0; refresh_assets(); };
-    if (!grid) label(dock, "content.title", {10, 3, b.width - 20, 28}, L"Content", text, true);
-    edit_field(dock, "content.search", {8, grid ? 7.0f : 32.0f, b.width - (grid ? 206 : 16), 25},
+    if (!bottom) label(dock, "content.title", {10, 3, b.width - 20, 28}, L"Content", text, true);
+
+    if (sidebar) {
+        auto &sources = region(dock, "content.library", Role::Group,
+                               {7, toolbar_y, library_width - 6, std::max(0.f, b.height - toolbar_y - 7)}, L"Library", header);
+        auto &title = label(sources, "content.library.title", {5, 1, library_width - 15, 25}, L"Library", text, true);
+        title.on_paint = [](const Item &self, DrawList &out) {
+            const auto b = self.bounds;
+            draw_icon(out, {b.x, b.y, 22, b.height}, Icon::Folder, muted);
+            caption(out, {b.x + 26, b.y, b.width - 29, b.height}, self.label);
+        };
+        for (unsigned i = 0; i < scope_names.size(); ++i) {
+            auto &scope_tab = button(sources, key("content.scope", i), {12, 27.f + 24 * i, library_width - 24, 23}, scope_names[i],
+                                    [change_scope, i] { change_scope(i); }, true, scope_index == i, Role::Tab);
+            style_button(scope_tab, scope_icons[i], scope_index == i, false, true);
+        }
+    } else {
+        auto &scope = button(dock, "content.scope", {toolbar_x, toolbar_y, b.width - toolbar_x - 10, 25}, scope_names[scope_index],
+            [this, b, toolbar_y, change_scope, scope_names] {
+                std::vector<MenuItem> items;
+                for (unsigned i = 0; i < scope_names.size(); ++i) {
+                    items.push_back({key("content.scope", i), scope_names[i], [change_scope, i] { change_scope(i); }});
+                }
+                open_menu("menu.content.scope", {b.x + 10, b.y + toolbar_y, b.width - 20, 25}, std::move(items));
+            });
+        style_button(scope, Icon::Folder, false, false, false, true);
+    }
+
+    const bool inline_actions = models && b.width - toolbar_x >= 420;
+    const float views_x = b.width - 67 - (inline_actions ? 192 : 0);
+    edit_field(dock, "content.search", {toolbar_x, search_y, std::max(0.0f, views_x - toolbar_x - 5), 25},
                L"Find assets", asset_search, search, true, true);
-    const float y = grid ? 7.0f : 62.0f;
-    command(dock, {b.width - 193, y, 54, 25}, L"Import", Action::ImportAsset, !assets_busy);
-    command(dock, {b.width - 134, y, 50, 25}, L"Place", Action::PlaceAsset, asset != 0 && !assets_busy);
-    command(dock, {b.width - 79, y, 72, 25}, L"Reimport", Action::ReimportAsset, asset != 0 && !assets_busy);
-    const Box bounds{8, y + 32, b.width - 20, std::max(0.0f, b.height - y - 39)};
-    const auto columns = grid ? std::max(1U, static_cast<unsigned>(bounds.width / 129)) : 1U;
-    const float row_height = grid ? 92.0f : 29.0f;
-    const auto rows = (visible_assets.size() + columns - 1) / columns;
-    const auto content = rows * row_height;
-    auto &list = scroll(dock, "content.assets", bounds, L"Project assets", assets_y, content);
+    const auto view_button = [&](bool as_grid, float x, Icon glyph) {
+        auto &view = button(dock, as_grid ? "content.grid" : "content.list", {x, search_y, 26, 25},
+                            as_grid ? L"Grid view" : L"List view", [this, as_grid] {
+                                asset_grid = as_grid;
+                                assets_y = 0;
+                                request();
+                            }, true, grid == as_grid, Role::Tab);
+        style_button(view, glyph, grid == as_grid, true, true);
+        tooltips[view.id] = view.label;
+    };
+    view_button(true, views_x, Icon::Grid);
+    view_button(false, views_x + 29, Icon::List);
+    if (models) {
+        const float action_y = inline_actions ? search_y : b.height - 33;
+        command(dock, {b.width - 193, action_y, 54, 25}, L"Import", Action::ImportAsset, !assets_busy);
+        command(dock, {b.width - 134, action_y, 50, 25}, L"Place", Action::PlaceAsset, asset != 0 && !assets_busy);
+        command(dock, {b.width - 79, action_y, 72, 25}, L"Reimport", Action::ReimportAsset, asset != 0 && !assets_busy);
+    }
+
+    std::vector<std::size_t> scope_items;
+    std::span<const std::size_t> matching = visible_assets;
+    if (content_scope == ContentScope::Scenes) {
+        for (std::size_t i = 0; i < project.scenes.size(); ++i) {
+            if (matches(project.scenes[i].filename().wstring(), asset_search)) scope_items.push_back(i);
+        }
+        matching = scope_items;
+    } else if (content_scope == ContentScope::Materials) {
+        for (std::size_t i = 0; i < outliner.size(); ++i) {
+            const auto &entry = outliner[i];
+            if (entry.shape && scene::has_geometry(*entry.shape) && matches(entry.name, asset_search)) scope_items.push_back(i);
+        }
+        matching = scope_items;
+    } else if (content_scope == ContentScope::Textures) {
+        for (std::size_t i = 0; i < scene_textures.size(); ++i) {
+            const auto &entry = scene_textures[i];
+            if (matches(entry.name, asset_search) || matches(entry.details, asset_search)) scope_items.push_back(i);
+        }
+        matching = scope_items;
+    }
+
+    const float list_y = search_y + 32;
+    const float footer = models && !inline_actions ? 37.0f : 8.0f;
+    const Box bounds{toolbar_x, list_y, b.width - toolbar_x - 12, std::max(0.0f, b.height - list_y - footer)};
+    const auto columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.f, bounds.width) / 128)) : 1U;
+    const float row_height = grid ? 102.f : 31.f;
+    const auto rows = (matching.size() + columns - 1) / columns;
+    const float content = rows * row_height;
+    auto &list = scroll(dock, "content.assets", bounds, scope_names[scope_index], assets_y, content);
     list.role = grid ? Role::Grid : Role::Tree;
-    if (visible_assets.empty()) {
+    if (matching.empty()) {
         label(list, "content.empty", {5, 5, bounds.width - 12, 32},
-              project.assets.empty() ? L"Import a glTF mesh to add it to this project." : L"No matching assets", muted);
+              models && project.assets.empty() ? L"Import a glTF model to add it to this project." : L"No matching items", muted);
     }
     const auto range = visible_items(rows, row_height, assets_y, bounds.height);
     const auto cell = bounds.width / columns;
-    for (std::size_t i = range.begin * columns; i < std::min(visible_assets.size(), range.end * columns); ++i) {
-        const auto catalog_index = visible_assets[i];
-        const auto &entry = project.assets[catalog_index];
-        const Box box{(i % columns) * cell, (i / columns) * row_height - assets_y, cell - 5, row_height - 5};
-        auto &widget = button(list, key("asset", entry.id), box, entry.source.filename().wstring(),
-                              [this, id = entry.id] { asset = id; request(); },
-                              true, entry.id == asset, grid ? Role::GridItem : Role::TreeItem);
-        widget.value = entry.source.wstring();
-        auto handler = widget.on_input;
-        widget.on_input = [this, id = entry.id, handler = std::move(handler)](Item &self, const InputEvent &event) {
-            if (!assets_busy && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1) {
-                asset = id;
-                send({Action::PlaceAsset});
-                request();
-                return InputReply::Handled;
-            }
-            return handler(self, event);
-        };
-        if (grid) {
-            widget.on_paint = [this, id = entry.id, catalog_index](const Item &self, DrawList &out) {
-                const auto b = self.bounds;
-                const bool current = asset == id;
-                surface(out, b, self.hovered ? selected : field, current || self.focused);
-                caption(out, {b.x + b.width * .5f - 5, b.y + 3, 18, b.height - 27}, L"\u25c7", muted, true);
-                const auto edge = std::min(b.width - 14, b.height - 25);
-                out.image({b.x + (b.width - edge) / 2, b.y + 3, edge, edge}, Workspace::thumbnail_texture(catalog_index));
-                caption(out, {b.x + 6, b.y + b.height - 27, b.width - 12, 25}, self.label, current ? accent : text);
+    for (std::size_t i = range.begin * columns; i < std::min(matching.size(), range.end * columns); ++i) {
+        const auto catalog_index = matching[i];
+        const Box tile{(i % columns) * cell, (i / columns) * row_height - assets_y, cell - 5, row_height - 5};
+        std::optional<Color> swatch;
+        std::optional<ui::TextureId> thumbnail;
+        bool current = false;
+        Item *widget = nullptr;
+        const auto role = grid ? Role::GridItem : Role::TreeItem;
+        if (models) {
+            const auto &entry = project.assets[catalog_index];
+            current = entry.id == asset;
+            thumbnail = Workspace::thumbnail_texture(catalog_index);
+            widget = &button(list, key("asset", entry.id), tile, entry.source.filename().wstring(),
+                             [this, id = entry.id] { asset = id; request(); }, true, current, role, entry.source.wstring());
+            auto handler = widget->on_input;
+            widget->on_input = [this, id = entry.id, handler = std::move(handler)](Item &self, const InputEvent &event) {
+                if (!assets_busy && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1) {
+                    asset = id;
+                    send({Action::PlaceAsset});
+                    request();
+                    return InputReply::Handled;
+                }
+                return handler(self, event);
             };
+        } else if (content_scope == ContentScope::Scenes) {
+            const auto &path = project.scenes[catalog_index];
+            current = active_scene == path;
+            widget = &button(list, "content.scene." + utf8(path.generic_wstring()), tile, path.stem().wstring(), [this, catalog_index] {
+                send({Action::OpenProjectScene, static_cast<int>(catalog_index)});
+            }, true, current, role, path.wstring());
+        } else if (content_scope == ContentScope::Materials) {
+            const auto &entry = outliner[catalog_index];
+            current = selection == entry.object;
+            const auto hex = color_code(entry.base_color);
+            swatch = display_swatch(hex);
+            widget = &button(list, key("content.material", entry.entity), tile, entry.name, [this, entity = entry.entity, object = entry.object] {
+                send({Action::SelectObject, object, {}, 0, entity}, true);
+            }, true, current, role, hex);
+            tooltips[widget->id] = L"Inspect " + entry.name;
+        } else {
+            const auto &entry = scene_textures[catalog_index];
+            if (selection == entry.object) thumbnail = Workspace::material_thumbnail_texture(entry.property);
+            widget = &button(list, std::format("content.texture.{}.{}", entry.entity, entry.property), tile, entry.name,
+                [this, entity = entry.entity, object_index = entry.object, property = entry.property] {
+                    sections[5] = true;
+                    reveal_texture = {entity, property};
+                    send({Action::SelectObject, object_index, {}, 0, entity}, true);
+                    request();
+                }, true, false, role, entry.details);
+            tooltips[widget->id] = entry.details;
         }
+        widget->on_paint = [grid, current, swatch, thumbnail, glyph = scope_icons[scope_index]](const Item &self, DrawList &out) {
+            const auto bounds = self.bounds;
+            if (grid || current || self.hovered || self.focused) {
+                out.rectangle(bounds, current ? accent : border, 6);
+                surface(out, {bounds.x + 1, bounds.y + 1, bounds.width - 2, bounds.height - 2},
+                        self.hovered ? selected : header, self.focused);
+            }
+            const auto label_color = current ? accent : text;
+            if (grid) {
+                const auto edge = std::min(bounds.width - 14, bounds.height - 32);
+                const Box preview{bounds.x + (bounds.width - edge) / 2, bounds.y + 6, edge, edge};
+                draw_icon(out, preview, glyph, muted, 22);
+                if (swatch) {
+                    const float chip = std::min(edge, 51.0f);
+                    surface(out, {preview.x + (edge - chip) / 2, preview.y + (edge - chip) / 2, chip, chip}, *swatch, true);
+                }
+                if (thumbnail) out.image(preview, *thumbnail);
+                const float label_width = std::min(bounds.width - 14, TextLine(self.label, 23).width());
+                caption(out, {bounds.x + (bounds.width - label_width) / 2, bounds.bottom() - 25, label_width + 1, 23}, self.label, label_color);
+            } else {
+                const Box symbol{bounds.x + 7, bounds.y + 4, 19, 18};
+                if (swatch) surface(out, symbol, *swatch, true);
+                else if (thumbnail) out.image(symbol, *thumbnail);
+                else draw_icon(out, symbol, glyph, muted, 15);
+                caption(out, {bounds.x + 34, bounds.y, bounds.width - 41, bounds.height}, self.label, label_color);
+            }
+        };
     }
     scrollbar(dock, "content.scroll", {b.width - 12, bounds.y, 10, bounds.height}, assets_y, content);
 }
