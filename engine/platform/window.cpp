@@ -329,17 +329,24 @@ LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
         }
         case WM_GETMINMAXINFO: {
             auto &limits = *reinterpret_cast<MINMAXINFO *>(lparam);
-            const UINT dpi = GetDpiForWindow(window_);
-            limits.ptMinTrackSize = {MulDiv(640, dpi ? dpi : 96, 96), MulDiv(440, dpi ? dpi : 96, 96)};
+            const UINT window_dpi = GetDpiForWindow(window_);
+            const UINT dpi = window_dpi ? window_dpi : USER_DEFAULT_SCREEN_DPI;
+            limits.ptMinTrackSize = {MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
             MONITORINFO monitor{sizeof(monitor)};
             if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor)) {
                 const auto &work = monitor.rcWork;
-                const LONG width = work.right - work.left;
-                const LONG height = work.bottom - work.top;
-                limits.ptMaxPosition = {work.left - monitor.rcMonitor.left, work.top - monitor.rcMonitor.top};
-                limits.ptMaxSize = {width, height};
-                limits.ptMinTrackSize.x = std::min(limits.ptMinTrackSize.x, width / 2);
-                limits.ptMinTrackSize.y = std::min(limits.ptMinTrackSize.y, height / 2);
+                RECT outer = work;
+                if (caption_drag_) {
+                    // Windows still insets the client area by the resize frame with a custom caption.
+                    // Maximize those invisible margins beyond the work area so the client reaches its edges.
+                    const auto style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
+                    const auto extended_style = static_cast<DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
+                    AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, dpi);
+                }
+                limits.ptMaxPosition = {outer.left - monitor.rcMonitor.left, outer.top - monitor.rcMonitor.top};
+                limits.ptMaxSize = {outer.right - outer.left, outer.bottom - outer.top};
+                limits.ptMinTrackSize.x = std::min(limits.ptMinTrackSize.x, (work.right - work.left) / 2);
+                limits.ptMinTrackSize.y = std::min(limits.ptMinTrackSize.y, (work.bottom - work.top) / 2);
             }
             return 0;
         }
