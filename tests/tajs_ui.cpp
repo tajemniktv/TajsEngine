@@ -1,8 +1,11 @@
+#include "engine/ui/glyph_atlas.h"
 #include "engine/ui/tajs_ui.h"
 #include "engine/ui/text_edit.h"
+#include "engine/ui/text_layout.h"
 
 #include <cmath>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -75,6 +78,32 @@ void text_editing() {
     long_line.reveal(field);
     expect(long_line.scroll > 0 && long_line.caret_bounds(field).x < field.right(),
            "single-line scrolling keeps the caret in view");
+}
+
+void text_layout_rejects_invalid_scale() {
+    GlyphAtlas atlas;
+    std::vector<GlyphAtlas::GlyphQuad> quads;
+    const DrawCommand text{.type = DrawType::Text, .bounds = {0, 0, 100, 30}, .clip = {0, 0, 100, 30},
+                           .color = rgb(0xffffff), .text = L"A", .font_size = 14};
+    for (const float invalid : {-1.0f, std::numeric_limits<float>::quiet_NaN(), -1.0f}) {
+        bool rejected_font_size = false;
+        try {
+            text_layout(L"A", {100, 30}, invalid);
+        } catch (const std::invalid_argument &) {
+            rejected_font_size = true;
+        }
+        expect(rejected_font_size, "An invalid font size is rejected on every attempt");
+
+        bool rejected_dpi = false;
+        try {
+            atlas.shape(text, invalid, quads);
+        } catch (const std::invalid_argument &) {
+            rejected_dpi = true;
+        }
+        expect(rejected_dpi && atlas.glyph_count() == 0, "An invalid DPI cannot populate the glyph cache");
+    }
+    atlas.shape(text, 1.0f, quads);
+    expect(quads.size() == 1 && atlas.glyph_count() == 1, "Valid text still populates the glyph cache");
 }
 
 void layout_and_scroll() {
@@ -268,6 +297,7 @@ int main() {
     try {
         draw_list();
         text_editing();
+        text_layout_rejects_invalid_scale();
         layout_and_scroll();
         pointer_and_semantics();
         splitter_and_grid();

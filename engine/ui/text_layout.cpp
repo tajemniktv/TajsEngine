@@ -3,7 +3,10 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
+#include <limits>
 #include <map>
+#include <stdexcept>
 #include <tuple>
 
 namespace tajs::ui
@@ -66,6 +69,11 @@ namespace tajs::ui
 
     ComPtr <IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size, bool semibold, Font font)
         {
+        if (!std::isfinite(font_size) || font_size <= 0)
+            throw std::invalid_argument("UI font size must be positive and finite.");
+        if (text . size() > std::numeric_limits <UINT32>::max())
+            throw std::length_error("UI text is too long for DirectWrite.");
+
         auto &    data = cache();
         LayoutKey key{std::wstring(text), std::max(1.f, size . width), std::max(1.f, size . height), font_size, semibold, font};
         if (const auto found = data . layouts . find(key); found != data . layouts . end())
@@ -76,9 +84,11 @@ namespace tajs::ui
         const auto begin = std::chrono::steady_clock::now();
         if (data . layouts . size() >= 1024)
             data . layouts . clear();
-        const auto [format, added] = data . formats . try_emplace(std::tuple{font_size, semibold, font});
-        if (added)
+        const auto format_key = std::tuple{font_size, semibold, font};
+        auto       format     = data . formats . find(format_key);
+        if (format == data . formats . end())
             {
+            ComPtr <IDWriteTextFormat> created;
             check(
                   data . factory -> CreateTextFormat(
                                                      font == Font::Symbol ? data . symbol_family : L"Segoe UI",
@@ -88,14 +98,15 @@ namespace tajs::ui
                                                      DWRITE_FONT_STRETCH_NORMAL,
                                                      font_size,
                                                      L"",
-                                                     format -> second . GetAddressOf()
+                                                     created . GetAddressOf()
                                                     ),
                   "Create UI text format"
                  );
-            format -> second -> SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP);
-            format -> second -> SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
+            check(created -> SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP), "Set UI text wrapping");
+            check(created -> SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "Set UI paragraph alignment");
             if (font == Font::Symbol)
-                format -> second -> SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER);
+                check(created -> SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER), "Center UI symbols");
+            format = data . formats . emplace(format_key, std::move(created)) . first;
             }
         ComPtr <IDWriteTextLayout> layout;
         check(
@@ -112,15 +123,16 @@ namespace tajs::ui
         for (const wchar_t character : text)
             {
             WORD direction = 0;
-            GetStringTypeW(CT_CTYPE2, &character, 1, &direction);
+            if (!GetStringTypeW(CT_CTYPE2, &character, 1, &direction))
+                continue;
             if (direction == C2_LEFTTORIGHT)
                 break;
             if (direction == C2_RIGHTTOLEFT)
                 {
-                layout -> SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
+                check(layout -> SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT), "Set right-to-left UI reading direction");
                 // Edit lines use a wide shaping box and scroll it explicitly. Keep
                 // right-to-left paragraphs on the same physical text origin.
-                layout -> SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING);
+                check(layout -> SetTextAlignment(DWRITE_TEXT_ALIGNMENT_TRAILING), "Align right-to-left UI text");
                 break;
                 }
             }

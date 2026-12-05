@@ -455,6 +455,8 @@ namespace tajs::editor
                 contents += std::format("{}={}\n", setting . key, core::format_setting_value(value));
                 }
 
+            if (!std::in_range <DWORD>(contents . size()))
+                throw std::length_error("Editor preferences are too large to write.");
             if (path . has_parent_path())
                 {
                 std::filesystem::create_directories(path . parent_path());

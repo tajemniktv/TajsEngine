@@ -6,8 +6,10 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <utility>
 
 namespace tajs::editor
     {
@@ -265,9 +267,15 @@ namespace tajs::editor
             {
             return {};
             }
-        const int    count = MultiByteToWideChar(CP_UTF8, 0, text . data(), static_cast <int>(text . size()), nullptr, 0);
-        std::wstring converted(count, L'\0');
-        MultiByteToWideChar(CP_UTF8, 0, text . data(), static_cast <int>(text . size()), converted . data(), count);
+        if (!std::in_range <int>(text . size()))
+            throw std::length_error("UTF-8 input is too long for Windows text conversion.");
+        const auto   length = static_cast <int>(text . size());
+        const auto   count  = MultiByteToWideChar(CP_UTF8, 0, text . data(), length, nullptr, 0);
+        if (count == 0)
+            throw std::runtime_error("Could not measure UTF-8 text.");
+        std::wstring converted(static_cast <std::size_t>(count), L'\0');
+        if (MultiByteToWideChar(CP_UTF8, 0, text . data(), length, converted . data(), count) != count)
+            throw std::runtime_error("Could not convert UTF-8 text.");
         return converted;
         }
 
@@ -277,27 +285,24 @@ namespace tajs::editor
             {
             return {};
             }
-        const int count = WideCharToMultiByte(
+        if (!std::in_range <int>(text . size()))
+            throw std::length_error("Wide text is too long for Windows text conversion.");
+        const auto length = static_cast <int>(text . size());
+        const auto count  = WideCharToMultiByte(
                                               CP_UTF8,
                                               0,
                                               text . data(),
-                                              static_cast <int>(text . size()),
+                                              length,
                                               nullptr,
                                               0,
                                               nullptr,
                                               nullptr
                                              );
-        std::string converted(count, '\0');
-        WideCharToMultiByte(
-                            CP_UTF8,
-                            0,
-                            text . data(),
-                            static_cast <int>(text . size()),
-                            converted . data(),
-                            count,
-                            nullptr,
-                            nullptr
-                           );
+        if (count == 0)
+            throw std::runtime_error("Could not measure wide text.");
+        std::string converted(static_cast <std::size_t>(count), '\0');
+        if (WideCharToMultiByte(CP_UTF8, 0, text . data(), length, converted . data(), count, nullptr, nullptr) != count)
+            throw std::runtime_error("Could not encode editor text as UTF-8.");
         return converted;
         }
     } // namespace tajs::editor

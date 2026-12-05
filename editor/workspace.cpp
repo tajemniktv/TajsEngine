@@ -7,9 +7,10 @@
 
 #include <algorithm>
 #include <cmath>
-#include <cstring>
 #include <cwctype>
 #include <format>
+#include <limits>
+#include <memory>
 #include <numeric>
 #include <utility>
 
@@ -24,6 +25,23 @@ namespace tajs::editor
         constexpr float      full_toolbar_width  = 1160;
         constexpr float      compact_title_width = 980;
         constexpr float      title_tools_start(float width) { return width - (width < compact_title_width ? 326 : 478); }
+
+        class ClipboardAccess
+            {
+            public:
+                explicit ClipboardAccess(HWND owner) : opened(OpenClipboard(owner) != FALSE) {}
+                ClipboardAccess(const ClipboardAccess &) = delete;
+                ClipboardAccess & operator=(const ClipboardAccess &) = delete;
+                ~ClipboardAccess()
+                    {
+                    if (opened)
+                        CloseClipboard();
+                    }
+                explicit operator bool() const { return opened; }
+
+            private:
+                bool opened;
+            };
 
         std::wstring percentage(int value)
             {
@@ -48,6 +66,8 @@ namespace tajs::editor
                     visible = &layout . assets_visible;
                     dock = &layout . content_dock;
                     break;
+                default:
+                    return layout;
                 }
             *visible = true;
             *dock    = side . value_or(*dock);
@@ -211,22 +231,21 @@ namespace tajs::editor
 
     bool Workspace::State::write_clipboard(std::wstring_view contents) const
         {
+        if (contents . size() >= std::numeric_limits <SIZE_T>::max() / sizeof(wchar_t))
+            return false;
         const auto bytes   = (contents . size() + 1) * sizeof(wchar_t);
         const auto storage = GlobalAlloc(GMEM_MOVEABLE, bytes);
         if (!storage)
             return false;
         if (auto * target = static_cast <wchar_t *>(GlobalLock(storage)))
             {
-            std::memcpy(target, contents . data(), contents . size() * sizeof(wchar_t));
+            if (!contents . empty())
+                std::ranges::copy(contents, target);
             target[contents . size()] = L'\0';
             GlobalUnlock(storage);
-            if (OpenClipboard(window . handle()))
-                {
-                const bool assigned = EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, storage);
-                CloseClipboard();
-                if (assigned)
-                    return true;
-                }
+            const ClipboardAccess clipboard(window . handle());
+            if (clipboard && EmptyClipboard() && SetClipboardData(CF_UNICODETEXT, storage))
+                return true;
             }
         GlobalFree(storage);
         return false;
@@ -234,19 +253,21 @@ namespace tajs::editor
 
     std::wstring Workspace::State::read_clipboard() const
         {
-        if (!OpenClipboard(window . handle()))
+        const ClipboardAccess clipboard(window . handle());
+        if (!clipboard)
             return {};
         std::wstring contents;
         if (const auto storage = GetClipboardData(CF_UNICODETEXT))
             {
-            if (const auto source = static_cast <const wchar_t *>(GlobalLock(storage)))
+            const auto unlock = [storage](const wchar_t *) { GlobalUnlock(storage); };
+            const std::unique_ptr <const wchar_t, decltype(unlock)> source(static_cast <const wchar_t *>(GlobalLock(storage)), unlock);
+            if (source)
                 {
-                const auto end = source + GlobalSize(storage) / sizeof(wchar_t);
-                contents . assign(source, std::find(source, end, L'\0'));
-                GlobalUnlock(storage);
+                const auto begin = source . get();
+                const auto end   = begin + GlobalSize(storage) / sizeof(wchar_t);
+                contents . assign(begin, std::find(begin, end, L'\0'));
                 }
             }
-        CloseClipboard();
         std::erase_if(contents, [](wchar_t c) { return c == L'\r' || c == L'\n' || c == L'\t'; });
         return contents;
         }

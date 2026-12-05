@@ -85,7 +85,8 @@ namespace tajs::editor
                 throw std::runtime_error("Expected UTF-8 text.");
                 }
             std::wstring text(static_cast <std::size_t>(size), L'\0');
-            MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8 . data(), bytes, text . data(), size);
+            if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8 . data(), bytes, text . data(), size) != size)
+                throw std::runtime_error("Could not decode UI script text.");
             return text;
             }
 
@@ -106,7 +107,8 @@ namespace tajs::editor
                 throw std::runtime_error("Could not encode editor text as UTF-8.");
                 }
             std::string text(static_cast <std::size_t>(size), '\0');
-            WideCharToMultiByte(CP_UTF8, 0, wide . data(), units, text . data(), size, nullptr, nullptr);
+            if (WideCharToMultiByte(CP_UTF8, 0, wide . data(), units, text . data(), size, nullptr, nullptr) != size)
+                throw std::runtime_error("Could not encode editor text as UTF-8.");
             return text;
             }
 

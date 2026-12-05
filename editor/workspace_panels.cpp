@@ -847,15 +847,18 @@ namespace tajs::editor
         if (record == logs . end())
             return;
         const auto time = std::chrono::floor <std::chrono::milliseconds>(record -> time);
-        write_clipboard(
-                        std::format(
-                                    L"{:%T}Z [{}] [{}] {}",
-                                    time,
-                                    level_label(record -> level),
-                                    wide(record -> subsystem),
-                                    wide(record -> message)
-                                   )
-                       );
+        const auto contents = std::format(
+                                          L"{:%T}Z [{}] [{}] {}",
+                                          time,
+                                          level_label(record -> level),
+                                          wide(record -> subsystem),
+                                          wide(record -> message)
+                                         );
+        if (!write_clipboard(contents))
+            {
+            status = L"Could not copy the log entry.";
+            request();
+            }
         }
 
     void Workspace::State::build_log(Item & root, Box b)

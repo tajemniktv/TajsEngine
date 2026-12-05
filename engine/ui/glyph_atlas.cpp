@@ -5,6 +5,7 @@
 #include <algorithm>
 #include <cmath>
 #include <exception>
+#include <stdexcept>
 
 namespace tajs::ui
     {
@@ -101,11 +102,11 @@ namespace tajs::ui
 
     const GlyphAtlas::Glyph & GlyphAtlas::glyph(IDWriteFontFace * font, UINT16 index, float em, float dpi)
         {
-        const auto [found, added] = glyphs_ . try_emplace(GlyphKey{font, index, em, dpi});
-        auto &     glyph          = found -> second;
-        if (!added)
-            return glyph;
+        const GlyphKey key{font, index, em, dpi};
+        if (const auto found = glyphs_ . find(key); found != glyphs_ . end())
+            return found -> second;
         fonts_ . try_emplace(font, font);
+        Glyph glyph;
         DWRITE_GLYPH_RUN                 single{font, em, 1, &index, nullptr, nullptr, FALSE, 0};
         ComPtr <IDWriteGlyphRunAnalysis> analysis;
         check(
@@ -123,13 +124,19 @@ namespace tajs::ui
              );
         constexpr auto texture = DWRITE_TEXTURE_CLEARTYPE_3x1;
         check(analysis -> GetAlphaTextureBounds(texture, &glyph . offset), "Measure UI glyph");
-        const auto width  = static_cast <unsigned>(glyph . offset . right - glyph . offset . left);
-        const auto height = static_cast <unsigned>(glyph . offset . bottom - glyph . offset . top);
-        if (width == 0 || height == 0 || width + 2 > side || height + 2 > side)
+        const auto span_x = static_cast <std::int64_t>(glyph . offset . right) - glyph . offset . left;
+        const auto span_y = static_cast <std::int64_t>(glyph . offset . bottom) - glyph . offset . top;
+        if (span_x <= 0 || span_y <= 0 || span_x > side - 2 || span_y > side - 2)
             {
-            glyph . offset = {};
-            return glyph;
+            return glyphs_ . emplace(key, Glyph{}) . first -> second;
             }
+        const auto                width  = static_cast <unsigned>(span_x);
+        const auto                height = static_cast <unsigned>(span_y);
+        std::vector <std::uint8_t> rgb(width * height * 3);
+        check(
+              analysis -> CreateAlphaTexture(texture, &glyph . offset, rgb . data(), static_cast <UINT32>(rgb . size())),
+              "Read UI glyph coverage"
+             );
         if (pages_ . empty())
             pages_ . emplace_back();
         if (auto & page = pages_ . back(); page . x + width + 1 > side)
@@ -143,11 +150,6 @@ namespace tajs::ui
         auto & page  = pages_ . back();
         glyph . page = static_cast <unsigned>(pages_ . size() - 1);
         glyph . uv   = {float(page . x) / side, float(page . y) / side, float(width) / side, float(height) / side};
-        std::vector <std::uint8_t> rgb(width * height * 3);
-        check(
-              analysis -> CreateAlphaTexture(texture, &glyph . offset, rgb . data(), static_cast <UINT32>(rgb . size())),
-              "Read UI glyph coverage"
-             );
         for (unsigned y = 0; y < height; ++y)
             {
             for (unsigned x = 0; x < width; ++x)
@@ -161,7 +163,7 @@ namespace tajs::ui
         ++page . generation;
         page . x   += width + 1;
         page . row = std::max(page . row, height);
-        return glyph;
+        return glyphs_ . emplace(key, glyph) . first -> second;
         }
 
     void GlyphAtlas::append_run(const DWRITE_GLYPH_RUN & run, float x, float y, float dpi, std::vector <GlyphQuad> & output)
@@ -201,6 +203,8 @@ namespace tajs::ui
         output . clear();
         if (text . text . empty() || text . bounds . width <= 0 || text . bounds . height <= 0)
             return;
+        if (!std::isfinite(dpi) || dpi <= 0)
+            throw std::invalid_argument("UI glyph scale must be positive and finite.");
         const auto layout = text_layout(
                                         text . text,
                                         {text . bounds . width, text . bounds . height},
