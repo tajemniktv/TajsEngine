@@ -35,6 +35,12 @@ namespace tajs::platform
                    std::isfinite(value . doubleValue) && value . doubleValue >= 0;
             }
 
+        PDH_HCOUNTER add_counter(PDH_HQUERY query, const wchar_t * path)
+            {
+            PDH_HCOUNTER counter = nullptr;
+            return PdhAddEnglishCounterW(query, path, 0, &counter) == ERROR_SUCCESS ? counter : nullptr;
+            }
+
         int percent(double value)
             {
             return static_cast <int>(std::lround(std::clamp(value, 0.0, 100.0)));
@@ -53,7 +59,8 @@ namespace tajs::platform
             {
             DWORD size  = 0;
             DWORD count = 0;
-            if (!counter || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != static_cast <PDH_STATUS>(PDH_MORE_DATA))
+            if (!counter || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != static_cast <PDH_STATUS>(PDH_MORE_DATA) ||
+                size == 0)
                 {
                 return -1;
                 }
@@ -69,9 +76,11 @@ namespace tajs::platform
             for (DWORD i = 0; i < count; ++i)
                 {
                 const auto &            item  = values[i];
+                if (!item . szName || !valid(item . FmtValue))
+                    continue;
                 const std::wstring_view name  = item . szName;
                 const auto              match = name . find(L"_luid_");
-                if (!valid(item . FmtValue) || match == name . npos || name . size() - match < adapter . size() ||
+                if (match == name . npos || name . size() - match < adapter . size() ||
                     CompareStringOrdinal(
                                          name . data() + match,
                                          static_cast <int>(adapter . size()),
@@ -106,9 +115,10 @@ namespace tajs::platform
                           {
                           return;
                           }
-                      PDH_HCOUNTER cpu = nullptr;
-                      PDH_HCOUNTER gpu = nullptr;
-                      PdhAddEnglishCounterW(query . handle, L"\\Processor Information(_Total)\\% Processor Time", 0, &cpu);
+                      const auto cpu = add_counter(query . handle, L"\\Processor Information(_Total)\\% Processor Time");
+                      const auto gpu = adapter ? add_counter(query . handle, L"\\GPU Engine(*)\\Utilization Percentage") : nullptr;
+                      if (!cpu && !gpu)
+                          return;
                       std::wstring adapter_name;
                       if (adapter)
                           {
@@ -117,21 +127,21 @@ namespace tajs::platform
                                                      static_cast <std::uint32_t>(adapter -> HighPart),
                                                      static_cast <std::uint32_t>(adapter -> LowPart)
                                                     );
-                          PdhAddEnglishCounterW(query . handle, L"\\GPU Engine(*)\\Utilization Percentage", 0, &gpu);
                           }
                       std::vector <std::uint64_t> buffer;
                       std::mutex                  mutex;
                       std::condition_variable_any wake;
                       std::unique_lock            lock(mutex);
-                      PdhCollectQueryData(query . handle);
+                      // Rate counters need a previous sample before they can produce a formatted value.
+                      static_cast <void>(PdhCollectQueryData(query . handle));
                       while (!stop . stop_requested())
                           {
                           wake . wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
-                          if (!stop . stop_requested() && PdhCollectQueryData(query . handle) == ERROR_SUCCESS)
-                              {
-                              cpu_ . store(cpu_load(cpu));
-                              gpu_ . store(gpu_load(gpu, adapter_name, buffer));
-                              }
+                          if (stop . stop_requested())
+                              break;
+                          const bool collected = PdhCollectQueryData(query . handle) == ERROR_SUCCESS;
+                          cpu_ . store(collected ? cpu_load(cpu) : -1);
+                          gpu_ . store(collected ? gpu_load(gpu, adapter_name, buffer) : -1);
                           }
                       }
                  ) {}

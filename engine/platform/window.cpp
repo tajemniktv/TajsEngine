@@ -248,7 +248,8 @@ namespace tajs::platform
 
     float Window::dpi_scale() const
         {
-        return static_cast <float>(GetDpiForWindow(window_)) / 96.0f;
+        const auto dpi = GetDpiForWindow(window_);
+        return dpi != 0 ? static_cast <float>(dpi) / USER_DEFAULT_SCREEN_DPI : 1.0f;
         }
 
     void Window::title(const std::wstring & text) const
@@ -350,7 +351,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 return result;
                 }
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            ScreenToClient(window_, &point);
+            if (!ScreenToClient(window_, &point))
+                return result;
             if (caption_maximize_ && caption_maximize_(point))
                 {
                 return HTMAXBUTTON;
@@ -366,7 +368,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                                             message == WM_NCLBUTTONDBLCLK))
         {
             POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-            ScreenToClient(window_, &point);
+            if (!ScreenToClient(window_, &point))
+                return DefWindowProcW(window_, message, wparam, lparam);
             const auto client_point = MAKELPARAM(point . x, point . y);
             if (message == WM_NCMOUSEMOVE)
                 {
@@ -576,8 +579,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
     std::optional <LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM lparam)
         {
         POINT window_point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
-        if (message == WM_MOUSEWHEEL)
-            ScreenToClient(window_, &window_point);
+        if (message == WM_MOUSEWHEEL && !ScreenToClient(window_, &window_point))
+            return std::nullopt;
         const POINT point{window_point . x - scene_region_ . left, window_point . y - scene_region_ . top};
         const bool  shift   = GetKeyState(VK_SHIFT) < 0;
         const bool  control = GetKeyState(VK_CONTROL) < 0;
