@@ -149,7 +149,8 @@ add_test(NAME scene.hierarchy
     COMMAND tajs_scene_hierarchy_test "${CMAKE_CURRENT_BINARY_DIR}/scene-hierarchy"
 )
 
-add_executable(tajs_project_assets_test project_assets.cpp)
+# Managed source snapshots can exceed MAX_PATH under the CTest build directory.
+add_executable(tajs_project_assets_test project_assets.cpp "../editor/tajsengine.manifest")
 target_link_libraries(tajs_project_assets_test PRIVATE Tajs::Engine)
 if(MSVC)
     target_compile_options(tajs_project_assets_test PRIVATE /W4 /permissive-)
