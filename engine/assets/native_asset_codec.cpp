@@ -187,12 +187,16 @@ namespace tajs::assets
             struct Algorithm
                 {
                 BCRYPT_ALG_HANDLE handle{};
-                Algorithm() { BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0); }
+                Algorithm()
+                    {
+                    if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                        handle = nullptr;
+                    }
 
                 ~Algorithm()
                     {
                     if (handle)
-                        BCryptCloseAlgorithmProvider(handle, 0);
+                        static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0));
                     }
                 };
             static const Algorithm        sha256;

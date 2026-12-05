@@ -78,22 +78,28 @@ namespace tajs::assets
                     struct Algorithm
                         {
                         BCRYPT_ALG_HANDLE handle{};
-                        Algorithm() { BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0); }
+                        Algorithm()
+                            {
+                            if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                                handle = nullptr;
+                            }
 
                         ~Algorithm()
                             {
                             if (handle)
-                                BCryptCloseAlgorithmProvider(handle, 0);
+                                static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0));
                             }
                         };
                     static const Algorithm algorithm;
                     valid_ = algorithm . handle && BCryptCreateHash(algorithm . handle, &handle_, nullptr, 0, nullptr, 0, 0) >= 0;
+                    if (!valid_)
+                        handle_ = nullptr;
                     }
 
                 ~Sha256()
                     {
                     if (handle_)
-                        BCryptDestroyHash(handle_);
+                        static_cast <void>(BCryptDestroyHash(handle_));
                     }
 
                 Sha256(const Sha256 &)             = delete;
@@ -560,9 +566,9 @@ namespace tajs::assets
             {
             wchar_t *   value  = nullptr;
             std::size_t length = 0;
-            _wdupenv_s(&value, &length, name);
+            const auto status = _wdupenv_s(&value, &length, name);
             std::unique_ptr <wchar_t, decltype(&std::free)> storage(value, &std::free);
-            return value ? std::filesystem::path(value) : std::filesystem::path{};
+            return status == 0 && storage ? std::filesystem::path(storage . get()) : std::filesystem::path{};
             }
 
         void trim_cache(const DerivedDataOptions & options)

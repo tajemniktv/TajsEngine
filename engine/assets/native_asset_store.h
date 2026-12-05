@@ -35,7 +35,7 @@ namespace tajs::assets
     struct NativeAssetDelete
         {
         AssetId       id;
-        std::uint64_t expected_revision;
+        std::uint64_t expected_revision = 0;
         };
 
     // One project-scoped metadata snapshot. Mutations refresh it and serialize across editor and CLI processes.

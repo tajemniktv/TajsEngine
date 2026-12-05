@@ -6,6 +6,7 @@
 
 #include <cmath>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 
@@ -40,6 +41,28 @@ SceneObject &add(LevelDocument &document, XMFLOAT3 position, EntityId parent = 0
     object.position = position;
     object.parent = parent;
     return object;
+}
+
+void verify_primitive_reuse() {
+    using namespace tajs::assets;
+    const auto verify = [](auto change_geometry) {
+        AssetDatabase database;
+        const auto original = ensure_primitive_asset(database, PrimitiveKind::Box);
+        auto asset = *database.find(original)->get<StaticMeshAsset>();
+        asset.primitives.front().mesh = std::make_shared<MeshAsset>(*asset.primitives.front().mesh);
+        database.replace(original, asset);
+        require(ensure_primitive_asset(database, PrimitiveKind::Box) == original,
+                "Separately stored, matching built-in geometry should reuse the existing asset.");
+
+        auto altered = std::make_shared<MeshAsset>(*asset.primitives.front().mesh);
+        change_geometry(*altered);
+        asset.primitives.front().mesh = altered;
+        database.replace(original, asset);
+        require(ensure_primitive_asset(database, PrimitiveKind::Box) != original,
+                "A mesh with different bounds or texture-coordinate metadata cannot stand in for a built-in Box.");
+    };
+    verify([](MeshAsset &mesh) { mesh.min.x = -1.0f; });
+    verify([](MeshAsset &mesh) { mesh.texcoord_mask = 0; });
 }
 
 void verify_publication() {
@@ -221,6 +244,7 @@ void verify_depth() {
 
 int main() {
     try {
+        verify_primitive_reuse();
         verify_publication();
         verify_level_io();
         verify_transform_authoring();

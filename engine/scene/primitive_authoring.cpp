@@ -1,10 +1,11 @@
 #include "engine/scene/primitive_authoring.h"
 
 #include <algorithm>
-#include <cstring>
 #include <cwchar>
 #include <format>
+#include <span>
 #include <stdexcept>
+#include <type_traits>
 
 namespace tajs::scene
     {
@@ -58,9 +59,15 @@ namespace tajs::scene
 
         bool same_geometry(const MeshAsset & left, const MeshAsset & right)
             {
+            static_assert(std::is_trivially_copyable_v <MeshVertex>);
             static_assert(sizeof(MeshVertex) == sizeof(float) * 14);
-            return left . vertices . size() == right . vertices . size() && left . indices == right . indices &&
-                   std::memcmp(left . vertices . data(), right . vertices . data(), left . vertices . size() * sizeof(MeshVertex)) == 0;
+            const auto same_point = [](const DirectX::XMFLOAT3 & a, const DirectX::XMFLOAT3 & b)
+                {
+                return a . x == b . x && a . y == b . y && a . z == b . z;
+                };
+            return left . texcoord_mask == right . texcoord_mask && left . tangent_texcoord == right . tangent_texcoord &&
+                   same_point(left . min, right . min) && same_point(left . max, right . max) && left . indices == right . indices &&
+                   std::ranges::equal(std::as_bytes(std::span(left . vertices)), std::as_bytes(std::span(right . vertices)));
             }
         } // namespace
 
