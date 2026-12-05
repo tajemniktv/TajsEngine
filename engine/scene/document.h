@@ -66,7 +66,7 @@ namespace tajs::scene
     struct StaticMeshComponent
         {
         assets::AssetId                    mesh;
-        std::vector <MaterialSlotOverride> materials;
+        std::vector <MaterialSlotOverride> materials{};
         bool                               visible           = true;
         bool                               casts_shadows     = true;
         bool                               collision_enabled = true;
@@ -82,7 +82,7 @@ namespace tajs::scene
     struct LightComponent
         {
         LightKind  kind = LightKind::Point;
-        LocalLight properties; // Lux for directional lights, candela for local lights.
+        LocalLight properties{}; // Lux for directional lights, candela for local lights.
         };
 
     struct ColliderComponent
@@ -116,7 +116,7 @@ namespace tajs::scene
         EntityId            id     = 0; // Unassigned until the object is added to a document.
         EntityId            parent = 0; // Zero is the document root.
         DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-        EntityComponents    components;
+        EntityComponents    components{};
         };
 
     struct RenderSettings

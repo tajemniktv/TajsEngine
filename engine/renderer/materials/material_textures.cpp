@@ -213,12 +213,12 @@ namespace tajs::renderer
             entry . texture . write_srv(device_ . native(), slot);
             return;
             }
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format                  = DXGI_FORMAT_R8G8B8A8_UNORM,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
-                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                .Texture2D               = {0, 1, 0, 0}
                 };
-        view . Texture2D . MipLevels = 1;
         device_ . native() . CreateShaderResourceView(nullptr, &view, slot);
         }
 

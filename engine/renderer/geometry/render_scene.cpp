@@ -201,12 +201,12 @@ namespace tajs::renderer
           rays_(graphics, srvs)
         {
         auto &                          device = graphics . native();
-        D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
+        const D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
-                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                .Texture2D               = {0, 1, 0, 0}
                 };
-        null_environment . Texture2D . MipLevels = 1;
         device . CreateShaderResourceView(nullptr, &null_environment, srvs_ . cpu(environment_srv));
         structured_view(device, nullptr, 1, sizeof(AnalyticLight), srvs_ . cpu(lights_srv));
         structured_view(device, nullptr, 1, sizeof(XMFLOAT4X4), srvs_ . cpu(local_matrices_srv));
@@ -544,12 +544,12 @@ namespace tajs::renderer
                 }
             else
                 {
-                D3D12_SHADER_RESOURCE_VIEW_DESC view{
+                const D3D12_SHADER_RESOURCE_VIEW_DESC view{
                         .Format                  = scene_color_format,
                         .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
-                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                        .Texture2D               = {0, 1, 0, 0}
                         };
-                view . Texture2D . MipLevels = 1;
                 graphics_ . native() . CreateShaderResourceView(nullptr, &view, srvs_ . cpu(environment_srv));
                 }
             }

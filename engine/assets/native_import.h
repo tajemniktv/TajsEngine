@@ -22,8 +22,8 @@ namespace tajs::assets
     struct NativeImportOptions
         {
         std::filesystem::path            project_root;
-        AssetId                          existing;
-        std::optional <ImportSourceMode> mode;
+        AssetId                          existing{};
+        std::optional <ImportSourceMode> mode{};
         bool                             refresh             = false;
         bool                             relink              = false;
         bool                             allow_index_matches = false;

@@ -141,6 +141,8 @@ namespace tajs::scene
                     assets::parse_asset_id(json . at("id") . get <std::string>()),
                     json . at("name") . get <std::string>(),
                     assets::parse_asset_id(json . at("startup_level") . get <std::string>()),
+                     {},
+                     {},
                     };
             if (!descriptor . id || !descriptor . startup_level || descriptor . name . find_first_not_of(" \t\r\n") == std::string::npos)
                 {
@@ -258,7 +260,8 @@ namespace tajs::scene
 
     NativeProject::OpenDescriptor NativeProject::open_descriptor(const fs::path & descriptor_path)
         {
-        OpenDescriptor opened{.path = fs::weakly_canonical(fs::absolute(descriptor_path))};
+        OpenDescriptor opened{};
+        opened . path = fs::weakly_canonical(fs::absolute(descriptor_path));
         if (!is_native_project(opened . path))
             throw std::invalid_argument("Expected a .tproject descriptor.");
         const assets::NativeAssetStore journal(opened . path . parent_path(), {});

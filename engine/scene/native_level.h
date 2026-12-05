@@ -10,7 +10,7 @@ namespace tajs::scene
     {
     struct NativeLevel
         {
-        assets::AssetId id;
+        assets::AssetId id{};
         std::string     name;
         std::uint64_t   revision = 1;
         LevelDocument   document;
@@ -35,8 +35,8 @@ namespace tajs::scene
         assets::AssetId                 id;
         std::string                     name;
         std::uint64_t                   revision;
-        std::vector <assets::AssetId>   dependencies;
-        std::vector <MeshSlotReference> mesh_slots;
+        std::vector <assets::AssetId>   dependencies{};
+        std::vector <MeshSlotReference> mesh_slots{};
         };
 
     std::string         encode_render_settings(const RenderSettingsLayer & layer);

@@ -3,7 +3,7 @@
 
 #pragma warning(push, 0)
 #define CGLTF_IMPLEMENTATION
-#include "thirdparty/cgltf/cgltf.h"
+#include <cgltf/cgltf.h>
 #pragma warning(pop)
 
 #include <algorithm>
@@ -1208,10 +1208,10 @@ namespace tajs::assets
                                 surface -> second = std::make_shared <const SurfaceMaterial>(materials . read(source_primitive . material));
                             auto primitive = read_mesh(source_primitive, *surface -> second);
                             catalog_mesh . primitives . push_back(mesh_index);
-                            const auto identity = source_primitive . material ?
-                                                      material_sources[cgltf_material_index(&data, source_primitive . material)] :
-                                                      SourceIdentity{"Default material", "default"};
-                            result . material_sources[mesh_index] = {identity . name, identity . key, surface -> second};
+                            const auto material_identity = source_primitive . material ?
+                                    material_sources[cgltf_material_index(&data, source_primitive . material)] :
+                                    SourceIdentity{"Default material", "default"};
+                            result . material_sources[mesh_index] = {material_identity . name, material_identity . key, surface -> second};
                             primitive -> source_mesh_name         = mesh_name;
                             primitive -> source_primitive_index   = index;
                             primitive -> source_name_unique       = !mesh_name . empty() && name_counts . at(mesh_name) == 1 &&

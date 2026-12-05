@@ -16,8 +16,7 @@ namespace tajs::renderer
             return false;
             }
         auto &            device = graphics_ . native();
-        D3D12_CLEAR_VALUE depth_clear{.Format = depth_format};
-        depth_clear . DepthStencil  = {1, 0};
+        const D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {1, 0}};
         const auto visibility_clear = color_clear(visibility_format, visibility_background);
         const auto lighting_clear   = color_clear(lighting_format, light_background);
         const auto radiance_clear   = color_clear(lighting_format, empty_background);
@@ -166,7 +165,8 @@ namespace tajs::renderer
         material_preview_  = std::move(material_preview);
         motion_            = std::move(motion);
         surface_id_        = std::move(surface_id);
-        D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D};
+        D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
+                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0}};
         device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(1));
         depth_view . Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
         device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(2));

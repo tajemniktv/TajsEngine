@@ -119,12 +119,11 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Unsupported native asset schema version.");
                 }
-            NativeAssetMetadata metadata{
-                    .id       = read_id(document . at("id")),
-                    .kind     = read_enum <AssetKind>(document . at("kind"), asset_kinds),
-                    .name     = document . at("name") . get <std::string>(),
-                    .revision = read_unsigned(document . at("revision")),
-                    };
+            NativeAssetMetadata metadata{};
+            metadata . id       = read_id(document . at("id"));
+            metadata . kind     = read_enum <AssetKind>(document . at("kind"), asset_kinds);
+            metadata . name     = document . at("name") . get <std::string>();
+            metadata . revision = read_unsigned(document . at("revision"));
             if (!metadata . revision || metadata . name . find_first_not_of(" \t") == metadata . name . npos ||
                 metadata . name . find_first_of("\r\n/\\") != metadata . name . npos || metadata . name . find('\0') != metadata . name .
                 npos)
@@ -734,6 +733,7 @@ namespace tajs::assets
         return AssetRecord{
                 .id = metadata . id,
                 .name = std::move(metadata . name),
+                .folder = {},
                 .source = metadata . source . empty() ? metadata . source : (project_root / metadata . source) . lexically_normal(),
                 .source_key = std::move(metadata . source_key),
                 .revision = metadata . revision,

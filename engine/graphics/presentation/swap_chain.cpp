@@ -22,11 +22,16 @@ namespace tajs::graphics
             }
         constexpr UINT        waitable = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         DXGI_SWAP_CHAIN_DESC1 desc{
+                .Width       = 0,
+                .Height      = 0,
                 .Format      = format_,
+                .Stereo      = FALSE,
                 .SampleDesc  = {1, 0},
                 .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 .BufferCount = static_cast <UINT>(buffers_ . size()),
+                .Scaling     = DXGI_SCALING_STRETCH,
                 .SwapEffect  = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                .AlphaMode   = DXGI_ALPHA_MODE_UNSPECIFIED,
                 .Flags       = flags_ | waitable
                 };
         Microsoft::WRL::ComPtr <IDXGISwapChain1> swap_chain;

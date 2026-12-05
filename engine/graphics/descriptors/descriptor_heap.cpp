@@ -36,7 +36,8 @@ namespace tajs::graphics
         const D3D12_DESCRIPTOR_HEAP_DESC desc{
                 .Type           = type,
                 .NumDescriptors = count,
-                .Flags          = frame_versions ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags
+                .Flags          = frame_versions ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags,
+                .NodeMask       = 0
                 };
         check(device . CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap_)), "Create descriptor heap");
         if (name)

@@ -13,7 +13,7 @@ namespace tajs::capture {
 struct CaptureOptions {
     std::filesystem::path input;
     std::filesystem::path capture_directory;
-    std::filesystem::path report_path;
+    std::filesystem::path report_path{};
     bool warp = false;
     bool validation = false;
     bool ambient_occlusion = true;
@@ -36,7 +36,7 @@ struct FrameReport {
     renderer::PassTimings timings;
     std::optional<unsigned> samples_per_pixel;
     std::filesystem::path display;
-    std::filesystem::path linear;
+    std::filesystem::path linear{};
 };
 
 struct SceneReport {
@@ -45,13 +45,13 @@ struct SceneReport {
     renderer::SceneUploadStats uploads;
     std::optional<graphics::VideoMemoryBudget> local_memory;
     graphics::UploadStagingStats staging;
-    std::vector<FrameReport> captures;
+    std::vector<FrameReport> captures{};
 };
 
 struct CaptureReport {
     unsigned width;
     unsigned height;
-    std::vector<SceneReport> scenes;
+    std::vector<SceneReport> scenes{};
 };
 
 CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem::path &assets,

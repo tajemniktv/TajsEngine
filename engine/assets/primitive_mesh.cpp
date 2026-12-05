@@ -142,6 +142,8 @@ namespace tajs::assets
         {
         auto mesh = std::make_shared <MeshAsset>(
                                                  MeshAsset{
+                                                 .vertices               = {},
+                                                 .indices                = {},
                                                  .min                    = source . min,
                                                  .max                    = source . max,
                                                  .source_mesh_name       = source . source_mesh_name,

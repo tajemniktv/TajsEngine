@@ -570,7 +570,7 @@ namespace tajs::editor
                     {
                     std::wstring                               name;
                     std::filesystem::path                      path;
-                    std::optional <scene::NativeLevelSnapshot> saved;
+                    std::optional <scene::NativeLevelSnapshot> saved{};
                     std::uint64_t                              saved_revision = 0;
                     };
 

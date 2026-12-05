@@ -76,8 +76,8 @@ namespace tajs::editor
             {
             scene::ProjectRenderSettings                       draft;
             std::function <void(scene::ProjectRenderSettings)> apply;
-            std::string                                        layer;
-            std::wstring                                       profile_name;
+            std::string                                        layer{};
+            std::wstring                                       profile_name{};
             float                                              scroll_y = 0;
             unsigned                                           group    = 0;
             };

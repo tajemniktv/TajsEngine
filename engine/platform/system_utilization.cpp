@@ -53,7 +53,7 @@ namespace tajs::platform
             {
             DWORD size  = 0;
             DWORD count = 0;
-            if (!counter || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != PDH_MORE_DATA)
+            if (!counter || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != static_cast <PDH_STATUS>(PDH_MORE_DATA))
                 {
                 return -1;
                 }

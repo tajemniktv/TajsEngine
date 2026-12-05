@@ -100,11 +100,11 @@ namespace tajs::scene
         AssetOperation                              operation;
         assets::AssetId                             asset{}, reference{};
         assets::AssetKind                           kind = assets::AssetKind::StaticMesh;
-        std::string                                 property;
-        std::optional <std::string>                 value;
+        std::string                                 property{};
+        std::optional <std::string>                 value{};
         unsigned                                    slot   = 0;
         EntityId                                    entity = 0;
-        std::optional <assets::AssetTextureBinding> texture;
+        std::optional <assets::AssetTextureBinding> texture{};
         assets::CompositionRole                     role = assets::CompositionRole::Blueprint;
         };
 

@@ -170,9 +170,14 @@ namespace tajs::renderer
                 .AddressU         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 .AddressV         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 .AddressW         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
+                .MipLODBias        = 0,
                 .MaxAnisotropy    = 1,
                 .ComparisonFunc   = D3D12_COMPARISON_FUNC_ALWAYS,
+                .BorderColor      = D3D12_STATIC_BORDER_COLOR_TRANSPARENT_BLACK,
+                .MinLOD           = 0,
                 .MaxLOD           = D3D12_FLOAT32_MAX,
+                .ShaderRegister   = 0,
+                .RegisterSpace    = 0,
                 .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL
                 };
         const D3D12_TEXTURE_ADDRESS_MODE address_modes[] = {
@@ -187,8 +192,11 @@ namespace tajs::renderer
                     .AddressU       = address_modes[index / 3],
                     .AddressV       = address_modes[index % 3],
                     .AddressW       = D3D12_TEXTURE_ADDRESS_MODE_WRAP,
+                    .MipLODBias     = 0,
                     .MaxAnisotropy  = 1,
                     .ComparisonFunc = D3D12_COMPARISON_FUNC_NONE,
+                    .BorderColor    = {},
+                    .MinLOD         = 0,
                     .MaxLOD         = D3D12_FLOAT32_MAX
                     };
             device . CreateSampler(&material, material_samplers . cpu(index));

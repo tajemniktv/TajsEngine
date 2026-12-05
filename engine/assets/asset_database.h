@@ -86,8 +86,8 @@ namespace tajs::assets
     struct MaterialInstanceAsset
         {
         AssetId                                      parent;
-        MaterialAsset                                overrides;
-        std::bitset <scene::material_property_count> overridden;
+        MaterialAsset                                overrides{};
+        std::bitset <scene::material_property_count> overridden{};
         };
 
     struct TextureExtent
@@ -102,7 +102,7 @@ namespace tajs::assets
         TextureColorSpace                  color_space   = TextureColorSpace::Automatic;
         TextureCompression                 compression   = TextureCompression::None;
         bool                               generate_mips = true;
-        TextureExtent                      extent;
+        TextureExtent                      extent{};
         };
 
     struct EnvironmentTextureAsset
@@ -130,7 +130,7 @@ namespace tajs::assets
         std::string           importer;
         std::uint32_t         importer_version = 1;
         std::string           fingerprint;
-        std::string           imported_graph;
+        std::string           imported_graph{};
         std::filesystem::path original_source;
         ImportSourceMode      mode                = ImportSourceMode::Standalone;
         bool                  allow_index_matches = false;

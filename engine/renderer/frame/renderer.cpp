@@ -136,12 +136,12 @@ namespace tajs::renderer
             {
             frame_slots_ . emplace_back(graphics);
             }
-        D3D12_SHADER_RESOURCE_VIEW_DESC unused{
+        const D3D12_SHADER_RESOURCE_VIEW_DESC unused{
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
-                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                .Texture2D               = {0, 1, 0, 0}
                 };
-        unused . Texture2D . MipLevels = 1;
         device . CreateShaderResourceView(nullptr, &unused, srvs_ . cpu(probe_atlas_srv));
         }
 

@@ -51,8 +51,13 @@ namespace tajs::platform
         const WNDCLASSW window_class{
                 .style         = CS_DBLCLKS,
                 .lpfnWndProc   = procedure,
+                .cbClsExtra    = 0,
+                .cbWndExtra    = 0,
                 .hInstance     = instance,
+                .hIcon         = nullptr,
                 .hCursor       = LoadCursorW(nullptr, IDC_ARROW),
+                .hbrBackground = nullptr,
+                .lpszMenuName  = nullptr,
                 .lpszClassName = class_name
                 };
         if (!RegisterClassW(&window_class))
@@ -433,7 +438,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 const UINT window_dpi   = GetDpiForWindow(window_);
                 const UINT dpi          = window_dpi ? window_dpi : USER_DEFAULT_SCREEN_DPI;
                 limits . ptMinTrackSize = {MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
-                MONITORINFO monitor{sizeof(monitor)};
+                MONITORINFO monitor{};
+                monitor . cbSize = sizeof(monitor);
                 if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor))
                     {
                     const auto & work  = monitor . rcWork;

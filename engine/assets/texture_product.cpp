@@ -125,7 +125,7 @@ namespace tajs::assets
     TextureProduct build_texture_product(const RgbaImage & image, TextureProductSettings settings, const DerivedDataOptions & cache)
         {
         validate_texture_product_input(image, settings);
-        TextureProduct result{.settings = settings};
+        TextureProduct result{settings, {}, {}};
         const auto levels = settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(image . width, image . height))) : 1u;
         result . mips . reserve(levels);
         const bool  compressed  = settings . compression != TextureCompression::None;

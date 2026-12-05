@@ -73,16 +73,19 @@ namespace tajs::renderer
             throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
             }
         constexpr D3D12_ROOT_PARAMETER parameters[]{
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {.Num32BitValues = constant_count}},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 0}},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 1}},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {.ShaderRegister = 2}},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 0}},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {.ShaderRegister = 1}},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {0, 0, constant_count}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {0, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {1, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {2, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {0, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {1, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
                 };
         const D3D12_ROOT_SIGNATURE_DESC root_desc{
                 .NumParameters = static_cast <unsigned>(std::size(parameters)),
-                .pParameters   = parameters
+                .pParameters   = parameters,
+                .NumStaticSamplers = 0,
+                .pStaticSamplers = nullptr,
+                .Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE
                 };
         ComPtr <ID3DBlob> serialized;
         ComPtr <ID3DBlob> errors;
@@ -101,11 +104,14 @@ namespace tajs::renderer
               "Create frustum culling root signature"
              );
         const auto                              shader = graphics::load_shader(assets / "CullInstances.dxil");
-        const D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{.pRootSignature = root_ . Get(), .CS = {shader . data(), shader . size()}};
+        D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
+        pipeline . pRootSignature = root_ . Get();
+        pipeline . CS = {shader . data(), shader . size()};
         check(native . CreateComputePipelineState(&pipeline, IID_PPV_ARGS(&pipeline_)), "Create frustum culling pipeline");
 
-        const D3D12_INDIRECT_ARGUMENT_DESC command{.Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED};
-        const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1, .pArgumentDescs = &command};
+        D3D12_INDIRECT_ARGUMENT_DESC command{};
+        command . Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
+        const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1, .pArgumentDescs = &command, .NodeMask = 0};
         check(native . CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
         }
 

@@ -47,9 +47,9 @@ namespace tajs::assets
         struct ImportRun
             {
             fs::path                         source;
-            std::optional <ImportProvenance> provenance;
+            std::optional <ImportProvenance> provenance{};
             bool                             refresh = false;
-            std::unordered_set <std::string> ambiguous;
+            std::unordered_set <std::string> ambiguous{};
 
             bool preserve_existing(const std::optional <ImportProvenance> & previous, std::string_view key)
                 {
@@ -543,7 +543,8 @@ namespace tajs::assets
 
     NativeImportSource read_native_import(const fs::path & input, AssetKind kind, bool managed)
         {
-        NativeImportSource               source{.path = fs::weakly_canonical(fs::absolute(input))};
+        NativeImportSource source{};
+        source . path = fs::weakly_canonical(fs::absolute(input));
         std::map <fs::path, std::string> files;
         const auto                       observe = [&](const fs::path & path, std::span <const std::uint8_t> bytes)
             {

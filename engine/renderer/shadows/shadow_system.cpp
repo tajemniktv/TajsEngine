@@ -21,8 +21,7 @@ namespace tajs::renderer
           layer_budget_(LocalShadowMaps::layer_budget(graphics))
         {
         auto &            device = graphics . native();
-        D3D12_CLEAR_VALUE clear{.Format = depth_format};
-        clear . DepthStencil = {1, 0};
+        const D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {1, 0}};
         shadow_              = create_texture_2d(
                                     device,
                                     shadow_size,
@@ -33,7 +32,8 @@ namespace tajs::renderer
                                     &clear,
                                     L"Shadow depth / Shadow map"
                                    );
-        const D3D12_DEPTH_STENCIL_VIEW_DESC view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D};
+        const D3D12_DEPTH_STENCIL_VIEW_DESC view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
+                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0}};
         device . CreateDepthStencilView(shadow_ . Get(), &view, dsvs_ . cpu(0));
         shader_view(device, *shadow_ . Get(), DXGI_FORMAT_R32_FLOAT, srvs . cpu(static_cast <unsigned>(Output::ShadowMap)));
         local_shadows_ . write_srv(srvs . cpu(local_depth_srv));

@@ -121,7 +121,7 @@ namespace tajs::graphics
                 .Format                  = srv_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {.MipLevels = mip_levels}
+                .Texture2D               = {0, mip_levels, 0, 0}
                 };
         device . CreateShaderResourceView(resource . Get(), &view, destination);
         }
@@ -212,13 +212,16 @@ namespace tajs::graphics
             const auto & texture = textures[i];
             for (unsigned mip = 0; mip < texture . mip_levels; ++mip)
                 {
-                D3D12_TEXTURE_COPY_LOCATION source{.pResource = upload . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-                source . PlacedFootprint = staged[i] . layouts[mip];
-                D3D12_TEXTURE_COPY_LOCATION destination{
-                        .pResource = texture . resource . Get(),
-                        .Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX
+                const D3D12_TEXTURE_COPY_LOCATION source{
+                        .pResource = upload . Get(),
+                        .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                        .PlacedFootprint = staged[i] . layouts[mip]
                         };
-                destination . SubresourceIndex = mip;
+                const D3D12_TEXTURE_COPY_LOCATION destination{
+                        .pResource = texture . resource . Get(),
+                        .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                        .SubresourceIndex = mip
+                        };
                 list . CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
                 }
             Device::transition(list, *texture . resource . Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);

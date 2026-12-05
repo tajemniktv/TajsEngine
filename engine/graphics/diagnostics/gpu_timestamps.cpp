@@ -11,7 +11,7 @@ namespace tajs::graphics
         : frequency_(graphics . timestamp_frequency()),
           count_(interval_count + 1)
         {
-        const D3D12_QUERY_HEAP_DESC desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_};
+        const D3D12_QUERY_HEAP_DESC desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0};
         check(graphics . native() . CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
         readback_ = create_buffer(
                                   graphics . native(),

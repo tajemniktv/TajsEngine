@@ -21,6 +21,13 @@ namespace tajs::renderer
 
     struct FrameTargets
         {
+        FrameTargets(
+                graphics::Device & graphics,
+                const graphics::DescriptorHeap & rtvs,
+                const graphics::DescriptorHeap & dsvs,
+                const graphics::DescriptorHeap & srvs
+                ) : graphics_(graphics), rtvs_(rtvs), dsvs_(dsvs), srvs_(srvs) {}
+
         graphics::Device &                                          graphics_;
         const graphics::DescriptorHeap &                            rtvs_, &      dsvs_, & srvs_;
         unsigned                                                    width_ = 0,   height_ = 0;

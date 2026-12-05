@@ -444,9 +444,16 @@ namespace tajs::graphics
             {
             transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
             }
-        D3D12_TEXTURE_COPY_LOCATION source{.pResource = &image, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-        D3D12_TEXTURE_COPY_LOCATION target{.pResource = readback . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-        target . PlacedFootprint = footprint;
+        const D3D12_TEXTURE_COPY_LOCATION source{
+                .pResource = &image,
+                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                .SubresourceIndex = 0
+                };
+        const D3D12_TEXTURE_COPY_LOCATION target{
+                .pResource = readback . Get(),
+                .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                .PlacedFootprint = footprint
+                };
         list . CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
         if (transition_needed)
             {
@@ -480,8 +487,11 @@ namespace tajs::graphics
             D3D12_RESOURCE_STATES       after
             )
         {
-        D3D12_RESOURCE_BARRIER barrier{.Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION};
-        barrier . Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after};
+        const D3D12_RESOURCE_BARRIER barrier{
+                .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
+                .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
+                .Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after}
+                };
         list . ResourceBarrier(1, &barrier);
         }
     } // namespace tajs::graphics

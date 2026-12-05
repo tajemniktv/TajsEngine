@@ -78,7 +78,7 @@ namespace tajs::ui
         Color        color;
         TextureId    texture = 0;
         Rect         uv{0, 0, 1, 1};
-        std::wstring text;
+        std::wstring text{};
         float        font_size = 0;
         bool         semibold  = false;
         float        radius    = 0;
@@ -182,7 +182,7 @@ namespace tajs::ui
     struct InputEvent
         {
         InputType         type;
-        Point             position;
+        Point             position{};
         PointerButton     button    = PointerButton::None;
         float             wheel     = 0; // Positive toward the top, in wheel detents.
         std::uint32_t     key       = 0;
@@ -191,7 +191,7 @@ namespace tajs::ui
         bool              control   = false;
         bool              alt       = false;
         unsigned          clicks    = 1;
-        std::wstring_view text;
+        std::wstring_view text{};
         std::size_t       composition_caret = 0;
         };
 

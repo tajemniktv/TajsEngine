@@ -53,9 +53,7 @@ namespace tajs::renderer::frame_layout
 
     inline D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, const float (& color)[4])
         {
-        D3D12_CLEAR_VALUE clear{.Format = format};
-        std::ranges::copy(color, clear . Color);
-        return clear;
+        return {.Format = format, .Color = {color[0], color[1], color[2], color[3]}};
         }
 
     inline void shader_view(
@@ -65,12 +63,12 @@ namespace tajs::renderer::frame_layout
             D3D12_CPU_DESCRIPTOR_HANDLE handle
             )
         {
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format                  = format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
-                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                .Texture2D               = {0, 1, 0, 0}
                 };
-        view . Texture2D . MipLevels = 1;
         device . CreateShaderResourceView(&resource, &view, handle);
         }
 
@@ -82,13 +80,12 @@ namespace tajs::renderer::frame_layout
             D3D12_CPU_DESCRIPTOR_HANDLE handle
             )
         {
-        D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format                  = DXGI_FORMAT_UNKNOWN,
                 .ViewDimension           = D3D12_SRV_DIMENSION_BUFFER,
-                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING
+                .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                .Buffer                  = {0, count, stride, D3D12_BUFFER_SRV_FLAG_NONE}
                 };
-        view . Buffer . NumElements         = count;
-        view . Buffer . StructureByteStride = stride;
         device . CreateShaderResourceView(resource, &view, handle);
         }
 

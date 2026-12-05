@@ -22,7 +22,7 @@ namespace tajs::editor
         AddMenu               = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
         ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
         ToggleTransformSpace = 630, ToggleDiagnostics,
-        MinimizeWindow, ToggleMaximizeWindow, EngineSettings,
+        EngineSettings = 634,
         RotateTool      = 640, ScaleTool, ToggleTransformSnap,
         ProjectSettings = 646, EditLevelSetting, ResetLevelSetting
         };

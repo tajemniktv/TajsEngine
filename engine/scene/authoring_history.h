@@ -25,11 +25,11 @@ namespace tajs::scene
     struct AuthoringSnapshot
         {
         LevelDocument                                 document;
-        AuthoringSelection                            selection;
+        AuthoringSelection                            selection{};
         std::uint64_t                                 revision = 0;
-        std::shared_ptr <const assets::AssetDatabase> database;
-        std::shared_ptr <const ProjectRenderSettings> project_settings;
-        assets::AssetId                               level;
+        std::shared_ptr <const assets::AssetDatabase> database{};
+        std::shared_ptr <const ProjectRenderSettings> project_settings{};
+        assets::AssetId                               level{};
         };
 
     struct LevelDraft

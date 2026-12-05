@@ -22,7 +22,7 @@ namespace tajs::ui
                                                                                  output(quads),
                                                                                  dpi(scale) {}
 
-    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID type, void ** result) override
+    HRESULT STDMETHODCALLTYPE QueryInterface(REFIID type, void ** result) noexcept override
             {
             if (!result)
                 return E_POINTER;
@@ -35,22 +35,22 @@ namespace tajs::ui
             return S_OK;
             }
 
-    ULONG STDMETHODCALLTYPE AddRef() override { return ++references; }
-    ULONG STDMETHODCALLTYPE Release() override { return --references; }
+    ULONG STDMETHODCALLTYPE AddRef() noexcept override { return ++references; }
+    ULONG STDMETHODCALLTYPE Release() noexcept override { return --references; }
 
-    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void *, BOOL * disabled) override
+    HRESULT STDMETHODCALLTYPE IsPixelSnappingDisabled(void *, BOOL * disabled) noexcept override
             {
             *disabled = FALSE;
             return S_OK;
             }
 
-    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void *, DWRITE_MATRIX * transform) override
+    HRESULT STDMETHODCALLTYPE GetCurrentTransform(void *, DWRITE_MATRIX * transform) noexcept override
             {
             *transform = {1, 0, 0, 1, 0, 0};
             return S_OK;
             }
 
-    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void *, FLOAT * pixels) override
+    HRESULT STDMETHODCALLTYPE GetPixelsPerDip(void *, FLOAT * pixels) noexcept override
             {
             *pixels = dpi;
             return S_OK;
@@ -64,10 +64,7 @@ namespace tajs::ui
                 DWRITE_GLYPH_RUN const * run,
                 DWRITE_GLYPH_RUN_DESCRIPTION const *,
                 IUnknown *
-
-
-
-                ) override
+                ) noexcept override
             {
             try
                 {
@@ -81,17 +78,17 @@ namespace tajs::ui
             return S_OK;
             }
 
-    HRESULT STDMETHODCALLTYPE DrawUnderline(void *, FLOAT, FLOAT, DWRITE_UNDERLINE const *, IUnknown *) override
+    HRESULT STDMETHODCALLTYPE DrawUnderline(void *, FLOAT, FLOAT, DWRITE_UNDERLINE const *, IUnknown *) noexcept override
             {
             return S_OK;
             }
 
-    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void *, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const *, IUnknown *) override
+    HRESULT STDMETHODCALLTYPE DrawStrikethrough(void *, FLOAT, FLOAT, DWRITE_STRIKETHROUGH const *, IUnknown *) noexcept override
             {
             return S_OK;
             }
 
-    HRESULT STDMETHODCALLTYPE DrawInlineObject(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) override
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void *, FLOAT, FLOAT, IDWriteInlineObject *, BOOL, BOOL, IUnknown *) noexcept override
             {
             return S_OK;
             }

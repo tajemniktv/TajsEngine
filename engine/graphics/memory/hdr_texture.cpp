@@ -159,10 +159,16 @@ namespace tajs::graphics
         auto & list = device . begin();
         for (unsigned mip = 0; mip < levels; ++mip)
             {
-            D3D12_TEXTURE_COPY_LOCATION source{.pResource = staging . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-            source . PlacedFootprint = layouts[mip];
-            D3D12_TEXTURE_COPY_LOCATION destination{.pResource = resource . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-            destination . SubresourceIndex = mip;
+            const D3D12_TEXTURE_COPY_LOCATION source{
+                    .pResource = staging . Get(),
+                    .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                    .PlacedFootprint = layouts[mip]
+                    };
+            const D3D12_TEXTURE_COPY_LOCATION destination{
+                    .pResource = resource . Get(),
+                    .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                    .SubresourceIndex = mip
+                    };
             list . CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
             }
         Device::transition(list, *resource . Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
@@ -197,10 +203,16 @@ namespace tajs::graphics
             {
             Device::transition(list, resource, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
             }
-        D3D12_TEXTURE_COPY_LOCATION source{.pResource = &resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-        source . SubresourceIndex = mip;
-        D3D12_TEXTURE_COPY_LOCATION destination{.pResource = readback . Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT};
-        destination . PlacedFootprint = layout;
+        const D3D12_TEXTURE_COPY_LOCATION source{
+                .pResource = &resource,
+                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                .SubresourceIndex = mip
+                };
+        const D3D12_TEXTURE_COPY_LOCATION destination{
+                .pResource = readback . Get(),
+                .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
+                .PlacedFootprint = layout
+                };
         list . CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
         if (needs_transition)
             {

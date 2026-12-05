@@ -525,7 +525,10 @@ namespace tajs::editor
 
     void Workspace::State::set_transform_fields(const scene::SceneObject & value)
         {
-        const auto put       = [this](Field field, std::wstring value) { fields[static_cast <unsigned>(field)] = std::move(value); };
+        const auto put = [this](Field index, std::wstring field_value)
+            {
+            fields[static_cast <unsigned>(index)] = std::move(field_value);
+            };
         const auto transform = scene::local_transform_values(value);
         put(Field::X, scene::format_distance_meters(value . position . x, meters));
         put(Field::Y, scene::format_distance_meters(value . position . y, meters));
@@ -1118,12 +1121,12 @@ namespace tajs::editor
             }
         else if (definition . key == "shadow_technique")
             {
-            const auto selected = std::get <unsigned>(scalar);
-            auto &     picker   = button(
+            const auto technique = std::get <unsigned>(scalar);
+            auto &     picker    = button(
                                          list,
                                          id + ".value",
                                          control,
-                                         renderer::techniques[selected] . label,
+                                         renderer::techniques[technique] . label,
                                          [this, id, commit]
                                              {
                                              const auto * widget = tree . find(id + ".value");

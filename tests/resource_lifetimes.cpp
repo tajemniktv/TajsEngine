@@ -131,10 +131,16 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
         require(list, "A following composition-only submission must have its own free slot.");
         const renderer::OverlayTriangle triangle{{DirectX::XMFLOAT2{-1, 1}, {0, 1}, {-1, 0}}, 0xff0000ff};
         viewer.record_preview_overlay(nullptr, std::span(&triangle, 1));
-        const D3D12_TEXTURE_COPY_LOCATION source{.pResource = preview.resource,
-            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
-        const D3D12_TEXTURE_COPY_LOCATION destination{.pResource = copied.Get(),
-            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_TEXTURE_COPY_LOCATION source{
+                .pResource = preview.resource,
+                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                .SubresourceIndex = 0
+                };
+        const D3D12_TEXTURE_COPY_LOCATION destination{
+                .pResource = copied.Get(),
+                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
+                .SubresourceIndex = 0
+                };
         const D3D12_BOX region{0, 0, 0, 48, 40, 1};
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, &region);
         device.submit(false, false);

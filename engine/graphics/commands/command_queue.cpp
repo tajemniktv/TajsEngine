@@ -9,7 +9,7 @@ namespace tajs::graphics
     CommandQueue::CommandQueue(ID3D12Device & device) : fence_(device)
         {
         constexpr auto                 type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        const D3D12_COMMAND_QUEUE_DESC queue_desc{.Type = type};
+        const D3D12_COMMAND_QUEUE_DESC queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
         check(device . CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
         check(queue_ -> SetName(L"Direct graphics queue"), "Name graphics queue");
         for (auto & slot : slots_)

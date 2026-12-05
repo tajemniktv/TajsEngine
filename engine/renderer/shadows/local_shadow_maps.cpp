@@ -161,9 +161,16 @@ namespace tajs::renderer
             return;
             }
         auto &                      native = device_ . native();
-        const D3D12_HEAP_PROPERTIES heap{.Type = D3D12_HEAP_TYPE_DEFAULT, .CreationNodeMask = 1, .VisibleNodeMask = 1};
+        const D3D12_HEAP_PROPERTIES heap{
+                .Type = D3D12_HEAP_TYPE_DEFAULT,
+                .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+                .CreationNodeMask = 1,
+                .VisibleNodeMask = 1
+                };
         const D3D12_RESOURCE_DESC   description{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                .Alignment        = 0,
                 .Width            = extent,
                 .Height           = extent,
                 .DepthOrArraySize = static_cast <UINT16>(layers),
@@ -192,6 +199,7 @@ namespace tajs::renderer
             const D3D12_DEPTH_STENCIL_VIEW_DESC view{
                     .Format         = DXGI_FORMAT_D32_FLOAT,
                     .ViewDimension  = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
+                    .Flags          = D3D12_DSV_FLAG_NONE,
                     .Texture2DArray = {.MipSlice = 0, .FirstArraySlice = slice, .ArraySize = 1},
                     };
             native . CreateDepthStencilView(depth . Get(), &view, slices . cpu(slice));
@@ -221,7 +229,10 @@ namespace tajs::renderer
                 .Format                  = DXGI_FORMAT_R32_FLOAT,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2DArray          = {.MipLevels = 1, .ArraySize = layers_},
+                .Texture2DArray          = {
+                        .MostDetailedMip = 0, .MipLevels = 1, .FirstArraySlice = 0,
+                        .ArraySize = layers_, .PlaneSlice = 0, .ResourceMinLODClamp = 0
+                        },
                 };
         device_ . native() . CreateShaderResourceView(depth_ . Get(), &view, destination);
         }

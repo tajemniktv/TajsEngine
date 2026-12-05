@@ -33,7 +33,7 @@ namespace tajs::assets
         std::span <const std::uint8_t>     input;
         std::span <const std::uint8_t>     settings;
         // Use a stable order and include the identity and version or content hash of each dependency.
-        std::span <const std::string_view> dependency_versions;
+        std::span <const std::string_view> dependency_versions{};
         };
 
     std::vector <std::uint8_t> derived_bytes(

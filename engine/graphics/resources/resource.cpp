@@ -18,7 +18,13 @@ namespace tajs::graphics
                 const char *                operation
                 )
             {
-            const D3D12_HEAP_PROPERTIES             properties{.Type = heap, .CreationNodeMask = 1, .VisibleNodeMask = 1};
+            const D3D12_HEAP_PROPERTIES             properties{
+                    .Type = heap,
+                    .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
+                    .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
+                    .CreationNodeMask = 1,
+                    .VisibleNodeMask = 1
+                    };
             Microsoft::WRL::ComPtr <ID3D12Resource> resource;
             check(
                   device . CreateCommittedResource(
@@ -66,10 +72,12 @@ namespace tajs::graphics
             }
         const D3D12_RESOURCE_DESC desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER,
+                .Alignment        = 0,
                 .Width            = size,
                 .Height           = 1,
                 .DepthOrArraySize = 1,
                 .MipLevels        = 1,
+                .Format           = DXGI_FORMAT_UNKNOWN,
                 .SampleDesc       = {1, 0},
                 .Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 .Flags            = flags
@@ -95,6 +103,7 @@ namespace tajs::graphics
             }
         const D3D12_RESOURCE_DESC desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
+                .Alignment        = 0,
                 .Width            = width,
                 .Height           = height,
                 .DepthOrArraySize = 1,
