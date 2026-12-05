@@ -203,9 +203,14 @@ namespace tajs::renderer
         if (probes)
             {
             plan . diffuse = unchanged(Provider::DiffuseProbes);
+            const auto fallback_diffuse = scene_lighting ? Provider::EnvironmentDiffuse : Provider::Unavailable;
             if (!ray_ready)
                 {
-                plan . diffuse = fallback(Provider::DiffuseProbes, scene_lighting ? Provider::EnvironmentDiffuse : Provider::Unavailable);
+                plan . diffuse = fallback(Provider::DiffuseProbes, fallback_diffuse);
+                }
+            else if (!availability . probe_grid_valid)
+                {
+                plan . diffuse = {Provider::DiffuseProbes, fallback_diffuse, FrameFallback::InvalidProbeGrid};
                 }
             }
         else if (scene_lighting)
@@ -219,6 +224,10 @@ namespace tajs::renderer
         plan . effective . diffuse_probes        = scene_lighting && plan . uses_probes;
 
         describe_output(plan);
+        if (visibility && plan . visibility . effective == Provider::Unavailable)
+            {
+            plan . output_producer . effective = Provider::Unavailable;
+            }
         if (!plan . available())
             {
             schedule(plan, Stage::Preview, Product::None, Product::DisplayImage);
@@ -410,6 +419,8 @@ namespace tajs::renderer
                 return {};
             case FrameFallback::RaySceneUnavailable:
                 return L"Ray scene is unavailable";
+            case FrameFallback::InvalidProbeGrid:
+                return L"Probe settings or scene bounds are invalid";
             }
         return {};
         }

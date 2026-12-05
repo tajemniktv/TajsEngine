@@ -18,6 +18,7 @@ namespace tajs::renderer
         bool           local_shadows_cached      = false;
         bool           probes_cached             = false;
         bool           reference_saturated       = false;
+        bool           probe_grid_valid          = true;
         };
 
     enum class FrameProduct : std::uint32_t
@@ -63,7 +64,7 @@ namespace tajs::renderer
         ScreenSpaceReflections, HybridReflections, RasterMaterial, EnvironmentDiffuse, DiffuseProbes, SoftwarePath
         };
 
-    enum class FrameFallback { None, RaySceneUnavailable };
+    enum class FrameFallback { None, RaySceneUnavailable, InvalidProbeGrid };
 
     struct ProviderChoice
         {

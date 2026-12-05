@@ -14,7 +14,7 @@ namespace tajs::graphics
     struct StaticBufferUpload
         {
         std::span <const std::byte> bytes;
-        D3D12_RESOURCE_STATES       final_state;
+        D3D12_RESOURCE_STATES       final_state = D3D12_RESOURCE_STATE_COMMON;
         const wchar_t *             name = nullptr;
         };
 

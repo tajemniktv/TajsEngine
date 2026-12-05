@@ -20,7 +20,7 @@ namespace tajs::renderer
                   rtvs_(rtvs),
                   srvs_(srvs) {}
 
-            void                                  prepare(const scene::Bounds & bounds, float requested_spacing, float radius);
+            [[nodiscard]] bool                    prepare(const scene::Bounds & bounds, float requested_spacing, float radius);
             void                                  record(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const;
             void                                  invalidate() { valid_ = false; }
             void                                  finish_update() { valid_ = true; }

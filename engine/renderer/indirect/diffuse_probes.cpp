@@ -4,6 +4,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstring>
 
@@ -14,8 +15,12 @@ namespace tajs::renderer
     using graphics::create_texture_2d;
     using graphics::Device;
 
-    void DiffuseProbes::prepare(const scene::Bounds & bounds, float requested_spacing, float radius)
+    bool DiffuseProbes::prepare(const scene::Bounds & bounds, float requested_spacing, float radius)
         {
+        if (!std::isfinite(requested_spacing) || requested_spacing <= 0.0f || !std::isfinite(radius) || radius <= 0.0f)
+            {
+            return false;
+            }
         constexpr unsigned axis_limit   = 256;
         constexpr unsigned probe_budget = 4096;
         const XMFLOAT3     extent{
@@ -23,16 +28,22 @@ namespace tajs::renderer
                 bounds . max . y - bounds . min . y,
                 bounds . max . z - bounds . min . z
                 };
+        if (!std::isfinite(extent . x) || !std::isfinite(extent . y) || !std::isfinite(extent . z) ||
+            std::min({extent . x, extent . y, extent . z}) < 0.0f)
+            {
+            return false;
+            }
         const auto dimension = [](float length, float spacing)
             {
-            return static_cast <unsigned>(std::min(std::ceil(length / spacing) + 2, static_cast <float>(axis_limit)));
+            return static_cast <unsigned>(std::min(std::ceil(length / spacing) + 2.0f, static_cast <float>(axis_limit)));
             };
+        constexpr auto max_axis_span = static_cast <float>(axis_limit - 3U);
         auto spacing = std::max(
                                 {
                                 requested_spacing,
-                                extent . x / (axis_limit - 3),
-                                extent . y / (axis_limit - 3),
-                                extent . z / (axis_limit - 3)
+                                extent . x / max_axis_span,
+                                extent . y / max_axis_span,
+                                extent . z / max_axis_span
                                 }
                                );
         std::array < unsigned, 3 > dimensions{
@@ -51,6 +62,17 @@ namespace tajs::renderer
                 bounds . min . z - 0.5f * spacing,
                 spacing
                 };
+        const auto valid_axis = [spacing](float origin, unsigned count)
+            {
+            // The shader computes this span before adding the origin, so both must be finite.
+            const float span = static_cast <float>(count - 1U) * spacing;
+            return std::isfinite(span) && std::isfinite(origin + span);
+            };
+        if (!valid_axis(origin_spacing . x, dimensions[0]) || !valid_axis(origin_spacing . y, dimensions[1]) ||
+            !valid_axis(origin_spacing . z, dimensions[2]))
+            {
+            return false;
+            }
         if (!probe_atlas_ || dimensions != probe_dimensions_)
             {
             const auto clear  = color_clear(lighting_format, empty_background);
@@ -83,6 +105,7 @@ namespace tajs::renderer
             probe_radius_         = radius;
             valid_                = false;
             }
+        return true;
         }
 
     void DiffuseProbes::record(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const

@@ -30,6 +30,20 @@ void verify_dependencies(const FramePlan &plan) {
     }
 }
 
+void verify_unknown_shadow_technique() {
+    FrameOptions options;
+    options.technique = static_cast<Technique>(-1);
+    for (auto output : {Output::Lighting, Output::Visibility, Output::Reflections}) {
+        options.output = output;
+        const auto plan = make_frame_plan(options, {});
+        verify_dependencies(plan);
+        require(!plan.available() && !plan.executes(Stage::Visibility) && !plan.executes(Stage::Lighting),
+                "A visibility-dependent output with an unknown technique must report unavailable and produce a preview.");
+    }
+    options.output = Output::Depth;
+    require(make_frame_plan(options, {}).available(), "A depth preview should ignore the shadow technique.");
+}
+
 void verify_minimal_views() {
     FrameOptions options;
     const FrameAvailability world{.ray_scene = RaySceneStatus::Populated, .has_instances = true,
@@ -179,6 +193,7 @@ void verify_combinations() {
 
 int main() {
     try {
+        verify_unknown_shadow_technique();
         verify_minimal_views();
         verify_ray_availability();
         verify_temporal_inputs();

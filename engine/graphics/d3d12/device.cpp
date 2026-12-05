@@ -61,23 +61,22 @@ namespace tajs::graphics
 
         ComPtr <IDXGIFactory6> factory;
         check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "Create DXGI factory");
+        ComPtr <IDXGIAdapter> warp_adapter;
         if (warp)
             {
-            ComPtr <IDXGIAdapter> adapter;
-            check(factory -> EnumWarpAdapter(IID_PPV_ARGS(&adapter)), "Find WARP adapter");
-            check(
-                  D3D12CreateDevice(adapter . Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
-                  "Create WARP device"
-                 );
-            adapter . As(&adapter_);
+            check(factory -> EnumWarpAdapter(IID_PPV_ARGS(&warp_adapter)), "Find WARP adapter");
             }
-        else
+        check(
+              D3D12CreateDevice(warp_adapter . Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
+              warp ? "Create WARP device" : "Create D3D12 device"
+             );
+        const HRESULT adapter_result = warp ?
+                                       warp_adapter . As(&adapter_) :
+                                       factory -> EnumAdapterByLuid(device_ -> GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
+        if (FAILED(adapter_result))
             {
-            check(
-                  D3D12CreateDevice(nullptr, D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
-                  "Create D3D12 device"
-                 );
-            factory -> EnumAdapterByLuid(device_ -> GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
+            core::log_format(core::LogLevel::Warning, "d3d12", "Adapter details unavailable (HRESULT 0x{:08X}).",
+                             static_cast <unsigned>(adapter_result));
             }
         if (validation)
             {

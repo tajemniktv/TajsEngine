@@ -62,6 +62,7 @@ std::string_view fallback_id(FrameFallback fallback) {
     switch (fallback) {
         case FrameFallback::None: return {};
         case FrameFallback::RaySceneUnavailable: return "ray_scene_unavailable";
+        case FrameFallback::InvalidProbeGrid: return "invalid_probe_grid";
     }
     return {};
 }

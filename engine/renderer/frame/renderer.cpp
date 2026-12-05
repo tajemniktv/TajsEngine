@@ -279,16 +279,21 @@ namespace tajs::renderer
                                    scene_ . has_ray_geometry() ?
                                        RaySceneStatus::Populated :
                                        RaySceneStatus::Empty;
-        auto plan = make_frame_plan(
-                                    requested,
-                                    {
-                                    .ray_scene                 = ray_scene,
-                                    .has_instances             = scene_ . has_instances(),
-                                    .has_local_shadow_views    = shadows_ . has_local_views(),
-                                    .directional_shadow_cached = shadows_ . directional_ready(),
-                                    .local_shadows_cached      = shadows_ . local_ready()
-                                    }
-                                   );
+        FrameAvailability availability{
+                .ray_scene                 = ray_scene,
+                .has_instances             = scene_ . has_instances(),
+                .has_local_shadow_views    = shadows_ . has_local_views(),
+                .directional_shadow_cached = shadows_ . directional_ready(),
+                .local_shadows_cached      = shadows_ . local_ready()
+                };
+        auto plan = make_frame_plan(requested, availability);
+        if (plan . uses_probes &&
+            (!std::isfinite(requested . probe_strength) || requested . probe_strength < 0.0f ||
+             !probes_ . prepare(scene_ . bounds(), requested . probe_spacing, requested . probe_radius)))
+            {
+            availability . probe_grid_valid = false;
+            plan = make_frame_plan(requested, availability);
+            }
         const auto & options     = plan . effective;
         auto         projection  = camera . projection(static_cast <float>(targets_ . width_) / targets_ . height_);
         const auto   camera_view = camera . view();
@@ -327,7 +332,6 @@ namespace tajs::renderer
         frame . temporal_controls . x = temporal && history_ . temporal_valid() ? 1.0f : 0.0f;
         if (plan . uses_probes)
             {
-            probes_ . prepare(scene_ . bounds(), options . probe_spacing, options . probe_radius);
             frame . probe_origin_spacing = probes_ . origin_spacing();
             const auto & dimensions      = probes_ . dimensions();
             frame . probe_dimensions     = {dimensions[0], dimensions[1], dimensions[2], 1U};
