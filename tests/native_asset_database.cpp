@@ -1,5 +1,6 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/scene/components.h"
+#include "engine/platform/png.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -25,8 +26,13 @@ void rejects(auto &&callback, const char *message) {
 
 void native_assets(const std::filesystem::path &folder) {
     const auto source = folder / "oak-normal.png";
-    std::ofstream(source, std::ios::binary).put('x');
-    const auto image = std::make_shared<ImageAsset>(ImageAsset{{1, 2, 3, 4}});
+    const auto read_image = [](const auto &path) {
+        std::ifstream file(path, std::ios::binary);
+        return std::make_shared<ImageAsset>(ImageAsset{
+            std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {})});
+    };
+    tajs::platform::write_png(source, 1, 1, {1, 2, 3, 4});
+    const auto image = read_image(source);
 
     AssetDatabase assets;
     const auto texture = assets.create("Oak normal", Texture2DAsset{image, TextureColorSpace::Linear,
@@ -59,7 +65,14 @@ void native_assets(const std::filesystem::path &folder) {
     triangle->indices = {0, 1, 2};
     triangle->source_mesh_name = "ChairSeat";
     triangle->source_name_unique = true;
-    const auto chair = assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}}, "Models");
+    auto repeated = *triangle;
+    repeated.vertices.push_back(triangle->vertices.front());
+    repeated.indices = {3, 1, 2};
+    const auto welded = weld_mesh_vertices(repeated);
+    expect(welded->vertices.size() == 3 && welded->indices == triangle->indices,
+           "Exact vertex welding must remove duplicates without changing triangle order.");
+    const auto chair = assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}},
+                                      SharedCollision::Bounds, true, 0.25f}, "Models");
     tajs::scene::LevelDocument composition;
     const auto root = tajs::scene::place_mesh(composition, chair, "Chair");
     const auto prefab = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Blueprints");
@@ -86,7 +99,9 @@ void native_assets(const std::filesystem::path &folder) {
     assets.rename(texture, "Oak normal after rename");
     assets.move(texture, "Furniture/Textures");
     expect(assets.find(source, "normal")->id == texture, "Rename or move destroyed reimport identity.");
-    const auto replacement = std::make_shared<ImageAsset>(ImageAsset{{4, 3, 2, 1}});
+    const auto replacement_source = folder / "replacement.png";
+    tajs::platform::write_png(replacement_source, 2, 1, {4, 3, 2, 1, 10, 20, 30, 40});
+    const auto replacement = read_image(replacement_source);
     assets.replace(texture, Texture2DAsset{replacement});
     expect(assets.resolve_material(smooth).normal_texture.image == replacement, "A texture replacement did not propagate.");
 
@@ -94,6 +109,8 @@ void native_assets(const std::filesystem::path &folder) {
     std::vector<NativeAssetWrite> writes;
     for (const auto &record : assets.records()) writes.push_back({record, std::nullopt, {}});
     store.write(writes);
+    expect(store.find(texture)->metadata.texture_extent == TextureExtent{2, 1},
+           "Registry must expose native texture dimensions before opening the bulk payload.");
     const auto snapshot = store.load_catalog();
     expect(snapshot.records().size() == assets.records().size() && snapshot.find(wood)->name == "Oak" &&
            snapshot.find(wood)->folder == std::filesystem::path("Furniture/Finishes") &&
@@ -103,9 +120,15 @@ void native_assets(const std::filesystem::path &folder) {
     expect(stored->slots.front().material == smooth && stored->primitives.front().mesh->indices == triangle->indices &&
            stored->primitives.front().mesh->source_mesh_name == triangle->source_mesh_name,
            "The static mesh did not preserve its geometry and default slot assignment.");
+    const auto collision = shared_collision_geometry(*stored);
+    expect(stored->weld_vertices && collision && collision->minimum.x == -.25f && collision->maximum.y == 1.25f &&
+               collision->triangles.empty(), "Authored collision bounds padding and geometry settings must survive save and reopen.");
     expect(snapshot.resolve_material(smooth).roughness == .25f && snapshot.resolve_material(smooth).metallic == 0 &&
            snapshot.resolve_material(smooth).normal_texture.image->encoded == replacement->encoded,
            "Persisted inherited values or textures changed after reopen.");
+    expect(snapshot.resolve_authored_material(smooth).shading_model == ShadingModel::PhysicallyBased &&
+               snapshot.find(texture)->get<Texture2DAsset>()->extent == TextureExtent{2, 1},
+           "Material instances must retain their parent's shading model and textures must round-trip their extents.");
     expect(parse_asset_id(asset_id_string(smooth)) == smooth && asset_id_string(smooth).size() == 36,
            "Canonical UUID strings failed to preserve all 128 identity bits.");
     const auto moved = folder / "moved-project";

@@ -209,6 +209,7 @@ void Workspace::State::open_asset_actions(const AssetRecord &record, Box at) {
     }});
     if (!record.source.empty()) {
         items.push_back({"asset.reimport", L"Reimport", [send_intent] { send_intent(AssetAction::Reimport); }, !assets_busy});
+        items.push_back({"asset.relink", L"Relink source", [send_intent] { send_intent(AssetAction::Relink); }, !assets_busy});
     }
     items.push_back({"asset.references", L"Find references", [this, id] {
         inspect_asset(id);
@@ -298,6 +299,15 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
             {"content.asset_import.hdr", L"Import environment map", [this] {
                 send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture});
             }, !assets_busy},
+            {"content.asset_import.managed_mesh", L"Import glTF / GLB with managed source", [this] {
+                send_asset({.action = AssetAction::Import, .managed_source = true});
+            }, project_open && !assets_busy},
+            {"content.asset_import.managed_image", L"Import texture with managed source", [this] {
+                send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .managed_source = true});
+            }, project_open && !assets_busy},
+            {"content.asset_import.managed_hdr", L"Import environment map with managed source", [this] {
+                send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .managed_source = true});
+            }, project_open && !assets_busy},
         };
         open_menu("menu.content.asset_create", {b.x + controls_x, b.y + search_y, 26, 25}, std::move(items));
     });
@@ -607,7 +617,8 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     float extent = 71 + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
     if (show_asset_references) extent += row * static_cast<float>(
         project_references ? std::max<std::size_t>(1, project_references->size()) : 1);
-    if (mesh) extent += row * (3.f + static_cast<float>(mesh->slots.size()));
+    if (mesh) extent += row * (4.f + (mesh->collision == assets::SharedCollision::Bounds ? 1.f : 0.f) +
+                              static_cast<float>(mesh->slots.size()));
     if (material) {
         extent += row * (4.f + (instance ? 1.f : 0.f));
         for (unsigned i = 0; i < scene::material_property_count; ++i) {
@@ -712,6 +723,21 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
                 open_menu("menu.asset.mesh_collision", anchor->bounds, std::move(choices));
             }), Icon::None, false, false, false, true);
         y += row;
+        button(list, "asset_inspector.weld_vertices", {0, y, w, 25}, L"Weld identical vertices on reimport",
+               [this, id, weld = mesh->weld_vertices] {
+            send_asset({.action = AssetAction::SetMeshBuildSetting, .asset = id, .property = "geometry.weld_vertices",
+                        .value = weld ? L"false" : L"true"});
+        }, !record->source.empty(), false, Role::Toggle, mesh->weld_vertices ? L"On" : L"Off");
+        y += row;
+        if (mesh->collision == assets::SharedCollision::Bounds) {
+            label(list, "asset_inspector.collision_padding.label", {3, y, w * .5f - 6, 25}, L"Bounds padding");
+            edit_field(list, "asset_inspector.collision_padding", {w * .5f, y, w * .5f, 25}, L"Bounds padding",
+                       scene::format_distance_meters(mesh->collision_padding_m, meters), [this, id](std::wstring value) {
+                send_asset({.action = AssetAction::SetMeshBuildSetting, .asset = id, .property = "collision.bounds_padding_m",
+                            .value = std::move(value)});
+            });
+            y += row;
+        }
         label(list, "asset_inspector.slots", {4, y, w - 8, 25}, L"Default materials", text, true);
         y += row;
         for (unsigned i = 0; i < mesh->slots.size(); ++i) {
@@ -856,7 +882,11 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
             image_metadata_source = image->image;
             image_dimensions = L"Unavailable";
             image_width = image_height = 0;
-            if (image->image) {
+            if (image->extent.width) {
+                image_width = image->extent.width;
+                image_height = image->extent.height;
+                image_dimensions = std::format(L"{} \u00d7 {}", image_width, image_height);
+            } else if (image->image) {
                 try {
                     const auto dimensions = platform::texture_image_dimensions(image->image->encoded);
                     image_width = dimensions.width;

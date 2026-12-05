@@ -76,6 +76,8 @@ struct Workspace::State {
         std::function<void(std::wstring)> apply_text;
         std::wstring entry;
         std::wstring confirm_button;
+        std::wstring accept_button = L"Save";
+        std::wstring alternate_button = L"Discard";
         EditorPreferences draft;
         std::optional<CachePreferencesForm> cache_preferences;
         std::optional<ProjectSettingsForm> project_settings;
@@ -221,6 +223,7 @@ struct Workspace::State {
     scene::Camera authored_camera;
     scene::EntityId active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
     std::vector<std::filesystem::path> project_scenes;
+    std::vector<std::filesystem::path> dirty_scenes;
     std::filesystem::path active_scene;
     std::vector<std::filesystem::path> closed_scene_tabs;
     assets::AssetDatabase native_assets;

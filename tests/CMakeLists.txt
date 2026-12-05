@@ -197,3 +197,6 @@ target_link_libraries(tajs_texture_product_test PRIVATE Tajs::Engine)
 add_test(NAME assets.texture_products
     COMMAND tajs_texture_product_test "${CMAKE_CURRENT_BINARY_DIR}/texture-products"
 )
+add_executable(tajs_settings_test settings.cpp ../editor/render_preferences.cpp)
+target_link_libraries(tajs_settings_test PRIVATE Tajs::Engine)
+add_test(NAME settings.typed_scopes COMMAND tajs_settings_test "${CMAKE_CURRENT_BINARY_DIR}/typed-settings")

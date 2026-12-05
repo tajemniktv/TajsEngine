@@ -193,11 +193,52 @@ void shared_authoring() {
     expect(!history.can_redo() && current.document.objects.back().name == "Fixture",
            "A new edit after undo must replace the redo branch.");
 }
+
+void project_history() {
+    using namespace scene;
+    auto assets_before = std::make_shared<assets::AssetDatabase>();
+    AuthoringHistory history;
+    AuthoringSnapshot active;
+    const auto first = assets::new_asset_id();
+    const auto second = assets::new_asset_id();
+    const auto third = assets::new_asset_id();
+    history.reset(active, {.document = create_default_level(), .database = assets_before, .level = first});
+
+    auto draft = active;
+    auto assets_after = std::make_shared<assets::AssetDatabase>(*assets_before);
+    const auto box = create_entity(draft.document, *assets_after, EntityTemplate::Box, {});
+    draft.database = assets_after;
+    draft.selection = {box};
+    history.commit(active, std::move(draft), true);
+    const auto first_revision = active.revision;
+
+    history.visit(active, {.document = create_default_level(), .level = second});
+    expect(history.can_undo() && active.database == assets_after && history.parked_level(first)->revision == first_revision,
+           "Visiting another Level must retain its sibling draft and the shared project catalog.");
+    draft = active;
+    set_entity_name(draft.document, draft.document.active_camera, "Second Level camera");
+    history.commit(active, std::move(draft), true);
+
+    history.visit(active, {.document = create_default_level(), .level = third});
+    expect(history.restore(active, HistoryDirection::Undo) && active.level == second &&
+               active.document.objects.front().name != "Second Level camera",
+           "Project undo must navigate to the last edited Level.");
+    expect(history.restore(active, HistoryDirection::Undo) && active.level == first &&
+               active.database == assets_before && history.parked_level(third),
+           "Undo must restore the matching asset snapshot and retain unrelated Level drafts.");
+    expect(history.restore(active, HistoryDirection::Redo) && active.level == first &&
+               active.selection.id == box && active.database == assets_after,
+           "Redo must restore the placement and asset together.");
+    expect(history.restore(active, HistoryDirection::Redo) && active.level == second &&
+               active.document.objects.front().name == "Second Level camera",
+           "Redo must replay project edits across Levels in order.");
+}
 } // namespace
 
 int main() try {
     native_scene();
     shared_authoring();
+    project_history();
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

@@ -506,7 +506,8 @@ AssetRecord NativeAssetStore::defer_entry(const NativeAssetEntry &entry) const {
         .id = metadata.id, .name = metadata.name, .folder = folder_for(entry.path), .source = metadata.source,
         .source_key = metadata.source_key, .revision = metadata.revision, .payload = {},
         .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies,
-            metadata.composition_role, std::move(load_payload))
+            metadata.composition_role, std::move(load_payload)),
+        .import_provenance = metadata.import_provenance,
     };
 }
 
@@ -545,6 +546,9 @@ fs::path NativeAssetStore::edited_path(AssetId id, std::string_view name, const 
     const auto filename = name == entry.metadata.name ? entry.path.filename() : asset_filename(name);
     if (folder == folder_for(entry.path)) return asset_path(entry.path.parent_path() / filename);
     if (folder.has_root_path()) throw std::invalid_argument("Asset folders must be relative to a content root.");
+    for (auto root = std::next(content_roots_.begin()); root != content_roots_.end(); ++root) {
+        if (relative_to(folder, *relative_to(*root, root_))) return asset_path(root_ / folder / filename);
+    }
     const auto owner = std::ranges::find_if(content_roots_, [&](const auto &root) {
         return relative_to(entry.path, root).has_value();
     });
@@ -781,6 +785,7 @@ AssetId NativeAssetStore::duplicate(AssetId id, std::uint64_t expected_revision,
     record.name = std::move(name);
     record.source.clear();
     record.source_key.clear();
+    record.import_provenance.reset();
     record.revision = 1;
     const auto copy = record.id;
     const auto path = entry.path.parent_path() / asset_filename(record.name);

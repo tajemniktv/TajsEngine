@@ -5,8 +5,10 @@
 
 #include <cstddef>
 #include <filesystem>
+#include <functional>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string>
 #include <vector>
 
@@ -50,6 +52,8 @@ struct GltfAsset {
     std::vector<GltfImageSource> images;
 };
 
-GltfAsset load_gltf(const std::filesystem::path &path);
+using GltfSourceFile = std::function<void(const std::filesystem::path &, std::span<const std::uint8_t>)>;
+GltfAsset load_gltf(const std::filesystem::path &path, const GltfSourceFile &observe = {},
+                    bool include_unused_external_images = false);
 
 } // namespace tajs::assets

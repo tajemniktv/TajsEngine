@@ -18,8 +18,11 @@ struct NativeAssetMetadata {
     std::optional<CompositionRole> composition_role;
     std::vector<std::string> mesh_slots;
     std::vector<scene::MeshSlotReference> slot_references;
+    std::optional<ImportProvenance> import_provenance;
+    TextureExtent texture_extent;
 };
 
+std::string hash_asset_bytes(std::span<const std::uint8_t> bytes);
 NativeAssetMetadata inspect_native_asset(std::string_view json);
 AssetRecord decode_native_asset(std::string_view json, const std::filesystem::path &project_root);
 // Publishes any required immutable bulk files before returning the manifest to write.

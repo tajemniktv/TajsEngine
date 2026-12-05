@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+#include <array>
 #include <atomic>
 #include <cerrno>
 #include <charconv>
@@ -9,11 +11,14 @@
 #include <cstdint>
 #include <format>
 #include <fstream>
+#include <limits>
 #include <optional>
 #include <stdexcept>
 #include <string>
 #include <string_view>
 #include <system_error>
+#include <type_traits>
+#include <utility>
 
 namespace tajs::editor {
 namespace {
@@ -35,18 +40,6 @@ void read_boolean(std::string_view value, bool &result) {
     }
 }
 
-void read_camera_speed(std::string_view value, float &speed) {
-    if (value.empty()) {
-        return;
-    }
-    float number;
-    const auto end = value.data() + value.size();
-    const auto [position, error] = std::from_chars(value.data(), end, number);
-    if (error == std::errc{} && position == end && std::isfinite(number) && number > 0) {
-        speed = number;
-    }
-}
-
 void read_layout_size(std::string_view value, int &size) {
     if (value.empty()) {
         return;
@@ -59,46 +52,89 @@ void read_layout_size(std::string_view value, int &size) {
     }
 }
 
-std::optional<DockSide> read_dock_side(std::string_view value, bool allow_bottom = false) {
-    if (value == "left") {
-        return DockSide::Left;
-    }
-    if (value == "right") {
-        return DockSide::Right;
-    }
-    if (allow_bottom && value == "bottom") {
-        return DockSide::Bottom;
-    }
-    return std::nullopt;
+constexpr std::array<std::string_view, 3> dock_sides{"left", "right", "bottom"};
+constexpr std::array<std::string_view, 3> dock_panels{"outliner", "details", "content"};
+constexpr core::SettingRange layout_range{100, 4096};
+constexpr auto editor_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Editor);
+using PreferenceConstraint = decltype(core::SettingDefinition::constraint);
+
+template<auto Member>
+decltype(auto) field(auto &preferences) {
+    if constexpr (requires { preferences.*Member; }) return (preferences.*Member);
+    else return (preferences.workspace.*Member);
 }
 
-void read_dock_panel(std::string_view value, DockPanel &panel) {
-    if (value == "outliner") {
-        panel = DockPanel::Outliner;
-    } else if (value == "details") {
-        panel = DockPanel::Details;
-    } else if (value == "content") {
-        panel = DockPanel::Content;
-    }
+template<class Enum>
+constexpr auto enum_names() {
+    if constexpr (std::is_same_v<Enum, DockSide>) return dock_sides;
+    else return dock_panels;
 }
 
-std::string_view dock_side_name(DockSide side) {
-    switch (side) {
-        case DockSide::Left: return "left";
-        case DockSide::Right: return "right";
-        case DockSide::Bottom: return "bottom";
-    }
-    return "left";
+template<auto Member>
+EditorSetting editor_setting(std::string_view key, std::string_view label, std::string_view description,
+                             std::string_view presentation_key = {}, std::string_view unit = {},
+                             PreferenceConstraint constraint = {}) {
+    using Field = std::remove_cvref_t<decltype(field<Member>(std::declval<EditorPreferences &>()))>;
+    const auto get = [](const EditorPreferences &preferences) -> core::SettingValue {
+        if constexpr (std::is_enum_v<Field>) {
+            return std::string(enum_names<Field>().at(static_cast<std::size_t>(field<Member>(preferences))));
+        } else return field<Member>(preferences);
+    };
+    const auto set = [](EditorPreferences &preferences, const core::SettingValue &value) {
+        if constexpr (std::is_enum_v<Field>) {
+            constexpr auto names = enum_names<Field>();
+            const auto choice = std::ranges::find(names, std::get<std::string>(value));
+            field<Member>(preferences) = static_cast<Field>(choice - names.begin());
+        } else field<Member>(preferences) = std::get<Field>(value);
+    };
+    return {{key, label, description, editor_scope, get(EditorPreferences{}), unit, constraint},
+            get, set, presentation_key};
 }
 
-std::string_view dock_panel_name(DockPanel panel) {
-    switch (panel) {
-        case DockPanel::Outliner: return "outliner";
-        case DockPanel::Details: return "details";
-        case DockPanel::Content: return "content";
-    }
-    return "outliner";
-}
+const std::array schema{
+    editor_setting<&EditorPreferences::gpu_timings>("gpu_timings", "Show GPU timings",
+        "Shows GPU pass timing in the viewport and diagnostics.", "prefs.timings"),
+    editor_setting<&EditorPreferences::always_meters>("always_meters", "Always display distances in meters",
+        "Keeps the same unit for small and large distances.", "prefs.meters"),
+    editor_setting<&EditorPreferences::realtime_viewport>("realtime_viewport", "Real-time viewport",
+        "Continues to render the viewport while idle.", "prefs.realtime"),
+    editor_setting<&EditorPreferences::vsync>("vsync", "V-Sync",
+        "Synchronizes viewport presentation with the display.", "prefs.vsync"),
+    editor_setting<&EditorPreferences::frame_limit>("frame_limit", "Viewport frame limit",
+        "Limits viewport refresh. Zero is unlimited.", "prefs.cap", "fps",
+        core::SettingRange{0, EditorPreferences::max_frame_limit}),
+    editor_setting<&EditorPreferences::camera_speed_mps>("camera_speed_mps", "Movement speed",
+        "Sets the base speed of the editor fly camera.", "prefs.speed", "m/s",
+        core::SettingRange{0, std::numeric_limits<float>::max(), false}),
+    editor_setting<&WorkspacePreferences::left_dock_width>("left_dock_width", "Left dock width", "Width of the left dock.",
+        {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::right_dock_width>("right_dock_width", "Right dock width", "Width of the right dock.",
+        {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::assets_height>("assets_height", "Content height", "Height of the content dock.",
+        {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::output_log_height>("output_log_height", "Output log height", "Height of the output log.",
+        {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::outliner_visible>("outliner_visible", "Outliner visibility",
+        "Keeps the Outliner visible between editor sessions."),
+    editor_setting<&WorkspacePreferences::details_visible>("details_visible", "Details visibility",
+        "Keeps the Details panel visible between editor sessions."),
+    editor_setting<&WorkspacePreferences::assets_visible>("assets_visible", "Content visibility",
+        "Keeps the Content panel visible between editor sessions."),
+    editor_setting<&WorkspacePreferences::output_log_visible>("output_log_visible", "Output Log visibility",
+        "Keeps the Output Log visible between editor sessions."),
+    editor_setting<&WorkspacePreferences::outliner_dock>("outliner_dock", "Outliner dock", "Dock containing the Outliner.",
+        {}, {}, core::SettingChoices(dock_sides).first(2)),
+    editor_setting<&WorkspacePreferences::details_dock>("details_dock", "Details dock", "Dock containing the Details panel.",
+        {}, {}, core::SettingChoices(dock_sides).first(2)),
+    editor_setting<&WorkspacePreferences::content_dock>("content_dock", "Content dock", "Dock containing the Content panel.",
+        {}, {}, core::SettingChoices(dock_sides)),
+    editor_setting<&WorkspacePreferences::left_dock_tab>("left_dock_tab", "Left active tab", "Active panel in the left dock.",
+        {}, {}, core::SettingChoices(dock_panels)),
+    editor_setting<&WorkspacePreferences::right_dock_tab>("right_dock_tab", "Right active tab", "Active panel in the right dock.",
+        {}, {}, core::SettingChoices(dock_panels)),
+    editor_setting<&WorkspacePreferences::scene_settings>("scene_settings_tab", "Level settings panel",
+        "Opens Level settings in the Details dock.")
+};
 
 [[noreturn]] void throw_file_error(const char *operation, const std::filesystem::path &path, DWORD error) {
     throw std::filesystem::filesystem_error(operation, path,
@@ -123,6 +159,13 @@ std::filesystem::path local_app_data() {
 bool store_editor_preferences(const std::filesystem::path &path, const EditorPreferences &preferences, bool replace);
 
 } // namespace
+
+std::span<const EditorSetting> editor_setting_schema() { return schema; }
+
+void edit_editor_setting(EditorPreferences &preferences, const EditorSetting &setting,
+                         std::optional<std::string_view> text) {
+    setting.set(preferences, text ? core::parse_setting_value(setting, *text) : setting.default_value);
+}
 
 std::filesystem::path editor_preferences_path() {
     return local_app_data() / L"Programs" / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
@@ -164,10 +207,10 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
     bool swap_sides = false;
     int outliner_width = workspace.left_dock_width;
     int details_width = workspace.right_dock_width;
-    int left_dock_width = 0;
-    int right_dock_width = 0;
-    std::optional<DockSide> outliner_dock;
-    std::optional<DockSide> details_dock;
+    bool has_left_dock_width = false;
+    bool has_right_dock_width = false;
+    bool has_outliner_dock = false;
+    bool has_details_dock = false;
     std::string line;
     bool first_line = true;
     while (std::getline(source, line)) {
@@ -181,68 +224,36 @@ EditorPreferences load_editor_preferences(const std::filesystem::path &path) {
         if (separator != std::string_view::npos) {
             const auto key = trim(entry.substr(0, separator));
             const auto value = trim(entry.substr(separator + 1));
-            if (key == "gpu_timings") {
-                read_boolean(value, preferences.gpu_timings);
-            } else if (key == "always_meters") {
-                read_boolean(value, preferences.always_meters);
-            } else if (key == "camera_speed_mps") {
-                read_camera_speed(value, preferences.camera_speed_mps);
-            } else if (key == "realtime_viewport") {
-                read_boolean(value, preferences.realtime_viewport);
-            } else if (key == "vsync") {
-                read_boolean(value, preferences.vsync);
+            const auto setting = std::ranges::find(schema, key, &EditorSetting::key);
+            if (setting != schema.end()) {
+                auto input = value;
+                if (std::holds_alternative<bool>(setting->default_value)) {
+                    // Legacy editor files accepted numeric boolean flags.
+                    if (input == "1") input = "true";
+                    if (input == "0") input = "false";
+                }
+                try {
+                    edit_editor_setting(preferences, *setting, input);
+                    has_left_dock_width |= key == "left_dock_width";
+                    has_right_dock_width |= key == "right_dock_width";
+                    has_outliner_dock |= key == "outliner_dock";
+                    has_details_dock |= key == "details_dock";
+                } catch (const std::invalid_argument &) {
+                    // Old INI files can contain obsolete or malformed fields.
+                }
             } else if (key == "outliner_width") {
                 read_layout_size(value, outliner_width);
             } else if (key == "details_width") {
                 read_layout_size(value, details_width);
-            } else if (key == "left_dock_width") {
-                read_layout_size(value, left_dock_width);
-            } else if (key == "right_dock_width") {
-                read_layout_size(value, right_dock_width);
-            } else if (key == "assets_height") {
-                read_layout_size(value, preferences.workspace.assets_height);
-            } else if (key == "output_log_height") {
-                read_layout_size(value, preferences.workspace.output_log_height);
-            } else if (key == "outliner_visible") {
-                read_boolean(value, preferences.workspace.outliner_visible);
-            } else if (key == "details_visible") {
-                read_boolean(value, preferences.workspace.details_visible);
-            } else if (key == "assets_visible") {
-                read_boolean(value, preferences.workspace.assets_visible);
-            } else if (key == "output_log_visible") {
-                read_boolean(value, preferences.workspace.output_log_visible);
             } else if (key == "swap_sides") {
                 read_boolean(value, swap_sides);
-            } else if (key == "outliner_dock") {
-                if (const auto side = read_dock_side(value)) {
-                    outliner_dock = side;
-                }
-            } else if (key == "details_dock") {
-                if (const auto side = read_dock_side(value)) {
-                    details_dock = side;
-                }
-            } else if (key == "content_dock") {
-                workspace.content_dock = read_dock_side(value, true).value_or(workspace.content_dock);
-            } else if (key == "left_dock_tab") {
-                read_dock_panel(value, workspace.left_dock_tab);
-            } else if (key == "right_dock_tab") {
-                read_dock_panel(value, workspace.right_dock_tab);
-            } else if (key == "scene_settings_tab") {
-                read_boolean(value, preferences.workspace.scene_settings);
-            } else if (key == "frame_limit" && !value.empty()) {
-                unsigned limit = 0;
-                const auto end = value.data() + value.size();
-                const auto [position, error] = std::from_chars(value.data(), end, limit);
-                if (error == std::errc{} && position == end && limit <= EditorPreferences::max_frame_limit) {
-                    preferences.frame_limit = limit;
-                }
             }
         }
     }
-    workspace.left_dock_width = left_dock_width ? left_dock_width : swap_sides ? details_width : outliner_width;
-    workspace.right_dock_width = right_dock_width ? right_dock_width : swap_sides ? outliner_width : details_width;
-    workspace.outliner_dock = outliner_dock.value_or(swap_sides ? DockSide::Right : DockSide::Left);
-    workspace.details_dock = details_dock.value_or(swap_sides ? DockSide::Left : DockSide::Right);
+    if (!has_left_dock_width) workspace.left_dock_width = swap_sides ? details_width : outliner_width;
+    if (!has_right_dock_width) workspace.right_dock_width = swap_sides ? outliner_width : details_width;
+    if (!has_outliner_dock) workspace.outliner_dock = swap_sides ? DockSide::Right : DockSide::Left;
+    if (!has_details_dock) workspace.details_dock = swap_sides ? DockSide::Left : DockSide::Right;
     if (workspace.output_log_visible && workspace.content_dock == DockSide::Bottom) {
         workspace.assets_visible = false;
     }
@@ -259,23 +270,13 @@ bool store_editor_preferences(const std::filesystem::path &path, const EditorPre
     if (path.empty()) {
         throw std::invalid_argument("The editor preferences path is empty.");
     }
-    auto contents = std::format("# TajsEngine editor preferences\ngpu_timings={}\nalways_meters={}\n",
-                                preferences.gpu_timings, preferences.always_meters);
-    contents += std::format("realtime_viewport={}\nvsync={}\nframe_limit={}\n",
-                            preferences.realtime_viewport, preferences.vsync, preferences.frame_limit);
-    if (preferences.camera_speed_mps != EditorPreferences::default_camera_speed_mps) {
-        contents += std::format("camera_speed_mps={:.9g}\n", preferences.camera_speed_mps);
+    std::string contents = "# TajsEngine editor preferences\n";
+    for (const auto &setting : schema) {
+        const auto value = setting.get(preferences);
+        core::validate_setting_value(setting, value);
+        if (setting.key == "camera_speed_mps" && value == setting.default_value) continue;
+        contents += std::format("{}={}\n", setting.key, core::format_setting_value(value));
     }
-    const auto &workspace = preferences.workspace;
-    contents += std::format("left_dock_width={}\nright_dock_width={}\nassets_height={}\noutput_log_height={}\n"
-                            "outliner_visible={}\ndetails_visible={}\nassets_visible={}\noutput_log_visible={}\n"
-                            "outliner_dock={}\ndetails_dock={}\ncontent_dock={}\nleft_dock_tab={}\nright_dock_tab={}\n"
-                            "scene_settings_tab={}\n",
-                            workspace.left_dock_width, workspace.right_dock_width, workspace.assets_height, workspace.output_log_height,
-                            workspace.outliner_visible, workspace.details_visible, workspace.assets_visible, workspace.output_log_visible,
-                            dock_side_name(workspace.outliner_dock), dock_side_name(workspace.details_dock),
-                            dock_side_name(workspace.content_dock), dock_panel_name(workspace.left_dock_tab),
-                            dock_panel_name(workspace.right_dock_tab), workspace.scene_settings);
 
     if (path.has_parent_path()) {
         std::filesystem::create_directories(path.parent_path());

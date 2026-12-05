@@ -17,7 +17,7 @@ The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The 
 
 Use the shared workspace button, numeric field, slider, and disclosure widgets. They handle focus, Tab traversal, and keyboard activation. Reserve dropdowns for choosing between options. Display editable values in labeled rows with scrollable groups.
 
-Launching the editor without a project opens an untitled Level. Save it to create a project descriptor and its first Level under `Content/Levels`. Use the workspace save prompt for an unsaved Level or catalog. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel** or Escape keeps the current session.
+Launching the editor without a project opens an untitled Level. Save it to create a project descriptor and its first Level under `Content/Levels`. The workspace prompts for unsaved changes when leaving a project. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel** or Escape keeps the current session.
 
 ## Commands and selection
 
@@ -25,7 +25,7 @@ Launching the editor without a project opens an untitled Level. Save it to creat
 
 The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current Level. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching Levels clears selection, and undo or redo restores the selection stored with the edit.
 
-While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Undo and Redo are also available under **File**.
+While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on the open project's authoring history. Undo and Redo are also available under **File**.
 
 The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), or **Scale** (**T**) and drag an axis or ring. In Move, the center handle translates in the selected XZ plane. In Scale, the center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
 
@@ -43,7 +43,7 @@ Color fields expose linear RGB numbers and a display-space swatch. Click the swa
 
 Numeric and color channel fields commit on Enter or focus loss and restore their last accepted value with Escape. Invalid values leave the document untouched and report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same scene publication and history path.
 
-Inspector edits carry the Level session and, for entity fields, the target ID. The editing session stages authored changes, publishes them to the renderer as needed, and records accepted edits in shared engine history. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Undoing back to the saved revision clears the Level's unsaved marker. Switching Levels starts a new undo history.
+Inspector edits carry the Level session and, for entity fields, the target ID. The editing session stages authored changes, publishes them to the renderer as needed, and records accepted edits in shared engine history. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Switching Levels keeps their drafts and history in the open project. Undo or redo opens the Level affected by the edit. An asterisk marks a Level with unsaved edits. **Save project** publishes all dirty Levels, assets, and project settings together. Closing or reopening the project ends that editing session.
 
 ### File-based authoring
 

@@ -5,6 +5,7 @@
 #include <deque>
 #include <functional>
 #include <memory>
+#include <unordered_map>
 
 namespace tajs::assets { class AssetDatabase; }
 
@@ -23,6 +24,13 @@ struct AuthoringSnapshot {
     std::uint64_t revision = 0;
     std::shared_ptr<const assets::AssetDatabase> database;
     std::shared_ptr<const ProjectRenderSettings> project_settings;
+    assets::AssetId level;
+};
+
+struct LevelDraft {
+    LevelDocument document;
+    AuthoringSelection selection;
+    std::uint64_t revision = 0;
 };
 
 enum class HistoryDirection { Undo, Redo };
@@ -32,6 +40,8 @@ public:
     using Prepare = std::function<void(const AuthoringSnapshot &)>;
 
     void reset(AuthoringSnapshot &current, AuthoringSnapshot initial);
+    void visit(AuthoringSnapshot &current, AuthoringSnapshot next, const Prepare &prepare = {});
+    const LevelDraft *parked_level(assets::AssetId level) const;
     void commit(AuthoringSnapshot &current, AuthoringSnapshot next, bool level_changed, const Prepare &prepare = {});
     // A host may publish many transient previews during one gesture. Record only its starting state.
     void commit_preview(AuthoringSnapshot &current, AuthoringSnapshot before);
@@ -49,6 +59,7 @@ private:
     void finish_commit();
 
     std::deque<Entry> undo_, redo_;
+    std::unordered_map<assets::AssetId, LevelDraft, assets::AssetIdHash> parked_;
     std::uint64_t next_revision_ = 1;
 };
 

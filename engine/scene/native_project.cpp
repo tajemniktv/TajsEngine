@@ -45,7 +45,7 @@ bool contained_by(const fs::path &path, const fs::path &root) {
 fs::path checked_level_path(const fs::path &path, const fs::path &root) {
     const auto absolute = fs::weakly_canonical(fs::absolute(path));
     if (!is_native_level(absolute) || !contained_by(absolute, root)) {
-        throw std::invalid_argument("A level must be a .tlevel file inside the project's Content/Levels directory.");
+        throw std::invalid_argument("A level must be a .tlevel file inside the project's configured Levels directory.");
     }
     return absolute;
 }
@@ -59,6 +59,38 @@ std::optional<fs::path> descriptor_in(const fs::path &directory) {
         found = entry.path();
     }
     return found;
+}
+
+std::string path_string(const fs::path &path) {
+    const auto text = path.generic_u8string();
+    return {text.begin(), text.end()};
+}
+
+fs::path content_path(const std::string &text) {
+    auto path = fs::path(std::u8string(text.begin(), text.end()));
+    if (path.empty() || path.has_root_path() || std::ranges::any_of(path, [](const auto &part) {
+            return part.empty() || part == L"." || part == L".." || part.native().find_first_of(L"<>:\"|?*") != std::wstring::npos;
+        })) {
+        throw std::invalid_argument("Content and Level roots must be relative project directories.");
+    }
+    const auto first = *path.begin();
+    if (_wcsicmp(first.c_str(), L"Bulk") == 0 || _wcsicmp(first.c_str(), L"Sources") == 0 ||
+        _wcsnicmp(first.c_str(), L".tajs", 5) == 0) {
+        throw std::invalid_argument("Content roots must be separate from project storage and source management.");
+    }
+    return path.make_preferred();
+}
+
+void normalize_layout(ProjectContentLayout &layout) {
+    if (layout.content_roots.empty()) throw std::invalid_argument("Specify at least one project content root.");
+    for (auto &root : layout.content_roots) root = content_path(path_string(root));
+    if (layout.levels_root.empty()) layout.levels_root = layout.content_roots.front() / L"Levels";
+    else layout.levels_root = content_path(path_string(layout.levels_root));
+    if (std::ranges::none_of(layout.content_roots, [&](const auto &root) {
+            return !contained_by(root, layout.levels_root) && contained_by(layout.levels_root, root);
+        })) {
+        throw std::invalid_argument("The Levels root must be inside a content root.");
+    }
 }
 
 NativeProjectDescriptor decode_project(std::string_view text) {
@@ -85,6 +117,16 @@ NativeProjectDescriptor decode_project(std::string_view text) {
     }
     descriptor.render_settings.selected_profile = json.value("quality_profile", "");
     validate_project_render_settings(descriptor.render_settings);
+    if (const auto content = json.find("content_roots"); content != json.end()) {
+        descriptor.layout.content_roots.clear();
+        for (const auto &entry : content->get<std::vector<std::string>>()) {
+            descriptor.layout.content_roots.push_back(content_path(entry));
+        }
+    }
+    if (const auto levels = json.find("levels_root"); levels != json.end()) {
+        descriptor.layout.levels_root = content_path(levels->get<std::string>());
+    }
+    normalize_layout(descriptor.layout);
     return descriptor;
 }
 
@@ -111,6 +153,14 @@ std::string encode_project(const NativeProjectDescriptor &descriptor) {
         {"startup_level", assets::asset_id_string(descriptor.startup_level)},
     };
     write_render_settings(json, descriptor.render_settings);
+    if (descriptor.layout.content_roots != std::vector<fs::path>{L"Content"}) {
+        auto roots = Json::array();
+        for (const auto &root : descriptor.layout.content_roots) roots.push_back(path_string(root));
+        json["content_roots"] = std::move(roots);
+    }
+    if (descriptor.layout.levels_root != descriptor.layout.content_roots.front() / L"Levels") {
+        json["levels_root"] = path_string(descriptor.layout.levels_root);
+    }
     const auto text = json.dump(2) + '\n';
     static_cast<void>(decode_project(text));
     return text;
@@ -123,7 +173,7 @@ void publish_new_project(const fs::path &output, const NativeProjectDescriptor &
     if (!is_native_project(path)) throw std::invalid_argument("Use a .tproject descriptor for the new project.");
     fs::create_directories(path.parent_path());
     if (descriptor_in(path.parent_path())) throw std::runtime_error("The directory already contains a native project.");
-    assets::NativeAssetStore store(path.parent_path(), {L"Content"});
+    assets::NativeAssetStore store(path.parent_path(), descriptor.layout.content_roots);
     documents.push_back({path, std::nullopt, encode_project(descriptor)});
     store.write(asset_writes, documents);
 }
@@ -142,16 +192,24 @@ std::optional<fs::path> find_native_project(const fs::path &level) {
     }
 }
 
-NativeProject::NativeProject(const fs::path &descriptor_path)
-    : path_(fs::weakly_canonical(fs::absolute(descriptor_path))), assets_(path_.parent_path(), {L"Content"}) {
-    if (!is_native_project(path_)) throw std::invalid_argument("Expected a .tproject descriptor.");
-    assets_.with_read_lock([&] {
-        descriptor_contents_ = read_document(path_);
-        descriptor_ = decode_project(descriptor_contents_);
+NativeProject::OpenDescriptor NativeProject::open_descriptor(const fs::path &descriptor_path) {
+    OpenDescriptor opened{.path = fs::weakly_canonical(fs::absolute(descriptor_path))};
+    if (!is_native_project(opened.path)) throw std::invalid_argument("Expected a .tproject descriptor.");
+    const assets::NativeAssetStore journal(opened.path.parent_path(), {});
+    journal.with_read_lock([&] {
+        opened.contents = read_document(opened.path);
+        opened.descriptor = decode_project(opened.contents);
     });
+    return opened;
 }
 
-fs::path NativeProject::levels_directory() const { return path_.parent_path() / native_levels_path; }
+NativeProject::NativeProject(const fs::path &descriptor_path) : NativeProject(open_descriptor(descriptor_path)) {}
+
+NativeProject::NativeProject(OpenDescriptor opened)
+    : path_(std::move(opened.path)), assets_(path_.parent_path(), opened.descriptor.layout.content_roots),
+      descriptor_(std::move(opened.descriptor)), descriptor_contents_(std::move(opened.contents)) {}
+
+fs::path NativeProject::levels_directory() const { return path_.parent_path() / descriptor_.layout.levels_root; }
 
 std::vector<NativeLevelEntry> NativeProject::levels() const {
     const auto root = levels_directory();
@@ -230,18 +288,25 @@ void NativeProject::check_level_references(assets::AssetId asset, const fs::path
     }
 }
 
-void create_native_project(const fs::path &destination, std::string name) {
-    create_native_project(destination, std::move(name), {.name = "Main", .document = create_default_level()}, {});
-}
-
-void create_native_project(const fs::path &destination, std::string name, NativeLevel level,
-                           const assets::AssetDatabase &database) {
+static void create_project(const fs::path &destination, std::string name, NativeLevel level,
+                           const assets::AssetDatabase &database, ProjectContentLayout layout) {
+    normalize_layout(layout);
     level.id = assets::new_asset_id();
     level.revision = 1;
     std::vector<assets::NativeAssetWrite> writes;
     for (const auto &asset : database.records()) writes.push_back({asset, std::nullopt, {}});
-    publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id}, writes,
-                        {{fs::path(native_levels_path) / L"Main.tlevel", std::nullopt, encode_native_level(level)}});
+    const auto level_path = layout.levels_root / L"Main.tlevel";
+    publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id, {}, std::move(layout)}, writes,
+                        {{level_path, std::nullopt, encode_native_level(level)}});
+}
+
+void create_native_project(const fs::path &destination, std::string name, ProjectContentLayout layout) {
+    create_project(destination, std::move(name), {.name = "Main", .document = create_default_level()}, {}, std::move(layout));
+}
+
+void create_native_project(const fs::path &destination, std::string name, NativeLevel level,
+                           const assets::AssetDatabase &database) {
+    create_project(destination, std::move(name), std::move(level), database, {});
 }
 
 namespace {

@@ -9,6 +9,7 @@ add_library(tajs_engine STATIC
     assets/primitive_mesh.cpp
     assets/texture_product.cpp
     core/log.cpp
+    core/settings.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
     graphics/descriptors/descriptor_heap.cpp

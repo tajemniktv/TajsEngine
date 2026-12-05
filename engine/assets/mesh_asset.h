@@ -4,6 +4,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <string>
 #include <vector>
 
@@ -27,5 +28,8 @@ struct MeshAsset {
     std::uint8_t texcoord_mask = 0;
     unsigned tangent_texcoord = 0;
 };
+
+// Merge bit-identical vertices, preserving seams, tangent frames, and triangle order.
+std::shared_ptr<const MeshAsset> weld_mesh_vertices(const MeshAsset &source);
 
 } // namespace tajs::assets

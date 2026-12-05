@@ -119,7 +119,8 @@ void check_payload(const AssetPayload &payload) {
     std::visit([](const auto &asset) {
         using T = std::decay_t<decltype(asset)>;
         if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-            if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles) {
+            if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles ||
+                !std::isfinite(asset.collision_padding_m) || asset.collision_padding_m < 0 || asset.collision_padding_m > 10'000) {
                 throw std::invalid_argument("A static mesh must have primitives and material slots.");
             }
             std::unordered_set<std::string_view> names;
@@ -137,13 +138,15 @@ void check_payload(const AssetPayload &payload) {
                 check_mesh(*primitive.mesh);
             }
         } else if constexpr (std::is_same_v<T, MaterialAsset>) {
+            if (asset.shading_model != ShadingModel::PhysicallyBased) throw std::invalid_argument("Unknown shading model.");
             check_material(asset, all_parameters);
         } else if constexpr (std::is_same_v<T, MaterialInstanceAsset>) {
             if (!asset.parent) throw std::invalid_argument("A material instance needs a parent material.");
             check_material(asset.overrides, asset.overridden);
         } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
             if (!asset.image || asset.image->encoded.empty() || asset.color_space > TextureColorSpace::Linear ||
-                asset.compression > TextureCompression::BC7) {
+                asset.compression > TextureCompression::BC7 || (asset.extent.width == 0) != (asset.extent.height == 0) ||
+                asset.extent.width > 16'384 || asset.extent.height > 16'384) {
                 throw std::invalid_argument("A texture needs an image and valid import options.");
             }
             if (asset.compression == TextureCompression::BC5 && asset.color_space == TextureColorSpace::SRgb) {
@@ -242,6 +245,11 @@ void check_metadata(const AssetRecord &record) {
         if (record.source.empty()) throw std::invalid_argument("An import key requires an import source.");
         check_text(record.source_key, "An import key must fit on one line.");
     }
+    if (record.import_provenance && (record.source.empty() || record.source_key.empty() ||
+        !record.import_provenance->group || record.import_provenance->importer.empty() ||
+        !record.import_provenance->importer_version || record.import_provenance->original_source.empty())) {
+        throw std::invalid_argument("Import provenance requires a source, object key, importer and group.");
+    }
 }
 
 std::uint64_t next_revision(std::uint64_t current) {
@@ -281,6 +289,21 @@ AssetId parse_asset_id(std::string_view text) {
         throw std::invalid_argument("Expected a hexadecimal asset ID.");
     }
     return id;
+}
+
+std::optional<SharedCollisionGeometry> shared_collision_geometry(const StaticMeshAsset &asset) {
+    if (asset.collision == SharedCollision::None || asset.primitives.empty()) return std::nullopt;
+    auto minimum = asset.primitives.front().mesh->min;
+    auto maximum = asset.primitives.front().mesh->max;
+    for (const auto &primitive : asset.primitives) {
+        const auto &mesh = *primitive.mesh;
+        minimum = {std::min(minimum.x, mesh.min.x), std::min(minimum.y, mesh.min.y), std::min(minimum.z, mesh.min.z)};
+        maximum = {std::max(maximum.x, mesh.max.x), std::max(maximum.y, mesh.max.y), std::max(maximum.z, mesh.max.z)};
+    }
+    if (asset.collision == SharedCollision::MeshTriangles) return SharedCollisionGeometry{minimum, maximum, asset.primitives};
+    const auto padding = asset.collision_padding_m;
+    return SharedCollisionGeometry{{minimum.x - padding, minimum.y - padding, minimum.z - padding},
+                                   {maximum.x + padding, maximum.y + padding, maximum.z + padding}, {}};
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
@@ -415,10 +438,12 @@ void AssetDatabase::insert(AssetRecord record) {
 }
 
 AssetId AssetDatabase::create(std::string name, AssetPayload payload, std::filesystem::path folder,
-                              std::filesystem::path source, std::string source_key) {
+                              std::filesystem::path source, std::string source_key,
+                              std::optional<ImportProvenance> import_provenance) {
     const auto id = generate_asset_id();
     AssetRecord record{id, std::move(name), normalized_folder(std::move(folder)), normalized_source(source),
-                       std::move(source_key), 1, std::make_shared<AssetPayload>(std::move(payload))};
+                       std::move(source_key), 1, std::make_shared<AssetPayload>(std::move(payload)),
+                       {}, std::move(import_provenance)};
     check_edit(record);
     insert(std::move(record));
     return id;
@@ -430,6 +455,17 @@ void AssetDatabase::replace(AssetId id, AssetPayload payload) {
     record.revision = next_revision(record.revision);
     record.payload = std::make_shared<AssetPayload>(std::move(payload));
     record.deferred_payload.reset();
+    check_edit(record);
+    records_[indices_.at(id)] = std::move(record);
+}
+
+void AssetDatabase::set_import_source(AssetId id, const std::filesystem::path &source, ImportProvenance provenance) {
+    auto record = require(id);
+    const auto path = normalized_source(source);
+    if (record.source == path && record.import_provenance == provenance) return;
+    record.source = path;
+    record.import_provenance = std::move(provenance);
+    record.revision = next_revision(record.revision);
     check_edit(record);
     records_[indices_.at(id)] = std::move(record);
 }
@@ -457,6 +493,7 @@ AssetId AssetDatabase::duplicate(AssetId id, std::string name) {
     copy.name = std::move(name);
     copy.source.clear();
     copy.source_key.clear();
+    copy.import_provenance.reset();
     copy.revision = 1;
     check_edit(copy);
     const auto duplicate_id = copy.id;

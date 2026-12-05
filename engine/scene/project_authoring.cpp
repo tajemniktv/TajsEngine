@@ -13,7 +13,7 @@ namespace {
 
 bool same_asset(const assets::AssetRecord &left, const assets::AssetRecord &right) {
     return left.name == right.name && left.folder == right.folder && left.source == right.source &&
-           left.source_key == right.source_key && left.shares_payload(right);
+           left.source_key == right.source_key && left.import_provenance == right.import_provenance && left.shares_payload(right);
 }
 
 bool same_path(const std::filesystem::path &left, const std::filesystem::path &right) {
@@ -37,7 +37,8 @@ std::uint64_t next_revision(std::uint64_t revision) {
 std::vector<ProjectReference> find_project_references(const NativeProject *project, assets::AssetId target,
                                                      const assets::AssetDatabase *draft_assets,
                                                      const LevelDocument *draft_level,
-                                                     const std::filesystem::path &draft_level_path) {
+                                                     const std::filesystem::path &draft_level_path,
+                                                     std::span<const ProjectLevelDraft> other_drafts) {
     std::vector<ProjectReference> result;
     if (!target) return result;
     const auto index = [&] {
@@ -62,9 +63,17 @@ std::vector<ProjectReference> find_project_references(const NativeProject *proje
                     draft_level_id = level.metadata.id;
                     continue;
                 }
+                if (std::ranges::any_of(other_drafts, [&](const auto &draft) { return same_path(draft.path, level.path); })) {
+                    continue;
+                }
                 if (std::ranges::contains(level.metadata.dependencies, target)) {
                     result.push_back({ProjectReferenceKind::Level, level.metadata.id, level.metadata.name, level.path});
                 }
+            }
+        }
+        for (const auto &draft : other_drafts) {
+            if (std::ranges::contains(scene_asset_references(*draft.document), target)) {
+                result.push_back({ProjectReferenceKind::Level, draft.id, draft.name, draft.path});
             }
         }
         if (draft_level) {
@@ -88,11 +97,12 @@ ProjectAssetRevisions project_asset_revisions(const NativeProject &project) {
     return revisions;
 }
 
-NativeLevelSnapshot save_project_level(NativeProject &project, const std::filesystem::path &destination,
-                                       LevelDocument document, const NativeLevelSnapshot *opened,
-                                       const assets::AssetDatabase &before, const assets::AssetDatabase &draft,
-                                       ProjectAssetRevisions &revisions,
-                                       std::span<const assets::NativeDocumentWrite> extra_documents) {
+NativeLevelSnapshot PreparedLevelSave::take_snapshot() {
+    return {std::move(level), std::move(write.path), std::move(write.contents)};
+}
+
+PreparedLevelSave prepare_level_save(const NativeProject &project, const std::filesystem::path &destination,
+                                     LevelDocument document, const NativeLevelSnapshot *opened) {
     const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(destination));
     const auto *expected = opened && opened->path == path ? opened : nullptr;
     const auto stem = path.stem().u8string();
@@ -100,14 +110,23 @@ NativeLevelSnapshot save_project_level(NativeProject &project, const std::filesy
                       expected ? expected->level.name : std::string(stem.begin(), stem.end()),
                       expected ? next_revision(expected->level.revision) : 1, std::move(document)};
     auto write = project.level_write(path, level, expected);
+    return {std::move(level), std::move(write)};
+}
+
+NativeLevelSnapshot save_project_level(NativeProject &project, const std::filesystem::path &destination,
+                                       LevelDocument document, const NativeLevelSnapshot *opened,
+                                       const assets::AssetDatabase &before, const assets::AssetDatabase &draft,
+                                       ProjectAssetRevisions &revisions,
+                                       std::span<const assets::NativeDocumentWrite> extra_documents) {
+    auto prepared = prepare_level_save(project, destination, std::move(document), opened);
     if (extra_documents.empty()) {
-        write_project_changes(project, before, draft, revisions, std::span(&write, 1));
+        write_project_changes(project, before, draft, revisions, std::span(&prepared.write, 1));
     } else {
         std::vector<assets::NativeDocumentWrite> documents(extra_documents.begin(), extra_documents.end());
-        documents.push_back(write);
+        documents.push_back(prepared.write);
         write_project_changes(project, before, draft, revisions, documents);
     }
-    return {std::move(level), std::move(write.path), std::move(write.contents)};
+    return prepared.take_snapshot();
 }
 
 void write_project_changes(NativeProject &project, const assets::AssetDatabase &before,

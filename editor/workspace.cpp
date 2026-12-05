@@ -625,7 +625,7 @@ void Workspace::State::build_header(Item &root) {
         if (!shown(project_scenes[i])) continue;
         auto name = project_scenes[i].stem().wstring();
         const auto active = project_scenes[i] == active_scene;
-        if (active && dirty) name += L" *";
+        if (active ? dirty : std::ranges::contains(dirty_scenes, project_scenes[i])) name += L" *";
         const float text_width = std::clamp(22.f + TextLine(name, 27).width(), 72.f, 152.f);
         const float tab_width = text_width + (active ? 24.f : 0.f);
         const float reserved = active || active_found ? 0.f : 154.f;
@@ -1393,8 +1393,9 @@ void Workspace::show_view_picker() {
 
 void Workspace::set_project_scene_tabs(const ProjectLevels &project, const std::filesystem::path &path) {
     auto &s = *state_;
-    if (s.project_scenes == project.scenes && s.active_scene == path) return;
+    if (s.project_scenes == project.scenes && s.active_scene == path && s.dirty_scenes == project.dirty_scenes) return;
     s.project_scenes = project.scenes;
+    s.dirty_scenes = project.dirty_scenes;
     s.active_scene = path;
     std::erase_if(s.closed_scene_tabs, [&](const auto &closed) {
         return closed == path || std::ranges::find(project.scenes, closed) == project.scenes.end();
@@ -1416,6 +1417,7 @@ void Workspace::show_project_scenes(const ProjectLevels &project, const std::fil
     for (std::size_t i = 0; i < project.scenes.size(); ++i) {
         const auto &path = project.scenes[i];
         auto title = path.filename().wstring();
+        if (std::ranges::contains(project.dirty_scenes, path)) title += L" *";
         if (path == project.startup_scene) title += L" (startup)";
         if (path == active) title += L" \u2713";
         items.push_back({State::key("menu.scene", i), std::move(title),

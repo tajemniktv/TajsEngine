@@ -7,11 +7,17 @@ namespace tajs::scene {
 
 inline constexpr auto native_levels_path = L"Content/Levels";
 
+struct ProjectContentLayout {
+    std::vector<std::filesystem::path> content_roots{L"Content"};
+    std::filesystem::path levels_root;
+};
+
 struct NativeProjectDescriptor {
     assets::AssetId id;
     std::string name;
     assets::AssetId startup_level;
     ProjectRenderSettings render_settings;
+    ProjectContentLayout layout;
 };
 
 struct NativeLevelEntry {
@@ -55,13 +61,23 @@ public:
     void check_level_references(assets::AssetId asset, const std::filesystem::path &ignored_level = {}) const;
 
 private:
+    struct OpenDescriptor {
+        std::filesystem::path path;
+        NativeProjectDescriptor descriptor;
+        std::string contents;
+    };
+
+    explicit NativeProject(OpenDescriptor opened);
+    static OpenDescriptor open_descriptor(const std::filesystem::path &path);
+
     std::filesystem::path path_;
     assets::NativeAssetStore assets_;
     NativeProjectDescriptor descriptor_;
     std::string descriptor_contents_;
 };
 
-void create_native_project(const std::filesystem::path &destination, std::string name);
+void create_native_project(const std::filesystem::path &destination, std::string name,
+                           ProjectContentLayout layout = {});
 void create_native_project(const std::filesystem::path &destination, std::string name, NativeLevel level,
                            const assets::AssetDatabase &assets);
 OpenedLevel open_level(const std::filesystem::path &path);

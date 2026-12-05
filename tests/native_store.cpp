@@ -227,12 +227,32 @@ void run(const fs::path &base) {
             "Restoring an authored revision should bring back its stable asset identity with a newer saved revision.");
 }
 
+void check_configurable_roots(const fs::path &base) {
+    const auto root = base / (L"layout-" + fs::path(assets::asset_id_string(assets::new_asset_id())).wstring());
+    const auto descriptor = root / "Layout.tproject";
+    scene::create_native_project(descriptor, "Custom layout", {{L"Game", L"Library"}, L"Game/Worlds"});
+    scene::NativeProject project(descriptor);
+    require(project.startup_level() == root / L"Game/Worlds/Main.tlevel", "Startup Level must resolve through the authored roots.");
+    auto &store = project.asset_store();
+    assets::AssetDatabase database;
+    const auto material = database.create("Secondary material", assets::MaterialAsset{});
+    const assets::NativeAssetWrite write{*database.find(material), std::nullopt, root / L"Library/Secondary.tasset"};
+    store.write(std::span(&write, 1));
+    scene::NativeProject reopened(descriptor);
+    require(reopened.asset_store().find(material) &&
+            reopened.asset_store().find(material)->path == root / L"Library/Secondary.tasset",
+            "Metadata discovery must include the secondary authored root.");
+    expect_failure([&] { scene::create_native_project(root / L"unsafe/X.tproject", "Unsafe", {{L"Bulk"}, {}}); },
+                   "separate");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
     try {
         if (argc != 2) throw std::invalid_argument("Expected the test scratch directory.");
         check_project_slots(argv[1]);
+        check_configurable_roots(argv[1]);
         run(argv[1]);
         return 0;
     } catch (const std::exception &error) {

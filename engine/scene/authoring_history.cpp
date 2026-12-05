@@ -1,4 +1,5 @@
 #include "engine/scene/authoring_history.h"
+#include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <limits>
@@ -6,6 +7,18 @@
 #include <utility>
 
 namespace tajs::scene {
+namespace {
+
+LevelDraft take_level(AuthoringSnapshot &snapshot) {
+    return {std::move(snapshot.document), snapshot.selection, snapshot.revision};
+}
+
+void apply_inherited_settings(AuthoringSnapshot &snapshot) {
+    if (snapshot.project_settings) inherit_level_render_settings(snapshot.document, *snapshot.project_settings);
+    else inherit_level_render_settings(snapshot.document, {});
+}
+
+} // namespace
 
 std::uint64_t AuthoringHistory::allocate_revision() {
     if (next_revision_ == std::numeric_limits<std::uint64_t>::max()) {
@@ -15,10 +28,44 @@ std::uint64_t AuthoringHistory::allocate_revision() {
 }
 
 void AuthoringHistory::reset(AuthoringSnapshot &current, AuthoringSnapshot initial) {
+    if (!initial.level) initial.level = assets::new_asset_id();
     initial.revision = allocate_revision();
     current = std::move(initial);
     undo_.clear();
     redo_.clear();
+    parked_.clear();
+}
+
+const LevelDraft *AuthoringHistory::parked_level(assets::AssetId level) const {
+    const auto found = parked_.find(level);
+    return found == parked_.end() ? nullptr : &found->second;
+}
+
+void AuthoringHistory::visit(AuthoringSnapshot &current, AuthoringSnapshot next, const Prepare &prepare) {
+    if (!next.level) next.level = assets::new_asset_id();
+    if (next.level == current.level) return;
+    const auto *draft = parked_level(next.level);
+    if (draft) {
+        next.document = draft->document;
+        next.selection = draft->selection;
+        next.revision = draft->revision;
+    } else {
+        next.revision = allocate_revision();
+    }
+    next.database = current.database;
+    next.project_settings = current.project_settings;
+    apply_inherited_settings(next);
+    const auto [parked, inserted] = parked_.try_emplace(current.level);
+    if (!inserted) throw std::logic_error("The active Level is already parked.");
+    try {
+        if (prepare) prepare(next);
+    } catch (...) {
+        parked_.erase(parked);
+        throw;
+    }
+    parked->second = take_level(current);
+    parked_.erase(next.level);
+    current = std::move(next);
 }
 
 void AuthoringHistory::finish_commit() {
@@ -30,6 +77,7 @@ void AuthoringHistory::finish_commit() {
 void AuthoringHistory::commit(AuthoringSnapshot &current, AuthoringSnapshot next, bool level_changed,
                               const Prepare &prepare) {
     next.revision = level_changed ? allocate_revision() : current.revision;
+    next.level = current.level;
     undo_.emplace_back();
     try {
         if (prepare) prepare(next);
@@ -54,18 +102,33 @@ bool AuthoringHistory::restore(AuthoringSnapshot &current, HistoryDirection dire
     auto &to = direction == HistoryDirection::Undo ? redo_ : undo_;
     if (from.empty()) return false;
     auto &entry = from.back();
+    auto staged = entry.snapshot;
+    const bool switching = staged.level != current.level;
+    const auto *other = switching ? parked_level(staged.level) : nullptr;
+    if (switching && !other) throw std::logic_error("The history entry needs a parked Level.");
+    const auto &present = switching ? other->document : current.document;
+    staged.document.next_entity_id = std::max(present.next_entity_id, staged.document.next_entity_id);
+    apply_inherited_settings(staged);
     to.emplace_back();
     try {
-        if (prepare) prepare(entry.snapshot);
+        if (switching) parked_.try_emplace(current.level);
+        if (prepare) prepare(staged);
     } catch (...) {
+        if (switching) parked_.erase(current.level);
         to.pop_back();
         throw;
     }
-    const auto next_entity = std::max(current.document.next_entity_id, entry.snapshot.document.next_entity_id);
-    to.back() = {std::move(current), entry.snapshot.selection};
+    if (switching) {
+        auto &parked = parked_.at(staged.level);
+        to.back() = {{std::move(parked.document), parked.selection, parked.revision, current.database,
+                      current.project_settings, staged.level}, entry.snapshot.selection};
+        parked_.at(current.level) = take_level(current);
+        parked_.erase(staged.level);
+    } else {
+        to.back() = {std::move(current), entry.snapshot.selection};
+    }
     to.back().snapshot.selection = entry.return_selection;
-    current = std::move(entry.snapshot);
-    current.document.next_entity_id = next_entity;
+    current = std::move(staged);
     from.pop_back();
     return true;
 }

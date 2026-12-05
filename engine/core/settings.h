@@ -1,0 +1,60 @@
+#pragma once
+
+#include <cstdint>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string>
+#include <string_view>
+#include <variant>
+
+namespace tajs::core {
+
+enum class SettingScope : unsigned {
+    Editor = 1U << 0,
+    Engine = 1U << 1,
+    Project = 1U << 2,
+    QualityProfile = 1U << 3,
+    Level = 1U << 4,
+    Platform = 1U << 5,
+    Build = 1U << 6,
+    Session = 1U << 7
+};
+
+using SettingScopeMask = unsigned;
+constexpr SettingScopeMask operator|(SettingScope left, SettingScope right) {
+    return static_cast<unsigned>(left) | static_cast<unsigned>(right);
+}
+constexpr SettingScopeMask operator|(SettingScopeMask left, SettingScope right) {
+    return left | static_cast<unsigned>(right);
+}
+
+using SettingValue = std::variant<bool, int, unsigned, std::uint64_t, float, std::string, std::filesystem::path>;
+
+struct SettingRange {
+    long double minimum;
+    std::optional<long double> maximum{};
+    bool include_minimum = true;
+};
+using SettingChoices = std::span<const std::string_view>;
+enum class SettingPathRule { AbsoluteOrEmpty };
+
+struct SettingDefinition {
+    std::string_view key;
+    std::string_view label;
+    std::string_view description;
+    SettingScopeMask scopes;
+    SettingValue default_value;
+    std::string_view unit{};
+    std::variant<std::monostate, SettingRange, SettingChoices, SettingPathRule> constraint{};
+    bool restart_required = false;
+};
+
+SettingValue parse_setting_value(const SettingDefinition &definition, std::string_view text);
+void validate_setting_value(const SettingDefinition &definition, const SettingValue &value);
+std::string format_setting_value(const SettingValue &value);
+std::string format_setting_constraint(const SettingDefinition &definition);
+std::string format_setting_scopes(SettingScopeMask scopes);
+std::string_view setting_value_type(const SettingDefinition &definition);
+
+} // namespace tajs::core

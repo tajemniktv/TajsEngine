@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/settings.h"
+
 #include <filesystem>
 
 namespace tajs::editor {
@@ -38,6 +40,16 @@ struct EditorPreferences {
     WorkspacePreferences workspace;
 };
 
+struct EditorSetting : core::SettingDefinition {
+    core::SettingValue (*get)(const EditorPreferences &preferences);
+    void (*set)(EditorPreferences &preferences, const core::SettingValue &value);
+    // A presentation key identifies settings exposed in the Editor Preferences dialog.
+    std::string_view presentation_key{};
+};
+
+std::span<const EditorSetting> editor_setting_schema();
+void edit_editor_setting(EditorPreferences &preferences, const EditorSetting &setting,
+                         std::optional<std::string_view> value);
 std::filesystem::path editor_preferences_path();
 EditorPreferences load_editor_preferences(const std::filesystem::path &path);
 EditorPreferences load_or_migrate_editor_preferences();

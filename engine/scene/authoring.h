@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/scene/document.h"
-#include "engine/assets/native_import.h"
+#include "engine/assets/asset_database.h"
 
 #include <optional>
 #include <span>
@@ -64,14 +64,9 @@ void set_level_environment(LevelDocument &document, const assets::AssetDatabase 
 void set_camera_clip(LevelDocument &document, bool near_plane, float meters);
 void reset_level_settings(LevelDocument &document, const RenderSettings &defaults);
 
-using ImportPayload = std::variant<assets::GltfAsset, assets::AssetPayload>;
-ImportPayload read_import_source(const std::filesystem::path &source, assets::AssetKind kind);
-assets::AssetId import_source(assets::AssetDatabase &database, const std::filesystem::path &source,
-                              ImportPayload payload, bool reimport);
-
 enum class AssetOperation {
     Create, Duplicate, Rename, Move, Delete, UpdateComposition, SetMaterialParent, SetMaterialParameter,
-    SetMaterialTexture, SetMeshSlotMaterial, SetMeshCollision, SetTextureColorSpace, SetTextureCompression,
+    SetMaterialTexture, SetMeshSlotMaterial, SetMeshCollision, SetMeshBuildSetting, SetTextureColorSpace, SetTextureCompression,
     SetTextureMipmaps, CreateSlotInstance, AssignMaterial
 };
 

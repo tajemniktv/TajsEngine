@@ -1,6 +1,7 @@
 #include "engine/assets/native_asset_codec.h"
 
 #include "engine/platform/atomic_file.h"
+#include "engine/platform/image.h"
 #include "engine/scene/components.h"
 #include "engine/scene/material_edit.h"
 #include "engine/scene/native_level.h"
@@ -39,6 +40,7 @@ constexpr std::array<std::string_view, 3> color_spaces{"automatic", "srgb", "lin
 constexpr std::array<std::string_view, 5> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3> addresses{"repeat", "clamp", "mirror"};
 constexpr std::array<std::string_view, 3> collisions{"none", "bounds", "mesh_triangles"};
+constexpr std::array<std::string_view, 2> import_source_modes{"standalone", "managed"};
 constexpr std::string_view hex_digits = "0123456789abcdef";
 
 template<class Enum, std::size_t Count>
@@ -109,9 +111,40 @@ NativeAssetMetadata read_metadata(const Json &document) {
         metadata.source = read_path(source->at("path"));
         metadata.source_key = source->at("object").get<std::string>();
         if (metadata.source.empty()) throw std::runtime_error("An import provenance needs a source path.");
+        if (source->contains("group")) {
+            const auto &options = source->at("options");
+            auto provenance = ImportProvenance{
+                .group = read_id(source->at("group")),
+                .importer = source->at("importer").get<std::string>(),
+                .importer_version = static_cast<std::uint32_t>(read_unsigned(source->at("importer_version"), UINT32_MAX)),
+                .fingerprint = source->at("fingerprint").get<std::string>(),
+                .imported_graph = source->value("imported_graph", std::string{}),
+                .original_source = read_path(source->at("original_path")),
+                .mode = read_enum<ImportSourceMode>(options.at("source_mode"), import_source_modes),
+                .allow_index_matches = options.at("allow_index_matches").get<bool>()
+            };
+            const auto is_hash = [](std::string_view value) {
+                return value.size() == 64 && value.find_first_not_of(hex_digits) == value.npos;
+            };
+            if (!provenance.importer_version || provenance.importer.empty() || provenance.original_source.empty() ||
+                (!provenance.fingerprint.empty() && !is_hash(provenance.fingerprint)) ||
+                (!provenance.imported_graph.empty() && !is_hash(provenance.imported_graph))) {
+                throw std::runtime_error("Invalid native asset import provenance.");
+            }
+            metadata.import_provenance = std::move(provenance);
+        }
     }
     if (metadata.kind == AssetKind::Composition) {
         metadata.composition_role = read_enum<CompositionRole>(document.at("role"), composition_roles);
+    }
+    if (const auto payload = document.find("payload"); metadata.kind == AssetKind::Texture2D && payload != document.end()) {
+        if (const auto extent = payload->find("extent"); extent != payload->end()) {
+            if (!extent->is_array() || extent->size() != 2) throw std::runtime_error("A texture extent needs width and height.");
+            const auto width = read_unsigned(extent->at(0), 16'384);
+            const auto height = read_unsigned(extent->at(1), 16'384);
+            if (!width || !height) throw std::runtime_error("A texture extent must be positive.");
+            metadata.texture_extent = {static_cast<unsigned>(width), static_cast<unsigned>(height)};
+        }
     }
     return metadata;
 }
@@ -353,10 +386,13 @@ Json write_mesh(const StaticMeshAsset &asset, const std::filesystem::path &proje
     std::ostringstream output(std::ios::binary);
     write_static_mesh_bulk(output, asset);
     const auto geometry = output.view();
-    return {{"material_slots", std::move(slots)}, {"sections", std::move(sections)},
+    auto payload = Json{{"material_slots", std::move(slots)}, {"sections", std::move(sections)},
             {"collision", collisions.at(static_cast<unsigned>(asset.collision))},
             {"geometry_version", mesh_bulk_version},
             {"geometry", publish_bulk(project_root, {reinterpret_cast<const std::uint8_t *>(geometry.data()), geometry.size()})}};
+    if (asset.weld_vertices) payload["geometry_settings"] = {{"weld_vertices", true}};
+    if (asset.collision_padding_m != 0) payload["collision_settings"] = {{"bounds_padding_m", asset.collision_padding_m}};
+    return payload;
 }
 
 StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &project_root) {
@@ -366,6 +402,12 @@ StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &proj
     StaticMeshAsset asset;
     if (const auto entry = payload.find("collision"); entry != payload.end()) {
         asset.collision = read_enum<SharedCollision>(*entry, collisions);
+    }
+    if (const auto settings = payload.find("geometry_settings"); settings != payload.end()) {
+        asset.weld_vertices = settings->value("weld_vertices", false);
+    }
+    if (const auto settings = payload.find("collision_settings"); settings != payload.end()) {
+        asset.collision_padding_m = settings->value("bounds_padding_m", 0.f);
     }
     asset.slots = read_material_slots(payload);
     const auto sections = payload.find("sections");
@@ -407,6 +449,7 @@ AssetPayload read_payload(const Json &payload, const NativeAssetMetadata &metada
             return read_mesh(payload, root);
         case AssetKind::Material: {
             MaterialMask present;
+            if (payload.value("shading_model", std::string("pbr")) != "pbr") throw std::runtime_error("Unknown shading model.");
             return read_material(payload.at("parameters"), present);
         }
         case AssetKind::MaterialInstance: {
@@ -414,12 +457,21 @@ AssetPayload read_payload(const Json &payload, const NativeAssetMetadata &metada
             auto overrides = read_material(payload.at("overrides"), present);
             return MaterialInstanceAsset{read_id(payload.at("parent")), std::move(overrides), present};
         }
-        case AssetKind::Texture2D:
+        case AssetKind::Texture2D: {
+            auto encoded = load_bulk(root, payload.at("image"));
+            const auto extent = metadata.texture_extent;
+            if (extent.width) {
+                const auto actual = platform::texture_image_dimensions(encoded);
+                if (extent != TextureExtent{actual.width, actual.height}) {
+                    throw std::runtime_error("Texture extent does not match native image data.");
+                }
+            }
             return Texture2DAsset{
-                std::make_shared<const ImageAsset>(ImageAsset{load_bulk(root, payload.at("image"))}),
+                std::make_shared<const ImageAsset>(ImageAsset{std::move(encoded)}),
                 read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
                 read_enum<TextureCompression>(payload.at("compression"), compressions),
-                payload.at("generate_mips").get<bool>()};
+                payload.at("generate_mips").get<bool>(), extent};
+        }
         case AssetKind::EnvironmentTexture:
             return EnvironmentTextureAsset{load_bulk(root, payload.at("image"))};
         case AssetKind::Composition: {
@@ -437,13 +489,16 @@ Json write_payload(const AssetPayload &payload, const std::filesystem::path &pro
         if constexpr (std::is_same_v<T, StaticMeshAsset>) {
             return write_mesh(asset, project_root);
         } else if constexpr (std::is_same_v<T, MaterialAsset>) {
-            return {{"parameters", write_material(asset, all_material_properties, false)}};
+            if (asset.shading_model != ShadingModel::PhysicallyBased) throw std::runtime_error("Unknown shading model.");
+            return {{"shading_model", "pbr"}, {"parameters", write_material(asset, all_material_properties, false)}};
         } else if constexpr (std::is_same_v<T, MaterialInstanceAsset>) {
             return {{"parent", asset_id_string(asset.parent)}, {"overrides", write_material(asset.overrides, asset.overridden, true)}};
         } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
             if (!asset.image) throw std::runtime_error("A native texture needs an image.");
+            const auto extent = platform::texture_image_dimensions(asset.image->encoded);
             return {{"color_space", color_spaces.at(static_cast<std::size_t>(asset.color_space))},
                     {"compression", compressions.at(static_cast<std::size_t>(asset.compression))},
+                    {"extent", Json::array({extent.width, extent.height})},
                     {"generate_mips", asset.generate_mips}, {"image", publish_bulk(project_root, asset.image->encoded)}};
         } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
             return {{"image", publish_bulk(project_root, asset.encoded)}};
@@ -456,6 +511,8 @@ Json write_payload(const AssetPayload &payload, const std::filesystem::path &pro
 }
 
 } // namespace
+
+std::string hash_asset_bytes(std::span<const std::uint8_t> bytes) { return digest(bytes); }
 
 NativeAssetMetadata inspect_native_asset(std::string_view json) {
     const auto document = Json::parse(json);
@@ -474,6 +531,7 @@ AssetRecord decode_native_asset(std::string_view json, const std::filesystem::pa
         .source_key = std::move(metadata.source_key),
         .revision = metadata.revision,
         .payload = std::make_shared<const AssetPayload>(read_payload(document.at("payload"), metadata, project_root)),
+        .import_provenance = std::move(metadata.import_provenance),
     };
 }
 
@@ -488,6 +546,17 @@ std::string encode_native_asset(const AssetRecord &record, const std::filesystem
         const auto relative = record.source.lexically_relative(project_root);
         const auto &source_path = relative.empty() || *relative.begin() == L".." ? record.source : relative;
         document["source"] = {{"path", path_string(source_path)}, {"object", record.source_key}};
+        if (const auto &provenance = record.import_provenance) {
+            auto &source = document["source"];
+            source["group"] = asset_id_string(provenance->group);
+            source["importer"] = provenance->importer;
+            source["importer_version"] = provenance->importer_version;
+            source["fingerprint"] = provenance->fingerprint;
+            source["original_path"] = path_string(provenance->original_source);
+            source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
+                                 {"allow_index_matches", provenance->allow_index_matches}};
+            if (!provenance->imported_graph.empty()) source["imported_graph"] = provenance->imported_graph;
+        }
     }
     if (const auto *composition = record.get<CompositionAsset>()) {
         document["role"] = composition_roles.at(static_cast<std::size_t>(composition->role));

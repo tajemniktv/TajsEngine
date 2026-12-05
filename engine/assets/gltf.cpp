@@ -17,6 +17,7 @@
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
+#include <unordered_set>
 #include <utility>
 
 namespace tajs::assets {
@@ -194,12 +195,23 @@ Bytes decode_data_uri(std::string_view uri, std::size_t limit) {
 
 class SourcePayload {
 public:
-    explicit SourcePayload(std::filesystem::path directory) : directory_(std::move(directory)) {}
+    explicit SourcePayload(std::filesystem::path directory, const GltfSourceFile &observe)
+        : directory_(std::move(directory)), observe_(observe) {}
 
     Bytes read(const char *value) {
         const auto uri = decoded_json_string(value);
-        auto bytes = uri.starts_with("data:") ? decode_data_uri(uri, remaining_)
-                                             : read_bytes(directory_ / relative_uri_path(uri), remaining_);
+        if (uri.starts_with("data:")) {
+            auto bytes = decode_data_uri(uri, remaining_);
+            remaining_ -= bytes.size();
+            return bytes;
+        }
+        const auto path = relative_uri_path(uri);
+        auto bytes = read_bytes(directory_ / path, remaining_);
+        if (observe_) {
+            const auto name = path.lexically_normal();
+            observe_(name, bytes);
+            observed_.insert(name);
+        }
         remaining_ -= bytes.size();
         return bytes;
     }
@@ -212,8 +224,17 @@ public:
         return {data, data + size};
     }
 
+    void include_external(const char *value) {
+        const auto uri = decoded_json_string(value);
+        if (!observe_ || uri.empty() || uri.starts_with("data:")) return;
+        const auto path = relative_uri_path(uri).lexically_normal();
+        if (!observed_.contains(path)) static_cast<void>(read(value));
+    }
+
 private:
     std::filesystem::path directory_;
+    const GltfSourceFile &observe_;
+    std::unordered_set<std::filesystem::path> observed_;
     std::size_t remaining_ = max_payload_bytes;
 };
 
@@ -908,8 +929,10 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
 }
 } // namespace
 
-GltfAsset load_gltf(const std::filesystem::path &path) try {
+GltfAsset load_gltf(const std::filesystem::path &path, const GltfSourceFile &observe,
+                    bool include_unused_external_images) try {
     const auto bytes = read_bytes(path, max_payload_bytes);
+    if (observe) observe(path.filename(), bytes);
     const cgltf_options options{};
     cgltf_data *parsed = nullptr;
     if (const auto result = cgltf_parse(&options, bytes.data(), bytes.size(), &parsed); result != cgltf_result_success) {
@@ -948,7 +971,7 @@ GltfAsset load_gltf(const std::filesystem::path &path) try {
         core::log(core::LogLevel::Warning, "assets",
                   "glTF IOR zero uses reflection-only compatibility mode for specular transmission.");
     }
-    SourcePayload payload(path.parent_path());
+    SourcePayload payload(path.parent_path(), observe);
     load_buffers(*data, payload, buffers);
     check_accessors(*data);
     if (const auto result = cgltf_validate(data.get()); result != cgltf_result_success) {
@@ -956,6 +979,9 @@ GltfAsset load_gltf(const std::filesystem::path &path) try {
     }
     MaterialReader materials(*data, payload);
     auto asset = read_scene(*data, materials);
+    if (include_unused_external_images) {
+        for (const auto &image : std::span(data->images, data->images_count)) payload.include_external(image.uri);
+    }
     core::log_path(core::LogLevel::Info, "assets", "Loaded glTF asset", path);
     return asset;
 } catch (const std::exception &error) {

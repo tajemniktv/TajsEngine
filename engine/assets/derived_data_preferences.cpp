@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <fstream>
 #include <stdexcept>
+#include <type_traits>
 
 namespace tajs::assets {
 namespace {
@@ -15,15 +16,47 @@ namespace {
 namespace fs = std::filesystem;
 using Json = nlohmann::json;
 
+constexpr auto engine_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Engine);
+const std::array<DerivedDataSetting, 3> settings{{
+    {{ "derived_data.enabled", "Enable cache", "Stores regenerable derived products on disk when enabled.",
+       engine_scope, DerivedDataPreferences{}.enabled }, &DerivedDataPreferences::enabled},
+    {{ "derived_data.directory", "Cache location", "An empty value uses the default local cache directory. TAJSENGINE_DERIVED_DATA overrides the preference.",
+       core::SettingScope::Engine | core::SettingScope::Session, fs::path{}, {}, core::SettingPathRule::AbsoluteOrEmpty },
+       &DerivedDataPreferences::directory},
+    {{ "derived_data.budget_bytes", "Disk budget", "Evicts the least recently used derived products over this limit.",
+       engine_scope, DerivedDataPreferences{}.budget_bytes, "bytes",
+       core::SettingRange{1} },
+       &DerivedDataPreferences::budget_bytes}
+}};
+
+std::string_view json_key(const DerivedDataSetting &setting) {
+    constexpr std::string_view prefix = "derived_data.";
+    return setting.key.substr(prefix.size());
+}
+
 void validate(const DerivedDataPreferences &preferences) {
-    const auto &path = preferences.directory;
-    if (!path.empty() && (!path.is_absolute() || std::ranges::any_of(path.native(), [](wchar_t c) { return c < 32; }))) {
-        throw std::invalid_argument("The configured cache directory must be an absolute directory path.");
+    for (const auto &setting : settings) {
+        core::validate_setting_value(setting, derived_data_setting_value(preferences, setting));
     }
-    if (!preferences.budget_bytes) throw std::invalid_argument("The cache budget must be positive.");
 }
 
 } // namespace
+
+const std::array<DerivedDataSetting, 3> &derived_data_setting_schema() { return settings; }
+
+core::SettingValue derived_data_setting_value(const DerivedDataPreferences &preferences, const DerivedDataSetting &setting) {
+    return std::visit([&](auto member) -> core::SettingValue { return preferences.*member; }, setting.member);
+}
+
+void set_derived_data_setting(DerivedDataPreferences &preferences, const DerivedDataSetting &setting,
+                              std::optional<core::SettingValue> value) {
+    const auto &candidate = value ? *value : setting.default_value;
+    core::validate_setting_value(setting, candidate);
+    std::visit([&](auto member) {
+        using Field = std::remove_reference_t<decltype(preferences.*member)>;
+        preferences.*member = std::get<Field>(candidate);
+    }, setting.member);
+}
 
 fs::path derived_data_preferences_path() {
     const auto directory = default_local_derived_data_directory();
@@ -40,16 +73,26 @@ LoadedDerivedDataPreferences load_derived_data_preferences(const fs::path &path)
         const auto document = Json::parse(input);
         if (document.at("schema_version") != 1) throw std::runtime_error("Unsupported engine preferences schema.");
         const auto &cache = document.at("derived_data");
-        if (!cache.at("budget_bytes").is_number_unsigned()) {
-            throw std::runtime_error("The cache budget must be a positive integer in bytes.");
+        if (!cache.is_object()) throw std::runtime_error("The cache settings must be an object.");
+        DerivedDataPreferences preferences;
+        for (const auto &setting : settings) {
+            const auto entry = cache.find(json_key(setting));
+            if (entry == cache.end()) continue;
+            const auto value = std::visit([&](const auto &default_value) -> core::SettingValue {
+                using Field = std::remove_cvref_t<decltype(default_value)>;
+                if constexpr (std::is_same_v<Field, fs::path>) {
+                    return core::parse_setting_value(setting, entry->get<std::string>());
+                } else if constexpr (std::is_same_v<Field, std::uint64_t>) {
+                    if (!entry->is_number_unsigned()) throw std::runtime_error("The cache budget must be an unsigned integer in bytes.");
+                    return entry->get<Field>();
+                } else if constexpr (std::is_same_v<Field, bool>) {
+                    return entry->get<Field>();
+                } else {
+                    throw std::logic_error("Unsupported cache preference type.");
+                }
+            }, setting.default_value);
+            set_derived_data_setting(preferences, setting, value);
         }
-        const auto directory = cache.at("directory").get<std::string>();
-        DerivedDataPreferences preferences{
-            fs::path(std::u8string(directory.begin(), directory.end())),
-            cache.at("budget_bytes").get<std::uint64_t>(),
-            cache.at("enabled").get<bool>()
-        };
-        validate(preferences);
         return {std::move(preferences), {}};
     } catch (const std::exception &error) {
         return {{}, error.what()};
@@ -59,15 +102,18 @@ LoadedDerivedDataPreferences load_derived_data_preferences(const fs::path &path)
 void save_derived_data_preferences(const DerivedDataPreferences &preferences, const fs::path &path) {
     validate(preferences);
     const auto destination = path.empty() ? derived_data_preferences_path() : path;
-    const auto directory = preferences.directory.generic_u8string();
-    const Json document{
-        {"schema_version", 1},
-        {"derived_data", {
-            {"enabled", preferences.enabled},
-            {"directory", std::string(directory.begin(), directory.end())},
-            {"budget_bytes", preferences.budget_bytes}
-        }}
-    };
+    Json cache = Json::object();
+    for (const auto &setting : settings) {
+        std::visit([&](auto member) {
+            using Field = std::remove_cvref_t<decltype(preferences.*member)>;
+            if constexpr (std::is_same_v<Field, fs::path>) {
+                cache[json_key(setting)] = core::format_setting_value(preferences.*member);
+            } else {
+                cache[json_key(setting)] = preferences.*member;
+            }
+        }, setting.member);
+    }
+    const Json document{{"schema_version", 1}, {"derived_data", std::move(cache)}};
     if (destination.has_parent_path()) fs::create_directories(destination.parent_path());
     platform::write_atomic_file(destination, [&](std::ostream &output) { output << document.dump(2) << '\n'; });
 }

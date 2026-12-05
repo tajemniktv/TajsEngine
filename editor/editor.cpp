@@ -88,13 +88,12 @@ bool distinct_drag_delta(XMFLOAT3 a, XMFLOAT3 b) {
     return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z) > 0.0001f;
 }
 
-using NativeImport = scene::ImportPayload;
 struct PendingNativeImport {
     std::filesystem::path source;
-    assets::AssetId asset;
+    assets::NativeImportOptions options;
     std::uint64_t scene_session;
     bool use_as_environment;
-    std::future<NativeImport> result;
+    std::future<assets::NativeImportSource> result;
 };
 
 float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
@@ -418,6 +417,13 @@ public:
     }
 
 private:
+    struct ParkedLevelFile {
+        std::wstring name;
+        std::filesystem::path path;
+        std::optional<scene::NativeLevelSnapshot> saved;
+        std::uint64_t saved_revision = 0;
+    };
+
     ui::Point dip_point(POINT point) const {
         const auto dpi = window_.dpi_scale();
         return {point.x / dpi, point.y / dpi};
@@ -434,16 +440,36 @@ private:
     void refresh_asset_references(assets::AssetId asset, bool report = false) {
         if (!asset) return;
         try {
+            const auto drafts = inactive_level_drafts();
             workspace_.set_project_references(asset, scene::find_project_references(
-                native_project_.get(), asset, current_.database.get(), &current_.document, path_));
+                native_project_.get(), asset, current_.database.get(), &current_.document, path_, drafts));
         } catch (...) {
             workspace_.set_project_references(asset, std::nullopt);
             if (report) throw;
         }
     }
 
+    std::vector<scene::ProjectLevelDraft> inactive_level_drafts() const {
+        std::vector<scene::ProjectLevelDraft> drafts;
+        for (const auto &[id, file] : parked_files_) {
+            const auto *level = history_.parked_level(id);
+            drafts.push_back({file.saved ? file.saved->level.id : id, utf8(file.name), file.path, &level->document});
+        }
+        return drafts;
+    }
+
     void list_native_levels() {
         native_levels_ = native_project_->levels();
+        const auto append_draft = [&](assets::AssetId key, const std::filesystem::path &path, std::wstring_view name) {
+            if (!path.empty() && !std::ranges::contains(native_levels_, path, &scene::NativeLevelEntry::path)) {
+                native_levels_.push_back({{key, utf8(name), 0}, path});
+            }
+        };
+        if (!native_level_) append_draft(current_.level, path_, name_);
+        for (const auto &[key, file] : parked_files_) {
+            if (!file.saved) append_draft(key, file.path, file.name);
+        }
+        std::ranges::sort(native_levels_, {}, &scene::NativeLevelEntry::path);
         project_.scenes.clear();
         for (const auto &level : native_levels_) project_.scenes.push_back(level.path);
         workspace_.set_project_levels(native_levels_);
@@ -457,31 +483,41 @@ private:
         auto next_project = changed_project ? std::make_unique<scene::NativeProject>(*descriptor) : nullptr;
         auto &project = next_project ? *next_project : *native_project_;
         const auto startup = project.startup_level();
-        auto level = project.read_level(project_file ? startup : path);
-        auto database = changed_project ? load_asset_catalog(project.asset_store()) : current_.database;
-        auto settings = current_.project_settings;
-        if (changed_project) {
-            settings = std::make_shared<const scene::ProjectRenderSettings>(project.descriptor().render_settings);
-        } else if (!settings) {
-            settings = std::make_shared<const scene::ProjectRenderSettings>();
+        const auto destination = project_file ? startup : path;
+        if (!changed_project) {
+            if (destination != path_) {
+                const auto cached = std::ranges::find_if(parked_files_, [&](const auto &item) { return item.second.path == destination; });
+                if (cached != parked_files_.end()) {
+                    visit_level(cached->first, {});
+                } else {
+                    auto level = project.read_level(destination);
+                    const auto level_name = level.level.name.empty() ? level.path.stem().wstring() : wide(level.level.name);
+                    auto document = level.level.document;
+                    visit_level(assets::new_asset_id(), std::move(document),
+                                ParkedLevelFile{level_name, destination, std::move(level)});
+                }
+            }
+            workspace_.set_status(L"Opened level " + name_);
+            return;
         }
+        auto level = project.read_level(destination);
+        auto database = load_asset_catalog(project.asset_store());
+        auto settings = std::make_shared<const scene::ProjectRenderSettings>(project.descriptor().render_settings);
         scene::inherit_level_render_settings(level.level.document, *settings);
         const auto name = level.level.name.empty() ? level.path.stem().wstring() : wide(level.level.name);
         establish(level.level.document, name, level.path, level.path, database, settings);
-        if (changed_project) {
-            native_project_ = std::move(next_project);
-            project_ = {};
-            project_.name = native_project_->descriptor().name;
-            project_path_ = native_project_->path();
-            saved_database_ = std::move(database);
-            saved_project_settings_ = std::move(settings);
-            native_revisions_ = scene::project_asset_revisions(*native_project_);
-            thumbnails_.clear();
-        }
+        native_project_ = std::move(next_project);
+        project_ = {};
+        project_.name = native_project_->descriptor().name;
+        project_path_ = native_project_->path();
+        saved_database_ = std::move(database);
+        saved_project_settings_ = std::move(settings);
+        native_revisions_ = scene::project_asset_revisions(*native_project_);
+        thumbnails_.clear();
         native_level_ = std::move(level);
         project_.startup_scene = startup;
         list_native_levels();
-        set_asset_catalog({}, changed_project);
+        set_asset_catalog({}, true);
         workspace_.set_status((project_file ? L"Opened project " : L"Opened level ") +
                               (project_file ? project_name() : name_));
         sync_view();
@@ -512,6 +548,7 @@ private:
         frame_ = frame;
         history_.reset(current_, {.document = std::move(document), .database = std::move(database),
                                   .project_settings = std::move(settings)});
+        parked_files_.clear();
         move_.reset();
         saved_revision_ = current_.revision;
         ++scene_session_;
@@ -524,6 +561,41 @@ private:
         sync_document();
         workspace_.set_native_assets(*current_.database);
         workspace_.set_scene_session(scene_session_);
+    }
+
+    void publish_new_level_view(const Edit &staged) {
+        const auto frame = effective_frame(staged.document);
+        auto world = scene::evaluate_world(staged.document, *staged.database);
+        renderer_.set_world(world, renderer::frame_needs_ray_scene(frame));
+        viewport_world_ = std::move(world);
+        hidden_objects_.clear();
+        viewport_scene_ = {};
+        renderer_.reset_surface_history();
+        frame_ = frame;
+        scene_dirty_ = ui::Dirty::Scene | ui::Dirty::View;
+    }
+
+    void activate_level_file(ParkedLevelFile file) {
+        path_ = active_scene_ = std::move(file.path);
+        name_ = std::move(file.name);
+        saved_revision_ = file.saved_revision;
+        native_level_ = std::move(file.saved);
+        camera_ = bookmark_ = scene::evaluate_scene_camera(current_.document);
+        workspace_.set_scene_session(++scene_session_);
+    }
+
+    void visit_level(assets::AssetId key, LevelDocument document,
+                     std::optional<ParkedLevelFile> new_file = std::nullopt) {
+        const auto previous = current_.level;
+        history_.visit(current_, {.document = std::move(document), .level = key},
+                       [&](const Edit &staged) { publish_new_level_view(staged); });
+        parked_files_.insert_or_assign(previous,
+            ParkedLevelFile{std::move(name_), std::move(path_), std::move(native_level_), saved_revision_});
+        if (new_file) new_file->saved_revision = current_.revision;
+        else new_file = std::move(parked_files_.extract(key).mapped());
+        activate_level_file(std::move(*new_file));
+        list_native_levels();
+        sync_document();
     }
 
     bool dirty() const {
@@ -561,7 +633,7 @@ private:
     bool save_native_level(bool use_picker) {
         if (!native_project_) return save_project();
         auto destination = path_;
-        if (use_picker || destination.empty()) {
+        if (use_picker || !native_level_ || destination.empty()) {
             const auto suggestion = native_project_->levels_directory() / (name_ + L".tlevel");
             destination = window_.select_scene_destination(suggestion.wstring());
         }
@@ -587,11 +659,37 @@ private:
     bool save_project() {
         if (native_project_) {
             auto settings = prepare_settings_write();
-            const auto documents = settings ? std::span<const assets::NativeDocumentWrite>(&settings->document, 1) :
-                                              std::span<const assets::NativeDocumentWrite>{};
+            std::vector<assets::NativeDocumentWrite> documents;
+            if (settings) documents.push_back(settings->document);
+            std::optional<scene::PreparedLevelSave> active;
+            std::vector<std::pair<assets::AssetId, scene::PreparedLevelSave>> parked;
+            if (dirty()) {
+                active = scene::prepare_level_save(*native_project_, path_, current_.document,
+                                                   native_level_ ? &*native_level_ : nullptr);
+                documents.push_back(active->write);
+            }
+            for (const auto &[id, file] : parked_files_) {
+                const auto *draft = history_.parked_level(id);
+                if (draft->revision == file.saved_revision) continue;
+                auto prepared = scene::prepare_level_save(*native_project_, file.path, draft->document,
+                                                          file.saved ? &*file.saved : nullptr);
+                documents.push_back(prepared.write);
+                parked.emplace_back(id, std::move(prepared));
+            }
             scene::write_project_changes(*native_project_, *saved_database_, *current_.database, native_revisions_, documents);
             accept_settings_write(std::move(settings));
             saved_database_ = current_.database;
+            if (active) {
+                native_level_ = active->take_snapshot();
+                saved_revision_ = current_.revision;
+            }
+            for (auto &[id, prepared] : parked) {
+                auto &file = parked_files_.at(id);
+                file.saved = prepared.take_snapshot();
+                file.saved_revision = history_.parked_level(id)->revision;
+            }
+            list_native_levels();
+            set_asset_catalog();
             workspace_.set_status(L"Saved project");
             sync_view();
             return true;
@@ -649,28 +747,54 @@ private:
     }
 
     void finish_before_project_change(Continuation proceed) {
-        finish_before_leaving([this, proceed = std::move(proceed)]() mutable {
-            if (assets_dirty() || project_settings_dirty()) {
-                confirm_leave(L"Save project changes before leaving?",
-                              [this] { return save_project(); }, std::move(proceed));
-            } else {
-                proceed();
-            }
+        finish_move(false);
+        const bool has_parked_changes = std::ranges::any_of(parked_files_, [&](const auto &entry) {
+            return history_.parked_level(entry.first)->revision != entry.second.saved_revision;
         });
+        if (dirty() || assets_dirty() || project_settings_dirty() || has_parked_changes) {
+            confirm_leave(L"Save project and Level drafts before leaving?",
+                          [this] { return save_project(); }, std::move(proceed));
+        } else {
+            proceed();
+        }
     }
 
     bool import_pending() const { return pending_native_import_.has_value(); }
 
     void begin_native_import(const std::filesystem::path &source, assets::AssetKind kind, assets::AssetId existing = {},
-                             bool use_as_environment = false) {
+                             bool use_as_environment = false, bool managed_source = false, bool relink = false) {
         if (source.empty() || import_pending()) return;
         const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
-        auto task = std::async(std::launch::async, [path, kind]() -> NativeImport {
-            return scene::read_import_source(path, kind);
+        const auto *record = current_.database->find(existing);
+        const bool managed = managed_source || (record && record->import_provenance &&
+                                                record->import_provenance->mode == assets::ImportSourceMode::Managed);
+        auto task = std::async(std::launch::async, [path, kind, managed] {
+            return assets::read_native_import(path, kind, managed);
         });
-        pending_native_import_ = PendingNativeImport{path, existing, scene_session_, use_as_environment, std::move(task)};
+        pending_native_import_ = PendingNativeImport{path, {
+            .project_root = native_project_ ? native_project_->path().parent_path() : std::filesystem::path{},
+            .existing = existing,
+            .mode = managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
+            .refresh = static_cast<bool>(existing),
+            .relink = relink,
+        }, scene_session_, use_as_environment, std::move(task)};
         workspace_.set_assets_busy(true);
         workspace_.set_status((existing ? L"Reimporting " : L"Importing ") + path.filename().wstring());
+    }
+
+    void publish_native_import(assets::AssetDatabase edited, assets::NativeImportResult result,
+                               const std::filesystem::path &source, bool refresh, bool use_as_environment) {
+        std::optional<LevelDocument> document;
+        if (use_as_environment) {
+            document = current_.document;
+            auto environment = scene::authored_environment(*document) ? *scene::authored_environment(*document) : scene::Environment{};
+            environment.texture = result.asset;
+            scene::set_level_environment(*document, edited, environment);
+        }
+        change_native_assets(std::move(edited), result.asset, refresh || use_as_environment, std::move(document));
+        for (const auto &note : result.diagnostics) core::log(core::LogLevel::Warning, "assets", note);
+        workspace_.set_status(result.diagnostics.empty() ? (refresh ? L"Reimported " : L"Imported ") + source.filename().wstring()
+                                                         : wide(result.diagnostics.front()));
     }
 
     void finish_native_import() {
@@ -680,20 +804,32 @@ private:
         workspace_.set_assets_busy(false);
         if (pending.scene_session != scene_session_) return;
         try {
-            auto source = pending.result.get();
             auto edited = *current_.database;
-            const auto imported = scene::import_source(edited, pending.source, std::move(source), static_cast<bool>(pending.asset));
-            const auto asset = pending.asset ? pending.asset : imported;
-            std::optional<LevelDocument> document;
-            if (pending.use_as_environment) {
-                document = current_.document;
-                auto environment = scene::authored_environment(*document) ? *scene::authored_environment(*document) : scene::Environment{};
-                environment.texture = asset;
-                scene::set_level_environment(*document, edited, environment);
+            auto result = assets::apply_native_import(edited, pending.result.get(), pending.options);
+            if (pending.options.existing) result.asset = pending.options.existing;
+            if (result.replace_hierarchy) {
+                transition_prompt_ = true;
+                workspace_.show_prompt(L"Reimport Blueprint",
+                    L"The existing Blueprint hierarchy may contain edits. Preserve it or replace it with the imported hierarchy.",
+                    [this, edited = std::move(edited), result = std::move(result), source = std::move(pending.source),
+                           use_as_environment = pending.use_as_environment](unsigned answer) mutable {
+                        ui_callbacks_.emplace_back([this, edited = std::move(edited), result = std::move(result),
+                            source = std::move(source), use_as_environment, answer]() mutable {
+                            transition_prompt_ = false;
+                            if (answer > 1) return;
+                            if (answer == 1) {
+                                assets::replace_imported_hierarchy(edited, std::move(*result.replace_hierarchy));
+                                result.diagnostics.insert(result.diagnostics.begin(), "Replaced the imported Blueprint hierarchy.");
+                            } else {
+                                result.diagnostics.insert(result.diagnostics.begin(), "Preserved the existing Blueprint hierarchy.");
+                            }
+                            publish_native_import(std::move(edited), std::move(result), source, true, use_as_environment);
+                        });
+                    }, L"Preserve", L"Replace");
+                return;
             }
-            change_native_assets(std::move(edited), asset, static_cast<bool>(pending.asset) || pending.use_as_environment,
-                                 std::move(document));
-            workspace_.set_status((pending.asset ? L"Reimported " : L"Imported ") + pending.source.filename().wstring());
+            publish_native_import(std::move(edited), std::move(result), pending.source,
+                                  pending.options.refresh, pending.use_as_environment);
         } catch (const std::exception &error) {
             core::log_format(core::LogLevel::Warning, "assets", "Import failed: {}", error.what());
             workspace_.set_status(wide(error.what()));
@@ -759,7 +895,7 @@ private:
                 : event.kind == assets::AssetKind::Texture2D ? window_.select_material_texture()
                 : event.kind == assets::AssetKind::EnvironmentTexture ? window_.select_environment()
                 : window_.select_mesh_asset();
-            begin_native_import(source, event.kind);
+            begin_native_import(source, event.kind, {}, false, event.managed_source);
             return;
         }
         if (event.action == Save) {
@@ -771,17 +907,24 @@ private:
             list_native_levels();
             const auto level = std::ranges::find_if(native_levels_, [&](const auto &entry) { return entry.metadata.id == event.asset; });
             if (level == native_levels_.end()) throw std::runtime_error("Select a project Level.");
-            finish_before_leaving([this, path = level->path] { open(path); });
+            open(level->path);
             return;
         }
         if (event.action == FindReferences) {
             refresh_asset_references(event.asset, true);
             return;
         }
-        if (event.action == Reimport) {
+        if (event.action == Reimport || event.action == Relink) {
             const auto *record = current_.database->find(event.asset);
             if (!record || record->source.empty()) throw std::runtime_error("This asset has no external source.");
-            begin_native_import(record->source, record->kind(), record->id);
+            auto source = record->source;
+            if (event.action == Relink) {
+                const auto gltf = record->kind() == assets::AssetKind::StaticMesh || record->kind() == assets::AssetKind::Material ||
+                                  record->kind() == assets::AssetKind::Composition || record->source_key.starts_with("texture:");
+                source = event.value ? std::filesystem::path(*event.value) : gltf ? window_.select_mesh_asset()
+                    : record->kind() == assets::AssetKind::Texture2D ? window_.select_material_texture() : window_.select_environment();
+            }
+            begin_native_import(source, record->kind(), record->id, false, false, event.action == Relink);
             return;
         }
         if (event.action == Place) {
@@ -796,7 +939,13 @@ private:
             return;
         }
         if (event.action == Delete && native_project_) {
-            native_project_->check_level_references(event.asset, native_level_ ? native_level_->path : std::filesystem::path{});
+            const auto drafts = inactive_level_drafts();
+            for (const auto &reference : scene::find_project_references(native_project_.get(), event.asset,
+                         current_.database.get(), &current_.document, path_, drafts)) {
+                if (reference.kind == scene::ProjectReferenceKind::Level && !reference.entity) {
+                    throw std::invalid_argument("A Level refers to this asset: " + reference.name);
+                }
+            }
         }
         const auto operation = [&] {
             switch (event.action) {
@@ -815,6 +964,7 @@ private:
             case AssignMaterial: return scene::AssetOperation::AssignMaterial;
             case CreateSlotInstance: return scene::AssetOperation::CreateSlotInstance;
             case SetMeshCollision: return scene::AssetOperation::SetMeshCollision;
+            case SetMeshBuildSetting: return scene::AssetOperation::SetMeshBuildSetting;
             case UpdateComposition: return scene::AssetOperation::UpdateComposition;
             default: throw std::logic_error("Unexpected asset authoring operation.");
             }
@@ -841,6 +991,11 @@ private:
     void sync_view() {
         workspace_.set_view(name_, project_name(), dirty() || project_settings_dirty(), transform_tool_,
                             history_.can_undo(), history_.can_redo(), frame_, preferences_, current_.document);
+        project_.dirty_scenes.clear();
+        for (const auto &[id, file] : parked_files_) {
+            if (history_.parked_level(id)->revision != file.saved_revision) project_.dirty_scenes.push_back(file.path);
+        }
+        std::ranges::sort(project_.dirty_scenes);
         workspace_.set_project_scene_tabs(project_, active_scene_);
         workspace_.set_render_settings(current_.document, project_render_settings(), static_cast<bool>(native_project_));
     }
@@ -1018,15 +1173,24 @@ private:
 
     void restore(scene::HistoryDirection direction) {
         finish_move(false);
+        const auto prior_level = current_.level;
         const auto prior_database = current_.database;
         const auto prior_camera = current_.document.active_camera;
         auto frame = frame_;
         if (!history_.restore(current_, direction, [&](const Edit &staged) {
             frame = effective_frame(staged.document);
-            publish_scene(staged.document, renderer::frame_needs_ray_scene(frame), staged.database.get());
+            if (staged.level != prior_level) publish_new_level_view(staged);
+            else publish_scene(staged.document, renderer::frame_needs_ray_scene(frame), staged.database.get());
         })) return;
         frame_ = frame;
-        if (current_.document.active_camera != prior_camera) camera_ = scene::evaluate_scene_camera(current_.document);
+        if (current_.level != prior_level) {
+            parked_files_.insert_or_assign(prior_level,
+                ParkedLevelFile{std::move(name_), std::move(path_), std::move(native_level_), saved_revision_});
+            activate_level_file(std::move(parked_files_.extract(current_.level).mapped()));
+            list_native_levels();
+        } else if (current_.document.active_camera != prior_camera) {
+            camera_ = scene::evaluate_scene_camera(current_.document);
+        }
         sync_camera_clip();
         workspace_.set_status({});
         sync_document();
@@ -1118,7 +1282,19 @@ private:
     void new_level() {
         auto document = scene::create_default_level(scene::evaluate_scene_camera(current_.document));
         scene::inherit_level_render_settings(document, project_render_settings());
-        establish(std::move(document), L"Untitled", {}, {}, current_.database, current_.project_settings);
+        if (native_project_) {
+            const auto directory = native_project_->levels_directory();
+            auto name = std::wstring(L"Untitled");
+            auto destination = directory / (name + L".tlevel");
+            for (unsigned suffix = 2; std::filesystem::exists(destination) ||
+                 std::ranges::contains(native_levels_, destination, &scene::NativeLevelEntry::path); ++suffix) {
+                name = std::format(L"Untitled {}", suffix);
+                destination = directory / (name + L".tlevel");
+            }
+            visit_level(assets::new_asset_id(), std::move(document), ParkedLevelFile{name, destination});
+        } else {
+            establish(std::move(document), L"Untitled", {}, {}, current_.database, current_.project_settings);
+        }
         set_asset_catalog();
     }
 
@@ -1192,16 +1368,16 @@ private:
                         begin_native_import(path, assets::AssetKind::StaticMesh);
                         break;
                     }
-                    const bool project = scene::is_native_project(path) ||
-                        ((assets_dirty() || project_settings_dirty()) &&
-                         !std::ranges::contains(project_.scenes, std::filesystem::absolute(path).lexically_normal()));
+                    const auto absolute = std::filesystem::weakly_canonical(std::filesystem::absolute(path));
+                    const auto owner = scene::is_native_project(absolute) ? std::optional(absolute) : scene::find_native_project(absolute);
                     auto complete = [this, path = std::move(path)] { open(path); };
-                    if (project) finish_before_project_change(std::move(complete));
-                    else finish_before_leaving(std::move(complete));
+                    if (scene::is_native_project(absolute) || !owner || *owner != project_path_) finish_before_project_change(std::move(complete));
+                    else complete();
                 }
                 break;
             case Action::NewScene:
-                finish_before_leaving([this] { new_level(); });
+                if (native_project_) new_level();
+                else finish_before_leaving([this] { new_level(); });
                 break;
             case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_, event.index != 0); break;
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
@@ -1210,24 +1386,29 @@ private:
             case Action::ToggleDiagnostics: workspace_.toggle_diagnostics(); break;
             case Action::OpenProjectScene:
                 if (event.index >= 0 && static_cast<std::size_t>(event.index) < project_.scenes.size()) {
-                    finish_before_leaving([this, path = project_.scenes[event.index]] { open(path); });
+                    open(project_.scenes[event.index]);
                 }
                 break;
             case Action::CloseProjectSceneTab:
-                finish_before_leaving([this, index = event.index, closing = active_scene_] {
+                {
+                    const auto index = event.index;
+                    const auto closing = active_scene_;
                     if (index >= 0 && static_cast<std::size_t>(index) < project_.scenes.size()) {
                         open(project_.scenes[index]);
                     } else {
+                        if (!native_project_ && dirty()) {
+                            finish_before_leaving([this, closing] { new_level(); workspace_.hide_project_scene_tab(closing); });
+                            break;
+                        }
                         new_level();
                     }
                     workspace_.hide_project_scene_tab(closing);
-                });
+                }
                 break;
             case Action::Save: save(false); break;
             case Action::SaveAs: save(true); break;
             case Action::SaveProject:
-                if (native_project_ && dirty()) save(false);
-                else save_project();
+                save_project();
                 break;
             case Action::Close: finish_before_project_change([this] { closed_ = true; }); break;
             case Action::Undo: restore(scene::HistoryDirection::Undo); break;
@@ -1560,6 +1741,7 @@ private:
     std::vector<std::function<void()>> ui_callbacks_;
     Edit current_;
     scene::AuthoringHistory history_;
+    std::unordered_map<assets::AssetId, ParkedLevelFile, assets::AssetIdHash> parked_files_;
     std::optional<Move> move_;
     std::optional<Bounds> selection_bounds_;
     std::optional<XMFLOAT4X4> selection_world_;

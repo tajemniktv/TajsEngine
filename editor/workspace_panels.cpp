@@ -765,7 +765,8 @@ void Workspace::State::build_settings(Item &root, Box b) {
             std::ranges::contains(authored_render.scopes, scene::RenderSettingScope::Level));
 }
 
-void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond) {
+void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond,
+                            std::wstring accept, std::wstring alternate) {
     auto &s = *state_;
     s.commit_edit(true);
     s.tree.cancel();
@@ -774,6 +775,8 @@ void Workspace::show_prompt(std::wstring title, std::wstring message, std::funct
     auto &modal = s.modal.emplace();
     modal.title = std::move(title);
     modal.message = std::move(message);
+    modal.accept_button = std::move(accept);
+    modal.alternate_button = std::move(alternate);
     modal.respond = std::move(respond);
     s.request();
 }
@@ -840,7 +843,8 @@ void Workspace::State::finish_modal(unsigned choice) {
     if (choice == 0 && modal->cache_preferences) {
         try {
             auto &form = *modal->cache_preferences;
-            form.draft.budget_bytes = read_budget(form.budget, form.draft.budget_bytes);
+            const auto &budget = assets::derived_data_setting_schema().back();
+            assets::set_derived_data_setting(form.draft, budget, read_budget(form.budget, form.draft.budget_bytes));
             auto effective = assets::effective_derived_data_options(form.draft);
             if (!form.draft.directory.empty() && !assets::derived_data_directory_override() &&
                 !assets::derived_data_directory_usable(effective)) {
@@ -872,24 +876,28 @@ void Workspace::State::finish_modal(unsigned choice) {
 
 void Workspace::State::build_cache_preferences(Item &dialog, float w) {
     auto &form = *modal->cache_preferences;
+    const auto &[enabled, directory, budget] = assets::derived_data_setting_schema();
     const auto effective = assets::derived_data_options();
     const bool usable = assets::derived_data_directory_usable(effective);
     const bool overridden = assets::derived_data_directory_override().has_value();
     label(dialog, "ddc.category", {16, 45, w - 32, 24}, L"Derived Data Cache", text, true);
-    button(dialog, "ddc.enabled", {16, 76, w - 32, 27}, L"Enable cache", [this] {
+    button(dialog, "ddc.enabled", {16, 76, w - 32, 27}, wide(enabled.label), [this, setting = &enabled] {
         auto &draft = modal->cache_preferences->draft;
-        draft.enabled = !draft.enabled;
+        assets::set_derived_data_setting(draft, *setting, !draft.enabled);
         request();
     }, true, false, Role::Toggle, form.draft.enabled ? L"On" : L"Off");
+    tooltips["ddc.enabled"] = wide(enabled.description);
 
-    label(dialog, "ddc.budget.label", {17, 111, w - 145, 27}, L"Disk budget (GiB)");
+    label(dialog, "ddc.budget.label", {17, 111, w - 145, 27}, wide(budget.label) + L" (GiB)");
+    tooltips["ddc.budget.label"] = wide(budget.description);
     edit_field(dialog, "ddc.budget", {w - 120, 111, 104, 27}, L"Disk budget in GiB", form.budget, [this](std::wstring value) {
         modal->cache_preferences->budget = std::move(value);
         modal->error.clear();
         request();
     });
     label(dialog, "ddc.directory.label", {17, 145, w - 34, 20},
-          overridden ? L"Cache location set by TAJSENGINE_DERIVED_DATA" : L"Cache location (blank uses the default)");
+          overridden ? L"Cache location set by TAJSENGINE_DERIVED_DATA" : wide(directory.label) + L" (blank uses the default)");
+    tooltips["ddc.directory.label"] = wide(directory.description);
     if (overridden) {
         label(dialog, "ddc.directory.override", {17, 167, w - 34, 27}, effective.directory.wstring(), muted);
         tooltips["ddc.directory.override"] = effective.directory.wstring();
@@ -930,7 +938,9 @@ void Workspace::State::build_cache_preferences(Item &dialog, float w) {
     button(dialog, "ddc.reset", {255, 279, 136, 27}, L"Reset to defaults", [this] {
         commit_edit(true);
         auto &form = *modal->cache_preferences;
-        form.draft = {};
+        for (const auto &setting : assets::derived_data_setting_schema()) {
+            assets::set_derived_data_setting(form.draft, setting, std::nullopt);
+        }
         form.budget = budget_value(form.draft.budget_bytes);
         modal->error.clear();
         request();
@@ -1095,7 +1105,7 @@ void Workspace::State::build_modal(Item &root) {
     const bool confirm = !modal->confirm_button.empty();
     const auto w = std::min(project_settings ? 560.f : 490.f, width - 24);
     const auto h = project_settings ? std::min(555.f, height - 24) :
-        cache_preferences ? 400.f : options ? 322.f : pick ? 208.f : 170.f;
+        cache_preferences ? 400.f : options ? 358.f : pick ? 208.f : 170.f;
     auto &dialog = region(root, "modal", Role::Dialog, {(width - w) * .5f, (height - h) * .5f, w, h}, modal->title);
     dialog.block_input = true;
     label(dialog, "modal.title", {16, 10, w - 32, 28}, modal->title, accent, true);
@@ -1105,41 +1115,39 @@ void Workspace::State::build_modal(Item &root) {
     } else if (cache_preferences) {
         build_cache_preferences(dialog, w);
     } else if (options) {
-        const auto toggle = [&](std::string id, std::wstring name, bool EditorPreferences::*member) {
-            button(dialog, std::move(id), {16, y, w - 32, 27}, std::move(name),
-                   [this, member] { modal->draft.*member = !(modal->draft.*member); request(); },
-                   true, false, Role::Toggle, modal->draft.*member ? L"On" : L"Off");
+        for (const auto &setting : editor_setting_schema()) {
+            if (setting.presentation_key.empty()) continue;
+            const auto id = std::string(setting.presentation_key);
+            const auto title = wide(setting.label) + (setting.unit.empty() ? L"" : L" (" + wide(setting.unit) + L")");
+            const auto value = setting.get(modal->draft);
+            tooltips[id] = wide(setting.description);
+            if (const auto *enabled = std::get_if<bool>(&value)) {
+                button(dialog, id, {16, y, w - 32, 27}, title, [this, definition = &setting, enabled = *enabled] {
+                    edit_editor_setting(modal->draft, *definition, enabled ? "false" : "true");
+                    request();
+                }, true, false, Role::Toggle, *enabled ? L"On" : L"Off");
+            } else {
+                label(dialog, id + ".label", {17, y, w - 145, 27},
+                      setting.key == "frame_limit" ? title + L" · 0 is unlimited" : title);
+                edit_field(dialog, id, {w - 120, y, 104, 27}, title,
+                           wide(core::format_setting_value(value)), [this, definition = &setting](std::wstring input) {
+                    try {
+                        edit_editor_setting(modal->draft, *definition, utf8(input));
+                        modal->error.clear();
+                    } catch (const std::exception &error) {
+                        modal->error = wide(error.what());
+                    }
+                    request();
+                });
+            }
             y += 33;
-        };
-        toggle("prefs.realtime", L"Real-time viewport", &EditorPreferences::realtime_viewport);
-        toggle("prefs.vsync", L"V-Sync", &EditorPreferences::vsync);
-        toggle("prefs.timings", L"Show GPU timings", &EditorPreferences::gpu_timings);
-        toggle("prefs.meters", L"Always display distances in meters", &EditorPreferences::always_meters);
-        label(dialog, "prefs.cap.label", {17, y, w - 145, 27}, L"Viewport frame limit (0 = unlimited)");
-        edit_field(dialog, "prefs.cap", {w - 120, y, 104, 27}, L"Viewport frame limit",
-                   std::to_wstring(modal->draft.frame_limit), [this](std::wstring value) {
-            wchar_t *end = nullptr;
-            const auto count = std::wcstoul(value.c_str(), &end, 10);
-            if (end == value.c_str() || *end || count > EditorPreferences::max_frame_limit) {
-                modal->error = L"Frame limit must be an integer from 0 to " + std::to_wstring(EditorPreferences::max_frame_limit) + L".";
-            } else {
-                modal->draft.frame_limit = static_cast<unsigned>(count);
-                modal->error.clear();
+        }
+        button(dialog, "prefs.reset", {17, y + 1, 144, 27}, L"Reset to defaults", [this] {
+            commit_edit(true);
+            for (const auto &setting : editor_setting_schema()) {
+                if (!setting.presentation_key.empty()) edit_editor_setting(modal->draft, setting, std::nullopt);
             }
-            request();
-        });
-        y += 33;
-        label(dialog, "prefs.speed.label", {17, y, w - 145, 27}, L"Movement speed (m/s)");
-        edit_field(dialog, "prefs.speed", {w - 120, y, 104, 27}, L"Movement speed in meters per second",
-                   number(modal->draft.camera_speed_mps), [this](std::wstring value) {
-            wchar_t *end = nullptr;
-            const auto speed = std::wcstof(value.c_str(), &end);
-            if (end == value.c_str() || *end || !std::isfinite(speed) || speed <= 0) {
-                modal->error = L"Movement speed must be a positive number.";
-            } else {
-                modal->draft.camera_speed_mps = speed;
-                modal->error.clear();
-            }
+            modal->error.clear();
             request();
         });
     } else if (pick) {
@@ -1185,8 +1193,8 @@ void Workspace::State::build_modal(Item &root) {
         button(dialog, "modal.confirm", {w - 169, button_y, 74, 27}, modal->confirm_button,
                [this] { finish_modal(0); }, true, true);
     } else if (!options && !cache_preferences && !project_settings && !pick && !text_prompt) {
-        button(dialog, "modal.save", {w - 247, button_y, 70, 27}, L"Save", [this] { finish_modal(0); }, true, true);
-        button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, L"Discard", [this] { finish_modal(1); });
+        button(dialog, "modal.save", {w - 247, button_y, 70, 27}, modal->accept_button, [this] { finish_modal(0); }, true, true);
+        button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, modal->alternate_button, [this] { finish_modal(1); });
     } else {
         button(dialog, "modal.apply", {w - 169, button_y, 74, 27}, L"Apply", [this] { finish_modal(0); }, true, true);
     }

@@ -105,6 +105,30 @@ std::shared_ptr<const MeshAsset> build_primitive(PrimitiveKind kind, Point minim
 
 } // namespace
 
+std::shared_ptr<const MeshAsset> weld_mesh_vertices(const MeshAsset &source) {
+    auto mesh = std::make_shared<MeshAsset>(MeshAsset{
+        .min = source.min,
+        .max = source.max,
+        .source_mesh_name = source.source_mesh_name,
+        .source_primitive_index = source.source_primitive_index,
+        .source_name_unique = source.source_name_unique,
+        .texcoord_mask = source.texcoord_mask,
+        .tangent_texcoord = source.tangent_texcoord
+    });
+    std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
+    lookup.reserve(source.vertices.size());
+    mesh->indices.reserve(source.indices.size());
+    std::vector<std::uint32_t> remapped;
+    remapped.reserve(source.vertices.size());
+    for (const auto &vertex : source.vertices) {
+        const auto [entry, inserted] = lookup.try_emplace(vertex_key(vertex), static_cast<std::uint32_t>(mesh->vertices.size()));
+        if (inserted) mesh->vertices.push_back(vertex);
+        remapped.push_back(entry->second);
+    }
+    for (const auto index : source.indices) mesh->indices.push_back(remapped.at(index));
+    return mesh;
+}
+
 std::vector<MeshVertex> primitive_vertices(PrimitiveKind kind) {
     std::vector<MeshVertex> vertices;
     switch (kind) {

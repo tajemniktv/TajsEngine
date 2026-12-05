@@ -293,24 +293,6 @@ void reset_level_settings(LevelDocument &document, const RenderSettings &default
     }
 }
 
-ImportPayload read_import_source(const std::filesystem::path &source, assets::AssetKind kind) {
-    const auto extension = source.extension().wstring();
-    if (_wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0) {
-        return assets::load_gltf(source);
-    }
-    if (_wcsicmp(extension.c_str(), L".hdr") == 0) kind = assets::AssetKind::EnvironmentTexture;
-    else if (kind == assets::AssetKind::StaticMesh) kind = assets::AssetKind::Texture2D;
-    return assets::read_texture_source(source, kind);
-}
-
-assets::AssetId import_source(assets::AssetDatabase &database, const std::filesystem::path &source,
-                              ImportPayload payload, bool reimport) {
-    if (auto *gltf = std::get_if<assets::GltfAsset>(&payload)) {
-        return assets::import_gltf_composition(database, source, *gltf, reimport);
-    }
-    return assets::import_texture_asset(database, source, std::get<assets::AssetPayload>(std::move(payload)), reimport);
-}
-
 AssetEditResult apply_asset_edit(LevelDocument &document, assets::AssetDatabase &database, const AssetEdit &edit) {
     using enum AssetOperation;
     const auto *record = database.find(edit.asset);
@@ -415,6 +397,23 @@ AssetEditResult apply_asset_edit(LevelDocument &document, assets::AssetDatabase 
         if (asset->collision == mode) return {.selected = edit.asset, .changed = false};
         auto mesh = *asset;
         mesh.collision = mode;
+        database.replace(edit.asset, std::move(mesh));
+        break;
+    }
+    case SetMeshBuildSetting: {
+        const auto *asset = record->get<assets::StaticMeshAsset>();
+        if (!asset) throw std::invalid_argument("Select a Static Mesh asset.");
+        auto mesh = *asset;
+        if (edit.property == "geometry.weld_vertices") {
+            if (edit.value && value != "true" && value != "false") throw std::invalid_argument("Enter true or false.");
+            const bool weld = value == "true";
+            if (weld == mesh.weld_vertices) return {.selected = edit.asset, .changed = false};
+            mesh.weld_vertices = weld;
+        } else if (edit.property == "collision.bounds_padding_m") {
+            const auto padding = edit.value ? parse_distance_meters(value) : 0.f;
+            if (padding == mesh.collision_padding_m) return {.selected = edit.asset, .changed = false};
+            mesh.collision_padding_m = padding;
+        } else throw std::invalid_argument("Unknown mesh build setting.");
         database.replace(edit.asset, std::move(mesh));
         break;
     }

@@ -8,12 +8,18 @@
 #include <algorithm>
 #include <array>
 #include <chrono>
+#include <condition_variable>
 #include <cstdlib>
+#include <exception>
 #include <fstream>
 #include <limits>
+#include <map>
 #include <memory>
 #include <mutex>
 #include <optional>
+#include <stdexcept>
+#include <thread>
+#include <type_traits>
 
 namespace tajs::assets {
 namespace {
@@ -267,7 +273,61 @@ struct ProductLocation {
     std::filesystem::path directory;
     Digest key;
     std::uint64_t budget;
+
+    auto operator<=>(const ProductLocation &) const = default;
 };
+
+// Share a read or build only while it is in progress. The disk cache retains
+// published products. Callers still own their results when working concurrently.
+template<class Product, class Load>
+Product coalesce_product(const ProductLocation &location, Load &&load) {
+    static_assert(std::is_nothrow_move_constructible_v<Product>);
+    struct PendingProduct {
+        std::thread::id loader = std::this_thread::get_id();
+        std::condition_variable ready;
+        std::optional<Product> product;
+        std::exception_ptr failure;
+    };
+    static std::mutex mutex;
+    static std::map<ProductLocation, std::shared_ptr<PendingProduct>> active;
+
+    std::unique_lock lock(mutex);
+    if (const auto found = active.find(location); found != active.end()) {
+        const auto pending = found->second;
+        if (pending->loader == std::this_thread::get_id()) {
+            throw std::logic_error("A derived product build cannot request itself.");
+        }
+        pending->ready.wait(lock, [&] { return pending->product || pending->failure; });
+        lock.unlock();
+        if (pending->failure) std::rethrow_exception(pending->failure);
+        return *pending->product;
+    }
+
+    const auto pending = std::make_shared<PendingProduct>();
+    const auto entry = active.emplace(location, pending).first;
+    lock.unlock();
+
+    std::optional<Product> loaded;
+    std::exception_ptr failure;
+    try {
+        loaded.emplace(load());
+    } catch (...) {
+        failure = std::current_exception();
+    }
+
+    lock.lock();
+    const bool shared = pending.use_count() > 2; // The loader and the table each hold a reference.
+    if (shared) {
+        if (loaded) pending->product.emplace(std::move(*loaded));
+        pending->failure = failure;
+    }
+    active.erase(entry);
+    lock.unlock();
+    if (shared) pending->ready.notify_all();
+    if (failure) std::rethrow_exception(failure);
+    if (shared) return *pending->product;
+    return std::move(*loaded);
+}
 
 std::optional<ProductLocation> locate_product(const DerivedDataKey &key, const DerivedDataOptions &options) {
     if (!options.enabled || options.budget_bytes < header_size || key.product.empty()) return std::nullopt;
@@ -395,12 +455,13 @@ void set_derived_data_options(DerivedDataOptions options) {
 std::vector<std::uint8_t> derived_bytes(const DerivedDataKey &key, const DerivedDataOptions &options,
                                        const std::function<std::vector<std::uint8_t>()> &generate) {
     const auto product = locate_product(key, options);
-    if (product) {
+    if (!product) return generate();
+    return coalesce_product<std::vector<std::uint8_t>>(*product, [&] {
         if (auto cached = read_product(*product, {}, options.budget_bytes)) return std::move(*cached);
-    }
-    auto data = generate();
-    if (product) store_product(*product, {}, data);
-    return data;
+        auto data = generate();
+        store_product(*product, {}, data);
+        return data;
+    });
 }
 
 std::uint64_t derived_data_usage(const DerivedDataOptions &options) {
@@ -442,7 +503,8 @@ platform::RgbaImage decoded_texture(std::span<const std::uint8_t> encoded, unsig
                                     const DerivedDataOptions &options) {
     const auto settings = little_endian(maximum_extent);
     const auto product = locate_product({.product = "texture-rgba8", .input = encoded, .settings = settings}, options);
-    if (product) {
+    if (!product) return platform::decode_texture_image(encoded, maximum_extent);
+    return coalesce_product<platform::RgbaImage>(*product, [&]() -> platform::RgbaImage {
         std::array<std::uint8_t, 8> extent{};
         if (auto pixels = read_product(*product, extent, per_image_budget)) {
             const auto width = read_uint32(std::span(extent).first<4>());
@@ -452,15 +514,14 @@ platform::RgbaImage decoded_texture(std::span<const std::uint8_t> encoded, unsig
                 return {width, height, std::move(*pixels)};
             }
         }
-    }
-    auto image = platform::decode_texture_image(encoded, maximum_extent);
-    if (product && image.pixels.size() <= per_image_budget) {
-        std::array<std::uint8_t, 8> extent;
-        std::ranges::copy(little_endian(image.width), extent.begin());
-        std::ranges::copy(little_endian(image.height), extent.begin() + 4);
-        store_product(*product, extent, image.pixels);
-    }
-    return image;
+        auto image = platform::decode_texture_image(encoded, maximum_extent);
+        if (image.pixels.size() <= per_image_budget) {
+            std::ranges::copy(little_endian(image.width), extent.begin());
+            std::ranges::copy(little_endian(image.height), extent.begin() + 4);
+            store_product(*product, extent, image.pixels);
+        }
+        return image;
+    });
 }
 
 } // namespace tajs::assets

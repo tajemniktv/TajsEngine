@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/settings.h"
 #include "engine/scene/document.h"
 
 #include <array>
@@ -16,15 +17,9 @@ enum class RenderSettingScope { EngineDefault, Project, QualityProfile, Level };
 using RenderSettingMember = std::variant<bool RenderSettings::*, unsigned RenderSettings::*, float RenderSettings::*>;
 using RenderSettingScalar = std::variant<bool, unsigned, float>;
 
-struct RenderSettingDefinition {
-    std::string_view key;
-    std::string_view label;
-    std::string_view description;
+struct RenderSettingDefinition : core::SettingDefinition {
     RenderSettingGroup group;
     RenderSettingMember member;
-    std::string_view unit{};
-    float minimum = 0;
-    float maximum = 0;
 };
 
 struct RenderSettingsLayer {

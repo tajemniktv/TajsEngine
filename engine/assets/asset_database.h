@@ -47,7 +47,16 @@ struct StaticMeshAsset {
     std::vector<StaticMeshPrimitive> primitives;
     std::vector<MaterialSlot> slots;
     SharedCollision collision = SharedCollision::None;
+    bool weld_vertices = false;
+    float collision_padding_m = 0;
 };
+
+struct SharedCollisionGeometry {
+    DirectX::XMFLOAT3 minimum, maximum;
+    std::span<const StaticMeshPrimitive> triangles;
+};
+
+std::optional<SharedCollisionGeometry> shared_collision_geometry(const StaticMeshAsset &asset);
 
 struct AssetTextureBinding {
     AssetId texture;
@@ -58,10 +67,13 @@ struct AssetTextureBinding {
     bool operator==(const AssetTextureBinding &) const = default;
 };
 
+enum class ShadingModel { PhysicallyBased };
+
 struct MaterialAsset {
     SurfaceMaterial surface;
     // Matches the existing material schema starting at BaseColorTexture.
     std::array<AssetTextureBinding, scene::material_texture_count> textures;
+    ShadingModel shading_model = ShadingModel::PhysicallyBased;
 };
 
 struct MaterialInstanceAsset {
@@ -70,11 +82,17 @@ struct MaterialInstanceAsset {
     std::bitset<scene::material_property_count> overridden;
 };
 
+struct TextureExtent {
+    unsigned width = 0, height = 0;
+    bool operator==(const TextureExtent &) const = default;
+};
+
 struct Texture2DAsset {
     std::shared_ptr<const ImageAsset> image;
     TextureColorSpace color_space = TextureColorSpace::Automatic;
     TextureCompression compression = TextureCompression::None;
     bool generate_mips = true;
+    TextureExtent extent;
 };
 
 struct EnvironmentTextureAsset {
@@ -91,6 +109,21 @@ struct CompositionAsset {
 
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset,
                                   EnvironmentTextureAsset, CompositionAsset>;
+
+enum class ImportSourceMode { Standalone, Managed };
+
+struct ImportProvenance {
+    AssetId group;
+    std::string importer;
+    std::uint32_t importer_version = 1;
+    std::string fingerprint;
+    std::string imported_graph;
+    std::filesystem::path original_source;
+    ImportSourceMode mode = ImportSourceMode::Standalone;
+    bool allow_index_matches = false;
+
+    bool operator==(const ImportProvenance &) const = default;
+};
 
 class DeferredAssetPayload {
 public:
@@ -120,6 +153,7 @@ struct AssetRecord {
     std::uint64_t revision = 1;
     std::shared_ptr<const AssetPayload> payload;
     std::shared_ptr<const DeferredAssetPayload> deferred_payload{};
+    std::optional<ImportProvenance> import_provenance;
 
     bool is_deferred() const { return !payload && deferred_payload; }
     bool has_payload() const { return payload || deferred_payload; }
@@ -151,8 +185,10 @@ public:
     const AssetRecord *find(AssetId id) const;
     const AssetRecord *find(const std::filesystem::path &source, std::string_view source_key) const;
     AssetId create(std::string name, AssetPayload payload, std::filesystem::path folder = {},
-                   std::filesystem::path source = {}, std::string source_key = {});
+                   std::filesystem::path source = {}, std::string source_key = {},
+                   std::optional<ImportProvenance> import_provenance = {});
     void replace(AssetId id, AssetPayload payload);
+    void set_import_source(AssetId id, const std::filesystem::path &source, ImportProvenance provenance);
     void rename(AssetId id, std::string name);
     void move(AssetId id, std::filesystem::path folder);
     AssetId duplicate(AssetId id, std::string name);

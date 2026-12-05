@@ -2,10 +2,14 @@
 #include "engine/scene/authoring.h"
 #include "engine/platform/png.h"
 #include "engine/scene/evaluated_world.h"
+#include "engine/scene/project_authoring.h"
 
+#include <algorithm>
+#include <array>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -90,6 +94,8 @@ void check_reimport_and_material_authoring(const std::filesystem::path &director
     authored.slots.front().name = "Beacon housing";
     authored.slots.front().material = authored_default;
     authored.collision = assets::SharedCollision::MeshTriangles;
+    authored.weld_vertices = true;
+    authored.collision_padding_m = .125f;
     database.replace(beacon, std::move(authored));
     database.rename(beacon, "Authored Beacon");
     database.move(beacon, L"Custom/Meshes");
@@ -110,8 +116,9 @@ void check_reimport_and_material_authoring(const std::filesystem::path &director
                 updated.primitives.front().mesh->max.x > original.primitives.front().mesh->max.x,
             "Reimport must refresh geometry without replacing stable material slots or authored defaults.");
     require(updated.collision == assets::SharedCollision::MeshTriangles &&
+                updated.weld_vertices && updated.collision_padding_m == .125f &&
                 database.find(beacon)->name == "Authored Beacon" && database.find(beacon)->folder == L"Custom/Meshes",
-            "Reimport must retain the authored collision policy, asset name, and asset folder.");
+            "Reimport must retain authored geometry and collision settings, asset name, and asset folder.");
 
     const auto world = evaluate_world(level, database);
     const auto &painted = world.sections.at(0);
@@ -141,6 +148,98 @@ void check_reimport_and_material_authoring(const std::filesystem::path &director
             "Reset must restore the current native parent settings.");
 }
 
+void write_external_model(const std::filesystem::path &source, bool changed) {
+    std::filesystem::create_directories(source.parent_path());
+    const auto sidecars = source.parent_path().parent_path();
+    write_mesh(source, changed ? Fixture::Reordered : Fixture::Original);
+    auto json = [&] {
+        std::ifstream file(source, std::ios::binary);
+        return std::string(std::istreambuf_iterator<char>(file), {});
+    }();
+    constexpr std::string_view embedded = "data:application/octet-stream;base64,";
+    const auto uri = json.find(embedded);
+    json.replace(uri, json.find('"', uri) - uri, "../mesh.bin");
+    json.replace(json.find("parent.png"), std::string_view("parent.png").size(), "../parent.png");
+    if (changed) json.replace(json.find("\"name\":\"Bracket\",\"primitives\""),
+        std::string_view("\"name\":\"Bracket\",\"primitives\"").size(), "\"name\":\"Mount\",\"primitives\"");
+    std::ofstream(source, std::ios::binary | std::ios::trunc) << json;
+    const std::array<float, 15> geometry{0, 0, 0, changed ? 2.f : 1.f, 0, 0, 0, 1, 0, 0, 0, 1, 0, 0, 1};
+    std::ofstream(sidecars / "mesh.bin", std::ios::binary | std::ios::trunc)
+        .write(reinterpret_cast<const char *>(geometry.data()), static_cast<std::streamsize>(sizeof(geometry)));
+    if (changed) platform::write_png(sidecars / "parent.png", 2, 1, {50, 70, 220, 255, 120, 70, 210, 255});
+    else platform::write_png(sidecars / "parent.png", 1, 1, {240, 240, 240, 255});
+}
+
+void check_managed_import_and_relink(const std::filesystem::path &directory) {
+    const auto fixture = directory / assets::asset_id_string(assets::new_asset_id());
+    const auto project_path = fixture / "Project/Study.tproject";
+    const auto original = fixture / "Original/Model/sample.gltf";
+    const auto replacement = fixture / "Relinked/Model/sample.gltf";
+    write_external_model(original, false);
+    write_external_model(replacement, true);
+    create_native_project(project_path, "Managed source test");
+    NativeProject project(project_path);
+    auto revisions = project_asset_revisions(project);
+    auto database = project.asset_store().load_catalog();
+    const auto baseline = database;
+    const auto initial = assets::apply_native_import(database,
+        assets::read_native_import(original, assets::AssetKind::StaticMesh, true),
+        {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    const auto blueprint = initial.asset;
+    const auto &record = *database.find(blueprint);
+    const auto group = record.import_provenance->group;
+    const auto snapshot = record.source;
+    const auto fingerprint = record.import_provenance->fingerprint;
+    const auto texture = database.find(snapshot, "texture:index:0")->id;
+    const auto removed_mesh = database.find(snapshot, "mesh:name:Bracket")->id;
+    require(group && fingerprint.size() == 64 && record.import_provenance->importer == "gltf" &&
+                record.import_provenance->importer_version == 1 &&
+                std::filesystem::is_regular_file(snapshot) &&
+                std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
+                std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
+            "Managed glTF must record group provenance and copy the root and both external sidecars.");
+    write_project_changes(project, baseline, database, revisions);
+
+    std::filesystem::rename(fixture / "Original", fixture / "Original offline");
+    NativeProject reopened(project_path);
+    database = reopened.asset_store().load_catalog();
+    require(database.find(blueprint)->import_provenance->fingerprint == fingerprint &&
+            database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1},
+            "Saved source provenance and native image dimensions must round-trip.");
+    const auto repeat = assets::apply_native_import(database,
+        assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+        {.project_root = project_path.parent_path(), .existing = blueprint});
+    require(repeat.asset == blueprint && !repeat.replace_hierarchy,
+            "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
+
+    auto edited = *database.find(blueprint)->get<assets::CompositionAsset>();
+    auto graph = decode_native_graph(edited.graph);
+    graph.objects.front().name = "Designer root";
+    edited.graph = encode_native_graph(graph);
+    database.replace(blueprint, edited);
+    auto relink = assets::apply_native_import(database,
+        assets::read_native_import(replacement, assets::AssetKind::Composition, true),
+        {.project_root = project_path.parent_path(), .existing = blueprint, .relink = true});
+    require(relink.asset == blueprint && relink.replace_hierarchy &&
+            database.find(blueprint)->import_provenance->group == group && database.find(blueprint)->source != snapshot &&
+            database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&
+            database.find(blueprint)->get<assets::CompositionAsset>()->graph == edited.graph &&
+            database.find(removed_mesh) && std::ranges::any_of(relink.diagnostics, [](const auto &message) {
+                return message.find("Source object missing") != std::string::npos;
+            }) && std::ranges::any_of(relink.diagnostics, [](const auto &message) {
+                return message.find("Index-only source match") != std::string::npos;
+            }),
+            "Relink must preserve identities, compatible authored edits, and missing or ambiguous assets.");
+    assets::replace_imported_hierarchy(database, std::move(*relink.replace_hierarchy));
+    require(database.find(blueprint)->get<assets::CompositionAsset>()->graph != edited.graph,
+            "Explicit hierarchy replacement must publish the staged Blueprint.");
+    const auto updated_snapshot = database.find(blueprint)->source;
+    assets::apply_native_import(database, assets::read_native_import(updated_snapshot, assets::AssetKind::Composition, true),
+        {.project_root = project_path.parent_path(), .existing = blueprint, .allow_index_matches = true});
+    require(database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{2, 1},
+            "Opting into index-only matches must refresh the image and derive its new dimensions.");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -152,6 +251,7 @@ int wmain(int argc, wchar_t **argv) {
         platform::write_png(directory / "parent.png", 1, 1, {240, 240, 240, 255});
         write_mesh(source, Fixture::Original);
         check_reimport_and_material_authoring(directory, source);
+        check_managed_import_and_relink(directory);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

@@ -2,9 +2,14 @@
 
 #include <algorithm>
 #include <array>
+#include <atomic>
+#include <barrier>
+#include <chrono>
 #include <fstream>
+#include <future>
 #include <iostream>
 #include <stdexcept>
+#include <thread>
 
 namespace {
 
@@ -124,6 +129,42 @@ void disposable_products(const std::filesystem::path &directory) {
            "Manual clearing must remove the managed derived products.");
 }
 
+void concurrent_products(const std::filesystem::path &directory) {
+    const DerivedDataOptions cache{.directory = directory / L"concurrent"};
+    clear_derived_data(cache);
+    const std::array<std::uint8_t, 1> input{13};
+    const DerivedDataKey key{.product = "concurrent-test", .input = input};
+    const std::vector<std::uint8_t> expected{1, 2, 3, 4};
+    std::atomic<unsigned> builds = 0;
+    constexpr std::ptrdiff_t request_count = 8;
+    std::barrier start(request_count);
+    std::array<std::future<std::vector<std::uint8_t>>, request_count> requests;
+    for (auto &request : requests) {
+        request = std::async(std::launch::async, [&] {
+            start.arrive_and_wait();
+            return derived_bytes(key, cache, [&] {
+                ++builds;
+                // Hold a cold build open so other requests reach the same miss.
+                std::this_thread::sleep_for(std::chrono::milliseconds(100));
+                return expected;
+            });
+        });
+    }
+    for (auto &request : requests) expect(request.get() == expected, "Concurrent requests received different product bytes.");
+    expect(builds == 1, "Concurrent requests for one enabled cache product must share a single build.");
+    expect(clear_derived_data(cache) > 0, "A shared build must still publish its cache entry.");
+
+    rejects([&] {
+        derived_bytes(key, cache, []() -> std::vector<std::uint8_t> {
+            throw std::invalid_argument("Test product could not build.");
+        });
+    }, "A failing shared build must propagate the builder error.");
+    expect(derived_data_usage(cache) == 0, "A failed shared build left a partial product.");
+    expect(derived_bytes(key, cache, [&] { return expected; }) == expected,
+           "A product request must be able to retry after a failed build.");
+    clear_derived_data(cache);
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t **argv) try {
@@ -134,6 +175,7 @@ int wmain(int argc, wchar_t **argv) try {
     compressed_layout(image);
     product_cache(image, argv[1]);
     disposable_products(argv[1]);
+    concurrent_products(argv[1]);
     return 0;
 } catch (const std::exception &error) {
     std::cerr << error.what() << '\n';

@@ -22,6 +22,7 @@ struct ProjectLevels {
     std::string name;
     std::filesystem::path startup_scene;
     std::vector<std::filesystem::path> scenes;
+    std::vector<std::filesystem::path> dirty_scenes;
 };
 
 enum class Field : unsigned {
@@ -47,7 +48,7 @@ enum class AssetAction {
     SetMaterialParent, SetMaterialParameter, SetMaterialTexture, SetMeshSlotMaterial,
     SetTextureColorSpace, SetTextureCompression, SetTextureMipmaps, OpenLevel, SetEnvironment,
     AddComponent, RemoveComponent, MakeActive, UpdateComposition, SetEntityProperty, CreateSlotInstance, SetMeshCollision,
-    FindReferences
+    FindReferences, Relink, SetMeshBuildSetting
 };
 
 struct AssetEvent {
@@ -61,6 +62,7 @@ struct AssetEvent {
     std::uint64_t scene_session = 0;
     std::optional<assets::AssetTextureBinding> texture_binding{};
     assets::CompositionRole composition_role = assets::CompositionRole::Blueprint;
+    bool managed_source = false;
 };
 
 
@@ -112,7 +114,8 @@ public:
     ui::TextureId native_asset_thumbnail(assets::AssetId asset) const;
     void set_assets_busy(bool busy);
     void show_open_menu();
-    void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond);
+    void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond,
+                     std::wstring accept = L"Save", std::wstring alternate = L"Discard");
     void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
     void show_engine_preferences();
     void show_project_settings(scene::ProjectRenderSettings value,
