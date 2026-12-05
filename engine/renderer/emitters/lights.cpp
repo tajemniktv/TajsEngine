@@ -1,4 +1,5 @@
 #include "engine/renderer/emitters/lights.h"
+#include "engine/scene/components.h"
 
 #include <algorithm>
 #include <cmath>
@@ -32,23 +33,27 @@ std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document, co
     scene::validate_directional_light(document);
     std::vector<AnalyticLight> lights(1);
     auto &sun = lights.front();
-    XMStoreFloat3(&sun.direction, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
-    sun.radiance = photometric_rgb(document.directional_color, document.directional_intensity);
-    sun.shadows = 1;
+    const auto directional = scene::evaluate_scene_sun(document, transforms);
+    XMStoreFloat3(&sun.direction, XMVector3Normalize(XMLoadFloat3(&directional.direction_to_light)));
+    sun.radiance = photometric_rgb(directional.color, directional.illuminance);
+    sun.shadows = directional.shadows ? 1U : 0U;
 
     for (std::size_t index = 0; index < document.objects.size(); ++index) {
         const auto &object = document.objects[index];
-        if (!scene::is_local_light(object.shape)) {
+        const auto &component = object.components.light;
+        const auto shape = !component ? object.shape : component->kind == scene::LightKind::Point ? scene::Shape::PointLight :
+                           component->kind == scene::LightKind::Spot ? scene::Shape::SpotLight : scene::Shape::Group;
+        if (!scene::is_local_light(shape)) {
             continue;
         }
-        const auto &source = object.light;
-        scene::validate_local_light(object.shape, source);
+        const auto &source = component ? component->properties : object.light;
+        scene::validate_local_light(shape, source);
         auto &light = lights.emplace_back();
         light.position = transforms.position(index);
         light.range = source.range;
         light.radiance = photometric_rgb(source.color, source.intensity);
         light.shadows = source.shadows ? 1U : 0U;
-        light.kind = object.shape == scene::Shape::SpotLight ? 2U : 1U;
+        light.kind = shape == scene::Shape::SpotLight ? 2U : 1U;
         if (light.kind == 2U) {
             const auto local_direction = XMVector3Normalize(XMLoadFloat3(&source.direction));
             const auto transformed = XMVector3TransformNormal(local_direction, transforms.world(index));

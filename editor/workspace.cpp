@@ -1,6 +1,7 @@
 #include "editor/workspace_internal.h"
 
 #include "editor/scene_tools.h"
+#include "engine/scene/components.h"
 #include "editor/view_catalog.h"
 #include "engine/scene/material_properties.h"
 
@@ -537,8 +538,9 @@ void Workspace::State::request(bool needs_layout) {
 
 void Workspace::State::apply_layout(WorkspacePreferences value, bool persist) {
     if (layout != value) {
+        const bool settings_changed = layout.scene_settings != value.scene_settings;
         layout = value;
-        page = layout.scene_settings ? Panel::SceneSettings : Panel::Inspector;
+        if (settings_changed) page = layout.scene_settings ? Panel::SceneSettings : Panel::Inspector;
         if (persist) send({Action::SaveWorkspaceLayout});
     }
     request();
@@ -599,8 +601,8 @@ void Workspace::State::build_header(Item &root) {
     const auto shown = [this](const std::filesystem::path &path) {
         return std::ranges::find(closed_scene_tabs, path) == closed_scene_tabs.end();
     };
-    const auto next = std::ranges::find_if(project.scenes, [&](const auto &path) { return path != active_scene && shown(path); });
-    const int next_index = next == project.scenes.end() ? -1 : static_cast<int>(next - project.scenes.begin());
+    const auto next = std::ranges::find_if(project_scenes, [&](const auto &path) { return path != active_scene && shown(path); });
+    const int next_index = next == project_scenes.end() ? -1 : static_cast<int>(next - project_scenes.begin());
     const auto close_scene = [this, &tabs, next_index](float left, std::wstring_view name) {
         auto &close = button(tabs, "scene.close-active", {left, 4, 22, 23}, L"Close " + std::wstring(name) + L" tab",
                              [this, next_index] { send({Action::CloseProjectSceneTab, next_index}, true); });
@@ -612,22 +614,22 @@ void Workspace::State::build_header(Item &root) {
         };
     };
     bool active_found = false;
-    for (std::size_t i = 0; i < project.scenes.size(); ++i) {
-        if (!shown(project.scenes[i])) continue;
-        auto name = project.scenes[i].stem().wstring();
-        const auto active = project.scenes[i] == active_scene;
+    for (std::size_t i = 0; i < project_scenes.size(); ++i) {
+        if (!shown(project_scenes[i])) continue;
+        auto name = project_scenes[i].stem().wstring();
+        const auto active = project_scenes[i] == active_scene;
         if (active && dirty) name += L" *";
         const float text_width = std::clamp(22.f + TextLine(name, 27).width(), 72.f, 152.f);
         const float tab_width = text_width + (active ? 24.f : 0.f);
         const float reserved = active || active_found ? 0.f : 154.f;
         if (x + tab_width > width - 93 - reserved) continue;
-        auto &tab = button(tabs, "scene.tab." + utf8(project.scenes[i].generic_wstring()), {x, 2, tab_width, 27}, name,
+        auto &tab = button(tabs, "scene.tab." + utf8(project_scenes[i].generic_wstring()), {x, 2, tab_width, 27}, name,
                            [this, i, active] { if (!active) send({Action::OpenProjectScene, static_cast<int>(i)}); },
                            true, active, Role::Tab);
         style_button(tab, Icon::None, active, false, true);
         if (active) {
             active_found = true;
-            close_scene(x + text_width, project.scenes[i].stem().wstring());
+            close_scene(x + text_width, project_scenes[i].stem().wstring());
         }
         x += tab_width + 4;
     }
@@ -639,7 +641,7 @@ void Workspace::State::build_header(Item &root) {
         if (closable) close_scene(x + active_width - 24, scene_name);
         x += active_width + 4;
     }
-    if (project.scenes.size() > 0) {
+    if (project_scenes.size() > 0) {
         style_button(button(tabs, "scene.browse", {x, 2, 33, 27}, L"Browse project scenes",
                             [this] { send({Action::ProjectScenes, 1}); }), Icon::More, false, true, true);
         x += 36;
@@ -896,6 +898,7 @@ void Workspace::State::arrange_workspace() {
     build_viewport(root);
     if (const auto b = box(regions_.outliner); b.width > 0) build_outliner(root, b);
     if (const auto b = box(regions_.details); b.width > 0 && page == Panel::Inspector) build_details(root, b);
+    if (const auto b = box(regions_.details); b.width > 0 && page == Panel::AssetInspector) build_asset_inspector(root, b);
     if (const auto b = box(regions_.details); b.width > 0 && page == Panel::SceneSettings) build_settings(root, b);
     if (const auto b = box(regions_.assets); b.width > 0) build_content(root, b);
     if (const auto b = box(regions_.output_log); b.width > 0) build_log(root, b);
@@ -1113,7 +1116,7 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.frame = frame;
     s.gpu_timings = preferences.gpu_timings;
     s.meters = preferences.always_meters;
-    s.environment = document.environment;
+    s.environment = scene::scene_environment(document);
     s.authored_camera = document.camera;
     if (!s.gpu_timings) {
         s.timing.clear();
@@ -1201,10 +1204,10 @@ void Workspace::show_panel(Panel page) {
     auto next = s.layout;
     next.scene_settings = page == Panel::SceneSettings;
     show_dock(next, DockPanel::Details);
-    s.page = page;
     s.focus_viewport = false;
     s.details_y = 0;
     s.apply_layout(next);
+    s.page = page;
 }
 
 void Workspace::show_asset_browser(bool visible) {
@@ -1280,7 +1283,8 @@ void Workspace::show_add_menu() {
     if (const auto *add = s.tree.find("title.add")) anchor = add->bounds;
     s.open_menu("menu.add", anchor, {entry(Action::AddBox, L"Box"), entry(Action::AddColumn, L"Column"),
         entry(Action::AddGroup, L"Group"), entry(Action::AddPointLight, L"Point light"), entry(Action::AddSpotLight, L"Spotlight"),
-        entry(Action::ImportAsset, L"Import glTF mesh\u2026", !s.assets_busy)});
+        {"add.import_mesh", L"Import glTF / GLB\u2026",
+         [&s] { s.send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); }, !s.assets_busy}});
 }
 
 void Workspace::show_layout_menu() {
@@ -1358,8 +1362,8 @@ void Workspace::show_view_picker() {
 
 void Workspace::set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &path) {
     auto &s = *state_;
-    if (s.project.scenes == project.scenes && s.active_scene == path) return;
-    s.project.scenes = project.scenes;
+    if (s.project_scenes == project.scenes && s.active_scene == path) return;
+    s.project_scenes = project.scenes;
     s.active_scene = path;
     std::erase_if(s.closed_scene_tabs, [&](const auto &closed) {
         return closed == path || std::ranges::find(project.scenes, closed) == project.scenes.end();
@@ -1369,7 +1373,7 @@ void Workspace::set_project_scene_tabs(const scene::Project &project, const std:
 
 void Workspace::hide_project_scene_tab(const std::filesystem::path &scene) {
     auto &s = *state_;
-    if (std::ranges::find(s.project.scenes, scene) != s.project.scenes.end()) {
+    if (std::ranges::find(s.project_scenes, scene) != s.project_scenes.end()) {
         s.closed_scene_tabs.push_back(scene);
         s.request();
     }

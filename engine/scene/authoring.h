@@ -20,6 +20,7 @@ inline constexpr std::array<std::string_view, 3> local_position_properties{
 };
 
 bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit);
+MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value);
 bool set_entity_name(SceneDocument &document, EntityId entity, std::string_view name);
 bool set_local_position_component(SceneDocument &document, EntityId entity, unsigned component, std::string_view distance);
 bool set_material_component(SceneDocument &document, EntityId entity, MaterialProperty property, unsigned component,

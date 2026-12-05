@@ -61,7 +61,7 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bo
     }
     tangent *= rsqrt(length_squared);
     const float3 bitangent = cross(normal, tangent) * handedness;
-    float3 map = 2.0 * sample_material_texture(binding, uv).xyz - 1.0;
+    float3 map = decode_material_normal(binding, sample_material_texture(binding, uv).xyz);
     map.xy *= scale;
     const float3 mapped = tangent * map.x + bitangent * map.y + normal * map.z;
     const float mapped_length = dot(mapped, mapped);

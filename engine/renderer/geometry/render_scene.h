@@ -74,13 +74,23 @@ private:
         std::shared_ptr<const assets::MeshAsset> mesh;
         DirectX::XMFLOAT4X4 transform;
     };
+    struct SurfaceKey {
+        scene::EntityId entity;
+        unsigned primitive;
+        bool operator==(const SurfaceKey &) const = default;
+    };
+    struct SurfaceKeyHash {
+        std::size_t operator()(SurfaceKey key) const noexcept {
+            return std::hash<scene::EntityId>{}(key.entity ^ (std::uint64_t{key.primitive} << 32));
+        }
+    };
     struct SurfaceSlot {
         Microsoft::WRL::ComPtr<ID3D12Resource> buffer;
         std::uint64_t capacity = 0;
         std::uint64_t current_revision = 0;
         std::uint64_t previous_revision = 0;
     };
-    std::unordered_map<scene::EntityId, PreviousSurface> previous_surfaces_;
+    std::unordered_map<SurfaceKey, PreviousSurface, SurfaceKeyHash> previous_surfaces_;
     std::array<SurfaceSlot, graphics::CommandQueue::slot_count> surface_slots_;
     std::uint64_t surface_revision_ = 1;
     std::uint64_t previous_surface_revision_ = 0;

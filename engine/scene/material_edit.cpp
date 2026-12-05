@@ -50,6 +50,9 @@ bool equal(XMFLOAT3 left, XMFLOAT3 right) {
 
 const SurfaceMaterial &parent_material(const SceneObject &object) {
     static const SurfaceMaterial defaults;
+    if (object.resolved_primitives && !object.resolved_primitives->empty()) {
+        return object.resolved_primitives->front().material;
+    }
     return object.mesh ? object.mesh->material : defaults;
 }
 
@@ -75,7 +78,7 @@ SceneObject &material_object(SceneDocument &document, EntityId id, MaterialPrope
 }
 
 bool mark_override(SceneObject &object, MaterialProperty property) {
-    if (!object.mesh || object.material_overrides.test(index(property))) {
+    if ((!object.mesh && !object.components.mesh_renderer) || object.material_overrides.test(index(property))) {
         return false;
     }
     object.material_overrides.set(index(property));
@@ -140,11 +143,11 @@ bool material_property_available(const SceneObject &object, MaterialProperty pro
         return false;
     }
     if (property == MaterialProperty::DoubleSided) {
-        return object.mesh != nullptr;
+        return object.mesh != nullptr || object.components.mesh_renderer.has_value();
     }
     if (is_texture(property)) {
         if (!object.mesh) {
-            return object.shape != Shape::Mesh;
+            return object.shape != Shape::Mesh || object.components.mesh_renderer.has_value();
         }
         if (object.material_overrides.test(index(property))) {
             return true;
@@ -160,18 +163,23 @@ bool material_overridden(const SceneObject &object, MaterialProperty property) {
     if (!material_property_available(object, property)) {
         return false;
     }
+    if (object.components.mesh_renderer) return object.material_overrides.test(index(property));
     return object.material_overrides.test(index(property)) ||
            std::visit([&](auto member) { return !equal(object.material.*member, parent_material(object).*member); },
                       members[index(property)]);
 }
 
 MaterialValue material_property_value(const SceneObject &object, MaterialProperty property) {
+    return material_property_value(object.material, property);
+}
+
+MaterialValue material_property_value(const SurfaceMaterial &material, MaterialProperty property) {
     return std::visit([&](auto member) -> MaterialValue {
-        using Type = std::decay_t<decltype(object.material.*member)>;
+        using Type = std::decay_t<decltype(material.*member)>;
         if constexpr (std::is_same_v<Type, TextureBinding>) {
             throw std::invalid_argument("Use the material texture API for texture slots.");
         } else {
-            return object.material.*member;
+            return material.*member;
         }
     }, members.at(index(property)));
 }
@@ -180,19 +188,23 @@ bool material_detail::set_value(SceneObject &object, MaterialProperty property, 
     if (!material_property_available(object, property) || is_texture(property)) {
         throw std::invalid_argument("This mesh does not support the selected material factor.");
     }
+    const bool changed = set_value(object.material, property, value);
+    return mark_override(object, property) || changed;
+}
+
+bool material_detail::set_value(SurfaceMaterial &material, MaterialProperty property, const MaterialValue &value) {
     return std::visit([&](auto member) -> bool {
-        using Type = std::decay_t<decltype(object.material.*member)>;
+        using Type = std::decay_t<decltype(material.*member)>;
         if constexpr (!std::is_same_v<Type, TextureBinding>) {
             if (const auto *typed = std::get_if<Type>(&value)) {
                 validate(*typed, property);
-                const bool changed = !equal(object.material.*member, *typed);
-                const bool authored = mark_override(object, property);
-                object.material.*member = *typed;
-                return changed || authored;
+                const bool changed = !equal(material.*member, *typed);
+                material.*member = *typed;
+                return changed;
             }
         }
         throw std::invalid_argument("The value does not match the material property's type.");
-    }, members[index(property)]);
+    }, members.at(index(property)));
 }
 
 bool set_material_property(SceneDocument &document, EntityId entity, MaterialProperty property, const MaterialValue &value) {
@@ -217,7 +229,15 @@ bool reset_material_property(SceneDocument &document, EntityId entity, MaterialP
 }
 
 const TextureBinding &material_texture(const SceneObject &object, MaterialProperty property) {
-    return object.material.*texture_member(property);
+    return material_texture(object.material, property);
+}
+
+const TextureBinding &material_texture(const SurfaceMaterial &material, MaterialProperty property) {
+    return material.*texture_member(property);
+}
+
+void material_detail::set_texture_binding(SurfaceMaterial &material, MaterialProperty property, TextureBinding binding) {
+    material.*texture_member(property) = std::move(binding);
 }
 
 const std::filesystem::path &material_texture_source(const SceneObject &object, MaterialProperty property) {
@@ -246,10 +266,10 @@ std::shared_ptr<const assets::ImageAsset> material_detail::load_image(const std:
 bool material_detail::set_texture(SceneObject &object, MaterialProperty property, std::filesystem::path source,
                                   TextureBinding binding) {
     const auto member = texture_member(property);
-    if (!has_geometry(object.shape) || (object.shape == Shape::Mesh && !object.mesh)) {
+    if (!has_geometry(object.shape) || (object.shape == Shape::Mesh && !object.mesh && !object.components.mesh_renderer)) {
         throw std::runtime_error("This mesh has no compatible texture coordinates for the selected slot.");
     }
-    validate_texture(object.mesh.get(), property, binding);
+    if (object.mesh || !object.components.mesh_renderer) validate_texture(object.mesh.get(), property, binding);
     auto &old_source = object.material_texture_sources[index(property) - first_texture];
     const bool changed = old_source != source || object.material.*member != binding;
     const bool authored = mark_override(object, property);
@@ -288,21 +308,23 @@ bool set_material_texture(SceneDocument &document, EntityId entity, MaterialProp
     return set_texture(object, property, std::move(path), std::move(binding));
 }
 
-SurfaceMaterial refresh_material_inheritance(const SceneObject &object, const assets::MeshAsset &parent) {
-    SurfaceMaterial material = object.material;
-    for (std::size_t slot = 0; slot < members.size(); ++slot) {
-        const auto property = static_cast<MaterialProperty>(slot);
-        const bool overridden = object.material_overrides.test(slot) ||
-                                std::visit([&](auto member) {
-                                    return !equal(object.material.*member, parent_material(object).*member);
-                                }, members[slot]);
-        if (!overridden) {
-            std::visit([&](auto member) { material.*member = parent.material.*member; }, members[slot]);
-        } else if (is_texture(property)) {
-            validate_texture(&parent, property, material.*texture_member(property));
+SurfaceMaterial resolve_native_material(const SceneObject &object, const ResolvedPrimitive &primitive) {
+    auto material = primitive.material;
+    if (object.material_overrides.any()) {
+        for (std::size_t slot = 0; slot < members.size(); ++slot) {
+            if (!object.material_overrides.test(slot)) continue;
+            std::visit([&](auto member) { material.*member = object.material.*member; }, members[slot]);
         }
     }
     return material;
+}
+
+void validate_native_material_geometry(const SceneObject &object, const ResolvedPrimitive &primitive) {
+    const auto material = resolve_native_material(object, primitive);
+    for (std::size_t slot = first_texture; slot < members.size(); ++slot) {
+        const auto property = static_cast<MaterialProperty>(slot);
+        validate_texture(primitive.mesh.get(), property, material.*texture_member(property));
+    }
 }
 
 } // namespace tajs::scene

@@ -364,6 +364,8 @@ public:
     MaterialReader(const cgltf_data &data, SourcePayload &payload)
         : data_(data), payload_(payload), images_(data.images_count) {}
 
+    const auto &images() const { return images_; }
+
     SurfaceMaterial read(const cgltf_material *source) {
         SurfaceMaterial material;
         material.base_color = {1, 1, 1};
@@ -741,6 +743,25 @@ bool finite_affine(const XMFLOAT4X4 &matrix) {
     return matrix._14 == 0 && matrix._24 == 0 && matrix._34 == 0 && matrix._44 == 1;
 }
 
+template<class Entry>
+std::vector<GltfMaterialSource> identify_sources(std::span<const Entry> source, std::string_view label) {
+    std::vector<GltfMaterialSource> result;
+    std::unordered_map<std::string, std::size_t> counts;
+    result.reserve(source.size());
+    for (const auto &entry : source) {
+        auto name = decoded_json_string(entry.name);
+        if (std::ranges::any_of(name, [](unsigned char c) { return c < 32; })) name.clear();
+        if (!name.empty()) ++counts[name];
+        result.push_back({std::move(name), {}});
+    }
+    for (std::size_t i = 0; i < result.size(); ++i) {
+        auto &[name, key] = result[i];
+        key = !name.empty() && counts.at(name) == 1 ? "name:" + name : "index:" + std::to_string(i);
+        if (name.empty()) name = std::string(label) + " " + std::to_string(i + 1);
+    }
+    return result;
+}
+
 GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
     const auto reflect = XMMatrixScaling(1, 1, -1);
     const auto identity = XMFLOAT4X4(1, 0, 0, 0,
@@ -766,28 +787,33 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
     struct PendingNode {
         const cgltf_node *node;
         XMFLOAT4X4 parent;
+        std::optional<std::size_t> parent_node;
     };
     std::vector<PendingNode> pending;
     const auto *scene = data.scene ? data.scene : data.scenes_count ? &data.scenes[0] : nullptr;
     if (scene) {
         for (std::size_t index = scene->nodes_count; index != 0; --index) {
-            pending.push_back({scene->nodes[index - 1], identity});
+            pending.push_back({scene->nodes[index - 1], identity, {}});
         }
     } else {
         for (std::size_t index = data.nodes_count; index != 0; --index) {
             if (!data.nodes[index - 1].parent) {
-                pending.push_back({&data.nodes[index - 1], identity});
+                pending.push_back({&data.nodes[index - 1], identity, {}});
             }
         }
     }
 
     GltfAsset result;
     result.meshes.resize(total_primitives);
+    result.material_sources.resize(total_primitives);
+    result.mesh_sources.resize(data.meshes_count);
+    const auto mesh_sources = identify_sources(std::span<const cgltf_mesh>(data.meshes, data.meshes_count), "Mesh");
+    const auto material_sources = identify_sources(std::span<const cgltf_material>(data.materials, data.materials_count), "Material");
     std::vector<bool> visited(data.nodes_count);
     std::size_t vertices = 0;
     std::size_t indices = 0;
     while (!pending.empty()) {
-        const auto [node, parent] = pending.back();
+        const auto [node, parent, parent_node] = pending.back();
         pending.pop_back();
         const auto node_index = cgltf_node_index(&data, node);
         if (visited[node_index]) {
@@ -799,7 +825,8 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
         cgltf_node_transform_local(node, source.data());
         const XMFLOAT4X4 local(source.data());
         XMFLOAT4X4 world;
-        const auto transform = reflect * XMLoadFloat4x4(&local) * reflect * XMLoadFloat4x4(&parent);
+        const auto converted = reflect * XMLoadFloat4x4(&local) * reflect;
+        const auto transform = converted * XMLoadFloat4x4(&parent);
         XMStoreFloat4x4(&world, transform);
         if (!finite_affine(local) || !finite_affine(world)) {
             throw std::runtime_error("A glTF node has an invalid affine transform.");
@@ -808,6 +835,8 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
             throw std::runtime_error("glTF skins and EXT_mesh_gpu_instancing are unsupported.");
         }
 
+        GltfNode imported{.name = decoded_json_string(node->name), .parent = parent_node, .mesh = {}, .transform = {}};
+        XMStoreFloat4x4(&imported.transform, converted);
         if (node->mesh) {
             const float determinant = XMVectorGetX(XMMatrixDeterminant(transform));
             if (!std::isfinite(determinant) || determinant == 0) {
@@ -815,19 +844,29 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
             }
             const auto source_mesh = cgltf_mesh_index(&data, node->mesh);
             const auto &mesh_name = names[source_mesh];
-            auto name = decoded_json_string(node->name);
+            auto name = imported.name;
             if (name.empty()) {
                 name = mesh_name;
             }
             if (name.empty()) {
                 name = "Mesh " + std::to_string(node_index + 1);
             }
+            imported.name = name;
+            imported.mesh = source_mesh;
+            auto &catalog_mesh = result.mesh_sources[source_mesh];
+            catalog_mesh.name = mesh_sources[source_mesh].name;
+            catalog_mesh.key = mesh_sources[source_mesh].key;
             const auto base = bases[source_mesh];
             for (std::size_t index = 0; index < node->mesh->primitives_count; ++index) {
                 const auto mesh_index = base + index;
                 auto &mesh = result.meshes[mesh_index];
                 if (!mesh) {
-                    auto primitive = read_mesh(node->mesh->primitives[index], materials);
+                    const auto &source_primitive = node->mesh->primitives[index];
+                    auto primitive = read_mesh(source_primitive, materials);
+                    catalog_mesh.primitives.push_back(mesh_index);
+                    result.material_sources[mesh_index] = source_primitive.material
+                        ? material_sources[cgltf_material_index(&data, source_primitive.material)]
+                        : GltfMaterialSource{"Default material", "default"};
                     primitive->source_mesh_name = mesh_name;
                     primitive->source_primitive_index = index;
                     primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1 &&
@@ -844,13 +883,20 @@ GltfAsset read_scene(const cgltf_data &data, MaterialReader &materials) {
             }
         }
 
+        if (imported.name.empty()) imported.name = "Node " + std::to_string(node_index + 1);
+        const auto imported_index = result.nodes.size();
+        result.nodes.push_back(std::move(imported));
         for (std::size_t index = node->children_count; index != 0; --index) {
-            pending.push_back({node->children[index - 1], world});
+            pending.push_back({node->children[index - 1], world, imported_index});
         }
     }
 
     if (result.instances.empty()) {
         throw std::runtime_error("The selected glTF scene has no triangle meshes.");
+    }
+    const auto image_sources = identify_sources(std::span<const cgltf_image>(data.images, data.images_count), "Texture");
+    for (std::size_t i = 0; i < materials.images().size(); ++i) {
+        if (const auto &image = materials.images()[i]) result.images.push_back({image, image_sources[i].name, image_sources[i].key});
     }
     return result;
 }

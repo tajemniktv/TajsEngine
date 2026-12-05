@@ -46,6 +46,7 @@ add_executable(TajsEngine
     editor/tajsengine.manifest
     editor/ui_script.cpp
     editor/workspace.cpp
+    editor/workspace_assets.cpp
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
 )
@@ -94,6 +95,8 @@ configure_file(thirdparty/cgltf/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/c
 set(viewer_assets
     "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/textured.gltf"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/native-textured.scene"
+    "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/lab.tajsassets"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/cornell.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/lab.tajsproject"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/courtyard.scene"

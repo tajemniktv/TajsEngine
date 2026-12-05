@@ -1,4 +1,5 @@
 #include "engine/scene/document.h"
+#include "engine/scene/components.h"
 #include "engine/core/log.h"
 
 #include "engine/assets/gltf.h"
@@ -174,6 +175,7 @@ void read_object_options(std::istream &input, SceneObject &object, const std::fi
     std::bitset<material_property_count> material_options;
     bool has_shadow_flag = false;
     bool has_basis = false;
+    bool has_mesh_basis = false;
     const bool is_mesh = object.shape == Shape::Mesh;
     const bool local_light = is_local_light(object.shape);
     while (!at_end(input)) {
@@ -220,6 +222,14 @@ void read_object_options(std::istream &input, SceneObject &object, const std::fi
                 object.local_basis(row, 2) = point.z;
             }
             has_basis = true;
+        } else if (option == "mesh_basis" && object.components.mesh_renderer && !has_mesh_basis) {
+            for (unsigned row = 0; row < 3; ++row) {
+                const auto point = read_point(input);
+                object.mesh_basis(row, 0) = point.x;
+                object.mesh_basis(row, 1) = point.y;
+                object.mesh_basis(row, 2) = point.z;
+            }
+            has_mesh_basis = true;
         } else if (option == "id" && object.id == 0) {
             object.id = read_id(input);
             if (object.id == exhausted_entity_id) {
@@ -228,6 +238,78 @@ void read_object_options(std::istream &input, SceneObject &object, const std::fi
         } else {
             throw std::runtime_error(std::format("Unknown or repeated object option '{}'.", option));
         }
+    }
+}
+
+assets::AssetId read_asset_id(std::istream &input) {
+    std::string value;
+    if (!(input >> value)) throw std::runtime_error("Expected an asset ID.");
+    const auto id = assets::parse_asset_id(value);
+    if (!id) throw std::runtime_error("Scene asset references cannot use the empty ID.");
+    return id;
+}
+
+SceneObject read_native_mesh(std::istream &input, const std::filesystem::path &directory, MaterialImages &images) {
+    SceneObject object;
+    object.shape = Shape::Mesh;
+    object.components.mesh_renderer = MeshRendererComponent{read_asset_id(input), {}};
+    object.position = read_point(input);
+    object.size = read_size(input);
+    read_object_options(input, object, directory, &images);
+    return object;
+}
+
+void read_component(std::istream &input, SceneObject &object, const std::filesystem::path &directory) {
+    auto &parts = object.components;
+    std::string kind;
+    input >> kind;
+    if (kind == "slot" && parts.mesh_renderer) {
+        MaterialSlotOverride slot;
+        if (!(input >> std::quoted(slot.slot))) throw std::runtime_error("Expected a material slot name.");
+        slot.material = read_asset_id(input);
+        parts.mesh_renderer->materials.push_back(std::move(slot));
+    } else if (kind == "light" && !parts.light) {
+        std::string type;
+        input >> type;
+        constexpr std::array<std::string_view, 3> types{"point", "spot", "directional"};
+        const auto found = std::ranges::find(types, type);
+        if (found == types.end()) throw std::runtime_error("Expected point, spot, or directional light.");
+        auto &light = parts.light.emplace();
+        light.kind = static_cast<LightKind>(found - types.begin());
+        auto &values = light.properties;
+        values.color = read_point(input);
+        if (!(input >> values.intensity >> values.range)) throw std::runtime_error("Expected light intensity and range.");
+        values.direction = read_point(input);
+        if (!(input >> values.inner_degrees >> values.outer_degrees)) throw std::runtime_error("Expected light cone angles.");
+        read_flag(input, values.shadows);
+    } else if (kind == "camera" && !parts.camera) {
+        auto &camera = parts.camera.emplace();
+        camera.position = read_point(input);
+        if (!(input >> camera.yaw >> camera.pitch >> camera.near_distance_m >> camera.far_distance_m >> camera.vertical_fov_degrees)) {
+            throw std::runtime_error("Expected camera orientation, clipping distances, and vertical field of view.");
+        }
+    } else if (kind == "environment" && !parts.environment) {
+        std::string source;
+        input >> source;
+        auto &environment = parts.environment.emplace();
+        if (source == "texture") environment.texture = read_asset_id(input);
+        else if (source == "file") environment.source = read_asset_path(input, directory);
+        else if (source != "none") throw std::runtime_error("Expected texture, file, or none for the environment source.");
+        if (!(input >> environment.strength >> environment.yaw_degrees)) throw std::runtime_error("Expected environment strength and yaw.");
+    } else if (kind == "collider" && !parts.collider) {
+        std::string shape;
+        input >> shape;
+        constexpr std::array<std::string_view, 3> types{"box", "sphere", "mesh"};
+        const auto found = std::ranges::find(types, shape);
+        if (found == types.end()) throw std::runtime_error("Expected box, sphere, or mesh collider.");
+        auto &collider = parts.collider.emplace();
+        collider.kind = static_cast<ColliderComponent::Kind>(found - types.begin());
+        collider.dimensions_m = read_size(input);
+        if (collider.kind == ColliderComponent::Kind::Mesh) collider.mesh = read_asset_id(input);
+    } else if (kind == "script" && !parts.script) {
+        parts.script = ScriptComponent{read_asset_path(input, directory)};
+    } else {
+        throw std::runtime_error(std::format("Unknown or repeated component '{}'.", kind));
     }
 }
 
@@ -538,7 +620,7 @@ void write_asset_path(std::ostream &target, const std::filesystem::path &file, c
 void write_material_options(std::ostream &target, const SceneObject &object,
                             const std::filesystem::path &directory) {
     using namespace material_detail;
-    const auto first = object.mesh ? 0 : index(MaterialProperty::Emission);
+    const auto first = object.mesh || object.components.mesh_renderer ? 0 : index(MaterialProperty::Emission);
     for (auto slot = first; slot < material_property_count; ++slot) {
         const auto property = static_cast<MaterialProperty>(slot);
         if (!material_overridden(object, property)) {
@@ -583,6 +665,23 @@ void write_object_transform_options(std::ostream &target, const SceneObject &obj
 }
 
 void write_mesh_instance(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
+    if (object.components.mesh_renderer) {
+        target << "native_mesh " << assets::asset_id_string(object.components.mesh_renderer->mesh) << "   ";
+        write_point(target, object.position);
+        target << "   ";
+        write_point(target, object.size);
+        if (!object.name.empty()) target << "   " << std::quoted(object.name);
+        if (!XMMatrixIsIdentity(XMLoadFloat4x4(&object.mesh_basis))) {
+            target << "   mesh_basis";
+            for (unsigned row = 0; row < 3; ++row) {
+                target << ' ';
+                write_point(target, {object.mesh_basis(row, 0), object.mesh_basis(row, 1), object.mesh_basis(row, 2)});
+            }
+        }
+        write_material_options(target, object, directory);
+        write_object_transform_options(target, object);
+        return;
+    }
     target << "mesh ";
     write_asset_path(target, object.mesh_source, directory);
     target << ' ' << object.mesh_index;
@@ -602,6 +701,56 @@ void write_mesh_instance(std::ostream &target, const SceneObject &object, const 
     }
     write_material_options(target, object, directory);
     write_object_transform_options(target, object);
+}
+
+void write_components(std::ostream &target, const SceneObject &object, const std::filesystem::path &directory) {
+    const auto prefix = [&]() -> std::ostream & { return target << "component " << object.id << ' '; };
+    const auto &parts = object.components;
+    if (parts.mesh_renderer) {
+        for (const auto &slot : parts.mesh_renderer->materials) {
+            prefix() << "slot " << std::quoted(slot.slot) << ' ' << assets::asset_id_string(slot.material) << '\n';
+        }
+    }
+    if (parts.light) {
+        constexpr std::array types{"point", "spot", "directional"};
+        const auto &light = parts.light->properties;
+        prefix() << "light " << types.at(static_cast<unsigned>(parts.light->kind)) << ' ';
+        write_point(target, light.color);
+        target << ' ' << light.intensity << ' ' << light.range << ' ';
+        write_point(target, light.direction);
+        target << ' ' << light.inner_degrees << ' ' << light.outer_degrees << ' ' << (light.shadows ? "true" : "false") << '\n';
+    }
+    if (parts.camera) {
+        const auto &camera = *parts.camera;
+        prefix() << "camera ";
+        write_point(target, camera.position);
+        target << ' ' << camera.yaw << ' ' << camera.pitch << ' ' << camera.near_distance_m << ' ' << camera.far_distance_m
+               << ' ' << camera.vertical_fov_degrees << '\n';
+    }
+    if (parts.environment) {
+        const auto &environment = *parts.environment;
+        prefix() << "environment ";
+        if (environment.texture) target << "texture " << assets::asset_id_string(environment.texture);
+        else if (environment.source.empty()) target << "none";
+        else {
+            target << "file ";
+            write_asset_path(target, environment.source, directory);
+        }
+        target << ' ' << environment.strength << ' ' << environment.yaw_degrees << '\n';
+    }
+    if (parts.collider) {
+        constexpr std::array types{"box", "sphere", "mesh"};
+        const auto &collider = *parts.collider;
+        prefix() << "collider " << types.at(static_cast<unsigned>(collider.kind)) << ' ';
+        write_point(target, collider.dimensions_m);
+        if (collider.kind == ColliderComponent::Kind::Mesh) target << ' ' << assets::asset_id_string(collider.mesh);
+        target << '\n';
+    }
+    if (parts.script) {
+        prefix() << "script ";
+        write_asset_path(target, parts.script->source, directory);
+        target << '\n';
+    }
 }
 
 void write_local_light(std::ostream &target, const SceneObject &object) {
@@ -628,12 +777,13 @@ void validate_document_metadata(const SceneDocument &document) {
     validate_camera_clip(document.camera);
     validate_directional_light(document);
     validate_environment(document.environment);
+    validate_components(document);
     std::unordered_set<EntityId> ids;
     for (const auto &object : document.objects) {
         if (object.id == 0 || object.id >= document.next_entity_id || !ids.insert(object.id).second) {
             throw std::runtime_error("Scene object IDs must be unique, positive, and less than the next entity ID.");
         }
-        if (object.shape == Shape::Mesh && (!object.mesh || !is_gltf(object.mesh_source))) {
+        if (object.shape == Shape::Mesh && !object.components.mesh_renderer && (!object.mesh || !is_gltf(object.mesh_source))) {
             throw std::runtime_error("A mesh instance needs a glTF source reference.");
         }
         if (is_local_light(object.shape)) {
@@ -685,7 +835,6 @@ void validate_project(const Project &project) {
     if (std::ranges::any_of(project.name, [](char character) { return static_cast<unsigned char>(character) < 32; })) {
         throw std::runtime_error("The project name must fit on one line.");
     }
-    validate_project_assets(project);
 }
 } // namespace
 
@@ -700,7 +849,7 @@ DirectX::XMMATRIX Camera::view() const {
 
 DirectX::XMMATRIX Camera::projection(float aspect) const {
     float sine, cosine;
-    XMScalarSinCos(&sine, &cosine, XM_PIDIV4 * 0.625f);
+    XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5f));
     const float height = cosine / sine;
     const float depth = far_distance_m / (far_distance_m - near_distance_m);
     return XMMatrixSet(height / aspect, 0, 0, 0,
@@ -732,6 +881,9 @@ void validate_camera_clip(const Camera &camera) {
     if (!std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
         camera.near_distance_m < std::numeric_limits<float>::min() || camera.far_distance_m <= camera.near_distance_m) {
         throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
+    }
+    if (!std::isfinite(camera.vertical_fov_degrees) || camera.vertical_fov_degrees <= 1 || camera.vertical_fov_degrees >= 179) {
+        throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
     }
     const auto depth = camera.far_distance_m / (camera.far_distance_m - camera.near_distance_m);
     if (!std::isfinite(depth * camera.near_distance_m)) {
@@ -784,6 +936,9 @@ void validate_local_light(Shape shape, const LocalLight &light) {
 }
 
 void validate_environment(const Environment &environment) {
+    if (environment.texture && !environment.source.empty()) {
+        throw std::runtime_error("Choose a project environment texture or an HDR file.");
+    }
     if (!environment.source.empty() && normalized_extension(environment.source) != L".hdr") {
         throw std::runtime_error("Choose a Radiance .hdr environment.");
     }
@@ -812,8 +967,6 @@ Project read_project(const std::filesystem::path &path) try {
     const auto directory = std::filesystem::absolute(path).parent_path().lexically_normal();
     bool has_header = false;
     bool has_name = false;
-    bool has_next_asset_id = false;
-    std::uint64_t version = 0;
     Project project;
     std::string line;
     unsigned line_number = 0;
@@ -829,8 +982,8 @@ Project read_project(const std::filesystem::path &path) try {
         }
         try {
             if (!has_header) {
-                constexpr auto message = "Expected a 'tajs_project' header with version 1, 2, or 3.";
-                if (kind != "tajs_project" || (version = read_unsigned(input, message)) < 1 || version > 3) {
+                constexpr auto message = "Expected a 'tajs_project 4' header.";
+                if (kind != "tajs_project" || read_unsigned(input, message) != 4) {
                     throw std::runtime_error(message);
                 }
                 has_header = true;
@@ -842,14 +995,10 @@ Project read_project(const std::filesystem::path &path) try {
                 has_name = true;
             } else if (kind == "startup_scene" && project.startup_scene.empty()) {
                 project.startup_scene = read_asset_path(input, directory);
-            } else if (kind == "scene" && version >= 2) {
+            } else if (kind == "scene") {
                 project.scenes.push_back(read_asset_path(input, directory));
-            } else if (kind == "asset" && version >= 3) {
-                const auto id = read_unsigned(input, "Expected a positive project asset ID.");
-                project.assets.push_back({id, read_asset_path(input, directory)});
-            } else if (kind == "next_asset_id" && version >= 3 && !has_next_asset_id) {
-                project.next_asset_id = read_unsigned(input, "Expected a positive next asset ID.");
-                has_next_asset_id = true;
+            } else if (kind == "asset_database" && project.native_database.empty()) {
+                project.native_database = read_asset_path(input, directory);
             } else {
                 throw std::runtime_error("Unknown or repeated project statement.");
             }
@@ -866,9 +1015,6 @@ Project read_project(const std::filesystem::path &path) try {
     if (!has_header) {
         throw std::runtime_error("Expected a TajsEngine project header.");
     }
-    if (version == 3 && !has_next_asset_id) {
-        throw std::runtime_error("A version 3 project needs a next_asset_id statement.");
-    }
     validate_project(project);
     if (std::ranges::find(project.scenes, project.startup_scene) == project.scenes.end()) {
         project.scenes.insert(project.scenes.begin(), project.startup_scene);
@@ -883,8 +1029,7 @@ Project read_project(const std::filesystem::path &path) try {
 void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination) {
     validate_project(project);
     const auto directory = std::filesystem::absolute(destination).parent_path().lexically_normal();
-    const bool has_asset_catalog = !project.assets.empty() || project.next_asset_id != 1;
-    target << "tajs_project " << (has_asset_catalog ? 3 : 2) << '\n';
+    target << "tajs_project 4\n";
     if (!project.name.empty()) {
         target << "name " << std::quoted(project.name) << '\n';
     }
@@ -896,31 +1041,16 @@ void write_project(std::ostream &target, const Project &project, const std::file
         write_asset_path(target, scene, directory);
         target << '\n';
     }
-    if (has_asset_catalog) {
-        target << "next_asset_id " << project.next_asset_id << '\n';
-        for (const auto &asset : project.assets) {
-            target << "asset " << asset.id << ' ';
-            write_asset_path(target, asset.source, directory);
-            target << '\n';
-        }
+    if (!project.native_database.empty()) {
+        target << "asset_database ";
+        write_asset_path(target, project.native_database, directory);
+        target << '\n';
     }
 }
 
-SceneDocument read_scene(const std::filesystem::path &path) try {
-    if (is_project(path)) {
-        return read_scene(read_project(path).startup_scene);
-    }
-    if (is_gltf(path)) {
-        auto document = import_scene(path);
-        core::log_path(core::LogLevel::Info, "scene", "Opened glTF scene", path);
-        return document;
-    }
-    std::ifstream source(path);
-    if (!source) {
-        throw std::runtime_error("Could not open the scene file.");
-    }
+SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location, const assets::AssetDatabase *database) {
     SceneDocument document;
-    const auto directory = std::filesystem::absolute(path).parent_path();
+    const auto directory = location.empty() ? std::filesystem::path{} : std::filesystem::absolute(location).parent_path();
     MeshSources mesh_sources;
     MaterialImages material_images;
     bool has_camera = false;
@@ -929,6 +1059,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
     bool has_render_settings = false;
     bool has_next_id = false;
     std::unordered_set<EntityId> explicit_ids;
+    std::unordered_map<EntityId, std::size_t> component_entities;
     std::string line;
     unsigned line_number = 0;
     while (std::getline(source, line)) {
@@ -949,14 +1080,20 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
                 document.camera.position = read_point(input);
                 const Point target = read_point(input);
                 aim_camera(document.camera, XMLoadFloat3(&target));
-                if (!at_end(input)) {
+                bool has_clip = false;
+                bool has_fov = false;
+                while (!at_end(input)) {
                     std::string option;
-                    if (!(input >> option >> document.camera.near_distance_m >> document.camera.far_distance_m) ||
-                        option != "clip") {
-                        throw std::runtime_error("Expected 'clip NEAR FAR' in meters after the camera target.");
+                    input >> option;
+                    if (option == "clip" && !has_clip && input >> document.camera.near_distance_m >> document.camera.far_distance_m) {
+                        has_clip = true;
+                    } else if (option == "fov" && !has_fov && input >> document.camera.vertical_fov_degrees) {
+                        has_fov = true;
+                    } else {
+                        throw std::runtime_error("Expected camera clip distances in meters or vertical field of view in degrees.");
                     }
-                    validate_camera_clip(document.camera);
                 }
+                validate_camera_clip(document.camera);
                 has_camera = true;
             } else if (kind == "light") {
                 if (has_light) {
@@ -967,17 +1104,38 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
             } else if (kind == "environment" && !has_environment) {
                 document.environment = read_environment(input, directory);
                 has_environment = true;
+            } else if (kind == "environment_texture" && !has_environment) {
+                document.environment.texture = read_asset_id(input);
+                if (!(input >> document.environment.strength >> document.environment.yaw_degrees)) {
+                    throw std::runtime_error("Expected native environment strength and yaw.");
+                }
+                validate_environment(document.environment);
+                has_environment = true;
+            } else if (kind == "asset_database" && document.asset_database.empty()) {
+                document.asset_database = read_asset_path(input, directory);
+            } else if (kind == "active_camera" && !document.active_camera) {
+                document.active_camera = read_id(input);
+            } else if (kind == "active_environment" && !document.active_environment) {
+                document.active_environment = read_id(input);
+            } else if (kind == "active_sun" && !document.active_sun) {
+                document.active_sun = read_id(input);
+            } else if (kind == "component") {
+                const auto owner = component_entities.find(read_id(input));
+                if (owner == component_entities.end()) throw std::runtime_error("A component must follow an entity with an explicit ID.");
+                read_component(input, document.objects[owner->second], directory);
             } else if (kind == "render" && !has_render_settings) {
                 read_render_settings(input, document.render_settings);
                 has_render_settings = true;
             } else if (kind == "next_id" && !has_next_id) {
                 document.next_entity_id = read_id(input);
                 has_next_id = true;
-            } else if (kind == "box" || kind == "column" || kind == "mesh" || kind == "point_light" ||
+            } else if (kind == "box" || kind == "column" || kind == "mesh" || kind == "native_mesh" || kind == "point_light" ||
                        kind == "spot_light" || kind == "group") {
                 SceneObject object;
                 if (kind == "mesh") {
                     object = read_mesh_instance(input, directory, mesh_sources, material_images);
+                } else if (kind == "native_mesh") {
+                    object = read_native_mesh(input, directory, material_images);
                 } else if (kind == "point_light" || kind == "spot_light") {
                     object = read_local_light(input, kind == "point_light" ? Shape::PointLight : Shape::SpotLight);
                 } else if (kind == "group") {
@@ -1004,6 +1162,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
                 if (object.id != 0 && !explicit_ids.insert(object.id).second) {
                     throw std::runtime_error(std::format("Duplicate entity ID {}.", object.id));
                 }
+                if (object.id) component_entities.emplace(object.id, document.objects.size());
                 document.objects.push_back(std::move(object));
             } else {
                 throw std::runtime_error("Unknown or repeated scene statement.");
@@ -1011,7 +1170,7 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
             if (!at_end(input)) {
                 throw std::runtime_error("Unexpected values at end of line.");
             }
-        } catch (const std::runtime_error &error) {
+        } catch (const std::exception &error) {
             throw std::runtime_error(std::format("Scene line {}: {}", line_number, error.what()));
         }
     }
@@ -1028,15 +1187,56 @@ SceneDocument read_scene(const std::filesystem::path &path) try {
     }
     assign_legacy_ids(document, explicit_ids);
     try {
-        static_cast<void>(SceneTransforms(document));
+        validate_document_metadata(document);
+        if (!scene_asset_references(document).empty()) {
+            if (database) {
+                resolve_scene_assets(document, *database);
+            } else if (!document.asset_database.empty()) {
+                resolve_scene_assets(document, assets::load_asset_database(document.asset_database));
+            } else {
+                throw std::runtime_error("The scene references native assets and needs its project asset database.");
+            }
+        }
     } catch (const std::invalid_argument &error) {
         throw std::runtime_error(error.what());
     }
+    return document;
+}
+
+namespace {
+SceneDocument load_scene(const std::filesystem::path &path, const assets::AssetDatabase *database) try {
+    if (is_project(path)) {
+        const auto project = read_project(path);
+        if (!database && !project.native_database.empty()) {
+            const auto native = assets::load_asset_database(project.native_database);
+            auto document = load_scene(project.startup_scene, &native);
+            if (document.asset_database.empty()) document.asset_database = project.native_database;
+            return document;
+        }
+        auto document = load_scene(project.startup_scene, database);
+        if (document.asset_database.empty()) document.asset_database = project.native_database;
+        return document;
+    }
+    if (is_gltf(path)) {
+        auto document = import_scene(path);
+        core::log_path(core::LogLevel::Info, "scene", "Opened glTF scene", path);
+        return document;
+    }
+    std::ifstream source(path);
+    if (!source) throw std::runtime_error("Could not open the scene file.");
+    auto document = parse_scene(source, path, database);
     core::log_path(core::LogLevel::Info, "scene", "Opened scene", path);
     return document;
 } catch (const std::exception &error) {
     core::log_path(core::LogLevel::Error, "scene", "Could not open scene", path, error.what());
     throw;
+}
+} // namespace
+
+SceneDocument read_scene(const std::filesystem::path &path) { return load_scene(path, nullptr); }
+
+SceneDocument read_scene(const std::filesystem::path &path, const assets::AssetDatabase &assets) {
+    return load_scene(path, &assets);
 }
 
 void write_scene(std::ostream &target, const SceneDocument &document, const std::filesystem::path &destination) {
@@ -1053,6 +1253,9 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     if (document.camera.near_distance_m != Camera::near_clip || document.camera.far_distance_m != Camera::far_clip) {
         target << "   clip " << document.camera.near_distance_m << ' ' << document.camera.far_distance_m;
     }
+    if (document.camera.vertical_fov_degrees != Camera::default_vertical_fov_degrees) {
+        target << "   fov " << document.camera.vertical_fov_degrees;
+    }
     target << "\nlight ";
     write_point(target, document.direction_to_light);
     if (document.directional_color.x != default_directional_color.x ||
@@ -1062,11 +1265,21 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         write_point(target, document.directional_color);
     }
     target << " illuminance " << document.directional_intensity;
-    if (!document.environment.source.empty()) {
+    if (document.environment.texture) {
+        target << "\nenvironment_texture " << assets::asset_id_string(document.environment.texture) << ' '
+               << document.environment.strength << ' ' << document.environment.yaw_degrees;
+    } else if (!document.environment.source.empty()) {
         target << "\nenvironment ";
         write_asset_path(target, document.environment.source, directory);
         target << "   " << document.environment.strength << ' ' << document.environment.yaw_degrees;
     }
+    if (!document.asset_database.empty()) {
+        target << "\nasset_database ";
+        write_asset_path(target, document.asset_database, directory);
+    }
+    if (document.active_camera) target << "\nactive_camera " << document.active_camera;
+    if (document.active_environment) target << "\nactive_environment " << document.active_environment;
+    if (document.active_sun) target << "\nactive_sun " << document.active_sun;
 
     const auto &settings = document.render_settings;
     target << "\nrender shadow_technique " << settings.shadow_technique
@@ -1104,10 +1317,12 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
     for (const auto &object : document.objects) {
         if (object.shape == Shape::Mesh) {
             write_mesh_instance(target, object, directory);
+            write_components(target, object, directory);
             continue;
         }
         if (is_local_light(object.shape)) {
             write_local_light(target, object);
+            write_components(target, object, directory);
             continue;
         }
         if (object.shape == Shape::Group) {
@@ -1117,6 +1332,7 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
                 target << "   " << std::quoted(object.name);
             }
             write_object_transform_options(target, object);
+            write_components(target, object, directory);
             continue;
         }
         target << (object.shape == Shape::Box ? "box " : "column ");
@@ -1137,6 +1353,7 @@ void write_scene(std::ostream &target, const SceneDocument &document, const std:
         }
         write_material_options(target, object, directory);
         write_object_transform_options(target, object);
+        write_components(target, object, directory);
     }
 }
 

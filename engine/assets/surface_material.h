@@ -13,12 +13,17 @@ struct ImageAsset {
 };
 
 enum class TextureAddress { Repeat, Clamp, Mirror };
+enum class TextureColorSpace { Automatic, SRgb, Linear };
+enum class TextureCompression { None, BC1, BC3, BC5, BC7 };
 
 struct TextureBinding {
     std::shared_ptr<const ImageAsset> image;
     unsigned texcoord = 0;
     TextureAddress address_u = TextureAddress::Repeat;
     TextureAddress address_v = TextureAddress::Repeat;
+    TextureColorSpace color_space = TextureColorSpace::Automatic;
+    TextureCompression compression = TextureCompression::None;
+    bool generate_mips = true;
 
     bool operator==(const TextureBinding &) const = default;
 };

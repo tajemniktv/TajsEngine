@@ -1,8 +1,8 @@
 #pragma once
 
-#include "engine/scene/project_assets.h"
-
 #include "engine/assets/mesh_asset.h"
+#include "engine/assets/asset_id.h"
+#include "engine/scene/material_property_types.h"
 
 #include <DirectXMath.h>
 
@@ -18,6 +18,10 @@
 #include <variant>
 #include <vector>
 
+namespace tajs::assets {
+class AssetDatabase;
+}
+
 namespace tajs::scene {
 
 using EntityId = std::uint64_t;
@@ -31,6 +35,8 @@ struct Camera {
     float pitch = 0;
     float near_distance_m = near_clip;
     float far_distance_m = far_clip;
+    static constexpr float default_vertical_fov_degrees = 56.25f;
+    float vertical_fov_degrees = default_vertical_fov_degrees;
 
     DirectX::XMVECTOR forward() const;
     DirectX::XMMATRIX view() const;
@@ -59,20 +65,56 @@ struct LocalLight {
     bool shadows = true;
 };
 
-enum class MaterialProperty {
-    BaseColor, Roughness, Metallic, Emission, Opacity, AlphaCutoff, NormalScale, OcclusionStrength, DoubleSided,
-    IndexOfRefraction, SpecularFactor, SpecularColor, Coat, CoatRoughness, CoatNormalScale, SheenColor, SheenRoughness,
-    Transmission, Thickness, AttenuationColor, AttenuationDistance, DiffuseTransmission, DiffuseTransmissionColor,
-    Dispersion, Unlit,
-    BaseColorTexture, MetallicRoughnessTexture, NormalTexture, OcclusionTexture, EmissiveTexture, SpecularTexture,
-    SpecularColorTexture, CoatTexture, CoatRoughnessTexture, CoatNormalTexture, SheenColorTexture, SheenRoughnessTexture,
-    TransmissionTexture, ThicknessTexture, DiffuseTransmissionTexture, DiffuseTransmissionColorTexture, Count
+struct Environment {
+    std::filesystem::path source;
+    float strength = 1; // cd/m² per source unit.
+    float yaw_degrees = 0;
+    assets::AssetId texture;
+    std::shared_ptr<const std::vector<std::uint8_t>> encoded;
+
+    bool operator==(const Environment &) const = default;
 };
 
-using MaterialValue = std::variant<float, DirectX::XMFLOAT3, bool>;
-inline constexpr auto material_property_count = static_cast<std::size_t>(MaterialProperty::Count);
-inline constexpr auto material_texture_count = material_property_count -
-                                               static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
+struct MaterialSlotOverride {
+    std::string slot;
+    assets::AssetId material;
+};
+
+struct MeshRendererComponent {
+    assets::AssetId mesh;
+    std::vector<MaterialSlotOverride> materials;
+};
+
+enum class LightKind { Point, Spot, Directional };
+struct LightComponent {
+    LightKind kind = LightKind::Point;
+    LocalLight properties; // Lux for directional lights, candela for local lights.
+};
+
+struct ColliderComponent {
+    enum class Kind { Box, Sphere, Mesh };
+    Kind kind = Kind::Box;
+    DirectX::XMFLOAT3 dimensions_m{1, 1, 1};
+    assets::AssetId mesh;
+};
+
+struct ScriptComponent {
+    std::filesystem::path source;
+};
+
+struct EntityComponents {
+    std::optional<MeshRendererComponent> mesh_renderer;
+    std::optional<LightComponent> light;
+    std::optional<Camera> camera;
+    std::optional<Environment> environment;
+    std::optional<ColliderComponent> collider;
+    std::optional<ScriptComponent> script;
+};
+
+struct ResolvedPrimitive {
+    std::shared_ptr<const assets::MeshAsset> mesh;
+    assets::SurfaceMaterial material;
+};
 
 struct SceneObject {
     Shape shape = Shape::Box;
@@ -90,6 +132,9 @@ struct SceneObject {
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     std::bitset<material_property_count> material_overrides;
     std::array<std::filesystem::path, material_texture_count> material_texture_sources;
+    EntityComponents components;
+    // Resolved publication data. Persistent references live in components.
+    std::shared_ptr<const std::vector<ResolvedPrimitive>> resolved_primitives;
 };
 
 struct RenderSettings {
@@ -147,14 +192,6 @@ constexpr float rec709_luminance(DirectX::XMFLOAT3 color) {
 inline constexpr float default_directional_intensity = rec709_luminance(default_directional_color);
 constexpr float local_light_marker_radius = 0.25f;
 
-struct Environment {
-    std::filesystem::path source;
-    float strength = 1; // cd/m² per source unit.
-    float yaw_degrees = 0;
-
-    bool operator==(const Environment &) const = default;
-};
-
 struct SceneDocument {
     Camera camera;
     DirectX::XMFLOAT3 direction_to_light{-0.62f, 0.95f, -0.48f};
@@ -164,6 +201,10 @@ struct SceneDocument {
     DirectX::XMFLOAT3 directional_color = default_directional_color;
     float directional_intensity = default_directional_intensity; // Lux.
     Environment environment;
+    std::filesystem::path asset_database;
+    EntityId active_camera = 0;
+    EntityId active_environment = 0;
+    EntityId active_sun = 0;
 };
 
 struct Bounds {
@@ -189,8 +230,7 @@ struct Project {
     std::string name;
     std::filesystem::path startup_scene;
     std::vector<std::filesystem::path> scenes;
-    std::vector<ProjectAsset> assets;
-    AssetId next_asset_id = 1;
+    std::filesystem::path native_database;
 };
 
 EntityId allocate_entity_id(SceneDocument &document);
@@ -209,12 +249,12 @@ bool set_material_texture(SceneDocument &document, EntityId entity, MaterialProp
                           const std::filesystem::path &source, std::optional<unsigned> texcoord = std::nullopt,
                           assets::TextureAddress address_u = assets::TextureAddress::Repeat,
                           assets::TextureAddress address_v = assets::TextureAddress::Repeat);
-assets::SurfaceMaterial refresh_material_inheritance(const SceneObject &object, const assets::MeshAsset &parent);
 bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness);
 DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object, DirectX::FXMMATRIX node_world);
+Bounds mesh_bounds(const assets::MeshAsset &mesh, DirectX::FXMMATRIX transform);
 void validate_camera_clip(const Camera &camera);
 void validate_directional_light(const SceneDocument &document);
 void validate_local_light(Shape shape, const LocalLight &light);
@@ -224,6 +264,9 @@ bool is_project(const std::filesystem::path &path);
 Project read_project(const std::filesystem::path &path);
 void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination);
 SceneDocument read_scene(const std::filesystem::path &path);
+SceneDocument read_scene(const std::filesystem::path &path, const assets::AssetDatabase &assets);
+SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location = {},
+                          const assets::AssetDatabase *assets = nullptr);
 void write_scene(std::ostream &target, const SceneDocument &document,
                  const std::filesystem::path &destination = {});
 void save_project_file(const std::filesystem::path &path, const Project &project);

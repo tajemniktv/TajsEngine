@@ -1,0 +1,25 @@
+#pragma once
+
+#include <compare>
+#include <cstddef>
+#include <cstdint>
+#include <string>
+#include <string_view>
+
+namespace tajs::assets {
+
+struct AssetId {
+    std::uint64_t high = 0, low = 0;
+
+    constexpr explicit operator bool() const { return high || low; }
+    auto operator<=>(const AssetId &) const = default;
+};
+
+struct AssetIdHash {
+    std::size_t operator()(AssetId id) const noexcept;
+};
+
+std::string asset_id_string(AssetId id);
+AssetId parse_asset_id(std::string_view text);
+
+} // namespace tajs::assets

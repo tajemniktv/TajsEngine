@@ -17,14 +17,24 @@ public:
     static constexpr unsigned extended_capacity = 16'384;
     static unsigned capacity_for(graphics::Device &device);
 
+    struct Key {
+        const assets::ImageAsset *image;
+        graphics::TextureColorSpace color_space;
+        assets::TextureCompression compression;
+        bool mipmaps;
+        bool operator==(const Key &) const = default;
+    };
+    struct KeyHash {
+        std::size_t operator()(const Key &key) const noexcept;
+    };
     struct Entry {
         std::shared_ptr<const assets::ImageAsset> image;
-        graphics::TextureColorSpace color_space{};
+        Key key{};
         graphics::SampledTexture texture;
     };
 
     struct Publication {
-        using Slots = std::unordered_map<const assets::ImageAsset *, std::array<unsigned, 2>>;
+        using Slots = std::unordered_map<Key, unsigned, KeyHash>;
         std::vector<Entry> entries;
         Slots slots;
         unsigned uploads = 0;

@@ -1,0 +1,132 @@
+#pragma once
+
+#include "engine/assets/asset_id.h"
+#include "engine/assets/mesh_asset.h"
+#include "engine/scene/material_property_types.h"
+
+#include <array>
+#include <bitset>
+#include <filesystem>
+#include <optional>
+#include <span>
+#include <string_view>
+#include <unordered_map>
+#include <variant>
+
+namespace tajs::assets {
+
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Prefab, Level };
+std::string_view asset_kind_name(AssetKind kind);
+
+struct MaterialSlot {
+    std::string name;
+    AssetId material;
+};
+
+struct StaticMeshPrimitive {
+    std::shared_ptr<const MeshAsset> mesh;
+    unsigned slot = 0;
+};
+
+struct StaticMeshAsset {
+    std::vector<StaticMeshPrimitive> primitives;
+    std::vector<MaterialSlot> slots;
+};
+
+struct AssetTextureBinding {
+    AssetId texture;
+    unsigned texcoord = 0;
+    TextureAddress address_u = TextureAddress::Repeat;
+    TextureAddress address_v = TextureAddress::Repeat;
+
+    bool operator==(const AssetTextureBinding &) const = default;
+};
+
+struct MaterialAsset {
+    SurfaceMaterial surface;
+    // Matches the existing material schema starting at BaseColorTexture.
+    std::array<AssetTextureBinding, scene::material_texture_count> textures;
+};
+
+struct MaterialInstanceAsset {
+    AssetId parent;
+    MaterialAsset overrides;
+    std::bitset<scene::material_property_count> overridden;
+};
+
+struct Texture2DAsset {
+    std::shared_ptr<const ImageAsset> image;
+    TextureColorSpace color_space = TextureColorSpace::Automatic;
+    TextureCompression compression = TextureCompression::None;
+    bool generate_mips = true;
+};
+
+struct EnvironmentTextureAsset {
+    std::vector<std::uint8_t> encoded;
+};
+
+struct PrefabAsset {
+    std::string scene;
+    std::vector<AssetId> references;
+};
+
+struct LevelAsset {
+    std::filesystem::path scene;
+};
+
+using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset,
+                                  EnvironmentTextureAsset, PrefabAsset, LevelAsset>;
+
+struct AssetRecord {
+    AssetId id;
+    std::string name;
+    std::filesystem::path folder;
+    std::filesystem::path source;
+    std::string source_key;
+    std::uint64_t revision = 1;
+    std::shared_ptr<const AssetPayload> payload;
+
+    AssetKind kind() const;
+    std::vector<AssetId> dependencies() const;
+
+    template<class T> const T *get() const { return std::get_if<T>(payload.get()); }
+};
+
+class AssetDatabase {
+public:
+    // Copies share immutable payloads and can stage a batch before publication.
+    std::span<const AssetRecord> records() const { return records_; }
+    const AssetRecord *find(AssetId id) const;
+    const AssetRecord *find(const std::filesystem::path &source, std::string_view source_key) const;
+    AssetId create(std::string name, AssetPayload payload, std::filesystem::path folder = {},
+                   std::filesystem::path source = {}, std::string source_key = {});
+    void replace(AssetId id, AssetPayload payload);
+    void rename(AssetId id, std::string name);
+    void move(AssetId id, std::filesystem::path folder);
+    AssetId duplicate(AssetId id, std::string name);
+    void erase(AssetId id);
+    std::vector<AssetId> references_to(AssetId id) const;
+
+    // Missing values reset the instance override, or restore the engine default on a material.
+    bool set_material_parameter(AssetId id, std::string_view property, std::optional<std::string_view> value);
+    void set_material_texture(AssetId id, std::string_view property, std::optional<AssetTextureBinding> binding);
+    TextureBinding resolve_texture_binding(const AssetTextureBinding &binding) const;
+    SurfaceMaterial resolve_material(AssetId id) const;
+    MaterialAsset resolve_authored_material(AssetId id) const;
+    void validate() const;
+
+private:
+    friend AssetDatabase load_asset_database(const std::filesystem::path &path);
+
+    const AssetRecord &require(AssetId id) const;
+    void check_edit(const AssetRecord &record) const;
+    void insert(AssetRecord record);
+
+    std::vector<AssetRecord> records_;
+    std::unordered_map<AssetId, std::size_t, AssetIdHash> indices_;
+};
+
+AssetDatabase load_asset_database(const std::filesystem::path &path);
+void save_asset_database(const std::filesystem::path &path, const AssetDatabase &database);
+
+} // namespace tajs::assets

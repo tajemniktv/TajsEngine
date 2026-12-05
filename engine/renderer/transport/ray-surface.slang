@@ -71,7 +71,7 @@ float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale) {
     }
     const float3 cross_bitangent = cross(normal, tangent);
     const float sign = dot(cross_bitangent, bitangent) < 0.0 ? -1.0 : 1.0;
-    float3 mapped = 2.0 * ray_surface_texture(binding, hit).xyz - 1.0;
+    float3 mapped = decode_material_normal(binding, ray_surface_texture(binding, hit).xyz);
     mapped.xy *= scale;
     return ray_surface_normalize(tangent * mapped.x + cross_bitangent * (sign * mapped.y) + normal * mapped.z, normal);
 }

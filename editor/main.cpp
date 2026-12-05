@@ -3,9 +3,11 @@
 #include "editor/editor.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
+#include "engine/assets/native_import.h"
 #include "engine/core/log.h"
 #include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/components.h"
 #include "engine/scene/material_properties.h"
 #include "tools/capture/capture.h"
 
@@ -15,11 +17,13 @@
 #include <format>
 #include <string_view>
 #include <cwchar>
+#include <cwctype>
 #include <optional>
 #include <algorithm>
 
 namespace {
 namespace core = tajs::core;
+namespace assets = tajs::assets;
 using namespace tajs::renderer;
 
 void open_application_log(bool validation) noexcept {
@@ -40,6 +44,15 @@ struct Options {
     std::filesystem::path ui_script;
     bool help = false;
     bool list_properties = false;
+    std::filesystem::path asset_database, import_asset;
+    std::optional<assets::AssetId> place_asset;
+    struct AssetPropertyEdit {
+        assets::AssetId id;
+        std::string property;
+        std::optional<std::string> value;
+    };
+    std::vector<AssetPropertyEdit> asset_edits;
+    bool list_assets = false;
 };
 
 template<class Number>
@@ -91,7 +104,7 @@ Options parse_options(int argc, wchar_t **argv) {
     for (int index = 1; index < argc; ++index) {
         const std::wstring_view flag(argv[index]);
         if (flag == L"--scene" || flag == L"--capture-dir" || flag == L"--capture-report" ||
-            flag == L"--save-scene" || flag == L"--ui-script") {
+            flag == L"--save-scene" || flag == L"--ui-script" || flag == L"--asset-db" || flag == L"--import-asset") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
@@ -103,6 +116,10 @@ Options parse_options(int argc, wchar_t **argv) {
                 capture.report_path = argv[index];
             } else if (flag == L"--ui-script") {
                 options.ui_script = argv[index];
+            } else if (flag == L"--asset-db") {
+                options.asset_database = argv[index];
+            } else if (flag == L"--import-asset") {
+                options.import_asset = argv[index];
             } else {
                 options.save_scene = argv[index];
             }
@@ -125,6 +142,18 @@ Options parse_options(int argc, wchar_t **argv) {
             auto property = tajs::editor::utf8(argv[++index]);
             auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
             options.edits.push_back({entity, std::move(property), std::move(value)});
+        } else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property") {
+            const bool set = flag == L"--set-asset-property";
+            if (argc - index <= (set ? 3 : 2)) throw std::runtime_error("Expected ASSET_ID PROPERTY [VALUE].");
+            const auto id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
+            auto property = tajs::editor::utf8(argv[++index]);
+            auto value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
+            options.asset_edits.push_back({id, std::move(property), std::move(value)});
+        } else if (flag == L"--place-asset") {
+            if (++index == argc) throw std::runtime_error("Expected an asset ID after --place-asset.");
+            options.place_asset = assets::parse_asset_id(tajs::editor::utf8(argv[index]));
+        } else if (flag == L"--list-assets") {
+            options.list_assets = true;
         } else if (flag == L"--list-properties") {
             options.list_properties = true;
         } else if (flag == L"--warp") {
@@ -220,6 +249,68 @@ void apply_edits(const Options &options) {
     }
     tajs::scene::save_scene_file(output, document);
 }
+
+void author_assets(const Options &options) {
+    using namespace tajs;
+    if (options.asset_database.empty()) throw std::runtime_error("Asset authoring requires --asset-db FILE.");
+    const auto path = std::filesystem::absolute(options.asset_database).lexically_normal();
+    const bool changes_database = !options.import_asset.empty() || !options.asset_edits.empty();
+    if (options.place_asset && changes_database) {
+        throw std::runtime_error("Save asset imports or edits before running a placement command.");
+    }
+    assets::AssetDatabase database;
+    if (std::filesystem::exists(path)) database = assets::load_asset_database(path);
+    else if (options.import_asset.empty()) throw std::runtime_error("Asset database file does not exist.");
+
+    assets::AssetId imported;
+    if (!options.import_asset.empty()) {
+        const auto &source = options.import_asset;
+        if (scene::is_gltf(source)) {
+            imported = assets::import_gltf_prefab(database, source, assets::load_gltf(source), true);
+        } else {
+            auto extension = source.extension().wstring();
+            std::ranges::transform(extension, extension.begin(), [](wchar_t value) { return std::towlower(value); });
+            const auto kind = extension == L".hdr" ? assets::AssetKind::EnvironmentTexture : assets::AssetKind::Texture2D;
+            imported = assets::import_texture_asset(database, source, assets::read_texture_source(source, kind), true);
+        }
+    }
+    for (const auto &edit : options.asset_edits) {
+        database.set_material_parameter(edit.id, edit.property,
+            edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
+    }
+    if (changes_database) assets::save_asset_database(path, database);
+    if (imported) std::cout << "imported\t" << assets::asset_id_string(imported) << '\n';
+
+    if (options.place_asset) {
+        if (options.save_scene.empty()) throw std::runtime_error("Asset placement requires --save-scene FILE.");
+        const auto *record = database.find(*options.place_asset);
+        if (!record) throw std::runtime_error("Unknown asset ID.");
+        auto document = options.capture.scene.empty() ? scene::SceneDocument{} : scene::read_scene(options.capture.scene);
+        if (!document.asset_database.empty() && document.asset_database != path) {
+            throw std::runtime_error("The destination scene references a different asset database.");
+        }
+        if (record->get<assets::StaticMeshAsset>()) scene::place_mesh(document, record->id, record->name);
+        else if (const auto *prefab = record->get<assets::PrefabAsset>()) scene::instantiate_prefab(document, *prefab, database);
+        else throw std::runtime_error("Only static meshes and prefabs can be placed.");
+        document.asset_database = path;
+        scene::resolve_scene_assets(document, database);
+        scene::save_scene_file(options.save_scene, document);
+    }
+
+    if (options.list_assets) {
+        std::cout << "id\tkind\tname\trevision\tdependencies\n";
+        for (const auto &record : database.records()) {
+            std::cout << assets::asset_id_string(record.id) << '\t' << assets::asset_kind_name(record.kind()) << '\t'
+                      << record.name << '\t' << record.revision << '\t';
+            std::string_view separator;
+            for (const auto id : record.dependencies()) {
+                std::cout << separator << assets::asset_id_string(id);
+                separator = ",";
+            }
+            std::cout << '\n';
+        }
+    }
+}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -233,6 +324,8 @@ int wmain(int argc, wchar_t **argv) {
             std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
             std::cout << "TajsEngine --scene FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
             std::cout << "TajsEngine --list-properties\n";
+            std::cout << "TajsEngine --asset-db FILE [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
+            std::cout << "TajsEngine --asset-db FILE --place-asset ID [--scene FILE] --save-scene FILE\n";
             std::cout << "TajsEngine --ui-script FILE [--scene FILE] [--warp] [--validate]\n";
             std::cout << "FILE may be a .tajsproject, .scene, .gltf or .glb file. --save-scene writes a .scene file.\n";
             return 0;
@@ -249,6 +342,16 @@ int wmain(int argc, wchar_t **argv) {
         const bool has_capture_options = !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
             capture.technique || capture.output || capture.width != 1280 || capture.height != 720;
         scripted = !options.ui_script.empty();
+        if (!options.asset_database.empty() || options.list_assets || !options.import_asset.empty() ||
+            options.place_asset || !options.asset_edits.empty()) {
+            if (scripted || has_capture_options || !capture.capture_directory.empty() || !options.edits.empty() ||
+                (!options.place_asset && (!options.save_scene.empty() || !capture.scene.empty())) ||
+                (!options.list_assets && options.import_asset.empty() && !options.place_asset && options.asset_edits.empty())) {
+                throw std::runtime_error("Use asset authoring with its own asset, import, placement, or listing options.");
+            }
+            author_assets(options);
+            return 0;
+        }
         if (scripted && (!capture.capture_directory.empty() || has_capture_options ||
                          !options.edits.empty() || !options.save_scene.empty())) {
             throw std::runtime_error("--ui-script runs the editor and requires an interactive session.");

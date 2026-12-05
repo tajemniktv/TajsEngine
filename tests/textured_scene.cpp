@@ -3,6 +3,8 @@
 #include "engine/renderer/materials/material_textures.h"
 
 #include <algorithm>
+#include <array>
+#include <format>
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -166,6 +168,113 @@ void check_textured_primitives(renderer::Renderer &viewer) {
     }
 }
 
+void check_block_compression(graphics::Device &device, renderer::Renderer &viewer) {
+    using assets::TextureCompression;
+    using graphics::TextureColorSpace;
+    constexpr unsigned side = 80;
+    constexpr auto center = (side / 2 * side + side / 2) * 4;
+    platform::RgbaImage pixels{12, 8, std::vector<std::uint8_t>(12 * 8 * 4, 96)};
+    const std::array requests{
+        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC1 test", TextureCompression::BC1, true},
+        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC3 test", TextureCompression::BC3, true},
+        graphics::SampledTextureUpload{pixels, TextureColorSpace::Linear, L"BC5 test", TextureCompression::BC5, true},
+        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC7 test", TextureCompression::BC7, false},
+    };
+    const auto textures = graphics::upload_sampled_textures(device, requests);
+    constexpr std::array formats{DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM_SRGB,
+                                 DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB};
+    for (std::size_t i = 0; i < textures.size(); ++i) {
+        const auto description = textures[i].resource->GetDesc();
+        require(description.Format == formats[i] && textures[i].srv_format == formats[i] &&
+                description.Width == 12 && description.Height == 8 && description.MipLevels == (i == 3 ? 1 : 4),
+                "The authored compression or mip policy did not reach the native texture.");
+    }
+
+    // Flat 12 x 8 tangent-space normal with an oblique positive-Z orientation.
+    static constexpr std::uint8_t normal_image[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x08,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00,
+        0x1a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x3c, 0xd1, 0xf0, 0xe2,
+        0x3f, 0x03, 0x09, 0x80, 0x89, 0x14, 0xc5, 0x20, 0x30, 0xaa, 0x81, 0x81,
+        0x08, 0x00, 0x00, 0xe5, 0x80, 0x03, 0x3f, 0x5e, 0xe9, 0x43, 0x88, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    // RGB and non-binary alpha for the BC3/BC7 versus BC1 coverage check.
+    static constexpr std::uint8_t color_image[]{
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
+        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x08,
+        0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00,
+        0x1a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xd4, 0x5c, 0xf5, 0x2e,
+        0x81, 0x81, 0x04, 0xc0, 0x44, 0x8a, 0x62, 0x10, 0x18, 0xd5, 0xc0, 0x40,
+        0x04, 0x00, 0x00, 0x4a, 0xb6, 0x02, 0x31, 0x27, 0x76, 0x91, 0xfc, 0x00,
+        0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+    };
+    const auto image = [](std::span<const std::uint8_t> bytes) {
+        return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
+    };
+    viewer.resize(side, side);
+    scene::SceneDocument document;
+    document.camera.position = {0, 0, -4};
+    document.direction_to_light = {0, 0, -1};
+    document.directional_color = {1, 1, 1};
+    document.directional_intensity = 10;
+    auto &object = document.objects.emplace_back();
+    object.id = scene::allocate_entity_id(document);
+    object.size = {2, 2, 1};
+    object.material.base_color = {1, 1, 1};
+    object.material.roughness = 1;
+    object.material.specular_factor = 0;
+    renderer::FrameOptions frame;
+    frame.ambient_occlusion = false;
+    frame.reference_samples = 1;
+    frame.reference_bounces = 1;
+    const auto paint = [&](renderer::Output output) {
+        frame.output = output;
+        viewer.set_scene(document, output == renderer::Output::PathReference);
+        viewer.draw(document.camera, frame);
+        return viewer.capture();
+    };
+    const auto reference = [&] {
+        frame.output = renderer::Output::PathReference;
+        viewer.set_scene(document, true);
+        viewer.draw(document.camera, frame);
+        return viewer.capture_linear(frame.output).pixels.at(center);
+    };
+    const auto center_matches = [&](const Pixels &left, const Pixels &right, int tolerance) {
+        for (unsigned i = 0; i < 3; ++i) {
+            if (std::abs(int(left[center + i]) - int(right[center + i])) > tolerance) return false;
+        }
+        return true;
+    };
+
+    const auto unmapped = paint(renderer::Output::Normals);
+    const auto unmapped_trace = reference();
+    object.material.normal_texture.image = image(normal_image);
+    const auto mapped = paint(renderer::Output::Normals);
+    const auto traced = reference();
+    require(!center_matches(unmapped, mapped, 12), "A test normal map did not affect the raster shading normal.");
+    if (std::abs(unmapped_trace - traced) <= .025f) {
+        throw std::runtime_error(std::format("Path reference missed the oblique normal fixture ({} vs {}).", unmapped_trace, traced));
+    }
+    object.material.normal_texture.compression = TextureCompression::BC5;
+    require(center_matches(mapped, paint(renderer::Output::Normals), 2), "BC5 changed the decoded raster normal.");
+    require(std::abs(traced - reference()) < .015f, "BC5 changed the decoded path reference normal.");
+
+    object.material.normal_texture = {};
+    object.material.base_color_texture.image = image(color_image);
+    object.material.alpha_cutoff = .25f;
+    const auto rgba = paint(renderer::Output::BaseColor);
+    const auto covered = paint(renderer::Output::Depth);
+    object.material.base_color_texture.compression = TextureCompression::BC1;
+    require(!center_matches(covered, paint(renderer::Output::Depth), 4), "BC1 did not apply its binary alpha mask.");
+    for (const auto format : {TextureCompression::BC3, TextureCompression::BC7}) {
+        object.material.base_color_texture.compression = format;
+        require(center_matches(covered, paint(renderer::Output::Depth), 1), "Compressed RGBA lost continuous alpha coverage.");
+        require(center_matches(rgba, paint(renderer::Output::BaseColor), 5), "Compressed RGBA sampled the wrong color or endpoint.");
+    }
+}
+
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
     auto document = scene::read_scene(assets / "textured.gltf");
     require(document.objects.size() == 2 && document.objects[0].mesh &&
@@ -270,6 +379,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
     check_extended_bindings(device, viewer);
     check_textured_primitives(viewer);
+    check_block_compression(device, viewer);
 }
 } // namespace
 

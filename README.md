@@ -25,7 +25,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
 | Scene tabs and + | Switch or start a scene. Close the active tab to return to another scene, or use the scene menu to reopen it |
 | File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement |
-| Content (bottom left) or Ctrl+Space | Browse project models and scenes, or select and inspect materials and textures used by the current scene |
+| Content (bottom left) or Ctrl+Space | Browse and author project assets, or inspect materials and textures used by the current scene |
 | Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
 | Diagnostics | Inspect completed GPU pass timings and the effective rendering provider |
 | Layout / F11 | Place or hide panels, choose a preset, or enter temporary viewport focus. Panels on the same side share tabs. Drag a dock divider to resize it |

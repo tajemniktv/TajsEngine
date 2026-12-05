@@ -1,11 +1,11 @@
-#include "engine/assets/gltf.h"
+#include "engine/assets/asset_database.h"
 #include "engine/platform/png.h"
 #include "engine/scene/document.h"
-#include "engine/scene/project_assets.h"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -13,7 +13,7 @@ namespace {
 using namespace tajs;
 using namespace tajs::scene;
 
-enum class Fixture { Original, Reordered, Missing };
+enum class Fixture { Original, Reordered };
 
 void require(bool condition, const char *message) {
     if (!condition) {
@@ -64,11 +64,9 @@ void write_mesh(const std::filesystem::path &path, Fixture fixture) {
     if (fixture == Fixture::Original) {
         target << R"({"name":"Beacon one","mesh":0},{"name":"Bracket","mesh":1},{"name":"Beacon two","mesh":0}],"meshes":[)"
                << beacon << ',' << bracket;
-    } else if (fixture == Fixture::Reordered) {
+    } else {
         target << R"({"name":"Beacon one","mesh":1},{"name":"Bracket","mesh":0},{"name":"Beacon two","mesh":1}],"meshes":[)"
                << bracket << ',' << beacon;
-    } else {
-        target << R"({"mesh":0},{"mesh":0},{"mesh":0}],"meshes":[)" << beacon;
     }
     target << R"(],"materials":[{"pbrMetallicRoughness":{"roughnessFactor":)"
            << (fixture == Fixture::Original ? "0.8" : "0.4")
@@ -128,6 +126,10 @@ void check_material_authoring(const std::filesystem::path &directory, const std:
     write_mesh(source, Fixture::Reordered);
     auto reopened = read_scene(saved);
     const auto &native = reopened.objects.back();
+    require(reopened.objects[0].mesh_index == 1 && reopened.objects[0].mesh->source_mesh_name == "Beacon" &&
+                reopened.objects[1].mesh_index == 0 && reopened.objects[1].mesh->source_mesh_name == "Bracket" &&
+                reopened.objects[0].mesh == reopened.objects[2].mesh,
+            "A saved scene resolves reordered named glTF primitives and keeps their shared geometry.");
     require(reopened.objects[0].material.metallic == 0.25f && reopened.objects[2].material.metallic == 0.9f &&
                 material_overridden(reopened.objects[2], BaseColorTexture) &&
                 !material_texture(reopened.objects[2], BaseColorTexture).image &&
@@ -145,12 +147,6 @@ void check_material_authoring(const std::filesystem::path &directory, const std:
                 material_texture(native, CoatNormalTexture).image == material_texture(native, EmissiveTexture).image,
             "Optical factors, typed property reads, and shared layer maps must survive a scene round trip.");
 
-    const auto fresh = assets::load_gltf(source);
-    require(reimport_mesh_asset(scene, source, fresh) == 3 &&
-                scene.objects[0].material.metallic == 0.25f && scene.objects[2].material.metallic == 0.9f &&
-                scene.objects[0].material.specular_factor == 1 && scene.objects[2].material.specular_factor == 0.6f &&
-                !material_texture(scene.objects[2], BaseColorTexture).image,
-            "Reimport must retain explicit inherited-value and empty-texture overrides.");
     require(reset_material_property(reopened, imported, Metallic) &&
                 reset_material_property(reopened, imported, SpecularFactor) &&
                 reset_material_property(reopened, cleared, BaseColorTexture) &&
@@ -170,12 +166,14 @@ void check_material_authoring(const std::filesystem::path &directory, const std:
             "Procedural surfaces must reject UV1 without changing their existing binding.");
 }
 
-void check_catalog(const std::filesystem::path &directory, const std::filesystem::path &source) {
-    auto startup = directory / "startup.scene";
-    Project project{"Asset Lab", startup, {startup}};
-    const auto first = register_project_asset(project, source);
-    require(first != 0 && register_project_asset(project, directory / "." / source.filename()) == first,
-            "Equivalent source paths must reuse the project asset ID.");
+void check_catalog(const std::filesystem::path &directory) {
+    const auto startup = directory / "startup.scene";
+    const auto database_path = directory / "Content" / "library.tajsassets";
+    std::filesystem::create_directories(database_path.parent_path());
+    assets::AssetDatabase database;
+    const auto material_id = database.create("Default material", assets::MaterialAsset{});
+    assets::save_asset_database(database_path, database);
+    const Project project{"Asset Lab", startup, {startup}, database_path};
     const auto manifest = directory / "project.tajsproject";
     {
         std::ofstream target(manifest, std::ios::binary | std::ios::trunc);
@@ -183,67 +181,34 @@ void check_catalog(const std::filesystem::path &directory, const std::filesystem
         require(static_cast<bool>(target), "Could not write the project fixture.");
     }
     const auto reopened = read_project(manifest);
-    require(reopened.assets == project.assets && reopened.next_asset_id == first + 1,
-            "Saving and reopening a project must preserve the asset ID and allocator.");
+    const auto saved_database = assets::load_asset_database(reopened.native_database);
+    require(reopened.native_database == database_path && saved_database.find(material_id),
+            "Saving and reopening a project preserves the native asset database path and its asset identity.");
     {
+        std::ifstream saved(manifest, std::ios::binary);
+        std::string header;
+        std::getline(saved, header);
+        const std::string contents{std::istreambuf_iterator<char>(saved), {}};
+        require(header == "tajs_project 4" && contents.find("asset_database \"Content/library.tajsassets\"") != contents.npos,
+                "Project manifests write version 4 with a relative asset database path.");
+    }
+    const auto reject = [&](std::string_view body) {
         std::ofstream target(manifest, std::ios::binary | std::ios::trunc);
-        target << "tajs_project 3\nstartup_scene \"startup.scene\"\nnext_asset_id 3\n"
-                  "asset 1 \"sample.gltf\"\nasset 2 \"Art/../sample.gltf\"\n";
-    }
-    try {
-        static_cast<void>(read_project(manifest));
-    } catch (const std::runtime_error &) {
-        return;
-    }
-    throw std::runtime_error("Two project assets cannot use the same normalized source path.");
+        target << body;
+        target.close();
+        try {
+            static_cast<void>(read_project(manifest));
+        } catch (const std::runtime_error &) {
+            return;
+        }
+        throw std::runtime_error("Project accepted an obsolete manifest format or numeric asset entry.");
+    };
+    reject("tajs_project 1\nstartup_scene \"startup.scene\"\n");
+    reject("tajs_project 2\nstartup_scene \"startup.scene\"\n");
+    reject("tajs_project 3\nstartup_scene \"startup.scene\"\nnext_asset_id 1\n");
+    reject("tajs_project 4\nstartup_scene \"startup.scene\"\nasset 1 \"sample.gltf\"\n");
 }
 
-void check_reimport(const std::filesystem::path &directory, const std::filesystem::path &source) {
-    auto scene = read_scene(source);
-    require(scene.objects.size() == 3 && scene.objects[0].mesh == scene.objects[2].mesh,
-            "Import should retain two instances of Beacon.");
-    auto &authored = scene.objects[0];
-    authored.name = "Edited Beacon";
-    authored.position.x = 9.0f;
-    const auto id = authored.id;
-    const auto old_mesh = authored.mesh;
-    require(set_material_roughness(scene, id, 0.2f) &&
-                authored.material.roughness == 0.2f && scene.objects[2].material.roughness == 0.8f,
-            "An imported material edit must leave other instances of the same primitive inherited.");
-    const auto saved = directory / "authored.scene";
-    {
-        std::ofstream target(saved, std::ios::binary | std::ios::trunc);
-        write_scene(target, scene, saved);
-        require(static_cast<bool>(target), "Could not write the authored scene fixture.");
-    }
-
-    write_mesh(source, Fixture::Reordered);
-    const auto reloaded = read_scene(saved);
-    require(reloaded.objects[0].mesh_index == 1 && reloaded.objects[0].mesh->source_mesh_name == "Beacon" &&
-                reloaded.objects[1].mesh_index == 0 && reloaded.objects[1].mesh->source_mesh_name == "Bracket",
-            "A saved scene must resolve named primitives after source reordering.");
-    require(reloaded.objects[0].material.roughness == 0.2f && reloaded.objects[2].material.roughness == 0.4f,
-            "Only the edited instance should retain a serialized roughness override.");
-    const auto fresh = assets::load_gltf(source);
-    require(reimport_mesh_asset(scene, source, fresh) == 3, "Reimport should refresh every source instance.");
-    require(authored.id == id && authored.name == "Edited Beacon" && authored.position.x == 9.0f &&
-                authored.material.roughness == 0.2f && authored.mesh_index == 1 && authored.mesh != old_mesh &&
-                authored.mesh == scene.objects[2].mesh && scene.objects[2].material.roughness == 0.4f,
-            "Reimport should retain entity edits and update inherited materials and shared geometry.");
-    require(authored.mesh->max.x == 2.0f, "Reimport should replace the source geometry.");
-
-    const auto before_failure = authored.mesh;
-    write_mesh(source, Fixture::Missing);
-    const auto missing = assets::load_gltf(source);
-    try {
-        static_cast<void>(reimport_mesh_asset(scene, source, missing));
-    } catch (const std::runtime_error &) {
-        require(authored.id == id && authored.mesh == before_failure && authored.material.roughness == 0.2f,
-                "A failed reimport must leave the document unchanged.");
-        return;
-    }
-    throw std::runtime_error("Reimport accepted removal of a referenced source primitive.");
-}
 } // namespace
 
 int wmain(int argc, wchar_t **argv) {
@@ -255,10 +220,8 @@ int wmain(int argc, wchar_t **argv) {
         platform::write_png(directory / "parent.png", 1, 1, {240, 240, 240, 255});
         write_mesh(source, Fixture::Original);
         check_roughness();
-        check_catalog(directory, source);
+        check_catalog(directory);
         check_material_authoring(directory, source);
-        write_mesh(source, Fixture::Original);
-        check_reimport(directory, source);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

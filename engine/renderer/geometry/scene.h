@@ -32,6 +32,7 @@ struct SceneInstance {
     assets::SurfaceMaterial material;
     scene::Bounds bounds;
     scene::EntityId id;
+    unsigned primitive = 0;
 };
 
 struct Scene {

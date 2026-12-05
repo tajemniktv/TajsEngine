@@ -35,3 +35,12 @@ public float4 sample_material_texture_base_level(uint binding, float2 uv) {
 public float sample_alpha(uint binding, float2 uv) {
     return sample_material_texture_base_level(binding, uv).a;
 }
+
+public float3 decode_material_normal(uint binding, float3 texel) {
+    float3 normal = texel * 2.0 - 1.0;
+    // Bit 21 denotes an effective BC5 view. Its two channels store tangent-space XY.
+    if ((binding & (1u << 21u)) != 0u) {
+        normal.z = sqrt(saturate(1.0 - dot(normal.xy, normal.xy)));
+    }
+    return normal;
+}

@@ -1,6 +1,7 @@
 #include "editor/workspace_internal.h"
 
 #include "editor/scene_tools.h"
+#include "engine/scene/components.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
 
@@ -73,6 +74,13 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
     s.outliner.clear();
     s.scene_textures.clear();
     s.reveal_texture.reset();
+    s.asset_references.clear();
+    s.active_camera_entity = document.active_camera;
+    s.active_environment_entity = document.active_environment;
+    s.active_sun_entity = document.active_sun;
+    for (const auto &object : document.objects) {
+        for (const auto id : scene::entity_asset_references(object)) s.asset_references.emplace_back(id, object.id);
+    }
     s.outliner.reserve(document.objects.size() + 1);
     s.outliner.push_back({0, light_selection, 0, L"Directional light", std::nullopt, {}, sun_hidden});
     for (const auto &entry : scene_outliner(document)) {
@@ -241,6 +249,7 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
         s.tree.focus({});
         s.tree.cancel();
         s.details_y = 0;
+        if (s.page == Panel::AssetInspector) s.page = Panel::Inspector;
     }
     s.selection = selection;
     s.object = object ? std::optional(*object) : std::nullopt;
@@ -296,6 +305,10 @@ void Workspace::State::build_details(Item &root, Box b) {
         draw_icon(out, {b.x, b.y, 18, b.height}, Icon::List, muted);
         caption(out, {b.x + 26, b.y, b.width - 26, b.height}, self.label, text, true);
     };
+    if (native_assets.find(active_asset)) {
+        style_button(button(dock, "details.show_asset", {b.width - 93, 6, 81, 25}, L"Asset",
+                            [this] { inspect_asset(active_asset); }), Icon::Box, false, false, true);
+    }
     if (selection == no_selection) {
         label(dock, "details.empty", {12, 42, b.width - 24, 27}, L"Select an object to inspect it.", muted);
         return;
@@ -328,12 +341,18 @@ void Workspace::State::build_details(Item &root, Box b) {
         body[section_id(static_cast<MaterialProperty>(i))] += property.kind == MaterialPropertyKind::Texture ? texture_row : row;
     }
     const auto section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0f); };
-    float extent = identity + section_height(0);
+    const auto *mesh_record = object && object->components.mesh_renderer
+        ? native_assets.find(object->components.mesh_renderer->mesh) : nullptr;
+    const auto *asset_mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
+    const float slots_height = asset_mesh ? row * static_cast<float>(asset_mesh->slots.size() + 1) + 6 : 0;
+    const float components_height = object ? entity_components_height(*object) : 0;
+    float extent = identity + section_height(0) + components_height + slots_height;
     if (geometry) extent += section_height(1) + material_banner + section_height(3) + section_height(4) + section_height(5);
     if (directional || lit) extent += section_height(2);
     const Box view{10, 42, b.width - 22, std::max(0.0f, b.height - (geometry ? 79 : 48))};
     if (geometry && reveal_texture && reveal_texture->first == entity) {
-        const auto textures_y = identity + section_height(0) + section_height(1) + material_banner + section_height(3) + section_height(4);
+        const auto textures_y = identity + components_height + slots_height + section_height(0) + section_height(1) +
+                                material_banner + section_height(3) + section_height(4);
         const auto property_y = textures_y + disclosure + (reveal_texture->second - first_texture_property) * texture_row;
         details_y = std::max(textures_y, property_y - view.height * .35f);
         reveal_texture.reset();
@@ -361,6 +380,14 @@ void Workspace::State::build_details(Item &root, Box b) {
         label(list, "details.kind", {4, y, w - 6, 24}, tag, muted);
     }
     y += identity;
+    if (object) {
+        build_entity_components(list, {1, y, w - 2, components_height}, *object);
+        y += components_height;
+    }
+    if (asset_mesh) {
+        build_mesh_slots(list, {1, y, w - 2, slots_height}, *object);
+        y += slots_height;
+    }
     const auto section = [&](unsigned index, std::wstring title) {
         auto card = node("", Role::None, {0, y, w, section_height(index) - 4});
         card.on_paint = [](const Item &self, DrawList &out) { surface(out, self.bounds, header, true); };
@@ -515,50 +542,37 @@ void Workspace::State::build_details(Item &root, Box b) {
 }
 
 
-void Workspace::set_assets(const scene::Project &project, scene::AssetId selected) {
-    auto &s = *state_;
-    s.project.assets = project.assets;
-    if (selected) s.asset = selected;
-    if (std::ranges::find(s.project.assets, s.asset, &scene::ProjectAsset::id) == s.project.assets.end()) s.asset = 0;
-    s.refresh_assets();
-}
-
 void Workspace::set_assets_busy(bool busy) {
     state_->assets_busy = busy;
     state_->request();
 }
 
-scene::AssetId Workspace::selected_asset() const { return state_->asset; }
-
-void Workspace::State::refresh_assets() {
-    visible_assets.clear();
-    for (std::size_t i = 0; i < project.assets.size(); ++i) {
-        if (matches(project.assets[i].source.filename().wstring(), asset_search)) visible_assets.push_back(i);
-    }
-    if (content_scope == ContentScope::Models &&
-        std::ranges::none_of(visible_assets, [this](auto i) { return project.assets[i].id == asset; })) asset = 0;
-    request();
-}
-
 void Workspace::State::build_content(Item &root, Box b) {
+    if (content_scope == ContentScope::Native) {
+        build_native_assets(root, b);
+        return;
+    }
     auto &dock = region(root, "dock.content", Role::Panel, b, L"Content");
     const bool bottom = layout.content_dock == DockSide::Bottom;
     const bool grid = asset_grid.value_or(bottom);
     const float toolbar_y = bottom ? 8.0f : 36.0f;
-    const bool sidebar = b.width >= 560 && b.height >= toolbar_y + 135;
-    const bool models = content_scope == ContentScope::Models;
+    const bool sidebar = b.width >= 560 && b.height >= toolbar_y + 108;
+    const bool materials = content_scope == ContentScope::Materials;
     const float library_width = sidebar ? 162.f : 0.f;
     const float toolbar_x = library_width + 10;
     const float search_y = toolbar_y + (sidebar ? 0.0f : 31.0f);
-    constexpr std::array scope_names{L"Models", L"Project scenes", L"Scene materials", L"Scene textures"};
-    constexpr std::array scope_icons{Icon::Box, Icon::Hierarchy, Icon::Material, Icon::Image};
+    constexpr std::array scope_names{L"Scene materials", L"Scene textures", L"Project assets"};
+    constexpr std::array scope_icons{Icon::Material, Icon::Image, Icon::FolderOpen};
+    constexpr std::array scope_ids{"content.scope.2", "content.scope.3", "content.scope.4"};
     const auto scope_index = static_cast<unsigned>(content_scope);
     const auto change_scope = [this](unsigned index) {
-        content_scope = static_cast<ContentScope>(index);
+        const auto next = static_cast<ContentScope>(index);
+        if (next == ContentScope::Native) asset_search.clear();
+        content_scope = next;
         assets_y = 0;
-        refresh_assets();
+        request();
     };
-    const auto search = [this](std::wstring value) { asset_search = std::move(value); assets_y = 0; refresh_assets(); };
+    const auto search = [this](std::wstring value) { asset_search = std::move(value); assets_y = 0; request(); };
     if (!bottom) label(dock, "content.title", {10, 3, b.width - 20, 28}, L"Content", text, true);
 
     if (sidebar) {
@@ -571,26 +585,25 @@ void Workspace::State::build_content(Item &root, Box b) {
             caption(out, {b.x + 26, b.y, b.width - 29, b.height}, self.label);
         };
         for (unsigned i = 0; i < scope_names.size(); ++i) {
-            auto &scope_tab = button(sources, key("content.scope", i), {12, 27.f + 24 * i, library_width - 24, 23}, scope_names[i],
+            auto &scope_tab = button(sources, scope_ids[i], {12, 27.f + 24 * i, library_width - 24, 23}, scope_names[i],
                                     [change_scope, i] { change_scope(i); }, true, scope_index == i, Role::Tab);
             style_button(scope_tab, scope_icons[i], scope_index == i, false, true);
         }
     } else {
         auto &scope = button(dock, "content.scope", {toolbar_x, toolbar_y, b.width - toolbar_x - 10, 25}, scope_names[scope_index],
-            [this, b, toolbar_y, change_scope, scope_names] {
+            [this, b, toolbar_y, change_scope, scope_names, scope_ids] {
                 std::vector<MenuItem> items;
                 for (unsigned i = 0; i < scope_names.size(); ++i) {
-                    items.push_back({key("content.scope", i), scope_names[i], [change_scope, i] { change_scope(i); }});
+                    items.push_back({scope_ids[i], scope_names[i], [change_scope, i] { change_scope(i); }});
                 }
                 open_menu("menu.content.scope", {b.x + 10, b.y + toolbar_y, b.width - 20, 25}, std::move(items));
             });
         style_button(scope, Icon::Folder, false, false, false, true);
     }
 
-    const bool inline_actions = models && b.width - toolbar_x >= 420;
-    const float views_x = b.width - 67 - (inline_actions ? 192 : 0);
+    const float views_x = b.width - 67;
     edit_field(dock, "content.search", {toolbar_x, search_y, std::max(0.0f, views_x - toolbar_x - 5), 25},
-               L"Find assets", asset_search, search, true, true);
+               L"Find scene content", asset_search, search, true, true);
     const auto view_button = [&](bool as_grid, float x, Icon glyph) {
         auto &view = button(dock, as_grid ? "content.grid" : "content.list", {x, search_y, 26, 25},
                             as_grid ? L"Grid view" : L"List view", [this, as_grid] {
@@ -603,37 +616,21 @@ void Workspace::State::build_content(Item &root, Box b) {
     };
     view_button(true, views_x, Icon::Grid);
     view_button(false, views_x + 29, Icon::List);
-    if (models) {
-        const float action_y = inline_actions ? search_y : b.height - 33;
-        command(dock, {b.width - 193, action_y, 54, 25}, L"Import", Action::ImportAsset, !assets_busy);
-        command(dock, {b.width - 134, action_y, 50, 25}, L"Place", Action::PlaceAsset, asset != 0 && !assets_busy);
-        command(dock, {b.width - 79, action_y, 72, 25}, L"Reimport", Action::ReimportAsset, asset != 0 && !assets_busy);
-    }
-
-    std::vector<std::size_t> scope_items;
-    std::span<const std::size_t> matching = visible_assets;
-    if (content_scope == ContentScope::Scenes) {
-        for (std::size_t i = 0; i < project.scenes.size(); ++i) {
-            if (matches(project.scenes[i].filename().wstring(), asset_search)) scope_items.push_back(i);
-        }
-        matching = scope_items;
-    } else if (content_scope == ContentScope::Materials) {
+    std::vector<std::size_t> matching;
+    if (materials) {
         for (std::size_t i = 0; i < outliner.size(); ++i) {
             const auto &entry = outliner[i];
-            if (entry.shape && scene::has_geometry(*entry.shape) && matches(entry.name, asset_search)) scope_items.push_back(i);
+            if (entry.shape && scene::has_geometry(*entry.shape) && matches(entry.name, asset_search)) matching.push_back(i);
         }
-        matching = scope_items;
-    } else if (content_scope == ContentScope::Textures) {
+    } else {
         for (std::size_t i = 0; i < scene_textures.size(); ++i) {
             const auto &entry = scene_textures[i];
-            if (matches(entry.name, asset_search) || matches(entry.details, asset_search)) scope_items.push_back(i);
+            if (matches(entry.name, asset_search) || matches(entry.details, asset_search)) matching.push_back(i);
         }
-        matching = scope_items;
     }
 
     const float list_y = search_y + 32;
-    const float footer = models && !inline_actions ? 37.0f : 8.0f;
-    const Box bounds{toolbar_x, list_y, b.width - toolbar_x - 12, std::max(0.0f, b.height - list_y - footer)};
+    const Box bounds{toolbar_x, list_y, b.width - toolbar_x - 12, std::max(0.0f, b.height - list_y - 8.0f)};
     const auto columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.f, bounds.width) / 128)) : 1U;
     const float row_height = grid ? 102.f : 31.f;
     const auto rows = (matching.size() + columns - 1) / columns;
@@ -641,57 +638,36 @@ void Workspace::State::build_content(Item &root, Box b) {
     auto &list = scroll(dock, "content.assets", bounds, scope_names[scope_index], assets_y, content);
     list.role = grid ? Role::Grid : Role::Tree;
     if (matching.empty()) {
-        label(list, "content.empty", {5, 5, bounds.width - 12, 32},
-              models && project.assets.empty() ? L"Import a glTF model to add it to this project." : L"No matching items", muted);
+        label(list, "content.empty", {5, 5, bounds.width - 12, 32}, L"No matching items", muted);
     }
     const auto range = visible_items(rows, row_height, assets_y, bounds.height);
     const auto cell = bounds.width / columns;
     for (std::size_t i = range.begin * columns; i < std::min(matching.size(), range.end * columns); ++i) {
-        const auto catalog_index = matching[i];
+        const auto entry_index = matching[i];
         const Box tile{(i % columns) * cell, (i / columns) * row_height - assets_y, cell - 5, row_height - 5};
         std::optional<Color> swatch;
         std::optional<ui::TextureId> thumbnail;
         bool current = false;
         Item *widget = nullptr;
         const auto role = grid ? Role::GridItem : Role::TreeItem;
-        if (models) {
-            const auto &entry = project.assets[catalog_index];
-            current = entry.id == asset;
-            thumbnail = Workspace::thumbnail_texture(catalog_index);
-            widget = &button(list, key("asset", entry.id), tile, entry.source.filename().wstring(),
-                             [this, id = entry.id] { asset = id; request(); }, true, current, role, entry.source.wstring());
-            auto handler = widget->on_input;
-            widget->on_input = [this, id = entry.id, handler = std::move(handler)](Item &self, const InputEvent &event) {
-                if (!assets_busy && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1) {
-                    asset = id;
-                    send({Action::PlaceAsset});
-                    request();
-                    return InputReply::Handled;
-                }
-                return handler(self, event);
-            };
-        } else if (content_scope == ContentScope::Scenes) {
-            const auto &path = project.scenes[catalog_index];
-            current = active_scene == path;
-            widget = &button(list, "content.scene." + utf8(path.generic_wstring()), tile, path.stem().wstring(), [this, catalog_index] {
-                send({Action::OpenProjectScene, static_cast<int>(catalog_index)});
-            }, true, current, role, path.wstring());
-        } else if (content_scope == ContentScope::Materials) {
-            const auto &entry = outliner[catalog_index];
+        if (materials) {
+            const auto &entry = outliner[entry_index];
             current = selection == entry.object;
             const auto hex = color_code(entry.base_color);
             swatch = display_swatch(hex);
             widget = &button(list, key("content.material", entry.entity), tile, entry.name, [this, entity = entry.entity, object = entry.object] {
+                send({Action::Inspector});
                 send({Action::SelectObject, object, {}, 0, entity}, true);
             }, true, current, role, hex);
             tooltips[widget->id] = L"Inspect " + entry.name;
         } else {
-            const auto &entry = scene_textures[catalog_index];
+            const auto &entry = scene_textures[entry_index];
             if (selection == entry.object) thumbnail = Workspace::material_thumbnail_texture(entry.property);
             widget = &button(list, std::format("content.texture.{}.{}", entry.entity, entry.property), tile, entry.name,
                 [this, entity = entry.entity, object_index = entry.object, property = entry.property] {
                     sections[5] = true;
                     reveal_texture = {entity, property};
+                    send({Action::Inspector});
                     send({Action::SelectObject, object_index, {}, 0, entity}, true);
                     request();
                 }, true, false, role, entry.details);
@@ -920,13 +896,17 @@ void Workspace::State::build_settings(Item &root, Box b) {
             y += row;
             param(ShadowFilterScale, L"Filter scale", frame.shadow_filter_scale, false,
                   frame.technique == renderer::Technique::Filtered || frame.technique == renderer::Technique::Soft);
-            label(list, "settings.environment", {4, y, w - 8, 28}, environment.source.empty() ? L"HDR environment" : environment.source.filename().wstring(), muted);
+            const auto *environment_record = native_assets.find(environment.texture);
+            const bool has_environment = !environment.source.empty() || static_cast<bool>(environment.texture);
+            const auto environment_label = environment_record ? wide(environment_record->name) :
+                environment.source.empty() ? L"HDR environment" : environment.source.filename().wstring();
+            label(list, "settings.environment", {4, y, w - 8, 28}, environment_label, muted);
             y += row;
             command(list, {0, y, w - 79, 28}, L"Choose HDR\u2026", Action::ChooseEnvironment);
-            command(list, {w - 74, y, 74, 28}, L"Clear HDR", Action::ClearEnvironment, !environment.source.empty());
+            command(list, {w - 74, y, 74, 28}, L"Clear HDR", Action::ClearEnvironment, has_environment);
             y += row;
-            param(EnvironmentStrength, L"HDR scale (cd/m\u00b2)", environment.strength, false, !environment.source.empty());
-            param(EnvironmentYaw, L"HDR yaw (\u00b0)", environment.yaw_degrees, false, !environment.source.empty());
+            param(EnvironmentStrength, L"HDR scale (cd/m\u00b2)", environment.strength, false, has_environment);
+            param(EnvironmentYaw, L"HDR yaw (\u00b0)", environment.yaw_degrees, false, has_environment);
             break;
         }
         case Category::Indirect: {
@@ -1033,6 +1013,7 @@ void Workspace::State::finish_modal(unsigned choice) {
     if (finished->respond) finished->respond(choice);
     else if (choice == 0 && finished->apply) finished->apply(finished->draft);
     else if (choice == 0 && finished->apply_color) finished->apply_color(finished->color);
+    else if (choice == 0 && finished->apply_text) finished->apply_text(std::move(finished->entry));
 }
 
 void Workspace::State::build_modal(Item &root) {
@@ -1055,6 +1036,8 @@ void Workspace::State::build_modal(Item &root) {
     root.add(std::move(backdrop));
     const bool options = static_cast<bool>(modal->apply);
     const bool pick = static_cast<bool>(modal->apply_color);
+    const bool text_prompt = static_cast<bool>(modal->apply_text);
+    const bool confirm = !modal->confirm_button.empty();
     const auto w = std::min(490.0f, width - 24);
     const auto h = options ? 322.0f : pick ? 208.0f : 170.0f;
     auto &dialog = region(root, "modal", Role::Dialog, {(width - w) * .5f, (height - h) * .5f, w, h}, modal->title);
@@ -1130,12 +1113,18 @@ void Workspace::State::build_modal(Item &root) {
                 request();
             });
         }
+    } else if (text_prompt) {
+        edit_field(dialog, "modal.asset_value", {17, 52, w - 34, 29}, modal->title, modal->entry,
+                   [this](std::wstring value) { modal->entry = std::move(value); });
     } else {
         label(dialog, "modal.message", {17, y, w - 34, 62}, modal->message);
     }
     label(dialog, "modal.error", {17, h - 63, w - 34, 23}, modal->error, warning);
     const auto button_y = h - 37;
-    if (!options && !pick) {
+    if (confirm) {
+        button(dialog, "modal.confirm", {w - 169, button_y, 74, 27}, modal->confirm_button,
+               [this] { finish_modal(0); }, true, true);
+    } else if (!options && !pick && !text_prompt) {
         button(dialog, "modal.save", {w - 247, button_y, 70, 27}, L"Save", [this] { finish_modal(0); }, true, true);
         button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, L"Discard", [this] { finish_modal(1); });
     } else {

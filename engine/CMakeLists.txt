@@ -1,5 +1,8 @@
 add_library(tajs_engine STATIC
+    assets/asset_database.cpp
+    assets/derived_data.cpp
     assets/gltf.cpp
+    assets/native_import.cpp
     core/log.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
@@ -37,10 +40,11 @@ add_library(tajs_engine STATIC
     renderer/transport/ray_scene.cpp
     renderer/visibility/frustum_culling.cpp
     scene/authoring.cpp
+    scene/component_edit.cpp
+    scene/components.cpp
     scene/document.cpp
     scene/material_edit.cpp
     scene/transforms.cpp
-    scene/project_assets.cpp
     ui/tajs_ui.cpp
     ui/d3d12_compositor.cpp
     ui/glyph_atlas.cpp
@@ -52,7 +56,7 @@ add_library(Tajs::Engine ALIAS tajs_engine)
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(tajs_engine PRIVATE d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
+target_link_libraries(tajs_engine PRIVATE bcrypt d3d12 dxgi dwrite comdlg32 dwmapi imm32 ole32 oleaut32 pdh uiautomationcore windowscodecs)
 if(MSVC)
     target_compile_options(tajs_engine PRIVATE /W4 /permissive-)
 endif()

@@ -1,4 +1,6 @@
 #include "engine/renderer/geometry/scene.h"
+#include "engine/scene/components.h"
+#include "engine/scene/material_edit.h"
 
 #include <algorithm>
 #include <array>
@@ -81,11 +83,18 @@ Scene build_scene(const scene::SceneDocument &document) {
 
 Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransforms &transforms) {
     Scene published;
-    XMStoreFloat3(&published.direction_to_light, XMVector3Normalize(XMLoadFloat3(&document.direction_to_light)));
+    const auto sun = scene::evaluate_scene_sun(document, transforms);
+    XMStoreFloat3(&published.direction_to_light, XMVector3Normalize(XMLoadFloat3(&sun.direction_to_light)));
     published.instances.reserve(document.objects.size());
     const float infinity = std::numeric_limits<float>::infinity();
     published.min = {infinity, infinity, infinity};
     published.max = {-infinity, -infinity, -infinity};
+    const auto append = [&](SceneInstance instance) {
+        const auto &bounds = instance.bounds;
+        XMStoreFloat3(&published.min, XMVectorMin(XMLoadFloat3(&published.min), XMLoadFloat3(&bounds.min)));
+        XMStoreFloat3(&published.max, XMVectorMax(XMLoadFloat3(&published.max), XMLoadFloat3(&bounds.max)));
+        published.instances.push_back(std::move(instance));
+    };
     for (std::size_t index = 0; index < document.objects.size(); ++index) {
         const auto &object = document.objects[index];
         if (!scene::has_geometry(object.shape)) {
@@ -96,11 +105,21 @@ Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransf
         }
         const auto world = transforms.world(index);
         XMFLOAT4X4 transform;
-        XMStoreFloat4x4(&transform, scene::geometry_transform(object, world));
-        const auto bounds = scene::object_bounds(object, world);
-        published.instances.push_back({object.shape, object.mesh, transform, object.material, bounds, object.id});
-        XMStoreFloat3(&published.min, XMVectorMin(XMLoadFloat3(&published.min), XMLoadFloat3(&bounds.min)));
-        XMStoreFloat3(&published.max, XMVectorMax(XMLoadFloat3(&published.max), XMLoadFloat3(&bounds.max)));
+        const auto geometry = scene::geometry_transform(object, world);
+        XMStoreFloat4x4(&transform, geometry);
+        if (object.components.mesh_renderer) {
+            if (!object.resolved_primitives || object.resolved_primitives->empty()) {
+                throw std::invalid_argument("Resolve native mesh assets before publishing the scene.");
+            }
+            unsigned surface_index = 0;
+            for (const auto &primitive : *object.resolved_primitives) {
+                if (object.material_overrides.any()) scene::validate_native_material_geometry(object, primitive);
+                append({object.shape, primitive.mesh, transform, scene::resolve_native_material(object, primitive),
+                        scene::mesh_bounds(*primitive.mesh, geometry), object.id, surface_index++});
+            }
+        } else {
+            append({object.shape, object.mesh, transform, object.material, scene::object_bounds(object, world), object.id});
+        }
     }
     if (published.instances.empty()) {
         published.min = {-1, -1, -1};

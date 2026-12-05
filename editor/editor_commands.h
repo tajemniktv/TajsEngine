@@ -13,7 +13,7 @@ enum class Action : unsigned {
     Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, UseCamera = 117,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
-    ShowOutliner, ShowAssets, ImportAsset, PlaceAsset, ReimportAsset,
+    ShowOutliner, ShowAssets,
     ToggleOcclusion = 304, ToggleReflections, ResetSettings = 307,
     AddPointLight = 309, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,

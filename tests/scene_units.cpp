@@ -57,10 +57,10 @@ void check_project_catalog(const std::filesystem::path &folder) {
     const auto manifest = root / "catalog.tajsproject";
     const auto startup = root / "startup scene.scene";
     const auto imported = root / "Art" / "sample mesh.glb";
-    write_fixture(manifest, "tajs_project 1\nname \"Legacy\"\nstartup_scene \"startup scene.scene\"\n");
-    const auto legacy = read_project(manifest);
-    require(legacy.startup_scene == startup && legacy.scenes == std::vector{startup},
-            "Legacy projects use their startup scene as the first catalog entry.");
+    write_fixture(manifest, "tajs_project 4\nname \"Empty project\"\nstartup_scene \"startup scene.scene\"\n");
+    const auto empty = read_project(manifest);
+    require(empty.startup_scene == startup && empty.scenes == std::vector{startup} && empty.native_database.empty(),
+            "A project without an asset database uses its startup scene as the first catalog entry.");
 
     const Project project{"Native Lab", startup, {imported, startup}};
     {
@@ -73,10 +73,10 @@ void check_project_catalog(const std::filesystem::path &folder) {
     require(reopened.name == project.name && reopened.startup_scene == project.startup_scene && reopened.scenes == project.scenes,
             "Project catalog order, relative source paths and startup scene survive a save and reopen.");
 
-    write_fixture(manifest, "tajs_project 2\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n");
+    write_fixture(manifest, "tajs_project 4\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n");
     require(read_project(manifest).scenes == std::vector{startup, imported},
             "The startup scene is available even when omitted from the explicit catalog.");
-    write_fixture(manifest, "tajs_project 2\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n"
+    write_fixture(manifest, "tajs_project 4\nstartup_scene \"startup scene.scene\"\nscene \"Art/sample mesh.glb\"\n"
                             "scene \"Art/../Art/sample mesh.glb\"\n");
     require_rejection([&] { static_cast<void>(read_project(manifest)); }, "Duplicate project scenes must be rejected.");
 }

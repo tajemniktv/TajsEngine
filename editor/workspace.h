@@ -2,6 +2,7 @@
 
 #include "editor/editor_commands.h"
 #include "editor/render_preferences.h"
+#include "engine/assets/asset_database.h"
 #include "engine/platform/system_utilization.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/ui/tajs_ui.h"
@@ -36,6 +37,24 @@ struct Event {
     std::uint64_t scene_session = 0;
 };
 
+enum class AssetAction {
+    Import, Create, Duplicate, Rename, Move, Delete, Reimport, Save, Place, AssignMaterial,
+    SetMaterialParent, SetMaterialParameter, SetMaterialTexture, SetMeshSlotMaterial,
+    SetTextureColorSpace, SetTextureCompression, SetTextureMipmaps, OpenLevel, SetEnvironment,
+    AddComponent, RemoveComponent, MakeActive, UpdatePrefab
+};
+
+struct AssetEvent {
+    AssetAction action;
+    assets::AssetId asset{}, reference{};
+    assets::AssetKind kind = assets::AssetKind::StaticMesh;
+    std::string property{};
+    std::optional<std::wstring> value{};
+    unsigned slot = 0;
+    scene::EntityId entity = 0;
+    std::uint64_t scene_session = 0;
+    std::optional<assets::AssetTextureBinding> texture_binding{};
+};
 
 
 class Workspace {
@@ -50,6 +69,7 @@ public:
     Workspace &operator=(const Workspace &) = delete;
 
     std::vector<Event> take_events();
+    std::vector<AssetEvent> take_asset_events();
     void set_scene_session(std::uint64_t session);
     void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
@@ -60,7 +80,7 @@ public:
     void set_status(std::wstring message);
     void set_system_load(platform::SystemLoad load);
     void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
-    enum class Panel { Inspector, SceneSettings };
+    enum class Panel { Inspector, SceneSettings, AssetInspector };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
     void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
@@ -76,9 +96,9 @@ public:
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
     const WorkspacePreferences &layout_preferences() const;
-    void set_assets(const scene::Project &project, scene::AssetId selected = 0);
+    void set_native_assets(const assets::AssetDatabase &database, assets::AssetId selected = {}, bool reset_selection = false);
+    ui::TextureId native_asset_thumbnail(assets::AssetId asset) const;
     void set_assets_busy(bool busy);
-    scene::AssetId selected_asset() const;
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond);
     void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
@@ -88,7 +108,6 @@ public:
 
 
     static constexpr ui::TextureId viewport_texture = 1;
-    static constexpr ui::TextureId thumbnail_texture(std::size_t catalog_index) { return (1ull << 63) + catalog_index; }
     static constexpr ui::TextureId material_thumbnail_texture(unsigned property) { return (1ull << 62) + property; }
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();

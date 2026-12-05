@@ -1,5 +1,6 @@
 #include "engine/renderer/materials/material_textures.h"
 
+#include "engine/assets/derived_data.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 
@@ -13,28 +14,35 @@ using graphics::TextureColorSpace;
 
 struct Request {
     std::shared_ptr<const assets::ImageAsset> image;
-    TextureColorSpace color_space;
-
-    bool operator==(const Request &) const = default;
+    MaterialTextures::Key key;
 };
 
-unsigned color_slot(TextureColorSpace space) {
-    return space == TextureColorSpace::Srgb ? 0 : 1;
+MaterialTextures::Key texture_key(const assets::TextureBinding &binding, TextureColorSpace fallback) {
+    const auto space = binding.color_space == assets::TextureColorSpace::Automatic ? fallback
+        : binding.color_space == assets::TextureColorSpace::SRgb ? TextureColorSpace::Srgb : TextureColorSpace::Linear;
+    return {binding.image.get(), space, binding.compression, binding.generate_mips};
 }
 } // namespace
+
+std::size_t MaterialTextures::KeyHash::operator()(const Key &key) const noexcept {
+    return std::hash<const assets::ImageAsset *>{}(key.image) ^
+        (static_cast<std::size_t>(key.color_space) << 1) ^ (static_cast<std::size_t>(key.compression) << 2) ^
+        static_cast<std::size_t>(key.mipmaps);
+}
 
 std::uint32_t MaterialTextures::Publication::binding(const assets::TextureBinding &binding,
                                                       TextureColorSpace color_space) const {
     if (!binding.image) {
         return 0;
     }
-    const auto slot = slots.find(binding.image.get());
-    const auto index = slot == slots.end() ? 0 : slot->second[color_slot(color_space)];
+    const auto slot = slots.find(texture_key(binding, color_space));
+    const auto index = slot == slots.end() ? 0 : slot->second;
     if (!index) {
         throw std::logic_error("A material references a texture outside the publication.");
     }
     const auto sampler = 3U * static_cast<unsigned>(binding.address_u) + static_cast<unsigned>(binding.address_v);
-    return index | (binding.texcoord << 16U) | (sampler << 17U);
+    const auto normal_xy = binding.compression == assets::TextureCompression::BC5 ? 1U << 21U : 0;
+    return index | (binding.texcoord << 16U) | (sampler << 17U) | normal_xy;
 }
 
 unsigned MaterialTextures::capacity_for(graphics::Device &device) {
@@ -45,10 +53,8 @@ unsigned MaterialTextures::capacity_for(graphics::Device &device) {
 }
 
 const graphics::SampledTexture *MaterialTextures::sampled_image(const assets::ImageAsset &image) const {
-    const auto match = current_.slots.find(&image);
-    if (match == current_.slots.end()) return nullptr;
-    for (const auto slot : match->second) {
-        if (slot != 0 && current_.entries[slot].texture.resource) return &current_.entries[slot].texture;
+    for (const auto &entry : current_.entries) {
+        if (entry.image.get() == &image && entry.texture.resource) return &entry.texture;
     }
     return nullptr;
 }
@@ -65,31 +71,35 @@ MaterialTextures::MaterialTextures(graphics::Device &device, const graphics::Des
 MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneInstance> instances) {
     std::vector<Request> requests;
     Publication publication;
-    const auto add = [&](const assets::TextureBinding &binding, TextureColorSpace color_space) {
+    const auto add = [&](const assets::TextureBinding &binding, TextureColorSpace color_space, bool normal = false) {
         if (!binding.image) {
             return;
         }
-        auto &requested_slot = publication.slots[binding.image.get()][color_slot(color_space)];
+        const auto key = texture_key(binding, color_space);
+        if (key.compression == assets::TextureCompression::BC5 && (!normal || key.color_space != TextureColorSpace::Linear)) {
+            throw std::invalid_argument("BC5 requires a linear normal-map binding.");
+        }
+        auto &requested_slot = publication.slots[key];
         if (requested_slot == 0) {
             if (requests.size() == capacity_ - 1) {
                 throw std::length_error(std::format("This adapter supports {} material texture views per scene.", capacity_ - 1));
             }
             requested_slot = capacity_;
-            requests.push_back({binding.image, color_space});
+            requests.push_back({binding.image, key});
         }
     };
     for (const auto &instance : instances) {
         const auto &m = instance.material;
         add(m.base_color_texture, TextureColorSpace::Srgb);
         add(m.metallic_roughness_texture, TextureColorSpace::Linear);
-        add(m.normal_texture, TextureColorSpace::Linear);
+        add(m.normal_texture, TextureColorSpace::Linear, true);
         add(m.occlusion_texture, TextureColorSpace::Linear);
         add(m.emissive_texture, TextureColorSpace::Srgb);
         add(m.specular_texture, TextureColorSpace::Linear);
         add(m.specular_color_texture, TextureColorSpace::Srgb);
         add(m.coat_texture, TextureColorSpace::Linear);
         add(m.coat_roughness_texture, TextureColorSpace::Linear);
-        add(m.coat_normal_texture, TextureColorSpace::Linear);
+        add(m.coat_normal_texture, TextureColorSpace::Linear, true);
         add(m.sheen_color_texture, TextureColorSpace::Srgb);
         add(m.sheen_roughness_texture, TextureColorSpace::Linear);
         add(m.transmission_texture, TextureColorSpace::Linear);
@@ -101,10 +111,10 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
     publication.entries.resize(std::max(current_.entries.size(), requests.size() + 1));
     for (unsigned index = 1; index < current_.entries.size(); ++index) {
         const auto &old = current_.entries[index];
-        const auto match = publication.slots.find(old.image.get());
-        if (match != publication.slots.end() && match->second[color_slot(old.color_space)] != 0) {
+        const auto match = publication.slots.find(old.key);
+        if (match != publication.slots.end()) {
             publication.entries[index] = old;
-            match->second[color_slot(old.color_space)] = index;
+            match->second = index;
         }
     }
 
@@ -112,15 +122,15 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
     std::vector<unsigned> new_slots;
     unsigned free_slot = 1;
     for (const auto &needed : requests) {
-        auto &slot = publication.slots.at(needed.image.get())[color_slot(needed.color_space)];
+        auto &slot = publication.slots.at(needed.key);
         if (slot != capacity_) {
             continue;
         }
         while (publication.entries[free_slot].image) {
             ++free_slot;
         }
-        publication.entries[free_slot] = {needed.image, needed.color_space, {}};
-        decoded.push_back(platform::decode_texture_image(needed.image->encoded));
+        publication.entries[free_slot] = {needed.image, needed.key, {}};
+        decoded.push_back(assets::decoded_texture(needed.image->encoded));
         slot = free_slot;
         new_slots.push_back(free_slot++);
     }
@@ -128,7 +138,9 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
     std::vector<graphics::SampledTextureUpload> uploads;
     uploads.reserve(new_slots.size());
     for (std::size_t index = 0; index < new_slots.size(); ++index) {
-        uploads.push_back({decoded[index], publication.entries[new_slots[index]].color_space, L"Scene material texture"});
+        const auto &key = publication.entries[new_slots[index]].key;
+        uploads.push_back({.image = decoded[index], .color_space = key.color_space, .name = L"Scene material texture",
+                           .compression = key.compression, .generate_mips = key.mipmaps});
     }
     if (!uploads.empty()) {
         auto textures = graphics::upload_sampled_textures(device_, uploads);

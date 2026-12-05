@@ -62,25 +62,32 @@ DirectX::XMFLOAT3 color(std::string_view value) {
 }
 
 bool set_material_text(SceneDocument &document, EntityId entity, MaterialProperty property, std::string_view value) {
+    if (material_property_metadata(property).kind == MaterialPropertyKind::Texture) {
+        return set_material_texture(document, entity, property,
+                                    std::filesystem::path(std::u8string(value.begin(), value.end())));
+    }
+    return set_material_property(document, entity, property, parse_material_parameter(property, value));
+}
+
+} // namespace
+
+MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value) {
     const auto &metadata = material_property_metadata(property);
     switch (metadata.kind) {
         case MaterialPropertyKind::Number:
-            return set_material_property(document, entity, property, material_number(metadata, value));
+            return material_number(metadata, value);
         case MaterialPropertyKind::Color:
-            return set_material_property(document, entity, property, color(value));
+            return color(value);
         case MaterialPropertyKind::Toggle:
             if (value != "true" && value != "false") {
                 throw std::invalid_argument("Enter true or false for this property.");
             }
-            return set_material_property(document, entity, property, value == "true");
+            return value == "true";
         case MaterialPropertyKind::Texture:
-            return set_material_texture(document, entity, property,
-                                        std::filesystem::path(std::u8string(value.begin(), value.end())));
+            throw std::invalid_argument("Select a texture binding for this property.");
     }
     throw std::invalid_argument("Unknown material property type.");
 }
-
-} // namespace
 
 bool set_entity_name(SceneDocument &document, EntityId entity, std::string_view name) {
     if (name.find_first_of("\r\n") != name.npos || name.find('\0') != name.npos) {

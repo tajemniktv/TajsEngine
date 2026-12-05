@@ -1,6 +1,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/block_compression.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
@@ -98,6 +99,10 @@ void stage_mips(ID3D12Resource &upload, const StagedTexture &staged, unsigned le
         const auto &image = i ? mips[i - 1] : request.image;
         const auto &layout = staged.layouts[i];
         auto *target = static_cast<std::uint8_t *>(mapped) + layout.Offset;
+        if (request.compression != assets::TextureCompression::None) {
+            block_compression::encode(image, request.compression, target, layout.Footprint.RowPitch);
+            continue;
+        }
         const auto source_pitch = static_cast<std::size_t>(image.width) * rgba_components;
         for (unsigned row = 0; row < image.height; ++row) {
             std::memcpy(target + static_cast<std::size_t>(row) * layout.Footprint.RowPitch,
@@ -109,6 +114,25 @@ void stage_mips(ID3D12Resource &upload, const StagedTexture &staged, unsigned le
 }
 
 } // namespace
+
+DXGI_FORMAT sampled_texture_format(const SampledTextureUpload &request) {
+    using enum assets::TextureCompression;
+    validate(request.image);
+    if (request.compression != None && ((request.image.width % 4) || (request.image.height % 4))) {
+        throw std::invalid_argument("Block compression requires texture width and height divisible by four.");
+    }
+    const bool srgb = request.color_space == TextureColorSpace::Srgb;
+    switch (request.compression) {
+        case None: return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        case BC1: return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
+        case BC3: return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+        case BC5:
+            if (srgb) throw std::invalid_argument("BC5 requires linear two-channel data.");
+            return DXGI_FORMAT_BC5_UNORM;
+        case BC7: return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
+    }
+    throw std::invalid_argument("Unknown texture compression format.");
+}
 
 void SampledTexture::write_srv(ID3D12Device &device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const {
     const D3D12_SHADER_RESOURCE_VIEW_DESC view{
@@ -124,10 +148,6 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
     if (requests.empty()) {
         return {};
     }
-    for (const auto &request : requests) {
-        validate(request.image);
-    }
-
     std::vector<SampledTexture> textures;
     std::vector<StagedTexture> staged;
     std::vector<ID3D12Resource *> keep_alive;
@@ -137,10 +157,9 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
     std::uint64_t total_bytes = 0;
     constexpr std::uint64_t placement_mask = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1;
     for (const auto &request : requests) {
-        const auto format = request.color_space == TextureColorSpace::Srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB
-                                                                           : DXGI_FORMAT_R8G8B8A8_UNORM;
+        const auto format = sampled_texture_format(request);
         const auto &image = request.image;
-        const auto levels = static_cast<unsigned>(std::bit_width(std::max(image.width, image.height)));
+        const auto levels = request.generate_mips ? static_cast<unsigned>(std::bit_width(std::max(image.width, image.height))) : 1u;
         auto resource = create_texture_2d(device.native(), image.width, image.height, format, D3D12_RESOURCE_FLAG_NONE,
                                           D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, levels);
         auto &layout = staged.emplace_back();

@@ -2,6 +2,7 @@
 
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/scene/components.h"
 
 #include <algorithm>
 #include <format>
@@ -127,17 +128,18 @@ void print_frame_report(std::wostream &out, const FrameReport &frame, bool timin
 
 FrameReport capture_frame(Renderer &renderer, const scene::SceneDocument &scene, FrameOptions frame,
                           const std::filesystem::path &stem, const CaptureOptions &options) {
+    const auto camera = scene::evaluate_scene_camera(scene);
     const bool reference = frame.output == Output::PathReference;
     const auto frame_count = reference ? frame.reference_samples : 1U;
     for (unsigned index = 0; index < frame_count; ++index) {
-        renderer.draw(scene.camera, frame);
+        renderer.draw(camera, frame);
         if (!renderer.frame_plan().available()) {
             throw std::runtime_error(reference ? "The path reference requires a published ray scene." :
                                                 "The selected output requires a published ray scene.");
         }
     }
     while (frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending()) {
-        renderer.draw(scene.camera, frame);
+        renderer.draw(camera, frame);
     }
 
     FrameReport report{
@@ -164,8 +166,10 @@ CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem
     const auto destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
     const auto input = options.scene.empty() ? assets / L"lab.tajsproject" : options.scene;
     std::vector<std::filesystem::path> scenes;
+    std::optional<assets::AssetDatabase> database;
     if (scene::is_project(input)) {
         auto project = scene::read_project(input);
+        if (!project.native_database.empty()) database.emplace(assets::load_asset_database(project.native_database));
         scenes = options.scene.empty() ? std::move(project.scenes) : std::vector{std::move(project.startup_scene)};
     } else {
         scenes = {input};
@@ -180,7 +184,7 @@ CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem
     batch.scenes.reserve(scenes.size());
     for (const auto &path : scenes) {
         const auto &source = options.scene.empty() ? path : input;
-        const auto scene = scene::read_scene(path);
+        const auto scene = database ? scene::read_scene(path, *database) : scene::read_scene(path);
         const auto frames = capture_frames(options, scene.render_settings);
         const auto uploads = renderer.set_scene(scene, options.publish_ray_scene &&
                                                         std::ranges::any_of(frames, frame_needs_ray_scene));

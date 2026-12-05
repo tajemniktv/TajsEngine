@@ -170,3 +170,16 @@ if(MSVC)
     target_compile_options(tajs_ui_test PRIVATE /W4 /permissive-)
 endif()
 add_test(NAME ui.retained_core COMMAND tajs_ui_test)
+
+add_executable(tajs_native_asset_database_test native_asset_database.cpp)
+target_link_libraries(tajs_native_asset_database_test PRIVATE Tajs::Engine)
+add_test(NAME assets.native_database COMMAND tajs_native_asset_database_test "${CMAKE_CURRENT_BINARY_DIR}/native-assets")
+add_executable(tajs_native_scene_test native_scene.cpp)
+target_link_libraries(tajs_native_scene_test PRIVATE Tajs::Engine)
+add_test(NAME scene.native_components COMMAND tajs_native_scene_test)
+add_test(NAME assets.native_import
+    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
+            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-import"
+            "-DFIXTURE=${PROJECT_SOURCE_DIR}/editor/scenes/textured.gltf"
+            -P "${CMAKE_CURRENT_SOURCE_DIR}/native_import.cmake"
+)

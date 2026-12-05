@@ -103,37 +103,47 @@ float mesh_hit(const Ray &ray, const assets::MeshAsset &mesh) {
 }
 
 float object_hit(const Ray &ray, const scene::SceneObject &object, const XMMATRIX &world) {
-    if (scene::is_local_light(object.shape)) {
+    float nearest = std::numeric_limits<float>::infinity();
+    const bool local_light = object.components.light ? object.components.light->kind != scene::LightKind::Directional :
+                              scene::is_local_light(object.shape);
+    if (local_light) {
         XMFLOAT3 center;
         XMStoreFloat3(&center, world.r[3]);
         const BoundingSphere marker{center, scene::local_light_marker_radius};
         float distance;
-        return marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)
-            ? std::max(distance, 0.0f) : std::numeric_limits<float>::infinity();
+        if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
+            nearest = std::max(distance, 0.0f);
+        }
     }
-    if (object.shape == scene::Shape::Group) {
-        return std::numeric_limits<float>::infinity();
-    }
+    if (!scene::has_geometry(object.shape)) return nearest;
     const auto transform = object.shape == scene::Shape::Mesh ? scene::geometry_transform(object, world) : world;
     const auto inverse = XMMatrixInverse(nullptr, transform);
     const auto direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);
     const auto scale = XMVectorGetX(XMVector3Length(direction));
     if (!(scale > 0) || !std::isfinite(scale)) {
-        return std::numeric_limits<float>::infinity();
+        return nearest;
     }
     Ray local;
     XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
     XMStoreFloat3(&local.direction, direction / scale);
     local.limit = ray.limit * scale;
     switch (object.shape) {
-        case scene::Shape::Box: return box_hit(local, object.size) / scale;
-        case scene::Shape::Column: return column_hit(local, object.size) / scale;
-        case scene::Shape::Mesh: return mesh_hit(local, *object.mesh) / scale;
+        case scene::Shape::Box: return std::min(nearest, box_hit(local, object.size) / scale);
+        case scene::Shape::Column: return std::min(nearest, column_hit(local, object.size) / scale);
+        case scene::Shape::Mesh:
+            if (object.resolved_primitives) {
+                for (const auto &primitive : *object.resolved_primitives) {
+                    nearest = std::min(nearest, mesh_hit(local, *primitive.mesh) / scale);
+                }
+            } else if (object.mesh) {
+                nearest = std::min(nearest, mesh_hit(local, *object.mesh) / scale);
+            }
+            break;
         case scene::Shape::PointLight:
         case scene::Shape::SpotLight:
         case scene::Shape::Group: break;
     }
-    return std::numeric_limits<float>::infinity();
+    return nearest;
 }
 
 } // namespace
@@ -185,6 +195,7 @@ ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::un
         return result;
     }
     auto &preview = result.preview.emplace(authored);
+    bool active_sun_hidden = false;
     std::size_t written = 0;
     for (std::size_t index = 0; index < preview.objects.size(); ++index) {
         if (!result.is_hidden(index)) {
@@ -192,10 +203,21 @@ ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::un
                 preview.objects[written] = std::move(preview.objects[index]);
             }
             ++written;
+        } else {
+            const auto id = preview.objects[index].id;
+            if (id == preview.active_camera) preview.active_camera = 0;
+            if (id == preview.active_environment) preview.active_environment = 0;
+            if (id == preview.active_sun) {
+                preview.active_sun = 0;
+                active_sun_hidden = true;
+            }
         }
     }
     preview.objects.resize(written);
-    if (sun_hidden) {
+    if (sun_hidden && preview.active_sun) {
+        const auto entity = std::ranges::find(preview.objects, preview.active_sun, &scene::SceneObject::id);
+        if (entity != preview.objects.end() && entity->components.light) entity->components.light->properties.intensity = 0;
+    } else if (sun_hidden || active_sun_hidden) {
         preview.directional_intensity = 0;
     }
     return result;

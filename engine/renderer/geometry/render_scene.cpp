@@ -7,6 +7,7 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/geometry/indexed_mesh.h"
 #include "engine/renderer/shadows/shadow_system.h"
+#include "engine/scene/components.h"
 
 #include <bit>
 #include <cmath>
@@ -54,7 +55,7 @@ bool same_instance_data(const InstanceData &left, const InstanceData &right) {
 }
 
 bool same_surface(const SceneInstance &left, const SceneInstance &right) {
-    return left.id == right.id && same_mesh(left, right);
+    return left.id == right.id && left.primitive == right.primitive && same_mesh(left, right);
 }
 
 bool same_gpu_material(const InstanceData &left, const InstanceData &right) {
@@ -175,15 +176,22 @@ void RenderScene::make_primitive_meshes() {
 
 ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool ray_queries, ShadowSystem &shadows) {
     const scene::SceneTransforms transforms(document);
+    const auto camera_near = scene::evaluate_scene_camera(document, transforms).near_distance_m;
     auto scene = build_scene(document, transforms);
     auto lights = build_lights(document, transforms);
-    scene::validate_environment(document.environment);
-    auto pending_environment = document.environment;
+    auto pending_environment = scene::scene_environment(document);
+    scene::validate_environment(pending_environment);
     const bool environment_changed = environment_ != pending_environment;
-    const bool environment_source_changed = environment_.source != document.environment.source;
+    const bool environment_source_changed = environment_.source != pending_environment.source ||
+                                            environment_.texture != pending_environment.texture ||
+                                            environment_.encoded != pending_environment.encoded;
     graphics::SampledTexture next_environment;
-    if (environment_source_changed && !document.environment.source.empty()) {
-        const auto image = platform::read_radiance_hdr(document.environment.source);
+    if (pending_environment.texture && !pending_environment.encoded) {
+        throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
+    }
+    if (environment_source_changed && (!pending_environment.source.empty() || pending_environment.encoded)) {
+        const auto image = pending_environment.encoded ? platform::decode_radiance_hdr(*pending_environment.encoded) :
+                           platform::read_radiance_hdr(pending_environment.source);
         next_environment = graphics::upload_hdr_texture(graphics_, image, L"Scene HDR environment");
     }
     auto local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
@@ -329,10 +337,11 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
         // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
         still_present.emplace();
         for (const auto &instance : scene.instances) {
-            const auto found = previous_surfaces_.find(instance.id);
+            const SurfaceKey key{instance.id, instance.primitive};
+            const auto found = previous_surfaces_.find(key);
             if (found != previous_surfaces_.end() && found->second.shape == instance.shape &&
                 found->second.mesh == instance.mesh) {
-                still_present->emplace(instance.id, found->second);
+                still_present->emplace(key, found->second);
             }
         }
     }
@@ -452,7 +461,7 @@ ScenePublication RenderScene::publish(const scene::SceneDocument &document, bool
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
 
-    shadows.publish(world_bounds_, scene.direction_to_light, document.camera.near_distance_m, casters_changed,
+    shadows.publish(world_bounds_, scene.direction_to_light, camera_near, casters_changed,
                     local_views_changed || (lights_changed && local_storage_changed));
     return {stats, radiance_changed, temporal_changed};
 }
@@ -482,7 +491,7 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned frame_slot) {
     }
     for (std::size_t i = 0; i < instances_.size(); ++i) {
         const auto &instance = instances_[i];
-        const auto previous = previous_surfaces_.find(instance.id);
+        const auto previous = previous_surfaces_.find({instance.id, instance.primitive});
         const bool has_previous = previous != previous_surfaces_.end();
         records[i] = {has_previous ? previous->second.transform : instance.transform,
                       {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
@@ -503,7 +512,7 @@ void RenderScene::finish_surface_frame() {
     next.reserve(instances_.size());
     for (const auto &instance : instances_) {
         if (instance.id != 0) {
-            next.emplace(instance.id, PreviousSurface{instance.shape, instance.mesh, instance.transform});
+            next.emplace(SurfaceKey{instance.id, instance.primitive}, PreviousSurface{instance.shape, instance.mesh, instance.transform});
         }
     }
     previous_surfaces_ = std::move(next);

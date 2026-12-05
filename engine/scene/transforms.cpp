@@ -1,5 +1,6 @@
 #include "engine/scene/document.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <format>
@@ -180,6 +181,9 @@ void remove_entity(SceneDocument &document, EntityId entity) {
         object.parent = parent;
     }
     document.objects.erase(document.objects.begin() + static_cast<std::ptrdiff_t>(row));
+    if (document.active_camera == entity) document.active_camera = 0;
+    if (document.active_environment == entity) document.active_environment = 0;
+    if (document.active_sun == entity) document.active_sun = 0;
 }
 
 void set_world_position(SceneDocument &document, EntityId entity, XMFLOAT3 position) {
@@ -214,6 +218,17 @@ Bounds object_bounds(const SceneObject &object) {
     return object_bounds(object, local_transform(object));
 }
 
+Bounds mesh_bounds(const assets::MeshAsset &mesh, FXMMATRIX transform) {
+    const auto minimum = XMLoadFloat3(&mesh.min);
+    const auto maximum = XMLoadFloat3(&mesh.max);
+    const auto center = minimum * .5f + maximum * .5f;
+    const auto half = maximum * .5f - minimum * .5f;
+    const auto extents = XMVectorAbs(transform.r[0]) * XMVectorGetX(half) +
+                         XMVectorAbs(transform.r[1]) * XMVectorGetY(half) +
+                         XMVectorAbs(transform.r[2]) * XMVectorGetZ(half);
+    return bounds_from_center(XMVector3TransformCoord(center, transform), extents);
+}
+
 Bounds object_bounds(const SceneObject &object, FXMMATRIX node_world) {
     if (!has_geometry(object.shape)) {
         return bounds_from_center(node_world.r[3], XMVectorReplicate(local_light_marker_radius));
@@ -225,21 +240,24 @@ Bounds object_bounds(const SceneObject &object, FXMMATRIX node_world) {
                              XMVectorAbs(transform.r[1]) * 0.5f;
         return bounds_from_center(center, extents);
     }
-    XMVECTOR center = XMVectorZero();
-    XMVECTOR half = XMVectorReplicate(0.5f);
+    if (object.resolved_primitives && !object.resolved_primitives->empty()) {
+        auto primitive = object.resolved_primitives->begin();
+        auto combined = mesh_bounds(*primitive->mesh, transform);
+        for (++primitive; primitive != object.resolved_primitives->end(); ++primitive) {
+            const auto bounds = mesh_bounds(*primitive->mesh, transform);
+            XMStoreFloat3(&combined.min, XMVectorMin(XMLoadFloat3(&combined.min), XMLoadFloat3(&bounds.min)));
+            XMStoreFloat3(&combined.max, XMVectorMax(XMLoadFloat3(&combined.max), XMLoadFloat3(&bounds.max)));
+        }
+        return combined;
+    }
     if (object.shape == Shape::Mesh) {
         if (!object.mesh) {
             throw std::invalid_argument("A mesh instance requires geometry bounds.");
         }
-        const auto minimum = XMLoadFloat3(&object.mesh->min);
-        const auto maximum = XMLoadFloat3(&object.mesh->max);
-        center = minimum * 0.5f + maximum * 0.5f;
-        half = maximum * 0.5f - minimum * 0.5f;
+        return mesh_bounds(*object.mesh, transform);
     }
-    const auto extents = XMVectorAbs(transform.r[0]) * XMVectorGetX(half) +
-                         XMVectorAbs(transform.r[1]) * XMVectorGetY(half) +
-                         XMVectorAbs(transform.r[2]) * XMVectorGetZ(half);
-    return bounds_from_center(XMVector3TransformCoord(center, transform), extents);
+    const auto extents = (XMVectorAbs(transform.r[0]) + XMVectorAbs(transform.r[1]) + XMVectorAbs(transform.r[2])) * .5f;
+    return bounds_from_center(transform.r[3], extents);
 }
 
 } // namespace tajs::scene
