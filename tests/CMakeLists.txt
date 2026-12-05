@@ -1,3 +1,8 @@
+# Keep Debug test symbols without creating an incremental linker database per executable.
+if(MSVC)
+    add_link_options("$<$<CONFIG:Debug>:/INCREMENTAL:NO>")
+endif()
+
 add_test(NAME renderer.warp_capture
     COMMAND TajsEngine --warp --size 320x180 --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
