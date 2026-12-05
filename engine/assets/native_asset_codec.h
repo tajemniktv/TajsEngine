@@ -4,7 +4,7 @@
 
 namespace tajs::assets {
 
-inline constexpr auto native_bulk_directory_name = L".tajs-bulk";
+inline constexpr auto native_bulk_directory_name = L"Bulk";
 
 struct NativeAssetMetadata {
     AssetId id;

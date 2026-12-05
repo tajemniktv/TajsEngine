@@ -12,7 +12,6 @@ constexpr std::array commands{
     EditorCommand{Save, L"Save level"},
     EditorCommand{SaveAs, L"Save level as..."},
     EditorCommand{SaveProject, L"Save project..."},
-    EditorCommand{OpenLab, L"Open Lab project"},
     EditorCommand{Undo, L"Undo"},
     EditorCommand{Redo, L"Redo"},
     EditorCommand{EditorSettings, L"Editor preferences"},

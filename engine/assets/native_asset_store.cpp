@@ -492,27 +492,29 @@ AssetRecord NativeAssetStore::load(AssetId id) const {
     return decode_entry(require(id));
 }
 
+AssetRecord NativeAssetStore::defer_entry(const NativeAssetEntry &entry) const {
+    const auto &metadata = entry.metadata;
+    // Capture the descriptor revision so undo snapshots survive later saves and moves.
+    auto load_payload = [manifest = read_current_manifest(entry), root = root_, path = entry.path] {
+        try {
+            return decode_native_asset(manifest, root).payload;
+        } catch (const std::exception &error) {
+            throw std::runtime_error("Could not load " + path_text(path) + ": " + error.what());
+        }
+    };
+    return {
+        .id = metadata.id, .name = metadata.name, .folder = folder_for(entry.path), .source = metadata.source,
+        .source_key = metadata.source_key, .revision = metadata.revision, .payload = {},
+        .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies,
+            metadata.composition_role, std::move(load_payload))
+    };
+}
+
 AssetDatabase NativeAssetStore::load_catalog() const {
     std::vector<AssetRecord> records;
     with_read_lock([&] {
         records.reserve(entries_.size());
-        for (const auto &entry : entries_) {
-            const auto &metadata = entry.metadata;
-            // Capture the descriptor revision so undo snapshots survive later saves and moves.
-            auto load_payload = [manifest = read_current_manifest(entry), root = root_, path = entry.path] {
-                try {
-                    return decode_native_asset(manifest, root).payload;
-                } catch (const std::exception &error) {
-                    throw std::runtime_error("Could not load " + path_text(path) + ": " + error.what());
-                }
-            };
-            records.push_back({
-                .id = metadata.id, .name = metadata.name, .folder = folder_for(entry.path), .source = metadata.source,
-                .source_key = metadata.source_key, .revision = metadata.revision, .payload = {},
-                .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies,
-                    metadata.composition_role, std::move(load_payload))
-            });
-        }
+        for (const auto &entry : entries_) records.push_back(defer_entry(entry));
     });
     return AssetDatabase::from_records(records);
 }
@@ -527,7 +529,7 @@ std::vector<AssetRecord> NativeAssetStore::load_closure(std::span<const AssetId>
         const auto id = pending[i];
         if (!id || !visited.insert(id).second) continue;
         const auto &entry = require(id);
-        records.push_back(decode_entry(entry));
+        records.push_back(defer_entry(entry));
         pending.insert(pending.end(), entry.metadata.dependencies.begin(), entry.metadata.dependencies.end());
     }
     return records;
@@ -580,7 +582,7 @@ void NativeAssetStore::write_locked(std::span<const NativeAssetWrite> assets,
     std::vector<AssetId> validate;
     for (const auto &edit : assets) {
         auto record = edit.record;
-        if (!record.id || !record.revision || !record.has_payload() || record.kind() == AssetKind::Level) {
+        if (!record.id || !record.revision || !record.has_payload()) {
             throw std::invalid_argument("A .tasset write requires a reusable asset, identity, and revision.");
         }
         if (removed.contains(record.id)) throw std::invalid_argument("An asset cannot be updated and deleted in the same transaction.");

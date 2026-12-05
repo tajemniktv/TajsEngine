@@ -1,9 +1,9 @@
 #include "engine/renderer/emitters/lights.h"
-#include "engine/renderer/geometry/scene.h"
-#include "engine/scene/document.h"
+#include "engine/scene/evaluated_world.h"
+#include "engine/scene/native_level.h"
+#include "engine/scene/primitive_authoring.h"
 
 #include <cmath>
-#include <fstream>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -33,10 +33,9 @@ void set_basis(SceneObject &object, FXMMATRIX matrix) {
     XMStoreFloat4x4(&object.local_basis, matrix);
 }
 
-SceneObject &add(SceneDocument &document, Shape shape, XMFLOAT3 position, EntityId parent = 0) {
+SceneObject &add(SceneDocument &document, XMFLOAT3 position, EntityId parent = 0) {
     auto &object = document.objects.emplace_back();
     object.id = allocate_entity_id(document);
-    object.shape = shape;
     object.position = position;
     object.parent = parent;
     return object;
@@ -45,34 +44,40 @@ SceneObject &add(SceneDocument &document, Shape shape, XMFLOAT3 position, Entity
 void verify_publication() {
     using namespace tajs::renderer;
     SceneDocument document;
-    auto &group = add(document, Shape::Group, {10, 20, 30});
+    auto &group = add(document, {10, 20, 30});
     const auto group_id = group.id;
     set_basis(group, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
 
-    auto &box = add(document, Shape::Box, {2, 1, -1}, group_id);
-    box.size = {1, 2, 4};
+    tajs::assets::AssetDatabase assets;
+    auto &box = add(document, {2, 1, -1}, group_id);
+    box.components.mesh_renderer = StaticMeshComponent{
+        .mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box),
+        .scale = {1, 2, 4},
+    };
     const auto box_id = box.id;
-    const auto spotlight_id = add(document, Shape::SpotLight, {0, 1, 0}, box_id).id;
-    document.objects.back().light.direction = {0, 0, 1};
-    document.objects.back().light.range = 8.25f;
+    auto &spot = add(document, {0, 1, 0}, box_id);
+    const auto spotlight_id = spot.id;
+    spot.components.light = LightComponent{.kind = LightKind::Spot};
+    spot.components.light->properties.direction = {0, 0, 1};
+    spot.components.light->properties.range = 8.25f;
     std::swap(document.objects.front(), document.objects.back());
 
     const SceneTransforms transforms(document);
     require(transforms.index(spotlight_id) == 0 && transforms.index(group_id) == 2,
             "Unordered scene rows must resolve to their stable entities.");
     near(transforms.position(1), {6, 23, 26}, "The child must inherit the parent's scaled rotation in world space.");
-    const auto published = build_scene(document, transforms);
-    require(published.instances.size() == 1 && published.instances.front().id == box_id,
+    const auto published = evaluate_world(document, assets);
+    require(published.sections.size() == 1 && published.sections.front().id == box_id,
             "Only drawable geometry should enter scene instances.");
-    near(published.min, {-2, 20, 25}, "The published minimum must bound transformed primitive geometry.");
-    near(published.max, {14, 26, 27}, "The published maximum must bound transformed primitive geometry.");
-    const auto lights = build_lights(document, transforms);
+    near(published.bounds.min, {-2, 20, 25}, "The published minimum must bound transformed primitive geometry.");
+    near(published.bounds.max, {14, 26, 27}, "The published maximum must bound transformed primitive geometry.");
+    const auto lights = build_lights(published);
     require(lights.size() == 2, "The group contributes no analytic lights.");
     near(lights.back().position, {6, 26, 26}, "Lights inherit the parent transform, excluding mesh dimensions.");
     near(lights.back().direction, {1, 0, 0}, "Spot directions use the inherited world rotation.");
     require(lights.back().range == 8.25f, "Hierarchy scaling must preserve the authored photometric range.");
 
-    const auto other_id = add(document, Shape::Group, {-10, 2, 4}).id;
+    const auto other_id = add(document, {-10, 2, 4}).id;
     set_basis(document.objects.back(), XMMatrixScaling(-2, 1, 3) * XMMatrixRotationZ(XM_PIDIV4));
     reparent(document, box_id, other_id);
     auto current = SceneTransforms(document);
@@ -103,71 +108,61 @@ void verify_publication() {
     near_matrix(SceneTransforms(document).world(0), removed.world(0), "Detaching must preserve the world transform.");
 }
 
-void write_fixture(const std::filesystem::path &path, std::string_view contents) {
-    std::ofstream output(path);
-    output << "camera 0 1 -9 0 0 0\nlight 0 1 0\n" << contents;
-    output.close();
-    require(static_cast<bool>(output), "Write test scene.");
-}
-
-void verify_scene_io(const std::filesystem::path &directory) {
-    std::filesystem::create_directories(directory);
-    const auto source = directory / "tree.scene";
-    write_fixture(source, "box 1 2 3 1 1 1 1 1 1 \"Child\" parent 17 id 42\n"
-                          "group 2 3 4 \"Root\" basis -2 0 0 0 3 0 0 0 4 id 17\n");
-    auto document = read_scene(source);
-    auto transforms = SceneTransforms(document);
+void verify_level_io() {
+    SceneDocument document;
+    document.objects = {{.name = "Child", .position = {1, 2, 3}, .id = 42, .parent = 17},
+                        {.name = "Root", .position = {2, 3, 4}, .id = 17}};
+    document.next_entity_id = 43;
+    set_basis(document.objects.back(), XMMatrixScaling(-2, 3, 4));
+    const SceneTransforms transforms(document);
     near(transforms.position(0), {0, 9, 16}, "Read parents and local bases before evaluating world position.");
-    require(document.next_entity_id == 43, "The ID allocator must remain above the hierarchy's authored IDs.");
-    const auto saved = directory / "roundtrip.scene";
-    {
-        std::ofstream output(saved);
-        write_scene(output, document, saved);
-    }
-    document = read_scene(saved);
-    require(document.objects.size() == 2 && document.objects.front().parent == 17 &&
-             document.objects.back().shape == Shape::Group, "Serialize the hierarchy and transform-only entities.");
-    near_matrix(SceneTransforms(document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
+    const auto id = tajs::assets::new_asset_id();
+    const auto saved = encode_native_level({id, "Tree", 1, document});
+    const auto reopened = decode_native_level(saved);
+    require(reopened.id == id && reopened.document.next_entity_id == 43 &&
+                reopened.document.objects.size() == 2 && reopened.document.objects.front().parent == 17,
+            "The serialized hierarchy must retain transform-only entities and its ID allocator.");
+    near_matrix(SceneTransforms(reopened.document).world(0), transforms.world(0),
+                "Hierarchy transforms must survive save and reopen.");
 
-    write_fixture(source, "box 1 2 3 4 5 6 1 1 1\n");
-    document = read_scene(source);
-    const auto &legacy = document.objects.front();
-    require(legacy.id == 1 && legacy.parent == 0 && XMMatrixIsIdentity(XMLoadFloat4x4(&legacy.local_basis)),
-            "Legacy scenes must attach to the root with their original transforms.");
-    near(SceneTransforms(document).position(0), {1, 2, 3}, "Legacy root placement must remain unchanged.");
-
-    for (const auto invalid : {"group 0 0 0 parent 19 id 2\n",
-                               "group 0 0 0 parent 1 id 2\ngroup 0 0 0\n",
-                               "group 0 0 0 parent 11 id 11\n",
-                               "group 0 0 0 parent 15 id 14\ngroup 0 0 0 parent 14 id 15\n",
-                               "group 0 0 0 basis 0 0 0 0 1 0 0 0 1 id 7\n"}) {
-        write_fixture(source, invalid);
+    const auto reject = [&](SceneDocument invalid) {
         bool rejected = false;
         try {
-            static_cast<void>(read_scene(source));
-        } catch (const std::runtime_error &) {
+            static_cast<void>(encode_native_level({id, "Invalid", 1, std::move(invalid)}));
+        } catch (const std::exception &) {
             rejected = true;
         }
         require(rejected, "Malformed hierarchy accepted.");
-    }
+    };
+    auto invalid = document;
+    invalid.objects.front().parent = 19;
+    reject(invalid);
+    invalid = document;
+    invalid.objects.front().parent = 42;
+    reject(invalid);
+    invalid = document;
+    invalid.objects.back().parent = 42;
+    reject(invalid);
+    invalid = document;
+    set_basis(invalid.objects.back(), XMMatrixScaling(0, 3, 4));
+    reject(invalid);
 }
 
 void verify_depth() {
     SceneDocument document;
     constexpr unsigned depth = 8192;
     for (unsigned row = 0; row < depth; ++row) {
-        add(document, Shape::Group, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
+        add(document, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
     }
     const SceneTransforms transforms(document);
     near(transforms.position(0), {0, 0, static_cast<float>(depth)}, "Deep graphs must evaluate without recursion.");
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int main() {
     try {
-        require(argc == 2, "Pass the test fixture directory.");
         verify_publication();
-        verify_scene_io(argv[1]);
+        verify_level_io();
         verify_depth();
         return 0;
     } catch (const std::exception &error) {

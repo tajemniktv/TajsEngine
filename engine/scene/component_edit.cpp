@@ -41,23 +41,18 @@ void edit_entity_component(SceneDocument &document, EntityId entity, ComponentOp
             throw std::invalid_argument("Attaching a script requires an authored source path.");
         }
         apply(parts.script, operation, ScriptComponent{source.empty() ? source : std::filesystem::absolute(source).lexically_normal()});
-    } else if (kind == "mesh-renderer") {
+    } else if (kind == "static-mesh") {
         if (operation == ComponentOperation::Activate || (operation == ComponentOperation::Attach && !reference)) {
-            throw std::invalid_argument("Attaching a mesh renderer requires a static mesh asset.");
+            throw std::invalid_argument("Attaching a Static Mesh component requires a Static Mesh asset.");
         }
         if (operation == ComponentOperation::Remove && !parts.mesh_renderer) return;
         if (operation == ComponentOperation::Attach && parts.mesh_renderer && parts.mesh_renderer->mesh == reference) return;
-        if (operation == ComponentOperation::Attach && is_local_light(object.shape) && !parts.light) {
-            const auto legacy_kind = object.shape == Shape::PointLight ? LightKind::Point : LightKind::Spot;
-            parts.light = LightComponent{legacy_kind, object.light};
+        if (operation == ComponentOperation::Attach && parts.mesh_renderer) {
+            parts.mesh_renderer->mesh = reference;
+            parts.mesh_renderer->materials.clear();
+        } else {
+            apply(parts.mesh_renderer, operation, StaticMeshComponent{reference, {}});
         }
-        apply(parts.mesh_renderer, operation, MeshRendererComponent{reference, {}});
-        object.shape = parts.mesh_renderer ? Shape::Mesh : Shape::Group;
-        object.mesh.reset();
-        object.resolved_primitives.reset();
-        object.mesh_source.clear();
-        object.mesh_basis = SceneObject{}.mesh_basis;
-        object.size = {1, 1, 1};
     } else if (kind == "point-light" || kind == "spot-light" || kind == "directional-light") {
         const auto type = kind == "point-light" ? LightKind::Point : kind == "spot-light" ? LightKind::Spot : LightKind::Directional;
         if (operation == ComponentOperation::Activate && (!parts.light || parts.light->kind != LightKind::Directional ||
@@ -67,7 +62,6 @@ void edit_entity_component(SceneDocument &document, EntityId entity, ComponentOp
         LocalLight properties;
         if (type == LightKind::Directional) properties.intensity = default_directional_intensity;
         apply(parts.light, operation, LightComponent{type, properties});
-        if (operation == ComponentOperation::Attach && is_local_light(object.shape)) object.shape = Shape::Group;
         if (document.active_sun == entity && (!parts.light || parts.light->kind != LightKind::Directional)) document.active_sun = 0;
         if (operation == ComponentOperation::Activate) document.active_sun = entity;
     } else {

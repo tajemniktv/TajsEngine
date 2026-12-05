@@ -163,10 +163,6 @@ FrameOptions frame_options(const scene::RenderSettings &settings) {
             .probe_strength = settings.probe_strength};
 }
 
-SceneUploadStats Renderer::set_scene(const scene::SceneDocument &document, bool ray_queries) {
-    return set_world(scene::evaluate_world(document), ray_queries);
-}
-
 SceneUploadStats Renderer::set_world(scene::EvaluatedWorld world, bool ray_queries) {
     const auto published = scene_.publish(std::move(world), ray_queries, shadows_);
     if (published.radiance_changed || published.temporal_changed) {

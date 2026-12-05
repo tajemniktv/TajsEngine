@@ -1,5 +1,5 @@
 #include "engine/assets/primitive_mesh.h"
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
 
 #include <algorithm>
 #include <array>
@@ -7,6 +7,7 @@
 #include <fstream>
 #include <format>
 #include <iostream>
+#include <iterator>
 #include <numbers>
 #include <stdexcept>
 #include <string_view>
@@ -49,6 +50,12 @@ private:
     std::filesystem::path path_;
 };
 
+auto read_environment(const std::filesystem::path &path) {
+    std::ifstream input(path, std::ios::binary);
+    if (!input) throw std::runtime_error("Could not read the HDR fixture.");
+    return std::make_shared<const std::vector<std::uint8_t>>(std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>());
+}
+
 void check_shape(const platform::LinearImage &capture) {
     require(capture.width == width && capture.height == height && capture.pixels.size() == width * height * 4,
             "Reference readback must be screen-sized RGBA float data.");
@@ -68,35 +75,34 @@ void check_pixel(const platform::LinearImage &capture, unsigned x, unsigned y, R
     require(pixel[3] == 1.0f, "Reference output must carry opaque alpha.");
 }
 
-scene::SceneObject &add_patch(scene::SceneDocument &document) {
-    auto &patch = document.objects.emplace_back();
-    patch.id = scene::allocate_entity_id(document);
-    patch.size = {4, 4, 0.1f};
+scene::EvaluatedStaticMeshSection &add_patch(scene::EvaluatedWorld &document) {
+    auto &patch = document.sections.emplace_back(test::section(document.sections.size() + 1));
+    test::set_scale(patch, {4, 4, 0.1f});
     return patch;
 }
 
-renderer::FrameOptions reference_options(const scene::SceneDocument &document) {
-    auto frame = renderer::frame_options(document.render_settings);
+renderer::FrameOptions reference_options() {
+    renderer::FrameOptions frame;
     frame.output = renderer::Output::PathReference;
     return frame;
 }
 
 void verify_direct(renderer::Renderer &viewer) {
     constexpr double pi = std::numbers::pi_v<double>;
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.direction_to_light = {0, 0, -1};
-    document.directional_color = {1, 1, 1};
-    document.directional_intensity = 10;
+    document.sun.direction_to_light = {0, 0, -1};
+    document.sun.color = {1, 1, 1};
+    document.sun.illuminance = 10;
     auto &patch = add_patch(document);
     patch.material.base_color = {1, 1, 1};
     patch.material.roughness = 1;
     patch.material.metallic = 1;
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_bounces = 1;
     frame.reference_samples = 1;
     const auto capture = [&] {
-        viewer.set_scene(document, true);
+        test::publish(viewer, document, true);
         viewer.draw(document.camera, frame);
         return viewer.capture_linear(frame.output);
     };
@@ -107,13 +113,12 @@ void verify_direct(renderer::Renderer &viewer) {
     const auto perpendicular = static_cast<float>(10 / (4 * pi));
     check_center(perpendicular, 0.001f);
 
-    document.directional_intensity = 0;
-    auto &point = document.objects.emplace_back();
-    point.id = scene::allocate_entity_id(document);
-    point.shape = scene::Shape::PointLight;
+    document.sun.illuminance = 0;
+    auto &point = document.local_lights.emplace_back();
+    point.entity = 2;
     point.position = {2, 0, -2.05f};
-    point.light.range = 20;
-    point.light.intensity = 80;
+    point.properties.range = 20;
+    point.properties.intensity = 80;
     // 80 cd / (2^2 + 2^2) = 10 lx perpendicular to the ray. A 45-degree
     // receiver and the rough GGX lobe give the remaining normal and masking terms.
     const double incidence_cosine = std::sqrt(0.5);
@@ -122,34 +127,33 @@ void verify_direct(renderer::Renderer &viewer) {
     point.position = {4, 0, -4.05f};
     check_center(point_expected / 4, 0.008f);
 
-    auto &blocker = document.objects.emplace_back();
-    blocker.id = scene::allocate_entity_id(document);
-    blocker.position = {1, 0, -1.05f};
-    blocker.size = {0.35f, 0.5f, 0.35f};
+    auto &blocker = document.sections.emplace_back(test::section(document.sections.size() + 1));
+    test::set_translation(blocker, {1, 0, -1.05f});
+    test::set_scale(blocker, {0.35f, 0.5f, 0.35f});
     check_center(0, 0.0001f);
-    document.objects[1].light.shadows = false;
+    document.local_lights.front().properties.shadows = false;
     check_center(point_expected / 4, 0.008f);
 }
 
 void verify_primary_projection(renderer::Renderer &viewer, const std::filesystem::path &environment) {
-    scene::SceneDocument document;
-    document.directional_intensity = 0;
-    document.environment.source = environment;
+    auto document = test::world();
+    document.sun.illuminance = 0;
+    document.environment.encoded = read_environment(environment);
     document.environment.strength = 0;
     document.camera.position = {10'000, -10'000, -6};
     document.camera.near_distance_m = 0.001f;
     document.camera.far_distance_m = 100'000;
     auto &patch = add_patch(document);
-    patch.position = {10'000, -10'000, 0};
+    test::set_translation(patch, {10'000, -10'000, 0});
     patch.material.emission = {2, 3, 5};
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_bounces = 1;
     frame.reference_samples = 2;
     const auto check_center = [&](Rgb expected) {
         viewer.draw(document.camera, frame);
         check_pixel(viewer.capture_linear(frame.output), width / 2, height / 2, expected);
     };
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     check_center({2, 3, 5});
     document.camera.far_distance_m = 3;
     check_center({0, 0, 0});
@@ -161,11 +165,11 @@ void verify_primary_projection(renderer::Renderer &viewer, const std::filesystem
 
 void verify_shading_normal(renderer::Renderer &viewer) {
     constexpr double pi = std::numbers::pi_v<double>;
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.direction_to_light = {1, 0, -1};
-    document.directional_color = {1, 1, 1};
-    document.directional_intensity = 10;
+    document.sun.direction_to_light = {1, 0, -1};
+    document.sun.color = {1, 1, 1};
+    document.sun.illuminance = 10;
     auto mesh = std::make_shared<assets::MeshAsset>();
     mesh->vertices = {{{-10, -10, 0}, {0.8f, 0, -0.6f}},
                       {{0, 10, 0}, {0, 0, -1}},
@@ -173,16 +177,15 @@ void verify_shading_normal(renderer::Renderer &viewer) {
     mesh->indices = {0, 1, 2};
     mesh->min = {-10, -10, 0};
     mesh->max = {10, 10, 0};
-    auto &object = document.objects.emplace_back();
-    object.id = scene::allocate_entity_id(document);
-    object.shape = scene::Shape::Mesh;
+    auto &object = document.sections.emplace_back(test::section(1));
+    object.authored_outward_normals = false;
     object.mesh = mesh;
     object.material.base_color = {1, 1, 1};
     object.material.roughness = 1;
     object.material.metallic = 1;
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_bounces = 1;
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     viewer.draw(document.camera, frame);
     // The center's barycentrics are [1/4, 1/2, 1/4]. The resulting normal is
     // normalize([0.4, 0, -0.8]), even though the geometric normal is [0, 0, -1].
@@ -194,17 +197,17 @@ void verify_shading_normal(renderer::Renderer &viewer) {
 }
 
 void verify_volume_attenuation(renderer::Renderer &viewer) {
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.directional_intensity = 0;
+    document.sun.illuminance = 0;
     auto &emitter = add_patch(document);
-    emitter.position.z = 5.0f;
-    emitter.size = {12.0f, 12.0f, 0.1f};
+    emitter.transform._43 = 5.0f;
+    test::set_scale(emitter, {12.0f, 12.0f, 0.1f});
     emitter.material.emission = {4, 2, 1};
 
     const auto add_volume = [&](float depth, DirectX::XMFLOAT3 color) {
         auto &volume = add_patch(document);
-        volume.size = {depth + 6.0f, depth + 6.0f, depth};
+        test::set_scale(volume, {depth + 6.0f, depth + 6.0f, depth});
         volume.material.base_color = {1, 1, 1};
         volume.material.transmission = 1;
         volume.material.index_of_refraction = 1;
@@ -212,11 +215,11 @@ void verify_volume_attenuation(renderer::Renderer &viewer) {
         volume.material.attenuation_color = color;
         volume.material.attenuation_distance_m = 2;
     };
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_samples = 1;
     frame.reference_bounces = 5;
     const auto check_center = [&](Rgb expected) {
-        viewer.set_scene(document, true);
+        test::publish(viewer, document, true);
         viewer.draw(document.camera, frame);
         check_pixel(viewer.capture_linear(frame.output), width / 2, height / 2, expected, 0.003f);
     };
@@ -225,7 +228,7 @@ void verify_volume_attenuation(renderer::Renderer &viewer) {
     // the box, so Beer attenuation equals the authored color at that distance.
     check_center({1, 1, 1});
 
-    document.objects[1].size.z = 4;
+    document.sections[1].transform._33 = 4;
     check_center({0.25f, 0.5f, 1});
 
     add_volume(2, {1, 0.5f, 0.25f});
@@ -236,7 +239,7 @@ void verify_volume_attenuation(renderer::Renderer &viewer) {
     constexpr unsigned nested_height = 24;
     viewer.resize(nested_width, nested_height);
     frame.reference_samples = 64;
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     for (unsigned pass = 0; pass < frame.reference_samples; ++pass) {
         viewer.draw(document.camera, frame);
     }
@@ -249,10 +252,10 @@ void verify_volume_attenuation(renderer::Renderer &viewer) {
 }
 
 void verify_diffuse_volume(renderer::Renderer &viewer, const std::filesystem::path &environment) {
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.directional_intensity = 0;
-    document.environment.source = environment;
+    document.sun.illuminance = 0;
+    document.environment.encoded = read_environment(environment);
     document.environment.strength = 0.5f;
 
     auto mesh = std::make_shared<assets::MeshAsset>();
@@ -265,20 +268,20 @@ void verify_diffuse_volume(renderer::Renderer &viewer, const std::filesystem::pa
         mesh->indices.insert(mesh->indices.end(), {vertex, vertex + 2, vertex + 1});
     }
     auto &slab = add_patch(document);
-    slab.shape = scene::Shape::Mesh;
+    slab.authored_outward_normals = false;
     slab.mesh = std::move(mesh);
-    slab.size = {200.0f, 200.0f, 2.0f};
+    test::set_scale(slab, {200.0f, 200.0f, 2.0f});
     slab.material.double_sided = false;
     slab.material.index_of_refraction = 1.0f;
     slab.material.specular_factor = 0.0f;
     slab.material.diffuse_transmission = 1.0f;
     slab.material.thickness_m = 0.1f;
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_samples = 1;
     frame.reference_bounces = 3;
 
     const auto capture = [&] {
-        viewer.set_scene(document, true);
+        test::publish(viewer, document, true);
         viewer.draw(document.camera, frame);
         return viewer.capture_linear(frame.output);
     };
@@ -303,23 +306,23 @@ void verify_indirect(renderer::Renderer &viewer, const std::filesystem::path &en
     constexpr unsigned size = 32;
     constexpr unsigned sample_count = 128;
     viewer.resize(size, size);
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.directional_intensity = 0;
-    document.environment.source = environment;
+    document.sun.illuminance = 0;
+    document.environment.encoded = read_environment(environment);
     document.environment.strength = 0.5f;
     for (unsigned metal = 0; metal < 2; ++metal) {
         auto &patch = add_patch(document);
-        patch.position.x = metal ? 4.0f : -4.0f;
-        patch.size = {8, 16, 0.1f};
+        patch.transform._41 = metal ? 4.0f : -4.0f;
+        test::set_scale(patch, {8, 16, 0.1f});
         patch.material.base_color = {1, 1, 1};
         patch.material.roughness = 1;
         patch.material.metallic = static_cast<float>(metal);
     }
-    auto frame = reference_options(document);
+    auto frame = reference_options();
     frame.reference_bounces = 1;
     frame.reference_samples = sample_count;
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     viewer.draw(document.camera, frame);
     check_pixel(viewer.capture_linear(frame.output), size / 2, size / 2, {0, 0, 0});
 
@@ -376,15 +379,13 @@ void verify_indirect(renderer::Renderer &viewer, const std::filesystem::path &en
             "Replaying the same camera and scene must exactly reproduce the scene-linear mean on one backend.");
 }
 
-void verify_lab_material_check(renderer::Renderer &viewer, const std::filesystem::path &assets) {
-    const auto project = scene::read_project(assets / "lab.tajsproject");
-    const auto fixture = std::filesystem::absolute(assets / "material-checks.scene").lexically_normal();
-    require(std::ranges::find(project.scenes, fixture) != project.scenes.end(),
-            "The packaged Lab must offer the material checks scene.");
-    const auto document = scene::read_scene(fixture);
-    const auto frame = reference_options(document);
+void verify_lab_material_check(renderer::Renderer &viewer) {
+    const auto fixture = scene::open_level(test::lab_level("MaterialChecks.tlevel"));
+    const auto document = scene::evaluate_world(fixture.document, fixture.assets);
+    auto frame = renderer::frame_options(fixture.document.render_settings);
+    frame.output = renderer::Output::PathReference;
     viewer.resize(width, height);
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
         viewer.draw(document.camera, frame);
     }
@@ -400,21 +401,20 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
 
-    scene::SceneDocument document;
-    document.directional_intensity = 0;
+    auto document = test::world();
+    document.sun.illuminance = 0;
     document.camera.position = {0, 0, -6};
     auto &patch = add_patch(document);
     patch.material.emission = {2.5f, 0.5f, 0.125f};
-    document.render_settings.reference_bounces = 1;
-    document.render_settings.reference_samples = 4;
-
-    auto frame = reference_options(document);
+    auto frame = reference_options();
+    frame.reference_bounces = 1;
+    frame.reference_samples = 4;
     // Exposure applies only to the display preview.
     frame.exposure_ev = 1.5f;
     const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
     const auto draw = [&] { viewer.draw(document.camera, frame); };
 
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Initial reference history must be empty.");
     draw();
     require(viewer.path_samples() == 1, "The first draw should add one path sample.");
@@ -430,9 +430,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     check_shape(accumulated);
     check_pixel(accumulated, width / 2, height / 2, {2.5f, 0.5f, 0.125f});
 
-    auto &emission = document.objects.front().material.emission;
+    auto &emission = document.sections.front().material.emission;
     emission = {0.25f, 1.25f, 3.0f};
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "An authored material edit should invalidate path history.");
     draw();
     require(viewer.path_samples() == 1, "A material edit should start a new running mean.");
@@ -446,11 +446,11 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     check_pixel(capture(), width / 2, height / 2, {0.25f, 1.25f, 3.0f});
 
     const EnvironmentFixture environment;
-    document.objects.clear();
-    document.environment.source = environment.path();
+    document.sections.clear();
+    document.environment.encoded = read_environment(environment.path());
     document.environment.strength = 0.5f;
     document.environment.yaw_degrees = 37.0f;
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Replacing geometry and environment should reset the path mean.");
     draw();
     draw();
@@ -466,7 +466,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     verify_volume_attenuation(viewer);
     verify_diffuse_volume(viewer, environment.path());
     verify_indirect(viewer, environment.path());
-    verify_lab_material_check(viewer, assets);
+    verify_lab_material_check(viewer);
 }
 
 } // namespace

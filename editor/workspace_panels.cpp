@@ -13,10 +13,7 @@
 
 namespace tajs::editor {
 using namespace ui;
-using scene::MaterialProperty;
-using scene::MaterialPropertyKind;
 using scene::MaterialPropertyRange;
-using scene::MaterialPropertyUnit;
 
 namespace {
 
@@ -45,19 +42,12 @@ std::uint64_t read_budget(std::wstring_view value, std::uint64_t original) {
     return static_cast<std::uint64_t>(bytes);
 }
 
-constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
-constexpr std::array shape_names{L"Box", L"Column", L"Mesh", L"Point light", L"Spotlight", L"Group"};
-
 const scene::LocalLight *light_properties(const scene::SceneObject &object) {
-    if (object.components.light) return &object.components.light->properties;
-    return scene::is_local_light(object.shape) ? &object.light : nullptr;
+    return object.components.light ? &object.components.light->properties : nullptr;
 }
 
 std::optional<scene::LightKind> light_kind(const scene::SceneObject &object) {
-    if (object.components.light) return object.components.light->kind;
-    if (object.shape == scene::Shape::PointLight) return scene::LightKind::Point;
-    if (object.shape == scene::Shape::SpotLight) return scene::LightKind::Spot;
-    return std::nullopt;
+    return object.components.light ? std::optional(object.components.light->kind) : std::nullopt;
 }
 
 const wchar_t *entity_kind_name(const scene::SceneObject &object) {
@@ -68,13 +58,22 @@ const wchar_t *entity_kind_name(const scene::SceneObject &object) {
     }
     if (object.components.camera) return L"Camera";
     if (object.components.environment) return L"Environment";
-    return shape_names[static_cast<unsigned>(object.shape)];
+    return L"Entity";
 }
 constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference", L"Camera"};
 constexpr std::array field_names{
-    L"Name", L"X", L"Y", L"Z", L"Width", L"Height", L"Depth", L"Roughness", L"Metallic",
+    L"Name", L"X", L"Y", L"Z", L"Width", L"Height", L"Depth",
     L"Red", L"Green", L"Blue", L"Intensity", L"Range",
     L"Direction X", L"Direction Y", L"Direction Z", L"Inner angle", L"Outer angle"
+};
+constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> field_properties{
+    "name",
+    scene::local_position_properties[0], scene::local_position_properties[1], scene::local_position_properties[2],
+    scene::mesh_scale_properties[0], scene::mesh_scale_properties[1], scene::mesh_scale_properties[2],
+    scene::light_color_properties[0], scene::light_color_properties[1], scene::light_color_properties[2],
+    "light.intensity", "light.range",
+    scene::light_direction_properties[0], scene::light_direction_properties[1], scene::light_direction_properties[2],
+    "light.inner_angle", "light.outer_angle"
 };
 constexpr std::array stage_names{
     L"Culling", L"Shadow map", L"Surface", L"Visibility", L"Ambient occlusion", L"Diffuse probes",
@@ -88,10 +87,6 @@ std::wstring color_code(DirectX::XMFLOAT3 color) {
         return static_cast<unsigned>(std::lround(display * 255));
     };
     return std::format(L"#{:02X}{:02X}{:02X}", convert(color.x), convert(color.y), convert(color.z));
-}
-
-Color display_swatch(const std::wstring &hex) {
-    return ui::rgb(static_cast<unsigned>(std::wcstoul(hex.c_str() + 1, nullptr, 16)));
 }
 
 std::wstring level_label(core::LogLevel level) {
@@ -118,11 +113,9 @@ void Workspace::State::refresh_outliner() {
     request();
 }
 
-void Workspace::set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden) {
+void Workspace::set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden) {
     auto &s = *state_;
     s.outliner.clear();
-    s.scene_textures.clear();
-    s.reveal_texture.reset();
     s.asset_references.clear();
     s.active_camera_entity = document.active_camera;
     s.active_environment_entity = document.active_environment;
@@ -130,29 +123,18 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
     for (const auto &object : document.objects) {
         for (const auto id : scene::entity_asset_references(object)) s.asset_references.emplace_back(id, object.id);
     }
-    s.outliner.reserve(document.objects.size() + 1);
-    if (!document.active_sun) s.outliner.push_back({0, light_selection, 0, L"Directional light", std::nullopt, {}, sun_hidden});
+    s.outliner.reserve(document.objects.size());
     for (const auto &entry : scene_outliner(document)) {
         const auto &object = document.objects[entry.object];
         auto title = object.name.empty() ? std::wstring(entity_kind_name(object)) + L" " + std::to_wstring(entry.object + 1) : wide(object.name);
-        if (scene::has_geometry(object.shape) && !object.components.mesh_renderer) {
-            for (unsigned i = first_texture_property; i < scene::material_property_count; ++i) {
-                const auto property = static_cast<MaterialProperty>(i);
-                if (!scene::material_texture(object, property).image) continue;
-                const auto &source = scene::material_texture_source(object, property);
-                s.scene_textures.push_back({object.id, static_cast<int>(entry.object), i,
-                    source.empty() ? L"Embedded image" : source.filename().wstring(),
-                    std::format(L"{} \u00b7 {}", title, scene::material_properties[i].label)});
-            }
-        }
-        auto icon_shape = std::optional(object.shape);
-        if (!scene::has_geometry(object.shape)) {
-            if (const auto kind = light_kind(object)) {
-                if (*kind == scene::LightKind::Directional) icon_shape.reset();
-                else icon_shape = *kind == scene::LightKind::Spot ? scene::Shape::SpotLight : scene::Shape::PointLight;
-            }
-        }
-        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), icon_shape, object.material.base_color,
+        auto glyph = State::Icon::Group;
+        if (object.components.mesh_renderer) glyph = State::Icon::Mesh;
+        else if (const auto kind = light_kind(object)) {
+            glyph = *kind == scene::LightKind::Directional ? State::Icon::Sun :
+                    *kind == scene::LightKind::Spot ? State::Icon::Spot : State::Icon::Light;
+        } else if (object.components.camera) glyph = State::Icon::Camera;
+        else if (object.components.environment) glyph = State::Icon::Globe;
+        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), glyph,
                               entry.object < hidden.size() && hidden[entry.object] != 0});
     }
     s.refresh_outliner();
@@ -201,7 +183,7 @@ void Workspace::State::build_outliner(Item &root, Box b) {
     style_button(filter, Icon::Filter, outliner_filter != OutlinerFilter::All, true);
     tooltips[filter.id] = filter.label;
 
-    auto &scene_root = button(dock, "outliner.root", {8, 72, b.width - 16, 27}, L"Scene", [this] {
+    auto &scene_root = button(dock, "outliner.root", {8, 72, b.width - 16, 27}, L"Level", [this] {
         expand_objects = !expand_objects;
         outliner_y = 0;
         request();
@@ -230,17 +212,16 @@ void Workspace::State::build_outliner(Item &root, Box b) {
     const Box view{6, 102, b.width - 17, std::max(0.0f, b.height - 145)};
     const auto count_rows = expand_objects ? shown : 0;
     const float content = static_cast<float>(count_rows) * row_height;
-    auto &list = scroll(dock, "outliner.entities", view, L"Scene hierarchy", outliner_y, content);
+    auto &list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", outliner_y, content);
     list.role = Role::Tree;
     if (expand_objects && shown == 0) label(list, "outliner.empty", {18, 0, view.width - 26, row_height}, L"No matching objects", muted);
     const auto range = visible_items(count_rows, row_height, outliner_y, view.height);
-    constexpr std::array icons{Icon::Box, Icon::Box, Icon::Mesh, Icon::Light, Icon::Spot, Icon::Group};
     for (std::size_t i = range.begin; i < range.end; ++i) {
         const auto &row = outliner[visible_objects[i]];
         const float y = static_cast<float>(i) * row_height - outliner_y;
         const auto inset = 15.0f + std::clamp(std::min(row.depth, 9U) * 12.0f, 0.0f, std::max(0.0f, view.width - 115));
         const auto select = [this, index = row.object, id = row.entity](Action action) {
-            send({action, index, {}, 0, id}, true);
+            send({.action = action, .index = index, .entity = id}, true);
         };
         auto &widget = button(list, key("outliner.entity", row.entity), {inset, y, view.width - inset, row_height - 2},
                               row.name, [select] { select(Action::SelectObject); }, true, selection == row.object,
@@ -275,7 +256,7 @@ void Workspace::State::build_outliner(Item &root, Box b) {
             }
             return handler(self, event);
         };
-        const auto glyph = row.shape ? icons[static_cast<unsigned>(*row.shape)] : Icon::Sun;
+        const auto glyph = row.glyph;
         widget.on_paint = [current = selection == row.object, glyph](const Item &self, DrawList &out) {
             const auto b = self.bounds;
             if (current || self.hovered || self.focused) surface(out, b, current ? selected : field, current || self.focused);
@@ -313,23 +294,21 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const auto distance = [&s](float value) { return scene::format_distance_meters(value, s.meters); };
     const auto n = State::number;
     if (object) put(Field::Name, wide(object->name));
-    const auto position = object ? object->position : document.direction_to_light;
-    put(Field::X, object ? distance(position.x) : n(position.x));
-    put(Field::Y, object ? distance(position.y) : n(position.y));
-    put(Field::Z, object ? distance(position.z) : n(position.z));
     if (object) {
-        const bool mesh = object->shape == scene::Shape::Mesh;
-        put(Field::Width, mesh ? n(object->size.x) : distance(object->size.x));
-        put(Field::Height, mesh ? n(object->size.y) : distance(object->size.y));
-        put(Field::Depth, mesh ? n(object->size.z) : distance(object->size.z));
+        put(Field::X, distance(object->position.x));
+        put(Field::Y, distance(object->position.y));
+        put(Field::Z, distance(object->position.z));
+        if (const auto &mesh = object->components.mesh_renderer) {
+            put(Field::Width, n(mesh->scale.x));
+            put(Field::Height, n(mesh->scale.y));
+            put(Field::Depth, n(mesh->scale.z));
+        }
     }
-    const auto *light = object ? light_properties(*object) : nullptr;
-    const auto color = light ? light->color : document.directional_color;
-    put(Field::LightRed, n(color.x));
-    put(Field::LightGreen, n(color.y));
-    put(Field::LightBlue, n(color.z));
-    put(Field::LightIntensity, n(light ? light->intensity : document.directional_intensity));
-    if (light) {
+    if (const auto *light = object ? light_properties(*object) : nullptr) {
+        put(Field::LightRed, n(light->color.x));
+        put(Field::LightGreen, n(light->color.y));
+        put(Field::LightBlue, n(light->color.z));
+        put(Field::LightIntensity, n(light->intensity));
         put(Field::LightRange, distance(light->range));
         put(Field::LightDirectionX, n(light->direction.x));
         put(Field::LightDirectionY, n(light->direction.y));
@@ -369,36 +348,17 @@ void Workspace::State::build_details(Item &root, Box b) {
         return;
     }
     const auto entity = object ? object->id : 0;
-    const bool mesh = object && object->shape == scene::Shape::Mesh;
+    const bool mesh = object && object->components.mesh_renderer.has_value();
     const auto kind = object ? light_kind(*object) : std::nullopt;
     const auto *light = object ? light_properties(*object) : nullptr;
-    const bool legacy_sun = selection == light_selection;
     const bool directional = kind == scene::LightKind::Directional;
     const bool local_light = kind && !directional;
     const bool spot = kind == scene::LightKind::Spot;
-    const bool geometry = object && scene::has_geometry(object->shape);
-    const auto section_id = [this](MaterialProperty property) {
-        const auto index = static_cast<unsigned>(property);
-        if (scene::material_properties[index].kind == MaterialPropertyKind::Texture) return 5U;
-        switch (property) {
-            case MaterialProperty::BaseColor: case MaterialProperty::Roughness: case MaterialProperty::Metallic:
-            case MaterialProperty::NormalScale: case MaterialProperty::OcclusionStrength:
-            case MaterialProperty::Opacity: case MaterialProperty::AlphaCutoff: case MaterialProperty::DoubleSided:
-            case MaterialProperty::Unlit: case MaterialProperty::Emission: return 3U;
-            default: return 4U;
-        }
-    };
     constexpr float row = 28;
-    constexpr float texture_row = 37;
     constexpr float disclosure = 33;
-    constexpr float material_banner = 47;
     constexpr float identity = 32;
     const auto light_rows = 2 + int(local_light) + int(light != nullptr) + int(directional || spot) + 2 * int(spot);
-    std::array<float, 6> body{row, row, row * light_rows};
-    for (unsigned i = 0; i < scene::material_property_count; ++i) {
-        const auto &property = scene::material_properties[i];
-        body[section_id(static_cast<MaterialProperty>(i))] += property.kind == MaterialPropertyKind::Texture ? texture_row : row;
-    }
+    const std::array<float, 3> body{row, row, row * light_rows};
     const auto section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0f); };
     const auto *mesh_record = object && object->components.mesh_renderer
         ? native_assets.find(object->components.mesh_renderer->mesh) : nullptr;
@@ -407,26 +367,21 @@ void Workspace::State::build_details(Item &root, Box b) {
         ? row * static_cast<float>(asset_mesh->slots.size() + 1 + scene::static_mesh_properties.size()) + 6 : 0;
     const float components_height = object ? entity_components_height(*object) : 0;
     float extent = identity + section_height(0) + components_height + slots_height;
-    if (geometry) extent += section_height(1);
-    if (geometry && !asset_mesh) extent += material_banner + section_height(3) + section_height(4) + section_height(5);
-    if (legacy_sun || light) extent += section_height(2);
-    const Box view{10, 42, b.width - 22, std::max(0.0f, b.height - (geometry ? 79 : 48))};
-    if (geometry && reveal_texture && reveal_texture->first == entity) {
-        const auto textures_y = identity + components_height + slots_height + section_height(0) + section_height(1) +
-                                material_banner + section_height(3) + section_height(4);
-        const auto property_y = textures_y + disclosure + (reveal_texture->second - first_texture_property) * texture_row;
-        details_y = std::max(textures_y, property_y - view.height * .35f);
-        reveal_texture.reset();
-    }
+    if (mesh) extent += section_height(1);
+    if (light) extent += section_height(2);
+    const Box view{10, 42, b.width - 22, std::max(0.0f, b.height - 48)};
     auto &list = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
     const float w = view.width - 8;
     float y = -details_y;
-    const auto tag = legacy_sun ? L"Directional light" : entity_kind_name(*object);
+    const auto tag = entity_kind_name(*object);
     const auto property_field = [&](Field id, Box b, std::wstring title = {}) {
         const auto index = static_cast<unsigned>(id);
         if (title.empty()) title = field_names[index];
         edit_field(list, key("details.field", index), b, std::move(title), fields[index],
-                   [this, entity, index](std::wstring value) { send({Action::CommitField, static_cast<int>(index), std::move(value), 0, entity}, true); });
+                   [this, entity, index](std::wstring value) {
+                       send_asset({.action = AssetAction::SetEntityProperty, .property = std::string(field_properties[index]),
+                                   .value = std::move(value), .entity = entity});
+                   });
     };
     if (object) {
         const float tag_width = std::clamp(TextLine(tag, 24).width() + 14.0f, 48.0f, w * .50f);
@@ -484,23 +439,27 @@ void Workspace::State::build_details(Item &root, Box b) {
         }
         y += row;
     };
-    if (section(0, legacy_sun ? L"Direction" : object && object->parent != 0 ? L"Local position" : L"Transform")) {
-        three_fields({Field::X, Field::Y, Field::Z}, legacy_sun ? L"Direction" : L"Position");
+    if (section(0, object->parent != 0 ? L"Local position" : L"Transform")) {
+        three_fields({Field::X, Field::Y, Field::Z}, L"Position");
     }
-    if (geometry && section(1, mesh ? L"Scale" : L"Dimensions")) {
-        three_fields({Field::Width, Field::Height, Field::Depth}, mesh ? L"Scale" : L"Size", object->shape != scene::Shape::Column);
+    if (mesh && section(1, L"Scale")) {
+        three_fields({Field::Width, Field::Height, Field::Depth}, L"Scale");
     }
-    if ((legacy_sun || light) && section(2, L"Lighting")) {
+    if (light && section(2, L"Lighting")) {
         const auto light_row = [&](Field id, std::wstring title) {
             label(list, key("light.label", static_cast<unsigned>(id)), {3, y, w * .56f, 25}, title);
             property_field(id, {w * .57f, y, w * .42f, 25}, title);
             y += row;
         };
         three_fields({Field::LightRed, Field::LightGreen, Field::LightBlue}, L"Color");
-        light_row(Field::LightIntensity, legacy_sun || directional ? L"Intensity (lx)" : L"Intensity (cd)");
+        light_row(Field::LightIntensity, directional ? L"Intensity (lx)" : L"Intensity (cd)");
         if (local_light) light_row(Field::LightRange, L"Range");
         if (light) {
-            command(list, {0, y, w, 25}, light->shadows ? L"Cast shadows  On" : L"Cast shadows  Off", Action::ToggleLightShadows);
+            button(list, "details.light.shadows", {0, y, w, 25}, light->shadows ? L"Cast shadows  On" : L"Cast shadows  Off",
+                   [this, entity, casts_shadows = light->shadows] {
+                       send_asset({.action = AssetAction::SetEntityProperty, .property = "light.casts_shadows",
+                                   .value = casts_shadows ? L"false" : L"true", .entity = entity});
+                   });
             y += row;
         }
         if (directional || spot) three_fields({Field::LightDirectionX, Field::LightDirectionY, Field::LightDirectionZ}, L"Direction");
@@ -508,96 +467,6 @@ void Workspace::State::build_details(Item &root, Box b) {
             light_row(Field::SpotInner, L"Inner cone (\u00b0)");
             light_row(Field::SpotOuter, L"Outer cone (\u00b0)");
         }
-    }
-    if (geometry && !asset_mesh) {
-        auto &material = label(list, "details.material.title", {1, y + 2, w - 2, 36}, L"Material", text, true);
-        material.on_paint = [fill = display_swatch(color_code(object->material.base_color))](const Item &self, DrawList &out) {
-            const auto b = self.bounds;
-            surface(out, b, panel, true);
-            surface(out, {b.x + 5, b.y + 5, 26, 26}, fill, true);
-            caption(out, {b.x + 41, b.y, b.width - 47, b.height}, self.label, text, true);
-        };
-        y += material_banner;
-        constexpr std::array section_names{L"Surface", L"Optics", L"Textures"};
-        for (unsigned group = 3; group <= 5; ++group) {
-            if (!section(group, section_names[group - 3])) continue;
-            for (unsigned i = 0; i < scene::material_property_count; ++i) {
-                const auto property = static_cast<MaterialProperty>(i);
-                if (section_id(property) != group) continue;
-                const auto &metadata = scene::material_properties[i];
-                const auto available = scene::material_property_available(*object, property);
-                const bool overridden = scene::material_overridden(*object, property);
-                const auto color = !available ? muted : overridden ? accent : text;
-                auto title = std::wstring(metadata.label);
-                if (metadata.unit == MaterialPropertyUnit::Luminance) title += L" (cd/m\u00b2)";
-                const auto commit = [this, i, entity](unsigned channel, std::wstring value = {}) {
-                    send({Action::CommitMaterialProperty, static_cast<int>(channel), std::move(value), i, entity}, true);
-                };
-                const auto prefix = std::format("material.{}", metadata.name);
-                if (metadata.kind == MaterialPropertyKind::Texture) {
-                    const auto source = scene::material_texture_source(*object, property);
-                    const auto &binding = scene::material_texture(*object, property);
-                    const bool set = binding.image != nullptr;
-                    auto preview = node(prefix + ".preview", Role::Image, {3, y + 2, 30, 30}, title);
-                    preview.value = set ? source.empty() ? L"Embedded image" : source.wstring() : L"No image";
-                    preview.on_paint = [set, i](const Item &self, DrawList &out) {
-                        surface(out, self.bounds, field, true);
-                        if (set) out.image({self.bounds.x + 1, self.bounds.y + 1, 28, 28}, Workspace::material_thumbnail_texture(i));
-                    };
-                    list.add(std::move(preview));
-                    label(list, prefix + ".label", {39, y, w - 131, 17}, title, color);
-                    label(list, prefix + ".source", {39, y + 16, w - 131, 17},
-                          set ? source.empty() ? L"Embedded image" : source.filename().wstring() : L"No image", muted);
-                    auto &choose = button(list, prefix + ".choose", {w - 89, y + 4, 26, 25}, L"Choose " + title,
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ChooseTexture)); }, available);
-                    style_button(choose, Icon::FolderOpen, false, true, true);
-                    tooltips[choose.id] = choose.label;
-                    if (set) tooltips[prefix + ".choose"] = std::format(L"{} (UV {})",
-                        source.empty() ? L"Embedded image" : source.wstring(), binding.texcoord);
-                    auto &clear = button(list, prefix + ".clear", {w - 59, y + 4, 26, 25}, L"Clear " + title,
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ClearTexture)); }, available && set);
-                    style_button(clear, Icon::Close, false, true, true);
-                    tooltips[clear.id] = clear.label;
-                    auto &reset = button(list, prefix + ".reset", {w - 29, y + 4, 26, 25}, L"Reset " + title,
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::ResetTexture)); }, available && overridden);
-                    style_button(reset, Icon::Reset, false, true, true);
-                    tooltips[reset.id] = reset.label;
-                    y += texture_row;
-                    continue;
-                }
-                const auto value = scene::material_property_value(*object, property);
-                if (const auto *rgb = std::get_if<DirectX::XMFLOAT3>(&value)) {
-                    const auto hex = color_code(*rgb);
-                    label(list, prefix + ".label", {4, y, w - 114, 25}, title, color);
-                    auto &swatch = button(list, prefix + ".color", {w - 104, y, 101, 25}, title,
-                           [commit] { commit(static_cast<unsigned>(MaterialWidgetCommand::PickColor)); }, available, false, Role::Button, hex);
-                    tooltips[swatch.id] = L"Edit " + title;
-                    swatch.on_paint = [fill = display_swatch(hex)](const Item &self, DrawList &out) {
-                        auto b = self.bounds;
-                        surface(out, b, self.hovered ? selected : field, self.focused);
-                        surface(out, {b.x + 4, b.y + 4, 24, b.height - 8}, fill, true);
-                        caption(out, {b.x + 34, b.y, b.width - 39, b.height}, self.value, self.enabled ? text : muted);
-                    };
-                } else if (const auto *toggle = std::get_if<bool>(&value)) {
-                    button(list, prefix, {2, y, w - 4, 25}, title,
-                        [commit, next = !*toggle] { commit(0, next ? L"true" : L"false"); },
-                        available, false, Role::Toggle, *toggle ? L"On" : L"Off");
-                } else if (const auto *number_value = std::get_if<float>(&value)) {
-                    const bool scrubbable = metadata.range == MaterialPropertyRange::UnitInterval && w >= 220;
-                    label(list, prefix + ".label", {4, y, scrubbable ? w * .48f : w - 106, 25}, title, color);
-                    if (scrubbable) {
-                        slider(list, prefix, {w * .49f, y, w * .51f - 56, 25}, title, *number_value,
-                               [commit](float n) { commit(0, number(n)); }, available);
-                    }
-                    edit_field(list, prefix + ".value", {w - (scrubbable ? 54 : 100), y, scrubbable ? 52.0f : 98.0f, 25}, title,
-                               metadata.unit == MaterialPropertyUnit::Meters ? scene::format_distance_meters(*number_value, meters) : number(*number_value),
-                               [commit](std::wstring value) { commit(0, std::move(value)); }, available);
-                }
-                y += row;
-            }
-        }
-        command(dock, {10, b.height - 30, b.width - 20, 24}, L"Reset material overrides\u2026", Action::ResetMaterial,
-                object->material_overrides.any());
     }
     scrollbar(dock, "details.scroll", {b.width - 12, view.y, 10, view.height}, details_y, std::max(extent, y + details_y));
 }
@@ -609,160 +478,7 @@ void Workspace::set_assets_busy(bool busy) {
 }
 
 void Workspace::State::build_content(Item &root, Box b) {
-    if (content_scope == ContentScope::Native) {
-        build_native_assets(root, b);
-        return;
-    }
-    auto &dock = region(root, "dock.content", Role::Panel, b, L"Content");
-    const bool bottom = layout.content_dock == DockSide::Bottom;
-    const bool grid = asset_grid.value_or(bottom);
-    const float toolbar_y = bottom ? 8.0f : 36.0f;
-    const bool sidebar = b.width >= 560 && b.height >= toolbar_y + 108;
-    const bool materials = content_scope == ContentScope::Materials;
-    const float library_width = sidebar ? 162.f : 0.f;
-    const float toolbar_x = library_width + 10;
-    const float search_y = toolbar_y + (sidebar ? 0.0f : 31.0f);
-    constexpr std::array scope_names{L"Scene materials", L"Scene textures", L"Project assets"};
-    constexpr std::array scope_icons{Icon::Material, Icon::Image, Icon::FolderOpen};
-    constexpr std::array scope_ids{"content.scope.2", "content.scope.3", "content.scope.4"};
-    const auto scope_index = static_cast<unsigned>(content_scope);
-    const auto change_scope = [this](unsigned index) {
-        const auto next = static_cast<ContentScope>(index);
-        if (next == ContentScope::Native) asset_search.clear();
-        content_scope = next;
-        assets_y = 0;
-        request();
-    };
-    const auto search = [this](std::wstring value) { asset_search = std::move(value); assets_y = 0; request(); };
-    if (!bottom) label(dock, "content.title", {10, 3, b.width - 20, 28}, L"Content", text, true);
-
-    if (sidebar) {
-        auto &sources = region(dock, "content.library", Role::Group,
-                               {7, toolbar_y, library_width - 6, std::max(0.f, b.height - toolbar_y - 7)}, L"Library", header);
-        auto &title = label(sources, "content.library.title", {5, 1, library_width - 15, 25}, L"Library", text, true);
-        title.on_paint = [](const Item &self, DrawList &out) {
-            const auto b = self.bounds;
-            draw_icon(out, {b.x, b.y, 22, b.height}, Icon::Folder, muted);
-            caption(out, {b.x + 26, b.y, b.width - 29, b.height}, self.label);
-        };
-        for (unsigned i = 0; i < scope_names.size(); ++i) {
-            auto &scope_tab = button(sources, scope_ids[i], {12, 27.f + 24 * i, library_width - 24, 23}, scope_names[i],
-                                    [change_scope, i] { change_scope(i); }, true, scope_index == i, Role::Tab);
-            style_button(scope_tab, scope_icons[i], scope_index == i, false, true);
-        }
-    } else {
-        auto &scope = button(dock, "content.scope", {toolbar_x, toolbar_y, b.width - toolbar_x - 10, 25}, scope_names[scope_index],
-            [this, b, toolbar_y, change_scope, scope_names, scope_ids] {
-                std::vector<MenuItem> items;
-                for (unsigned i = 0; i < scope_names.size(); ++i) {
-                    items.push_back({scope_ids[i], scope_names[i], [change_scope, i] { change_scope(i); }});
-                }
-                open_menu("menu.content.scope", {b.x + 10, b.y + toolbar_y, b.width - 20, 25}, std::move(items));
-            });
-        style_button(scope, Icon::Folder, false, false, false, true);
-    }
-
-    const float views_x = b.width - 67;
-    edit_field(dock, "content.search", {toolbar_x, search_y, std::max(0.0f, views_x - toolbar_x - 5), 25},
-               L"Find scene content", asset_search, search, true, true);
-    const auto view_button = [&](bool as_grid, float x, Icon glyph) {
-        auto &view = button(dock, as_grid ? "content.grid" : "content.list", {x, search_y, 26, 25},
-                            as_grid ? L"Grid view" : L"List view", [this, as_grid] {
-                                asset_grid = as_grid;
-                                assets_y = 0;
-                                request();
-                            }, true, grid == as_grid, Role::Tab);
-        style_button(view, glyph, grid == as_grid, true, true);
-        tooltips[view.id] = view.label;
-    };
-    view_button(true, views_x, Icon::Grid);
-    view_button(false, views_x + 29, Icon::List);
-    std::vector<std::size_t> matching;
-    if (materials) {
-        for (std::size_t i = 0; i < outliner.size(); ++i) {
-            const auto &entry = outliner[i];
-            if (entry.shape && scene::has_geometry(*entry.shape) && matches(entry.name, asset_search)) matching.push_back(i);
-        }
-    } else {
-        for (std::size_t i = 0; i < scene_textures.size(); ++i) {
-            const auto &entry = scene_textures[i];
-            if (matches(entry.name, asset_search) || matches(entry.details, asset_search)) matching.push_back(i);
-        }
-    }
-
-    const float list_y = search_y + 32;
-    const Box bounds{toolbar_x, list_y, b.width - toolbar_x - 12, std::max(0.0f, b.height - list_y - 8.0f)};
-    const auto columns = grid ? std::max(1U, static_cast<unsigned>(std::max(0.f, bounds.width) / 128)) : 1U;
-    const float row_height = grid ? 102.f : 31.f;
-    const auto rows = (matching.size() + columns - 1) / columns;
-    const float content = rows * row_height;
-    auto &list = scroll(dock, "content.assets", bounds, scope_names[scope_index], assets_y, content);
-    list.role = grid ? Role::Grid : Role::Tree;
-    if (matching.empty()) {
-        label(list, "content.empty", {5, 5, bounds.width - 12, 32}, L"No matching items", muted);
-    }
-    const auto range = visible_items(rows, row_height, assets_y, bounds.height);
-    const auto cell = bounds.width / columns;
-    for (std::size_t i = range.begin * columns; i < std::min(matching.size(), range.end * columns); ++i) {
-        const auto entry_index = matching[i];
-        const Box tile{(i % columns) * cell, (i / columns) * row_height - assets_y, cell - 5, row_height - 5};
-        std::optional<Color> swatch;
-        std::optional<ui::TextureId> thumbnail;
-        bool current = false;
-        Item *widget = nullptr;
-        const auto role = grid ? Role::GridItem : Role::TreeItem;
-        if (materials) {
-            const auto &entry = outliner[entry_index];
-            current = selection == entry.object;
-            const auto hex = color_code(entry.base_color);
-            swatch = display_swatch(hex);
-            widget = &button(list, key("content.material", entry.entity), tile, entry.name, [this, entity = entry.entity, object = entry.object] {
-                send({Action::Inspector});
-                send({Action::SelectObject, object, {}, 0, entity}, true);
-            }, true, current, role, hex);
-            tooltips[widget->id] = L"Inspect " + entry.name;
-        } else {
-            const auto &entry = scene_textures[entry_index];
-            if (selection == entry.object) thumbnail = Workspace::material_thumbnail_texture(entry.property);
-            widget = &button(list, std::format("content.texture.{}.{}", entry.entity, entry.property), tile, entry.name,
-                [this, entity = entry.entity, object_index = entry.object, property = entry.property] {
-                    sections[5] = true;
-                    reveal_texture = {entity, property};
-                    send({Action::Inspector});
-                    send({Action::SelectObject, object_index, {}, 0, entity}, true);
-                    request();
-                }, true, false, role, entry.details);
-            tooltips[widget->id] = entry.details;
-        }
-        widget->on_paint = [grid, current, swatch, thumbnail, glyph = scope_icons[scope_index]](const Item &self, DrawList &out) {
-            const auto bounds = self.bounds;
-            if (grid || current || self.hovered || self.focused) {
-                out.rectangle(bounds, current ? accent : border, 6);
-                surface(out, {bounds.x + 1, bounds.y + 1, bounds.width - 2, bounds.height - 2},
-                        self.hovered ? selected : header, self.focused);
-            }
-            const auto label_color = current ? accent : text;
-            if (grid) {
-                const auto edge = std::min(bounds.width - 14, bounds.height - 32);
-                const Box preview{bounds.x + (bounds.width - edge) / 2, bounds.y + 6, edge, edge};
-                draw_icon(out, preview, glyph, muted, 22);
-                if (swatch) {
-                    const float chip = std::min(edge, 51.0f);
-                    surface(out, {preview.x + (edge - chip) / 2, preview.y + (edge - chip) / 2, chip, chip}, *swatch, true);
-                }
-                if (thumbnail) out.image(preview, *thumbnail);
-                const float label_width = std::min(bounds.width - 14, TextLine(self.label, 23).width());
-                caption(out, {bounds.x + (bounds.width - label_width) / 2, bounds.bottom() - 25, label_width + 1, 23}, self.label, label_color);
-            } else {
-                const Box symbol{bounds.x + 7, bounds.y + 4, 19, 18};
-                if (swatch) surface(out, symbol, *swatch, true);
-                else if (thumbnail) out.image(symbol, *thumbnail);
-                else draw_icon(out, symbol, glyph, muted, 15);
-                caption(out, {bounds.x + 34, bounds.y, bounds.width - 41, bounds.height}, self.label, label_color);
-            }
-        };
-    }
-    scrollbar(dock, "content.scroll", {b.width - 12, bounds.y, 10, bounds.height}, assets_y, content);
+    build_native_assets(root, b);
 }
 
 void Workspace::State::refresh_log() {
@@ -927,7 +643,7 @@ void Workspace::State::build_settings(Item &root, Box b) {
     const auto rows = category == Category::Lighting ? 8 : category == Category::Indirect ? (indirect_probes ? 5 : 9) :
                       category == Category::Display ? 2 : category == Category::Camera ? 3 : category == Category::Reference ? 2 : 1;
     const auto extent = row * static_cast<float>(rows);
-    auto &list = scroll(dock, "scene.settings.properties", bounds, L"Scene rendering properties", details_y, extent);
+    auto &list = scroll(dock, "scene.settings.properties", bounds, L"Level rendering properties", details_y, extent);
     const auto w = bounds.width - 8;
     float y = -details_y;
     const auto toggle = [&](Action action, std::wstring title, bool value, bool enabled = true) {
@@ -958,9 +674,9 @@ void Workspace::State::build_settings(Item &root, Box b) {
             param(ShadowFilterScale, L"Filter scale", frame.shadow_filter_scale, false,
                   frame.technique == renderer::Technique::Filtered || frame.technique == renderer::Technique::Soft);
             const auto *environment_record = native_assets.find(environment.texture);
-            const bool has_environment = !environment.source.empty() || static_cast<bool>(environment.texture);
+            const bool has_environment = static_cast<bool>(environment.texture);
             const auto environment_label = environment_record ? wide(environment_record->name) :
-                environment.source.empty() ? L"HDR environment" : environment.source.filename().wstring();
+                L"HDR environment";
             label(list, "settings.environment", {4, y, w - 8, 28}, environment_label, muted);
             y += row;
             command(list, {0, y, w - 79, 28}, L"Choose HDR\u2026", Action::ChooseEnvironment);
@@ -1020,7 +736,7 @@ void Workspace::State::build_settings(Item &root, Box b) {
             break;
     }
     scrollbar(dock, "scene.settings.scroll", {b.width - 12, bounds.y, 10, bounds.height}, details_y, extent);
-    command(dock, {10, b.height - 31, b.width - 20, 24}, L"Restore scene defaults", Action::ResetSettings);
+    command(dock, {10, b.height - 31, b.width - 20, 24}, L"Restore level defaults", Action::ResetSettings);
 }
 
 

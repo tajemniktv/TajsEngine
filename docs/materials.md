@@ -35,21 +35,15 @@ The importer accepts opaque and cutout coverage, two UV channels, and PNG/JPEG g
 
 For comparison captures, use MetalRoughSpheresNoTextures for the core model and CompareIor, SpecularTest, CompareClearcoat, SheenTestGrid, TransmissionTest, CompareVolume, CompareDispersion, and UnlitTest for extensions. DiffuseTransmissionTest needs an opaque subset for the current importer because the original includes blended labels and requires punctual-light import. [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea)
 
-## Lab scenes
+## Lab levels
 
-| Scene | What to compare |
+| Level | What to compare |
 | --- | --- |
-| `material-studio` | Compare adjacent paint and cloth samples to isolate coat and sheen. The front row compares low, default, and high IOR with a tinted-specular sample under the same lights. |
-| `transmission-lab` | Select **Path Reference** and look at the striped targets through a thin sheet, clear volume, absorbing glass, dispersive glass, and diffuse transmission sheet. Switch to **Final lighting** to compare the raster approximation. |
-| `material-checks` | The unlit cards give a known scene-linear input. Path Reference should show RGB `(0.25, 0.5, 1)` on the center card through 2 m of glass, with unit radiance on the outer controls. The renderer test checks these values using this bundled scene. |
-| `courtyard` | Compare the absorbing pool water in Path Reference with the raster preview. The stone and coated trim show how the same controls work in a scene with varied materials. |
+| `MaterialStudio.tlevel` | Compare adjacent paint and cloth samples to isolate coat and sheen. The front row compares low, default, and high IOR with a tinted-specular sample under the same lights. |
+| `TransmissionLab.tlevel` | Select **Path Reference** and look at the striped targets through a thin sheet, clear volume, absorbing glass, dispersive glass, and diffuse transmission sheet. Switch to **Final lighting** to compare the raster approximation. |
+| `MaterialChecks.tlevel` | The unlit cards give a known scene-linear input. Path Reference should show RGB `(0.25, 0.5, 1)` on the center card through 2 m of glass, with unit radiance on the outer controls. The renderer test checks these values using the Lab level. |
+| `Courtyard.tlevel` | Compare the absorbing pool water in Path Reference with the raster preview. The stone and coated trim show how the same controls work in a scene with varied materials. |
 
-## Scene format
+## Material files
 
-The same fields are available on authored geometry lines in `.scene` files. Existing primitive `surface ROUGHNESS METALLIC` and imported factor options still load. Additional fields include `emission R G B`, `opacity VALUE`, `alpha_cutoff VALUE`, `normal_scale VALUE`, `occlusion_strength VALUE`, and `double_sided 0|1` for imported meshes.
-
-```text
-box 0 0.5 0  1 1 1  1 1 1  "Checker" surface 0.4 0 base_color_texture "textures/checker.png" 0 repeat repeat
-```
-
-Texture options include `base_color_texture`, `metallic_roughness_texture`, `normal_texture`, `occlusion_texture`, and `emissive_texture`. Optical bindings follow the same syntax, such as `specular_texture`, `coat_normal_texture`, `sheen_color_texture`, and `transmission_texture`. Each takes a quoted path, UV channel, and U/V address modes (`repeat`, `clamp`, or `mirror`). An imported instance can specify `none` to explicitly clear a texture from the source.
+Material and Material Instance `.tasset` files store their authored settings independently from mesh geometry and level placement. A texture binding records a Texture asset ID, a UV channel, and U/V address modes (`repeat`, `clamp`, or `mirror`). A Material Instance can inherit a binding or explicitly clear it. [Asset ownership and inheritance](asset-authoring.md#ownership-and-inheritance)

@@ -20,10 +20,9 @@
 #include "engine/scene/authoring.h"
 #include "engine/scene/component_edit.h"
 #include "engine/scene/components.h"
-#include "engine/scene/level_migration.h"
-#include "engine/scene/material_edit.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/native_project.h"
+#include "engine/scene/project_authoring.h"
 #include "engine/scene/units.h"
 #include "engine/ui/d3d12_compositor.h"
 
@@ -52,11 +51,9 @@ using scene::Camera;
 using scene::RenderSettings;
 using scene::SceneDocument;
 using scene::SceneObject;
-using scene::Shape;
 
 struct Selection {
     scene::EntityId id = 0;
-    bool directional_light = false;
 };
 
 struct Edit {
@@ -84,7 +81,7 @@ bool distinct_position(XMFLOAT3 a, XMFLOAT3 b) {
     return std::abs(a.x - b.x) + std::abs(a.y - b.y) + std::abs(a.z - b.z) > 0.0001f;
 }
 
-using NativeImport = std::variant<assets::GltfAsset, assets::AssetPayload>;
+using NativeImport = scene::ImportPayload;
 struct PendingNativeImport {
     std::filesystem::path source;
     assets::AssetId asset;
@@ -150,48 +147,6 @@ float number_from(std::wstring_view text, float magnitude_limit = 10'000) {
     return result;
 }
 
-float &axis(XMFLOAT3 &vector, unsigned component) {
-    switch (component) {
-        case 0: return vector.x;
-        case 1: return vector.y;
-        default: return vector.z;
-    }
-}
-
-scene::LocalLight *authored_light(SceneObject &object) {
-    if (object.components.light) return &object.components.light->properties;
-    return scene::is_local_light(object.shape) ? &object.light : nullptr;
-}
-
-float *light_value(SceneDocument &document, SceneObject *object, unsigned field) {
-    auto *light = object ? authored_light(*object) : nullptr;
-    if (object && !light) return nullptr;
-    const unsigned color_start = static_cast<unsigned>(Field::LightRed);
-    const unsigned color_end = static_cast<unsigned>(Field::LightBlue);
-    if (field >= color_start && field <= color_end) {
-        return &axis(light ? light->color : document.directional_color, field - color_start);
-    }
-    if (static_cast<Field>(field) == Field::LightIntensity) {
-        return light ? &light->intensity : &document.directional_intensity;
-    }
-    if (!light) return nullptr;
-    const auto kind = object->components.light ? object->components.light->kind
-                     : object->shape == Shape::SpotLight ? scene::LightKind::Spot : scene::LightKind::Point;
-    if (static_cast<Field>(field) == Field::LightRange) {
-        return kind == scene::LightKind::Directional ? nullptr : &light->range;
-    }
-    const unsigned direction_start = static_cast<unsigned>(Field::LightDirectionX);
-    const unsigned direction_end = static_cast<unsigned>(Field::LightDirectionZ);
-    if (kind != scene::LightKind::Point && field >= direction_start && field <= direction_end) {
-        return &axis(light->direction, field - direction_start);
-    }
-    if (kind != scene::LightKind::Spot) return nullptr;
-    switch (static_cast<Field>(field)) {
-        case Field::SpotInner: return &light->inner_degrees;
-        case Field::SpotOuter: return &light->outer_degrees;
-        default: return nullptr;
-    }
-}
 
 class Editor {
 public:
@@ -249,18 +204,12 @@ public:
         }
         workspace_.restore_layout(preferences_.workspace);
         graphics_.set_vsync(preferences_.vsync);
-        if (scene.empty() || scene::is_project(scene) || scene::is_native_project(scene) || scene::is_native_level(scene)) {
-            open(scene.empty() ? lab_path() : scene);
-        } else {
-            const auto legacy_lab = assets_ / L"lab.tajsproject";
-            if (std::filesystem::exists(legacy_lab)) {
-                project_ = scene::read_project(legacy_lab);
-                project_path_ = legacy_lab;
-            }
-            current_.database = load_native_database(project_.native_database);
-            saved_database_ = current_.database;
-            open(scene);
+        if (scene.empty() || scene::is_gltf(scene)) {
+            auto database = std::make_shared<const assets::AssetDatabase>();
+            establish(tajs::scene::create_default_level(), L"Untitled", {}, {}, database);
+            saved_database_ = std::move(database);
         }
+        if (!scene.empty()) open(scene);
         if (!preference_issue.empty()) {
             workspace_.set_status(std::move(preference_issue));
         }
@@ -478,20 +427,6 @@ public:
             const auto preview = renderer_.preview_texture();
             std::vector<ui::ImageBinding> images{{Workspace::viewport_texture, preview.resource, PreviewTexture::format}};
             const auto &draw = workspace_.draw_list();
-            if (const auto index = selection_index(); index >= 0) {
-                const auto &entity = current_.document.objects[index];
-                constexpr auto material_mask = 1ull << 62;
-                for (const auto &item : draw.commands()) {
-                    if (item.type != ui::DrawType::Image || (item.texture >> 62) != 1) continue;
-                    const auto property = static_cast<scene::MaterialProperty>(item.texture - material_mask);
-                    const auto &binding = scene::material_texture(entity, property);
-                    if (binding.image) {
-                        if (const auto *texture = renderer_.sampled_image(*binding.image)) {
-                            images.push_back({item.texture, texture->resource.Get(), texture->srv_format});
-                        }
-                    }
-                }
-            }
             thumbnails_.append(graphics_, *commands, draw, *current_.database, workspace_, images);
             const auto destination = graphics_.begin_back_buffer();
             compositor_.record(*commands, destination, static_cast<unsigned>(client.cx), static_cast<unsigned>(client.cy),
@@ -514,58 +449,19 @@ private:
         const auto dpi = window_.dpi_scale();
         return {point.x / dpi, point.y / dpi};
     }
-    std::filesystem::path lab_path() const {
-        const auto native = assets_ / L"Lab" / L"Lab.tproject";
-        return std::filesystem::exists(native) ? native : assets_ / L"lab.tajsproject";
-    }
-
-    bool bundled(const std::filesystem::path &path) const {
-        if (path.empty()) return false;
-        std::error_code error;
-        const auto directory = std::filesystem::weakly_canonical(path.parent_path(), error);
-        if (error) return false;
-        const auto root = std::filesystem::weakly_canonical(assets_, error);
-        return !error && std::ranges::mismatch(root, directory, [](const auto &left, const auto &right) {
-            return _wcsicmp(left.c_str(), right.c_str()) == 0;
-        }).in1 == root.end();
-    }
-
-    std::filesystem::path scene_destination(const std::filesystem::path &path) const {
-        return bundled(path) || scene::is_gltf(path) ? std::filesystem::path{} : path;
-    }
-
-    static std::shared_ptr<const assets::AssetDatabase> load_native_database(const std::filesystem::path &path) {
-        return path.empty() ? std::make_shared<const assets::AssetDatabase>()
-                            : std::make_shared<const assets::AssetDatabase>(assets::load_asset_database(path));
-    }
-
     static std::shared_ptr<const assets::AssetDatabase> load_asset_catalog(const assets::NativeAssetStore &store) {
         return std::make_shared<const assets::AssetDatabase>(store.load_catalog());
     }
 
     void set_asset_catalog(assets::AssetId selected = {}, bool reset_selection = false) {
-        if (!native_project_) {
-            workspace_.set_native_assets(*current_.database, selected, reset_selection);
-            return;
-        }
-        std::vector<assets::AssetRecord> records(current_.database->records().begin(), current_.database->records().end());
-        records.reserve(records.size() + native_levels_.size());
-        for (const auto &level : native_levels_) {
-            auto name = level.metadata.name;
-            if (name.find_first_not_of(" \t") == std::string::npos || name.find_first_of("/\\\r\n") != std::string::npos) {
-                name = utf8(level.path.stem().wstring());
-            }
-            records.push_back({.id = level.metadata.id, .name = std::move(name), .folder = L"Levels",
-                .source = {}, .source_key = {}, .revision = level.metadata.revision,
-                .payload = std::make_shared<const assets::AssetPayload>(assets::LevelAsset{level.path})});
-        }
-        workspace_.set_native_assets(assets::AssetDatabase::from_records(records), selected, reset_selection);
+        workspace_.set_native_assets(*current_.database, selected, reset_selection);
     }
 
     void list_native_levels() {
         native_levels_ = native_project_->levels();
         project_.scenes.clear();
         for (const auto &level : native_levels_) project_.scenes.push_back(level.path);
+        workspace_.set_project_levels(native_levels_);
     }
 
     void open_native(const std::filesystem::path &path) {
@@ -579,17 +475,14 @@ private:
         auto level = project.read_level(project_file ? startup : path);
         auto database = changed_project ? load_asset_catalog(project.asset_store()) : current_.database;
         const auto name = level.level.name.empty() ? level.path.stem().wstring() : wide(level.level.name);
-        establish(level.level.document, name, scene_destination(level.path), level.path, database);
+        establish(level.level.document, name, level.path, level.path, database);
         if (changed_project) {
             native_project_ = std::move(next_project);
             project_ = {};
             project_.name = native_project_->descriptor().name;
             project_path_ = native_project_->path();
             saved_database_ = std::move(database);
-            native_revisions_.clear();
-            for (const auto &entry : native_project_->asset_store().entries()) {
-                native_revisions_.emplace(entry.metadata.id, entry.metadata.revision);
-            }
+            native_revisions_ = scene::project_asset_revisions(*native_project_);
             thumbnails_.clear();
         }
         native_level_ = std::move(level);
@@ -601,69 +494,23 @@ private:
         sync_view();
     }
 
-    void leave_native_project() {
-        native_project_.reset();
-        native_level_.reset();
-        native_levels_.clear();
-        native_revisions_.clear();
-    }
-
     void open(const std::filesystem::path &source) {
-        const auto path = std::filesystem::absolute(source).lexically_normal();
+        const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
         if (scene::is_native_project(path) || scene::is_native_level(path)) {
             open_native(path);
-            return;
+        } else if (scene::is_gltf(path)) {
+            begin_native_import(path, assets::AssetKind::StaticMesh);
+        } else {
+            throw std::invalid_argument("Open a .tproject or .tlevel file, or import a glTF or GLB.");
         }
-        if (scene::is_project(path)) {
-            auto project = scene::read_project(path);
-            const auto &startup = project.startup_scene;
-            auto database = load_native_database(project.native_database);
-            auto document = project.native_database.empty() ? scene::read_scene(startup) : scene::read_scene(startup, *database);
-            if (project.native_database.empty() && !document.asset_database.empty()) {
-                project.native_database = document.asset_database;
-                database = load_native_database(project.native_database);
-            }
-            document.asset_database = project.native_database;
-            establish(std::move(document), startup.stem().wstring(), scene_destination(startup), startup, database);
-            leave_native_project();
-            project_ = std::move(project);
-            thumbnails_.clear();
-            project_path_ = path;
-            saved_database_ = std::move(database);
-            workspace_.set_native_assets(*current_.database, {}, true);
-            workspace_.set_status(L"Opened project " + project_name());
-            sync_view();
-            return;
-        }
-        const bool registered = std::ranges::contains(project_.scenes, path);
-        const bool project_assets = registered && !project_.native_database.empty();
-        auto document = project_assets ? scene::read_scene(path, *current_.database) : scene::read_scene(path);
-        if (native_project_ || (!project_assets && !document.asset_database.empty() && document.asset_database != project_.native_database)) {
-            auto database = load_native_database(document.asset_database);
-            const auto catalog = document.asset_database;
-            establish(std::move(document), path.stem().wstring(), scene_destination(path), path, database);
-            leave_native_project();
-            project_ = {};
-            project_.name = utf8(path.stem().wstring());
-            project_.startup_scene = path;
-            project_.scenes = {path};
-            project_.native_database = catalog;
-            project_path_.clear();
-            saved_database_ = std::move(database);
-            workspace_.set_native_assets(*current_.database, {}, true);
-            sync_view();
-            return;
-        }
-        document.asset_database = project_.native_database;
-        establish(std::move(document), path.stem().wstring(), scene_destination(path), path);
     }
 
     void establish(SceneDocument document, std::wstring name, std::filesystem::path destination,
                    std::filesystem::path source, std::shared_ptr<const assets::AssetDatabase> database = {}) {
         if (!database) database = current_.database;
-        scene::resolve_scene_assets(document, *database);
         const auto frame = effective_frame(document);
-        renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame));
+        viewport_world_ = scene::evaluate_world(document, *database);
+        renderer_.set_world(viewport_world_, renderer::frame_needs_ray_scene(frame));
         renderer_.reset_surface_history();
         scene_dirty_ = ui::Dirty::Scene | ui::Dirty::View;
         hidden_objects_.clear();
@@ -692,74 +539,18 @@ private:
 
     bool assets_dirty() const { return current_.database != saved_database_; }
 
-    enum class ProjectSave { SaveAs, Catalog };
-
-    static std::uint64_t advance_revision(std::uint64_t revision) {
-        if (revision == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Saved revision exhausted.");
-        return revision + 1;
-    }
-
-    static bool same_asset(const assets::AssetRecord &left, const assets::AssetRecord &right) {
-        return left.name == right.name && left.folder == right.folder && left.source == right.source &&
-               left.source_key == right.source_key && left.shares_payload(right);
-    }
-
-    void write_native_changes(const assets::NativeDocumentWrite *level = nullptr) {
-        auto &store = native_project_->asset_store();
-        std::vector<assets::NativeAssetWrite> writes;
-        std::vector<assets::NativeAssetDelete> deletions;
-        if (assets_dirty()) {
-            for (const auto &asset : current_.database->records()) {
-                const auto *saved = saved_database_->find(asset.id);
-                if (saved && same_asset(asset, *saved)) continue;
-                auto record = asset;
-                std::filesystem::path path;
-                std::optional<std::uint64_t> expected;
-                if (const auto revision = native_revisions_.find(asset.id); revision != native_revisions_.end()) {
-                    record.revision = std::max(record.revision, advance_revision(revision->second));
-                    if (saved) expected = revision->second;
-                }
-                if (saved && (saved->name != record.name || saved->folder != record.folder)) {
-                    path = store.edited_path(record.id, record.name, record.folder);
-                }
-                writes.push_back({std::move(record), expected, std::move(path)});
-            }
-            for (const auto &asset : saved_database_->records()) {
-                if (!current_.database->find(asset.id)) deletions.push_back({asset.id, native_revisions_.at(asset.id)});
-            }
-        }
-        std::optional<std::vector<scene::NativeLevelEntry>> saved_levels;
-        const auto documents = level ? std::span(level, 1) : std::span<const assets::NativeDocumentWrite>{};
-        store.write(writes, documents, deletions, [&](assets::AssetId id) {
-            if (!saved_levels) saved_levels = native_project_->levels();
-            for (const auto &entry : *saved_levels) {
-                if (level && level->path == entry.path) continue;
-                if (std::ranges::contains(entry.metadata.dependencies, id)) {
-                    throw std::runtime_error("An authored level refers to this asset: " + entry.path.string());
-                }
-            }
-        });
-        for (const auto &write : writes) native_revisions_[write.record.id] = write.record.revision;
-        saved_database_ = current_.database;
-    }
-
     bool save_native_level(bool use_picker) {
-        if (bundled(project_path_)) return save_native_project(ProjectSave::SaveAs);
+        if (!native_project_) return save_project();
         auto destination = path_;
         if (use_picker || destination.empty()) {
             const auto suggestion = native_project_->levels_directory() / (name_ + L".tlevel");
-            destination = window_.select_scene_destination(suggestion.wstring(), true);
+            destination = window_.select_scene_destination(suggestion.wstring());
         }
         if (destination.empty()) return false;
-        destination = std::filesystem::weakly_canonical(std::filesystem::absolute(destination));
-        const auto *expected = native_level_ && native_level_->path == destination ? &*native_level_ : nullptr;
-        scene::NativeLevel level{expected ? expected->level.id : assets::new_asset_id(),
-                                 expected ? expected->level.name : utf8(destination.stem().wstring()),
-                                 expected ? advance_revision(expected->level.revision) : 1,
-                                 current_.document};
-        auto write = native_project_->level_write(destination, level, expected);
-        write_native_changes(&write);
-        native_level_ = scene::NativeLevelSnapshot{std::move(level), write.path, std::move(write.contents)};
+        native_level_ = scene::save_project_level(*native_project_, destination, current_.document,
+                                                  native_level_ ? &*native_level_ : nullptr,
+                                                  *saved_database_, *current_.database, native_revisions_);
+        saved_database_ = current_.database;
         active_scene_ = path_ = native_level_->path;
         name_ = wide(native_level_->level.name);
         saved_revision_ = current_.revision;
@@ -770,69 +561,33 @@ private:
         return true;
     }
 
-    bool save_native_project(ProjectSave mode) {
-        if (mode == ProjectSave::Catalog && !bundled(project_path_)) {
-            write_native_changes();
+    bool save_project() {
+        if (native_project_) {
+            scene::write_project_changes(*native_project_, *saved_database_, *current_.database, native_revisions_);
+            saved_database_ = current_.database;
             workspace_.set_status(L"Saved project assets");
             sync_view();
             return true;
         }
-        const auto destination = window_.select_project_destination(project_path_.filename().wstring(), true);
+        const auto destination = window_.select_project_destination(L"Project.tproject");
         if (destination.empty()) return false;
-        if (bundled(destination)) throw std::runtime_error("Save a copy outside the installed Lab folder.");
 
-        std::vector<assets::NativeAssetWrite> writes;
-        for (const auto &asset : current_.database->records()) writes.push_back({asset, std::nullopt, {}});
-        std::vector<assets::NativeDocumentWrite> documents;
-        const auto source_levels = native_project_->levels_directory();
-        const auto active = native_level_ ? native_level_->path.lexically_relative(source_levels) : std::filesystem::path(L"Untitled.tlevel");
-        for (const auto &entry : native_project_->levels()) {
-            if (native_level_ && entry.path == native_level_->path) continue;
-            auto level = native_project_->read_level(entry.path);
-            documents.push_back({std::filesystem::path(L"Levels") / entry.path.lexically_relative(source_levels), std::nullopt,
-                                 std::move(level.contents), entry.metadata.dependencies});
-        }
-        const auto id = native_level_ ? native_level_->level.id : assets::new_asset_id();
-        const scene::NativeLevel level{id, utf8(name_), 1, current_.document};
-        const auto relative_active = std::filesystem::path(L"Levels") / active;
-        documents.push_back({relative_active, std::nullopt, scene::encode_native_level(level),
-                             scene::scene_asset_references(level.document)});
-        auto descriptor = native_project_->descriptor();
-        descriptor.id = assets::new_asset_id();
-        descriptor.name = utf8(destination.stem().wstring());
-        descriptor.startup_level = id;
-        scene::write_new_native_project(destination, descriptor, writes, std::move(documents));
+        scene::create_native_project(destination, utf8(destination.stem().wstring()),
+                                     {.name = "Main", .document = current_.document}, *current_.database);
         native_project_ = std::make_unique<scene::NativeProject>(destination);
         project_path_ = native_project_->path();
-        native_level_ = native_project_->read_level(project_path_.parent_path() / relative_active);
-        project_.name = descriptor.name;
+        native_level_ = native_project_->read_level(native_project_->startup_level());
+        project_.name = native_project_->descriptor().name;
+        name_ = wide(native_level_->level.name);
         project_.startup_scene = active_scene_ = path_ = native_level_->path;
         saved_database_ = current_.database;
         saved_revision_ = current_.revision;
-        native_revisions_.clear();
-        for (const auto &entry : native_project_->asset_store().entries()) {
-            native_revisions_.emplace(entry.metadata.id, entry.metadata.revision);
-        }
+        native_revisions_ = scene::project_asset_revisions(*native_project_);
         list_native_levels();
         set_asset_catalog();
         workspace_.set_status(L"Saved " + destination.filename().wstring());
         sync_view();
         return true;
-    }
-
-    void save_native_database(const std::filesystem::path &owner) {
-        if (current_.database->records().empty() && project_.native_database.empty()) return;
-        const bool new_database = project_.native_database.empty() || bundled(project_.native_database);
-        auto destination = new_database ? std::filesystem::absolute(owner).lexically_normal() : project_.native_database;
-        if (new_database) {
-            destination.replace_extension(L".tajsassets");
-            if (std::filesystem::exists(destination)) {
-                throw std::runtime_error("A separate asset database already exists beside this file. Choose a different name.");
-            }
-        }
-        if (new_database || current_.database != saved_database_) assets::save_asset_database(destination, *current_.database);
-        project_.native_database = destination;
-        saved_database_ = current_.database;
     }
 
     using Continuation = std::function<void()>;
@@ -861,81 +616,18 @@ private:
 
     bool save(bool use_picker) {
         finish_move(false);
-        if (native_project_) return save_native_level(use_picker);
-        auto destination = path_;
-        if (use_picker || destination.empty()) {
-            destination = window_.select_scene_destination(name_ + L".scene");
-        }
-        if (destination.empty()) {
-            return false;
-        }
-        if (bundled(destination)) {
-            throw std::runtime_error("Save a copy of bundled scenes outside the installed assets folder.");
-        }
-        save_native_database(!project_path_.empty() && !bundled(project_path_) ? project_path_ : destination);
-        auto document = current_.document;
-        document.asset_database = project_.native_database;
-        scene::save_scene_file(destination, document);
-        current_.document.asset_database = document.asset_database;
-        path_ = std::filesystem::absolute(destination).lexically_normal();
-        active_scene_ = path_;
-        if (std::ranges::find(project_.scenes, path_) == project_.scenes.end()) {
-            project_.scenes.push_back(path_);
-        }
-        name_ = path_.stem().wstring();
-        saved_revision_ = current_.revision;
-        workspace_.set_status(L"Saved " + path_.filename().wstring());
-        sync_view();
-        return true;
+        return save_native_level(use_picker);
     }
 
     void finish_before_project_change(Continuation proceed) {
         finish_before_leaving([this, proceed = std::move(proceed)]() mutable {
             if (assets_dirty()) {
                 confirm_leave(L"Save changes to the project asset catalog before leaving?",
-                              [this] { return save_project(ProjectSave::Catalog); }, std::move(proceed));
+                              [this] { return save_project(); }, std::move(proceed));
             } else {
                 proceed();
             }
         });
-    }
-
-    bool save_project(ProjectSave mode = ProjectSave::SaveAs) {
-        if (native_project_) return save_native_project(mode);
-        const bool choose_destination = mode == ProjectSave::SaveAs;
-        const auto filename = project_path_.empty() ? L"Project.tajsproject" : project_path_.filename().wstring();
-        const auto destination = choose_destination || project_path_.empty() || bundled(project_path_)
-            ? window_.select_project_destination(filename) : project_path_;
-        if (destination.empty()) {
-            return false;
-        }
-        if (!scene::is_project(destination)) {
-            throw std::runtime_error("Save projects with a .tajsproject extension.");
-        }
-        if (bundled(destination)) {
-            throw std::runtime_error("Save a copy of the project outside the installed assets folder.");
-        }
-        if (choose_destination && (active_scene_.empty() || scene::is_gltf(active_scene_) || dirty()) && !save(false)) {
-            return false;
-        }
-        auto project = project_;
-        if (choose_destination || project.name.empty()) {
-            project.name = utf8(destination.stem().wstring());
-        }
-        if (choose_destination) {
-            project.startup_scene = active_scene_;
-            if (std::ranges::find(project.scenes, active_scene_) == project.scenes.end()) {
-                project.scenes.push_back(active_scene_);
-            }
-        }
-        save_native_database(destination);
-        project.native_database = project_.native_database;
-        scene::save_project_file(destination, project);
-        project_ = std::move(project);
-        project_path_ = std::filesystem::absolute(destination).lexically_normal();
-        workspace_.set_status(L"Saved " + destination.filename().wstring());
-        sync_view();
-        return true;
     }
 
     bool import_pending() const { return pending_native_import_.has_value(); }
@@ -945,8 +637,7 @@ private:
         if (source.empty() || import_pending()) return;
         const auto path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
         auto task = std::async(std::launch::async, [path, kind]() -> NativeImport {
-            if (scene::is_gltf(path)) return assets::load_gltf(path);
-            return assets::read_texture_source(path, kind);
+            return scene::read_import_source(path, kind);
         });
         pending_native_import_ = PendingNativeImport{path, existing, scene_session_, use_as_environment, std::move(task)};
         workspace_.set_assets_busy(true);
@@ -962,21 +653,14 @@ private:
         try {
             auto source = pending.result.get();
             auto edited = *current_.database;
-            auto asset = pending.asset;
-            if (const auto *gltf = std::get_if<assets::GltfAsset>(&source)) {
-                const auto prefab = assets::import_gltf_prefab(edited, pending.source, *gltf, static_cast<bool>(asset));
-                if (!asset) asset = prefab;
-            } else {
-                asset = assets::import_texture_asset(edited, pending.source, std::get<assets::AssetPayload>(std::move(source)),
-                                                     static_cast<bool>(asset));
-            }
+            const auto imported = scene::import_source(edited, pending.source, std::move(source), static_cast<bool>(pending.asset));
+            const auto asset = pending.asset ? pending.asset : imported;
             std::optional<SceneDocument> document;
             if (pending.use_as_environment) {
                 document = current_.document;
-                auto &environment = authored_environment(*document);
+                auto environment = scene::authored_environment(*document) ? *scene::authored_environment(*document) : scene::Environment{};
                 environment.texture = asset;
-                environment.source.clear();
-                environment.encoded.reset();
+                scene::set_level_environment(*document, edited, environment);
             }
             change_native_assets(std::move(edited), asset, static_cast<bool>(pending.asset) || pending.use_as_environment,
                                  std::move(document));
@@ -994,8 +678,7 @@ private:
         auto next = std::make_shared<const assets::AssetDatabase>(std::move(database));
         auto document = authored ? std::move(*authored) : current_.document;
         if (affects_scene) {
-            scene::resolve_scene_assets(document, *next);
-            publish_scene(document, renderer::frame_needs_ray_scene(frame_));
+            publish_scene(document, renderer::frame_needs_ray_scene(frame_), next.get());
         }
         const auto selection = authored_selection.value_or(current_.selection);
         const auto previous_revision = current_.revision;
@@ -1008,49 +691,11 @@ private:
         workspace_.set_status(L"Project assets edited");
     }
 
-    void check_asset_scene_references(assets::AssetId asset) const {
-        if (std::ranges::contains(scene::scene_asset_references(current_.document), asset)) {
-            throw std::runtime_error("Remove the asset's references in the current scene before deleting it.");
-        }
-        if (native_project_) {
-            for (const auto &entry : native_project_->levels()) {
-                if (native_level_ && entry.path == native_level_->path) continue;
-                if (std::ranges::contains(entry.metadata.dependencies, asset)) {
-                    throw std::runtime_error("A saved level references this asset. Update that level first.");
-                }
-            }
-            return;
-        }
-        auto paths = project_.scenes;
-        for (const auto &record : current_.database->records()) {
-            if (const auto *level = record.get<assets::LevelAsset>(); level && !std::ranges::contains(paths, level->scene)) {
-                paths.push_back(level->scene);
-            }
-        }
-        for (const auto &path : paths) {
-            if (scene::is_gltf(path)) continue;
-            const auto document = scene::read_scene(path, *current_.database);
-            if (std::ranges::contains(scene::scene_asset_references(document), asset)) {
-                throw std::runtime_error("A saved project scene references this asset. Update that scene first.");
-            }
-        }
-    }
-
-    void place_native(const assets::AssetRecord &asset) {
+    void place_native(assets::AssetId asset) {
         auto document = current_.document;
-        const auto center = XMVectorAdd(XMLoadFloat3(&camera_.position), XMVectorScale(camera_.forward(), 3.0f));
         XMFLOAT3 position;
-        XMStoreFloat3(&position, center);
-        scene::EntityId entity = 0;
-        if (asset.get<assets::StaticMeshAsset>()) {
-            entity = scene::place_mesh(document, asset.id, asset.name, position);
-        } else if (const auto *prefab = asset.get<assets::PrefabAsset>()) {
-            const auto ids = scene::instantiate_prefab(document, *prefab, *current_.database, 0, position);
-            if (ids.empty()) return;
-            entity = ids.front();
-        } else {
-            throw std::runtime_error("Only static meshes and prefabs can be placed in a level.");
-        }
+        XMStoreFloat3(&position, XMLoadFloat3(&camera_.position) + camera_.forward() * 3);
+        const auto entity = scene::place_asset(document, *current_.database, asset, position);
         change(std::move(document), {entity});
     }
 
@@ -1061,18 +706,14 @@ private:
             if (event.scene_session != scene_session_) return;
             auto document = current_.document;
             const auto text = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
-            if (scene::apply_property_edit(document, {event.entity, event.property, text})) {
-                change(std::move(document), current_.selection);
+            try {
+                if (scene::apply_property_edit(document, {event.entity, event.property, text})) {
+                    change(std::move(document), current_.selection);
+                }
+            } catch (...) {
+                sync_inspector();
+                throw;
             }
-            return;
-        }
-        if (event.action == CreateSlotInstance) {
-            if (!event.value) return;
-            auto database = *current_.database;
-            const auto instance = database.create(utf8(*event.value), assets::MaterialInstanceAsset{.parent = event.asset}, L"Materials");
-            auto document = current_.document;
-            scene::set_material_slot(document, event.entity, event.property, instance);
-            change_native_assets(std::move(database), instance, true, std::move(document));
             return;
         }
         if (event.action == AddComponent || event.action == RemoveComponent || event.action == MakeActive) {
@@ -1094,184 +735,69 @@ private:
             return;
         }
         if (event.action == Save) {
-            save_project(project_path_.empty() || bundled(project_path_) ? ProjectSave::SaveAs : ProjectSave::Catalog);
+            save_project();
             return;
         }
-        if (native_project_) {
-            const auto level = std::ranges::find_if(native_levels_, [&](const auto &entry) {
-                return entry.metadata.id == event.asset;
-            });
-            if (level != native_levels_.end()) {
-                if (event.action != OpenLevel) throw std::runtime_error("Use Save Level As to create an editable copy of a level.");
-                finish_before_leaving([this, path = level->path] { open(path); });
-                return;
-            }
-            if (event.action == Create && event.kind == assets::AssetKind::Level) {
-                throw std::runtime_error("Use New Level and Save Level to create an independently stored level.");
-            }
+        if (event.action == OpenLevel) {
+            const auto level = std::ranges::find_if(native_levels_, [&](const auto &entry) { return entry.metadata.id == event.asset; });
+            if (level == native_levels_.end()) throw std::runtime_error("Select a project Level.");
+            finish_before_leaving([this, path = level->path] { open(path); });
+            return;
         }
-        const auto *record = current_.database->find(event.asset);
-        if (!record && event.action != Create && event.action != AssignMaterial) throw std::runtime_error("Select an existing asset.");
         if (event.action == Reimport) {
-            if (record->source.empty()) throw std::runtime_error("This asset has no external source.");
+            const auto *record = current_.database->find(event.asset);
+            if (!record || record->source.empty()) throw std::runtime_error("This asset has no external source.");
             begin_native_import(record->source, record->kind(), record->id);
             return;
         }
         if (event.action == Place) {
-            place_native(*record);
+            place_native(event.asset);
             return;
         }
-        if (event.action == OpenLevel) {
-            const auto *level = record->get<assets::LevelAsset>();
-            if (!level) throw std::runtime_error("Select a level asset.");
-            finish_before_leaving([this, path = level->scene] { open(path); });
+        if (event.action == SetEnvironment) {
+            auto environment = scene::authored_environment(current_.document) ?
+                *scene::authored_environment(current_.document) : scene::Environment{};
+            environment.texture = event.asset;
+            change_environment(environment);
             return;
         }
-        if (event.action == AssignMaterial || event.action == SetEnvironment) {
-            auto document = current_.document;
-            if (event.action == AssignMaterial) {
-                const auto object = std::ranges::find(document.objects, event.entity, &SceneObject::id);
-                if (object == document.objects.end() || !object->components.mesh_renderer) {
-                    throw std::runtime_error("Select an entity with a Static Mesh Component.");
-                }
-                const auto *mesh = current_.database->find(object->components.mesh_renderer->mesh);
-                if (!mesh || !mesh->get<assets::StaticMeshAsset>()) throw std::runtime_error("The mesh asset is missing.");
-                const auto &slots = mesh->get<assets::StaticMeshAsset>()->slots;
-                const auto &slot = event.property.empty() ? slots.at(event.slot).identifier() : event.property;
-                scene::set_material_slot(document, event.entity, slot, event.asset);
-            } else {
-                const auto entity = event.entity ? event.entity : document.active_environment;
-                auto object = std::ranges::find(document.objects, entity, &SceneObject::id);
-                auto &environment = object != document.objects.end() && object->components.environment
-                    ? *object->components.environment : document.environment;
-                if (&environment == &document.environment) document.active_environment = 0;
-                environment.texture = event.asset;
-                environment.source.clear();
-                environment.encoded.reset();
+        if (event.action == Delete && native_project_) {
+            native_project_->check_level_references(event.asset, native_level_ ? native_level_->path : std::filesystem::path{});
+        }
+        const auto operation = [&] {
+            switch (event.action) {
+            case Create: return scene::AssetOperation::Create;
+            case Duplicate: return scene::AssetOperation::Duplicate;
+            case Rename: return scene::AssetOperation::Rename;
+            case Move: return scene::AssetOperation::Move;
+            case Delete: return scene::AssetOperation::Delete;
+            case SetMaterialParent: return scene::AssetOperation::SetMaterialParent;
+            case SetMaterialParameter: return scene::AssetOperation::SetMaterialParameter;
+            case SetMaterialTexture: return scene::AssetOperation::SetMaterialTexture;
+            case SetMeshSlotMaterial: return scene::AssetOperation::SetMeshSlotMaterial;
+            case SetTextureColorSpace: return scene::AssetOperation::SetTextureColorSpace;
+            case SetTextureCompression: return scene::AssetOperation::SetTextureCompression;
+            case SetTextureMipmaps: return scene::AssetOperation::SetTextureMipmaps;
+            case AssignMaterial: return scene::AssetOperation::AssignMaterial;
+            case CreateSlotInstance: return scene::AssetOperation::CreateSlotInstance;
+            case SetMeshCollision: return scene::AssetOperation::SetMeshCollision;
+            case UpdateComposition: return scene::AssetOperation::UpdateComposition;
+            default: throw std::logic_error("Unexpected asset authoring operation.");
             }
+        }();
+        auto database = *current_.database;
+        auto document = current_.document;
+        const auto result = scene::apply_asset_edit(document, database, {
+            operation, event.asset, event.reference, event.kind, event.property,
+            event.value ? std::optional(utf8(*event.value)) : std::nullopt, event.slot, event.entity,
+            event.texture_binding, event.composition_role});
+        if (!result.changed) return;
+        if (event.action == AssignMaterial) {
             change(std::move(document), current_.selection);
             return;
         }
-
-        auto database = *current_.database;
-        const auto value = event.value ? utf8(*event.value) : std::string{};
-        auto selected = event.asset;
-        bool propagate = false;
-        switch (event.action) {
-        case Create:
-            if (event.kind == assets::AssetKind::Material) {
-                selected = database.create(value, assets::MaterialAsset{}, L"Materials");
-            } else if (event.kind == assets::AssetKind::MaterialInstance) {
-                selected = database.create(value, assets::MaterialInstanceAsset{.parent = event.reference, .overrides = {}, .overridden = {}}, L"Materials");
-            } else if (event.kind == assets::AssetKind::Prefab) {
-                auto composition = scene::capture_prefab(current_.document, event.entity);
-                composition.role = event.composition_role;
-                const auto folder = composition.role == assets::CompositionRole::Scene ? L"Scenes" : L"Blueprints";
-                selected = database.create(value, std::move(composition), folder);
-            } else if (event.kind == assets::AssetKind::Level && !active_scene_.empty() && !scene::is_gltf(active_scene_)) {
-                selected = database.create(value, assets::LevelAsset{active_scene_}, L"Levels");
-            } else {
-                throw std::runtime_error("Import a source file to create this asset type.");
-            }
-            break;
-        case Duplicate: selected = database.duplicate(event.asset, value); break;
-        case UpdatePrefab: {
-            const auto *previous = record->get<assets::PrefabAsset>();
-            if (!previous) throw std::runtime_error("Select a Blueprint or reusable Scene.");
-            auto composition = scene::capture_prefab(current_.document, event.entity);
-            composition.role = previous->role;
-            database.replace(event.asset, std::move(composition));
-            break;
-        }
-        case Rename: database.rename(event.asset, value); break;
-        case Move: database.move(event.asset, event.value ? std::filesystem::path(*event.value) : std::filesystem::path{}); break;
-        case Delete:
-            check_asset_scene_references(event.asset);
-            database.erase(event.asset);
-            selected = {};
-            break;
-        case SetMaterialParent: {
-            const auto *asset = record->get<assets::MaterialInstanceAsset>();
-            if (!asset) throw std::runtime_error("Select a material instance.");
-            auto instance = *asset;
-            instance.parent = event.reference;
-            database.replace(event.asset, std::move(instance));
-            propagate = true;
-            break;
-        }
-        case SetMaterialParameter:
-            if (!database.set_material_parameter(event.asset, event.property, event.value ? std::optional<std::string_view>(value) : std::nullopt)) return;
-            propagate = true;
-            break;
-        case SetMaterialTexture: {
-            const auto binding = event.texture_binding ? event.texture_binding
-                : event.value ? std::optional(assets::AssetTextureBinding{event.reference}) : std::nullopt;
-            database.set_material_texture(event.asset, event.property, binding);
-            propagate = true;
-            break;
-        }
-        case SetMeshSlotMaterial: {
-            const auto *asset = record->get<assets::StaticMeshAsset>();
-            if (!asset) throw std::runtime_error("Select a static mesh.");
-            auto mesh = *asset;
-            mesh.slots.at(event.slot).material = event.reference;
-            database.replace(event.asset, std::move(mesh));
-            propagate = true;
-            break;
-        }
-        case SetMeshCollision: {
-            const auto *asset = record->get<assets::StaticMeshAsset>();
-            if (!asset || event.slot > static_cast<unsigned>(assets::SharedCollision::MeshTriangles)) {
-                throw std::runtime_error("Select a mesh and a collision mode.");
-            }
-            const auto mode = static_cast<assets::SharedCollision>(event.slot);
-            if (asset->collision == mode) return;
-            auto mesh = *asset;
-            mesh.collision = mode;
-            database.replace(event.asset, std::move(mesh));
-            break;
-        }
-        case SetTextureColorSpace:
-        case SetTextureCompression:
-        case SetTextureMipmaps: {
-            const auto *asset = record->get<assets::Texture2DAsset>();
-            if (!asset) throw std::runtime_error("Select a Texture 2D asset.");
-            auto texture = *asset;
-            if (event.action == SetTextureColorSpace) {
-                if (value == "srgb") texture.color_space = assets::TextureColorSpace::SRgb;
-                else if (value == "linear") texture.color_space = assets::TextureColorSpace::Linear;
-                else if (value == "automatic") texture.color_space = assets::TextureColorSpace::Automatic;
-                else throw std::invalid_argument("Expected automatic, srgb, or linear.");
-            } else if (event.action == SetTextureCompression) {
-                using enum assets::TextureCompression;
-                if (value == "none") texture.compression = None;
-                else if (value == "bc1") texture.compression = BC1;
-                else if (value == "bc3") texture.compression = BC3;
-                else if (value == "bc5") texture.compression = BC5;
-                else if (value == "bc7") texture.compression = BC7;
-                else throw std::invalid_argument("Expected none, bc1, bc3, bc5, or bc7.");
-                if (texture.compression != None) {
-                    const auto [width, height] = platform::texture_image_dimensions(texture.image->encoded);
-                    if (width % 4 || height % 4) throw std::invalid_argument("Block compression needs width and height divisible by four.");
-                    if (texture.compression == BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
-                        throw std::invalid_argument("BC5 needs a linear or automatic color space.");
-                    }
-                }
-            } else if (value == "true" || value == "false") {
-                texture.generate_mips = value == "true";
-            } else {
-                throw std::invalid_argument("Mip generation expects true or false.");
-            }
-            if (texture.compression == assets::TextureCompression::BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
-                throw std::invalid_argument("BC5 needs a linear or automatic color space.");
-            }
-            database.replace(event.asset, std::move(texture));
-            propagate = true;
-            break;
-        }
-        default: throw std::logic_error("Unexpected asset authoring operation.");
-        }
-        change_native_assets(std::move(database), selected, propagate);
+        change_native_assets(std::move(database), result.selected, result.affects_world,
+                            result.level_changed ? std::optional(std::move(document)) : std::nullopt);
     }
 
     std::wstring project_name() const {
@@ -1327,20 +853,24 @@ private:
     }
 
     void sync_outliner() {
-        workspace_.set_scene(current_.document, viewport_scene_.hidden, viewport_scene_.sun_hidden);
+        workspace_.set_scene(current_.document, viewport_scene_.hidden);
     }
 
-    void publish_scene(const SceneDocument &document, bool ray_scene) {
-        auto staged = viewport_scene(document, hidden_objects_, viewport_scene_.sun_hidden);
-        renderer_.set_scene(staged.document(document), ray_scene);
+    void publish_scene(const SceneDocument &document, bool ray_scene, const assets::AssetDatabase *database = nullptr) {
+        auto staged = viewport_scene(document, hidden_objects_);
+        auto world = scene::evaluate_world(staged.document(document), database ? *database : *current_.database);
+        renderer_.set_world(world, ray_scene);
+        viewport_world_ = std::move(world);
         viewport_scene_ = std::move(staged);
         scene_dirty_ = scene_dirty_ | ui::Dirty::Scene;
     }
 
-    void change_viewport_visibility(std::unordered_set<scene::EntityId> hidden, bool sun_hidden) {
-        auto staged = viewport_scene(current_.document, hidden, sun_hidden);
-        renderer_.set_scene(staged.document(current_.document), renderer::frame_needs_ray_scene(frame_));
+    void change_viewport_visibility(std::unordered_set<scene::EntityId> hidden) {
+        auto staged = viewport_scene(current_.document, hidden);
+        auto world = scene::evaluate_world(staged.document(current_.document), *current_.database);
+        renderer_.set_world(world, renderer::frame_needs_ray_scene(frame_));
         hidden_objects_ = std::move(hidden);
+        viewport_world_ = std::move(world);
         viewport_scene_ = std::move(staged);
         renderer_.reset_surface_history();
         sync_outliner();
@@ -1349,20 +879,17 @@ private:
     }
 
     void toggle_object_visibility(int index) {
-        if (index == light_selection) {
-            change_viewport_visibility(hidden_objects_, !viewport_scene_.sun_hidden);
-        } else if (index >= 0 && static_cast<std::size_t>(index) < current_.document.objects.size()) {
-            auto hidden = hidden_objects_;
-            const auto id = current_.document.objects[index].id;
-            if (!hidden.erase(id)) {
-                if (viewport_scene_.is_hidden(index)) {
-                    workspace_.set_status(L"Show the parent to reveal this object.");
-                    return;
-                }
-                hidden.insert(id);
+        if (index < 0 || static_cast<std::size_t>(index) >= current_.document.objects.size()) return;
+        auto hidden = hidden_objects_;
+        const auto id = current_.document.objects[index].id;
+        if (!hidden.erase(id)) {
+            if (viewport_scene_.is_hidden(index)) {
+                workspace_.set_status(L"Show the parent to reveal this entity.");
+                return;
             }
-            change_viewport_visibility(std::move(hidden), viewport_scene_.sun_hidden);
+            hidden.insert(id);
         }
+        change_viewport_visibility(std::move(hidden));
     }
 
     int selection_index() const {
@@ -1370,9 +897,6 @@ private:
     }
 
     int selection_index(Selection selection) const {
-        if (selection.directional_light) {
-            return light_selection;
-        }
         if (selection.id == 0) {
             return no_selection;
         }
@@ -1393,7 +917,7 @@ private:
         if (index >= 0 && !viewport_scene_.is_hidden(index)) {
             const scene::SceneTransforms transforms(current_.document);
             const auto world = transforms.world(index);
-            selection_bounds_ = scene::object_bounds(current_.document.objects[index], world);
+            selection_bounds_ = entity_bounds(viewport_world_, current_.document.objects[index].id, world);
             XMStoreFloat4x4(&selection_world_.emplace(), world);
         }
     }
@@ -1444,10 +968,9 @@ private:
     void change(SceneDocument document, Selection selection, bool update_geometry = true) {
         const auto database = current_.database;
         const auto camera_changed = document.active_camera != current_.document.active_camera;
-        if (update_geometry) scene::resolve_scene_assets(document, *database);
         const auto frame = effective_frame(document);
         const bool ray_scene = renderer::frame_needs_ray_scene(frame);
-        if (update_geometry || document.environment != current_.document.environment ||
+        if (update_geometry ||
             (ray_scene && !renderer::frame_needs_ray_scene(frame_))) {
             publish_scene(document, ray_scene);
         }
@@ -1474,7 +997,7 @@ private:
         const bool assets_changed = current_.database != entry.snapshot.database;
         const bool camera_changed = current_.document.active_camera != entry.snapshot.document.active_camera;
         const auto frame = effective_frame(entry.snapshot.document);
-        publish_scene(entry.snapshot.document, renderer::frame_needs_ray_scene(frame));
+        publish_scene(entry.snapshot.document, renderer::frame_needs_ray_scene(frame), entry.snapshot.database.get());
         const auto next_entity_id = std::max(current_.document.next_entity_id, entry.snapshot.document.next_entity_id);
         to.push_back({std::move(current_), entry.snapshot.selection});
         to.back().snapshot.selection = entry.return_selection;
@@ -1529,86 +1052,38 @@ private:
         change_render_settings(settings);
     }
 
-    static Camera &authored_camera(SceneDocument &document) {
-        if (!document.active_camera) return document.camera;
-        const auto entity = std::ranges::find(document.objects, document.active_camera, &SceneObject::id);
-        return *entity->components.camera;
-    }
-
     void change_camera_clip(RenderParameter field, const std::wstring &value) {
         auto document = current_.document;
-        auto &camera = authored_camera(document);
-        auto &distance = field == RenderParameter::CameraNear ? camera.near_distance_m : camera.far_distance_m;
-        if (displayed_value(distance, true) == value) {
-            return;
-        }
-        try {
-            const auto meters = scene::parse_distance_meters(utf8(value));
-            if (distance == meters) {
-                sync_view();
-                return;
-            }
-            distance = meters;
-            scene::validate_camera_clip(camera);
-            change(std::move(document), current_.selection);
-        } catch (...) {
-            sync_view();
-            throw;
-        }
+        const auto current = scene::evaluate_scene_camera(document);
+        const bool near_plane = field == RenderParameter::CameraNear;
+        const auto meters = scene::parse_distance_meters(utf8(value));
+        if (meters == (near_plane ? current.near_distance_m : current.far_distance_m)) return;
+        scene::set_camera_clip(document, near_plane, meters);
+        change(std::move(document), current_.selection);
     }
 
     void use_viewport_camera() {
         auto document = current_.document;
-        if (document.active_camera) {
-            const scene::SceneTransforms transforms(document);
-            const auto world_to_entity = XMMatrixInverse(nullptr, transforms.world(*transforms.index(document.active_camera)));
-            auto &camera = authored_camera(document);
-            camera = camera_;
-            XMStoreFloat3(&camera.position, XMVector3TransformCoord(XMLoadFloat3(&camera_.position), world_to_entity));
-            const auto forward = XMVector3Normalize(XMVector3TransformNormal(camera_.forward(), world_to_entity));
-            camera.yaw = camera.pitch = 0;
-            camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)),
-                        std::asin(std::clamp(XMVectorGetY(forward), -1.f, 1.f)));
-        } else {
-            document.camera = camera_;
-            if (native_project_) scene::promote_level_defaults(document);
-        }
+        scene::set_level_camera(document, camera_);
         change(std::move(document), current_.selection);
-        workspace_.set_status(L"Set the level camera from the viewport.");
-    }
-
-    static scene::Environment &authored_environment(SceneDocument &document) {
-        if (!document.active_environment) return document.environment;
-        auto selected = std::ranges::find(document.objects, document.active_environment, &SceneObject::id);
-        return *selected->components.environment;
+        workspace_.set_status(L"Set the level camera.");
     }
 
     void change_environment(scene::Environment environment) {
-        scene::validate_environment(environment);
-        if (environment == scene::scene_environment(current_.document)) {
-            return;
-        }
         auto document = current_.document;
-        authored_environment(document) = std::move(environment);
+        const auto *current = scene::authored_environment(document);
+        if ((current ? *current : scene::Environment{}) == environment) return;
+        scene::set_level_environment(document, *current_.database, environment);
         change(std::move(document), current_.selection);
     }
 
     void change_environment_number(RenderParameter field, const std::wstring &value) {
-        auto environment = scene::scene_environment(current_.document);
-        if (environment.source.empty() && !environment.texture) {
-            return;
-        }
-        auto &component = field == RenderParameter::EnvironmentStrength ? environment.strength : environment.yaw_degrees;
-        if (displayed_value(component) == value) {
-            return;
-        }
-        try {
-            component = number_from(value, std::numeric_limits<float>::max());
-            change_environment(std::move(environment));
-        } catch (...) {
-            sync_view();
-            throw;
-        }
+        const auto *active = scene::authored_environment(current_.document);
+        auto environment = active ? *active : scene::Environment{};
+        const float number = number_from(value, std::numeric_limits<float>::max());
+        if (field == RenderParameter::EnvironmentStrength) environment.strength = number;
+        else environment.yaw_degrees = number;
+        change_environment(environment);
     }
 
     void change_reference_number(RenderParameter field, const std::wstring &value) {
@@ -1632,219 +1107,26 @@ private:
         }
     }
 
-    void change_field(unsigned field, const std::wstring &value) {
-        const int selection = selection_index();
-        if (selection == no_selection) {
-            return;
-        }
-        auto document = current_.document;
-        auto *object = selection >= 0 ? &document.objects[selection] : nullptr;
-        if (field == static_cast<unsigned>(Field::Name) && object) {
-            if (scene::set_entity_name(document, object->id, utf8(value))) {
-                change(std::move(document), current_.selection);
-            }
-            return;
-        }
-        const unsigned first_axis = static_cast<unsigned>(Field::X);
-        const unsigned first_size = static_cast<unsigned>(Field::Width);
-        const unsigned roughness = static_cast<unsigned>(Field::Roughness);
-        const unsigned first_light_value = static_cast<unsigned>(Field::LightRed);
-        const unsigned last_light_value = static_cast<unsigned>(Field::SpotOuter);
-        if (field == roughness || field == static_cast<unsigned>(Field::Metallic)) {
-            if (object && scene::has_geometry(object->shape)) {
-                const auto property = field == roughness ? scene::MaterialProperty::Roughness : scene::MaterialProperty::Metallic;
-                if (set_material_value(document, *object, property, 0, value)) {
-                    change(std::move(document), current_.selection);
-                }
-            }
-            return;
-        }
-        if (field < first_axis || field > last_light_value) {
-            return;
-        }
-        if (object && field < first_size) {
-            if (scene::set_local_position_component(document, object->id, field - first_axis, utf8(value))) {
-                change(std::move(document), current_.selection);
-            } else {
-                sync_inspector();
-            }
-            return;
-        }
-        const bool light_field = field >= first_light_value;
-        const bool dimension = field >= first_size && field < roughness;
-        const bool distance = object && (field == static_cast<unsigned>(Field::LightRange) ||
-                                          (dimension && object->shape != Shape::Mesh));
-        float *component = nullptr;
-        if (light_field) {
-            component = light_value(document, object, field);
-        } else if (dimension && object && scene::has_geometry(object->shape)) {
-            component = &axis(object->size, field - first_size);
-        } else if (field < first_size) {
-            component = &axis(document.direction_to_light, field - first_axis);
-        }
-        if (!component || displayed_value(*component, distance) == value) {
-            return;
-        }
-        const float updated = distance ? scene::parse_distance_meters(utf8(value)) :
-                              number_from(value, light_field ? std::numeric_limits<float>::max() : 10'000);
-        if (dimension && updated <= 0) {
-            throw std::runtime_error("Dimensions and scale must be greater than zero.");
-        }
-        if (*component == updated) {
-            sync_inspector();
-            return;
-        }
-        *component = updated;
-        if (selection == light_selection) {
-            scene::validate_directional_light(document);
-        } else if (object && !object->components.light && scene::is_local_light(object->shape)) {
-            scene::validate_local_light(object->shape, object->light);
-        }
-        change(std::move(document), current_.selection);
-    }
-
-    bool set_material_value(SceneDocument &document, const SceneObject &object, scene::MaterialProperty property,
-                            unsigned component, const std::wstring &text) const {
-        const auto &metadata = scene::material_property_metadata(property);
-        const bool distance = metadata.unit == scene::MaterialPropertyUnit::Meters;
-        auto value = scene::material_property_value(object, property);
-        if (const auto *toggle = std::get_if<bool>(&value)) {
-            return scene::set_material_property(document, object.id, property, !*toggle);
-        }
-        const auto channel = metadata.kind == scene::MaterialPropertyKind::Color
-                             ? axis(std::get<XMFLOAT3>(value), component) : std::get<float>(value);
-        return displayed_value(channel, distance) != text &&
-               scene::set_material_component(document, object.id, property, component, utf8(text));
-    }
-
-    void edit_material_property(const Event &event) {
-        const auto index = selection_index();
-        if (index < 0 || event.entity != current_.selection.id || event.material_property >= scene::material_property_count) {
-            return;
-        }
-        const auto property = static_cast<scene::MaterialProperty>(event.material_property);
-        const auto &object = current_.document.objects[index];
-        if (!scene::material_property_available(object, property)) {
-            return;
-        }
-        const auto &metadata = scene::material_property_metadata(property);
-        const auto widget = static_cast<MaterialWidgetCommand>(event.index);
-        if (metadata.kind == scene::MaterialPropertyKind::Texture) {
-            edit_material_texture(object, property, widget);
-        } else if (metadata.kind == scene::MaterialPropertyKind::Color && widget == MaterialWidgetCommand::PickColor) {
-            const auto color = std::get<XMFLOAT3>(scene::material_property_value(object, property));
-            workspace_.show_color_picker(color, [this, entity = object.id, session = scene_session_, property](XMFLOAT3 chosen) {
-                ui_callbacks_.emplace_back([this, entity, session, property, chosen] {
-                    if (session != scene_session_ || entity != current_.selection.id) return;
-                    auto document = current_.document;
-                    if (scene::set_material_property(document, entity, property, chosen)) {
-                        change(std::move(document), current_.selection);
-                    }
-                });
-            });
-        } else {
-            auto document = current_.document;
-            if (set_material_value(document, object, property, static_cast<unsigned>(event.index), event.value)) {
-                change(std::move(document), current_.selection);
-            } else {
-                sync_inspector();
-            }
-        }
-    }
-
-    void reset_material() {
-        const auto selected = workspace_.material_reset_menu();
-        if (!selected || current_.selection.id == 0) {
-            return;
-        }
-        auto document = current_.document;
-        const auto entity = current_.selection.id;
-        bool changed = false;
-        if (*selected == scene::MaterialProperty::Count) {
-            const auto &object = document.objects[selection_index()];
-            for (unsigned index = 0; index < scene::material_property_count; ++index) {
-                const auto property = static_cast<scene::MaterialProperty>(index);
-                if (scene::material_overridden(object, property)) {
-                    changed |= scene::reset_material_property(document, entity, property);
-                }
-            }
-        } else {
-            changed = scene::reset_material_property(document, entity, *selected);
-        }
-        if (changed) {
-            change(std::move(document), current_.selection);
-        }
-    }
-
-    void edit_material_texture(const SceneObject &object, scene::MaterialProperty property, MaterialWidgetCommand widget) {
-        using enum MaterialWidgetCommand;
-        std::filesystem::path source;
-        if (widget == ChooseTexture) {
-            if (native_project_) throw std::runtime_error("Import the texture and assign it in the material asset inspector.");
-            source = window_.select_material_texture();
-            if (source.empty()) {
-                return;
-            }
-        } else if (widget == ClearTexture && !scene::material_texture(object, property).image) {
-            return;
-        } else if (widget != ClearTexture && widget != ResetTexture) {
-            return;
-        }
-        auto document = current_.document;
-        const bool changed = widget == ResetTexture
-                             ? scene::reset_material_property(document, object.id, property)
-                             : scene::set_material_texture(document, object.id, property, source);
-        if (changed) {
-            change(std::move(document), current_.selection);
-        }
-    }
-
     std::wstring displayed_value(float value, bool distance = false) const {
         return distance ? scene::format_distance_meters(value, preferences_.always_meters) : std::format(L"{:.6g}", value);
     }
 
-    void add(Shape shape) {
+    void add(scene::EntityTemplate kind) {
         auto document = current_.document;
-        SceneObject object;
-        object.id = scene::allocate_entity_id(document);
-        object.shape = shape;
-        if (shape == Shape::Column) {
-            object.size = {0.5f, 1.8f, 0.5f};
+        auto database = *current_.database;
+        XMFLOAT3 position;
+        XMStoreFloat3(&position, XMLoadFloat3(&camera_.position) + camera_.forward() * 5);
+        if (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box || kind == scene::EntityTemplate::Column) {
+            position.y = std::max(kind == scene::EntityTemplate::Box ? 0.5f : 0.0f, position.y);
         }
-        XMStoreFloat3(&object.position, XMLoadFloat3(&camera_.position) + camera_.forward() * 5);
-        if (!scene::is_local_light(shape)) {
-            object.position.y = std::max(shape == Shape::Box ? 0.5f : 0.0f, object.position.y);
-        }
-        const Selection selection{object.id};
-        if (native_project_ && (shape == Shape::Box || shape == Shape::Column)) {
-            auto database = *current_.database;
-            const auto kind = shape == Shape::Box ? assets::PrimitiveKind::Box : assets::PrimitiveKind::Column;
-            const auto mesh = scene::ensure_primitive_asset(database, kind);
-            object.shape = Shape::Mesh;
-            object.name = shape == Shape::Box ? "Box" : "Column";
-            object.components.mesh_renderer = scene::MeshRendererComponent{mesh, {}};
-            document.objects.push_back(std::move(object));
-            if (current_.database->find(mesh)) change(std::move(document), selection);
-            else change_native_assets(std::move(database), {}, true, std::move(document), selection);
-            return;
-        }
-        if (native_project_ && scene::is_local_light(shape)) {
-            const auto kind = shape == Shape::SpotLight ? scene::LightKind::Spot : scene::LightKind::Point;
-            object.shape = Shape::Group;
-            object.components.light = scene::LightComponent{kind, {}};
-        }
-        document.objects.push_back(std::move(object));
-        change(std::move(document), selection);
+        const Selection selection{scene::create_entity(document, database, kind, position)};
+        if (database.records().size() == current_.database->records().size()) change(std::move(document), selection);
+        else change_native_assets(std::move(database), {}, true, std::move(document), selection);
     }
 
     void new_level() {
-        SceneDocument document;
-        document.camera = scene::evaluate_scene_camera(current_.document);
-        if (native_project_) {
-            document.render_settings = native_project_->level_render_defaults();
-            document.render_overrides = scene::RenderSettingMask{};
-            scene::promote_level_defaults(document);
-        }
+        auto document = scene::create_default_level(scene::evaluate_scene_camera(current_.document));
+        if (native_project_) document.render_settings = native_project_->level_render_defaults();
         establish(std::move(document), L"Untitled", {}, {});
         set_asset_catalog();
     }
@@ -1910,16 +1192,16 @@ private:
             case Action::FrameSelection: frame_selection(); break;
             case Action::ToggleObjectVisibility:
                 toggle_object_visibility(event.scene_session
-                    ? selection_index({event.entity, event.index == light_selection}) : event.index);
+                    ? selection_index({event.entity}) : event.index);
                 break;
-            case Action::ShowAllObjects: change_viewport_visibility({}, false); break;
+            case Action::ShowAllObjects: change_viewport_visibility({}); break;
             case Action::OpenFile:
                 if (auto path = window_.select_scene(); !path.empty()) {
                     if (scene::is_gltf(path)) {
                         begin_native_import(path, assets::AssetKind::StaticMesh);
                         break;
                     }
-                    const bool project = scene::is_project(path) || scene::is_native_project(path) ||
+                    const bool project = scene::is_native_project(path) ||
                         (assets_dirty() && !std::ranges::contains(project_.scenes, std::filesystem::absolute(path).lexically_normal()));
                     auto complete = [this, path = std::move(path)] { open(path); };
                     if (project) finish_before_project_change(std::move(complete));
@@ -1928,9 +1210,6 @@ private:
                 break;
             case Action::NewScene:
                 finish_before_leaving([this] { new_level(); });
-                break;
-            case Action::OpenLab:
-                finish_before_project_change([this] { open(lab_path()); });
                 break;
             case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_, event.index != 0); break;
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
@@ -1956,7 +1235,7 @@ private:
             case Action::SaveAs: save(true); break;
             case Action::SaveProject:
                 if (native_project_ && dirty()) save(false);
-                else save_project(native_project_ ? ProjectSave::Catalog : ProjectSave::SaveAs);
+                else save_project();
                 break;
             case Action::Close: finish_before_project_change([this] { closed_ = true; }); break;
             case Action::Undo: restore(undo_, redo_); break;
@@ -1978,48 +1257,16 @@ private:
                     window_.focus_scene();
                 }
                 break;
-            case Action::AddGroup: add(Shape::Group); break;
+            case Action::AddGroup: add(scene::EntityTemplate::Group); break;
             case Action::ChooseParent: workspace_.show_parent_menu(current_.document, selection_index()); break;
             case Action::SetParent: parent_selection(event.index); break;
-            case Action::AddBox: add(Shape::Box); break;
-            case Action::AddColumn: add(Shape::Column); break;
-            case Action::AddPointLight: add(Shape::PointLight); break;
-            case Action::AddSpotLight: add(Shape::SpotLight); break;
+            case Action::AddBox: add(scene::EntityTemplate::Box); break;
+            case Action::AddColumn: add(scene::EntityTemplate::Column); break;
+            case Action::AddPointLight: add(scene::EntityTemplate::PointLight); break;
+            case Action::AddSpotLight: add(scene::EntityTemplate::SpotLight); break;
             case Action::DeleteObject: remove_selection(); break;
             case Action::SelectObject:
-                if (event.index == light_selection) {
-                    select({0, true});
-                } else if (selection_index({event.entity}) >= 0) {
-                    select({event.entity});
-                }
-                break;
-            case Action::CommitField:
-                if (event.entity == current_.selection.id && selection_index() != no_selection) {
-                    try {
-                        change_field(static_cast<unsigned>(event.index), event.value);
-                    } catch (...) {
-                        sync_inspector();
-                        throw;
-                    }
-                }
-                break;
-            case Action::ResetMaterial: reset_material(); break;
-            case Action::CommitMaterialProperty:
-                try {
-                    edit_material_property(event);
-                } catch (...) {
-                    sync_inspector();
-                    throw;
-                }
-                break;
-            case Action::ToggleLightShadows:
-                if (const int index = selection_index(); index >= 0) {
-                    auto document = current_.document;
-                    if (auto *light = authored_light(document.objects[index])) {
-                        light->shadows = !light->shadows;
-                        change(std::move(document), current_.selection);
-                    }
-                }
+                if (selection_index({event.entity}) >= 0) select({event.entity});
                 break;
             case Action::UseCamera: use_viewport_camera(); break;
             case Action::Capture: capture(); break;
@@ -2105,15 +1352,7 @@ private:
             }
             case Action::ChooseEnvironment:
                 if (auto source = window_.select_environment(); !source.empty()) {
-                    if (native_project_) {
-                        begin_native_import(source, assets::AssetKind::EnvironmentTexture, {}, true);
-                        break;
-                    }
-                    auto environment = scene::scene_environment(current_.document);
-                    environment.texture = {};
-                    environment.encoded.reset();
-                    environment.source = std::filesystem::absolute(source).lexically_normal();
-                    change_environment(std::move(environment));
+                    begin_native_import(source, assets::AssetKind::EnvironmentTexture, {}, true);
                 }
                 break;
             case Action::ClearEnvironment:
@@ -2122,25 +1361,8 @@ private:
             case Action::ResetSettings: {
                 no_ao_override_ = false;
                 auto document = current_.document;
-                auto &environment = authored_environment(document);
-                auto &camera = authored_camera(document);
-                if (native_project_) {
-                    document.render_settings = native_project_->level_render_defaults();
-                    document.render_overrides = scene::RenderSettingMask{};
-                    environment = {};
-                    camera.near_distance_m = Camera::near_clip;
-                    camera.far_distance_m = Camera::far_clip;
-                    change(std::move(document), current_.selection);
-                } else if (environment == scene::Environment{} && camera.near_distance_m == Camera::near_clip &&
-                    camera.far_distance_m == Camera::far_clip) {
-                    change_render_settings({});
-                } else {
-                    document.render_settings = {};
-                    environment = {};
-                    camera.near_distance_m = Camera::near_clip;
-                    camera.far_distance_m = Camera::far_clip;
-                    change(std::move(document), current_.selection);
-                }
+                scene::reset_level_settings(document, native_project_ ? native_project_->level_render_defaults() : RenderSettings{});
+                change(std::move(document), current_.selection);
                 break;
             }
             case Action::CommitExposure:
@@ -2223,7 +1445,7 @@ private:
                     return;
                 }
             }
-            select({pick_object(viewport_scene_.document(current_.document), camera_,
+            select({pick_object(viewport_world_, camera_,
                                 pixel.x, pixel.y, viewport.x, viewport.y)});
             if (move_tool_ && selection_world_) {
                 const auto &position = *selection_world_;
@@ -2327,14 +1549,15 @@ private:
     std::vector<OverlayTriangle> overlay_;
     std::unordered_set<scene::EntityId> hidden_objects_;
     ViewportScene viewport_scene_;
+    scene::EvaluatedWorld viewport_world_;
     Camera camera_, bookmark_;
     std::filesystem::path path_;
     std::filesystem::path active_scene_, project_path_;
-    scene::Project project_;
+    ProjectLevels project_;
     std::unique_ptr<scene::NativeProject> native_project_;
     std::optional<scene::NativeLevelSnapshot> native_level_;
     std::vector<scene::NativeLevelEntry> native_levels_;
-    std::unordered_map<assets::AssetId, std::uint64_t, assets::AssetIdHash> native_revisions_;
+    scene::ProjectAssetRevisions native_revisions_;
     std::optional<PendingNativeImport> pending_native_import_;
     std::shared_ptr<const assets::AssetDatabase> saved_database_;
     std::uint64_t scene_session_ = 0;

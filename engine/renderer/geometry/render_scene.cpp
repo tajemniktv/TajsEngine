@@ -190,18 +190,17 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     auto lights = build_lights(world);
     const auto direction_to_light = lights.front().direction;
     auto pending_environment = std::move(world.environment);
-    scene::validate_environment(pending_environment);
+    scene::validate_environment({pending_environment.strength, pending_environment.yaw_degrees,
+                                 pending_environment.texture});
     const bool environment_changed = environment_ != pending_environment;
-    const bool environment_source_changed = environment_.source != pending_environment.source ||
-                                            environment_.texture != pending_environment.texture ||
+    const bool environment_source_changed = environment_.texture != pending_environment.texture ||
                                             environment_.encoded != pending_environment.encoded;
     graphics::SampledTexture next_environment;
     if (pending_environment.texture && !pending_environment.encoded) {
         throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
     }
-    if (environment_source_changed && (!pending_environment.source.empty() || pending_environment.encoded)) {
-        const auto image = pending_environment.encoded ? platform::decode_radiance_hdr(*pending_environment.encoded) :
-                           platform::read_radiance_hdr(pending_environment.source);
+    if (environment_source_changed && pending_environment.encoded) {
+        const auto image = platform::decode_radiance_hdr(*pending_environment.encoded);
         next_environment = graphics::upload_hdr_texture(graphics_, image, L"Scene HDR environment");
     }
     auto local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());

@@ -1,10 +1,11 @@
 #include "engine/scene/evaluated_world.h"
 
-#include "engine/assets/primitive_mesh.h"
 #include "engine/scene/material_edit.h"
 
 #include <algorithm>
 #include <cmath>
+#include <format>
+#include <unordered_map>
 #include <stdexcept>
 #include <utility>
 
@@ -12,6 +13,45 @@ namespace tajs::scene {
 namespace {
 
 using namespace DirectX;
+
+struct ResolvedPrimitive {
+    const assets::StaticMeshPrimitive *primitive = nullptr;
+    const assets::SurfaceMaterial *material = nullptr;
+};
+
+using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
+
+std::vector<ResolvedPrimitive> resolve_scene_mesh(const SceneObject &entity, const assets::AssetDatabase &database,
+                                                  ResolvedMaterials &materials) {
+    const auto &component = *entity.components.mesh_renderer;
+    const auto *record = database.find(component.mesh);
+    const auto *mesh = record ? record->get<assets::StaticMeshAsset>() : nullptr;
+    if (!mesh) {
+        throw std::invalid_argument(std::format("Missing or incompatible Static Mesh asset {}.",
+                                                assets::asset_id_string(component.mesh)));
+    }
+    std::vector<assets::AssetId> assignments;
+    assignments.reserve(mesh->slots.size());
+    for (const auto &slot : mesh->slots) assignments.push_back(slot.material);
+    for (const auto &assignment : component.materials) {
+        const auto slot = std::ranges::find(mesh->slots, assignment.slot, &assets::MaterialSlot::identifier);
+        if (slot == mesh->slots.end()) {
+            throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity.id, assignment.slot));
+        }
+        assignments[static_cast<std::size_t>(slot - mesh->slots.begin())] = assignment.material;
+    }
+
+    std::vector<ResolvedPrimitive> result;
+    result.reserve(mesh->primitives.size());
+    for (const auto &primitive : mesh->primitives) {
+        const auto id = assignments.at(primitive.slot);
+        const auto [material, fresh] = materials.try_emplace(id);
+        if (fresh && id) material->second = database.resolve_material(id);
+        validate_material_geometry(*primitive.mesh, material->second);
+        result.push_back({&primitive, &material->second});
+    }
+    return result;
+}
 
 void add_section(EvaluatedWorld &world, EvaluatedStaticMeshSection section) {
     if (!section.mesh || section.mesh->indices.empty()) throw std::invalid_argument("A mesh placement needs triangle geometry.");
@@ -24,49 +64,27 @@ void add_section(EvaluatedWorld &world, EvaluatedStaticMeshSection section) {
     world.sections.push_back(std::move(section));
 }
 
-void extract_geometry(EvaluatedWorld &world, const SceneObject &object, FXMMATRIX node_transform) {
-    if (!has_geometry(object.shape)) return;
-    const auto transform = geometry_transform(object, node_transform);
+void extract_geometry(EvaluatedWorld &world, const SceneObject &object, FXMMATRIX node_transform,
+                      const std::vector<ResolvedPrimitive> &primitives) {
+    const auto &component = *object.components.mesh_renderer;
+    if (!component.visible) return;
+    const auto transform = geometry_transform(component, node_transform);
     XMFLOAT4X4 placement;
     XMStoreFloat4x4(&placement, transform);
-    if (object.components.mesh_renderer) {
-        const auto &component = *object.components.mesh_renderer;
-        if (!component.visible) return;
-        if (!object.resolved_primitives || object.resolved_primitives->empty()) {
-            throw std::invalid_argument("Resolve native mesh assets before evaluating the world.");
-        }
-        unsigned section = 0;
-        for (const auto &primitive : *object.resolved_primitives) {
-            if (!primitive.mesh) throw std::invalid_argument("A resolved static mesh section needs geometry.");
-            if (object.material_overrides.any()) validate_native_material_geometry(object, primitive);
-            add_section(world, {primitive.mesh, placement, resolve_native_material(object, primitive),
-                                mesh_bounds(*primitive.mesh, transform, primitive.cylindrical_bounds),
-                                object.id, section++, primitive.authored_outward_normals, component.casts_shadows});
-        }
-        return;
-    }
-    const auto bounds = object_bounds(object, node_transform);
-    if (object.shape == Shape::Mesh) {
-        add_section(world, {object.mesh, placement, object.material, bounds, object.id});
-    } else {
-        const auto kind = object.shape == Shape::Box ? assets::PrimitiveKind::Box : assets::PrimitiveKind::Column;
-        add_section(world, {assets::primitive_mesh(kind), placement, object.material, bounds, object.id, 0, true});
+    unsigned section = 0;
+    for (const auto &resolved : primitives) {
+        const auto &primitive = *resolved.primitive;
+        add_section(world, {primitive.mesh, placement, *resolved.material,
+                            mesh_bounds(*primitive.mesh, transform, primitive.cylindrical_bounds),
+                            object.id, section++, primitive.authored_outward_normals, component.casts_shadows});
     }
 }
 
 void extract_light(EvaluatedWorld &world, const SceneObject &object, const SceneTransforms &transforms, std::size_t index) {
     const auto &component = object.components.light;
-    LightKind kind;
-    if (component) {
-        if (component->kind == LightKind::Directional) return;
-        kind = component->kind;
-        if (kind != LightKind::Point && kind != LightKind::Spot) throw std::invalid_argument("Unknown light component type.");
-    } else {
-        if (!is_local_light(object.shape)) return;
-        kind = object.shape == Shape::SpotLight ? LightKind::Spot : LightKind::Point;
-    }
-    auto light = component ? component->properties : object.light;
-    validate_local_light(kind == LightKind::Spot ? Shape::SpotLight : Shape::PointLight, light);
+    if (!component || component->kind == LightKind::Directional) return;
+    const auto kind = component->kind;
+    auto light = component->properties;
     if (kind == LightKind::Spot) {
         const auto local_direction = XMVector3Normalize(XMLoadFloat3(&light.direction));
         const auto transformed = XMVector3TransformNormal(local_direction, transforms.world(index));
@@ -82,25 +100,68 @@ void extract_light(EvaluatedWorld &world, const SceneObject &object, const Scene
 
 } // namespace
 
-EvaluatedWorld evaluate_world(const SceneDocument &document) {
-    return evaluate_world(document, SceneTransforms(document));
-}
-
-EvaluatedWorld evaluate_world(const SceneDocument &document, const SceneTransforms &transforms) {
+EvaluatedWorld evaluate_world(const SceneDocument &document, const assets::AssetDatabase &database) {
+    const auto transforms = validate_scene_metadata(document);
     EvaluatedWorld world;
     world.camera = evaluate_scene_camera(document, transforms);
-    world.environment = scene_environment(document);
-    validate_environment(world.environment);
-    validate_directional_light(document);
+    const auto &active_environment = scene_environment(document);
+    world.environment = {active_environment.strength, active_environment.yaw_degrees, active_environment.texture, {}};
+    if (active_environment.texture) {
+        const auto *record = database.find(active_environment.texture);
+        const auto *texture = record ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
+        if (!texture) throw std::invalid_argument("An environment needs an Environment Texture asset.");
+        world.environment.encoded = {record->payload_data(), &texture->encoded};
+    }
     world.sun = evaluate_scene_sun(document, transforms);
     XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
     world.sections.reserve(document.objects.size());
+    ResolvedMaterials materials;
+    std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     for (std::size_t index = 0; index < document.objects.size(); ++index) {
         const auto &object = document.objects[index];
-        extract_geometry(world, object, transforms.world(index));
+        if (const auto &component = object.components.mesh_renderer) {
+            if (component->materials.empty()) {
+                auto [entry, fresh] = shared_meshes.try_emplace(component->mesh);
+                if (fresh) entry->second = resolve_scene_mesh(object, database, materials);
+                extract_geometry(world, object, transforms.world(index), entry->second);
+            } else {
+                extract_geometry(world, object, transforms.world(index), resolve_scene_mesh(object, database, materials));
+            }
+        }
+        if (const auto &environment = object.components.environment; environment && environment->texture &&
+            object.id != document.active_environment) {
+            const auto *record = database.find(environment->texture);
+            if (!record || record->kind() != assets::AssetKind::EnvironmentTexture) {
+                throw std::invalid_argument("An environment needs an Environment Texture asset.");
+            }
+        }
+        if (const auto &collider = object.components.collider; collider && collider->mesh) {
+            const auto *record = database.find(collider->mesh);
+            if (!record || record->kind() != assets::AssetKind::StaticMesh) {
+                throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
+            }
+        }
         extract_light(world, object, transforms, index);
     }
     return world;
+}
+
+Bounds evaluated_bounds(const EvaluatedWorld &world, EntityId entity, XMFLOAT3 position) {
+    constexpr auto radius = local_light_marker_radius;
+    Bounds bounds{{position.x - radius, position.y - radius, position.z - radius},
+                  {position.x + radius, position.y + radius, position.z + radius}};
+    bool seen = false;
+    for (const auto &section : world.sections) {
+        if (section.id != entity) continue;
+        if (!seen) {
+            bounds = section.bounds;
+            seen = true;
+        } else {
+            XMStoreFloat3(&bounds.min, XMVectorMin(XMLoadFloat3(&bounds.min), XMLoadFloat3(&section.bounds.min)));
+            XMStoreFloat3(&bounds.max, XMVectorMax(XMLoadFloat3(&bounds.max), XMLoadFloat3(&section.bounds.max)));
+        }
+    }
+    return bounds;
 }
 
 } // namespace tajs::scene

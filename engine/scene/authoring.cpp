@@ -1,6 +1,11 @@
 #include "engine/scene/authoring.h"
 
 #include "engine/scene/material_properties.h"
+#include "engine/scene/components.h"
+#include "engine/scene/primitive_authoring.h"
+#include "engine/scene/native_level.h"
+#include "engine/platform/image.h"
+#include <cwchar>
 #include "engine/scene/units.h"
 
 #include <algorithm>
@@ -61,14 +66,6 @@ DirectX::XMFLOAT3 color(std::string_view value) {
             number(value.substr(second + 1))};
 }
 
-bool set_material_text(SceneDocument &document, EntityId entity, MaterialProperty property, std::string_view value) {
-    if (material_property_metadata(property).kind == MaterialPropertyKind::Texture) {
-        return set_material_texture(document, entity, property,
-                                    std::filesystem::path(std::u8string(value.begin(), value.end())));
-    }
-    return set_material_property(document, entity, property, parse_material_parameter(property, value));
-}
-
 } // namespace
 
 MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value) {
@@ -111,25 +108,6 @@ bool set_local_position_component(SceneDocument &document, EntityId entity, unsi
     return true;
 }
 
-bool set_material_component(SceneDocument &document, EntityId entity, MaterialProperty property, unsigned component,
-                            std::string_view text) {
-    const auto &metadata = material_property_metadata(property);
-    if (metadata.kind != MaterialPropertyKind::Color &&
-        (metadata.kind != MaterialPropertyKind::Number || component != 0)) {
-        throw std::invalid_argument("This material property has no editable numeric component at that index.");
-    }
-    const auto &object = find_entity(document, entity);
-    auto value = material_property_value(object, property);
-    auto &current = metadata.kind == MaterialPropertyKind::Color ? axis(std::get<DirectX::XMFLOAT3>(value), component)
-                                                               : std::get<float>(value);
-    const auto next = material_number(metadata, text);
-    if (current == next) {
-        return false;
-    }
-    current = next;
-    return set_material_property(document, entity, property, value);
-}
-
 bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
     const auto mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
     if (mesh_property != static_mesh_properties.end()) {
@@ -144,27 +122,317 @@ bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
         current = requested;
         return true;
     }
-    constexpr std::string_view material_prefix = "material.";
-    if (edit.property.starts_with(material_prefix)) {
-        const auto key = std::string_view(edit.property).substr(material_prefix.size());
-        const auto found = std::ranges::find(material_properties, key, &MaterialPropertyMetadata::name);
-        if (found != material_properties.end()) {
-            const auto property = static_cast<MaterialProperty>(found - material_properties.begin());
-            return edit.value ? set_material_text(document, edit.entity, property, *edit.value)
-                              : reset_material_property(document, edit.entity, property);
-        }
-    } else if (edit.value) {
-        if (edit.property == "name") {
-            return set_entity_name(document, edit.entity, *edit.value);
-        }
+    if (edit.value) {
+        const auto &value = *edit.value;
+        if (edit.property == "name") return set_entity_name(document, edit.entity, value);
         const auto component = std::ranges::find(local_position_properties, edit.property);
         if (component != local_position_properties.end()) {
             return set_local_position_component(document, edit.entity,
-                static_cast<unsigned>(component - local_position_properties.begin()), *edit.value);
+                static_cast<unsigned>(component - local_position_properties.begin()), value);
+        }
+        auto &entity = find_entity(document, edit.entity);
+        const auto scale = std::ranges::find(mesh_scale_properties, edit.property);
+        if (scale != mesh_scale_properties.end() && entity.components.mesh_renderer) {
+            const float next = number(value);
+            if (next <= 0) throw std::invalid_argument("Scale must be greater than zero.");
+            auto &target = axis(entity.components.mesh_renderer->scale, static_cast<unsigned>(scale - mesh_scale_properties.begin()));
+            if (target == next) return false;
+            target = next;
+            return true;
+        }
+        if (entity.components.light && edit.property.starts_with("light.")) {
+            auto staged = *entity.components.light;
+            const auto channel = std::ranges::find(light_color_properties, edit.property);
+            const auto direction = std::ranges::find(light_direction_properties, edit.property);
+            if (edit.property == "light.casts_shadows") {
+                if (value != "true" && value != "false") throw std::invalid_argument("Expected true or false.");
+                staged.properties.shadows = value == "true";
+            } else {
+                float *target = nullptr;
+                if (channel != light_color_properties.end()) {
+                    target = &axis(staged.properties.color, static_cast<unsigned>(channel - light_color_properties.begin()));
+                } else if (direction != light_direction_properties.end() && staged.kind != LightKind::Point) {
+                    target = &axis(staged.properties.direction, static_cast<unsigned>(direction - light_direction_properties.begin()));
+                }
+                else if (edit.property == "light.intensity") target = &staged.properties.intensity;
+                else if (edit.property == "light.range" && staged.kind != LightKind::Directional) target = &staged.properties.range;
+                else if (edit.property == "light.inner_angle" && staged.kind == LightKind::Spot) target = &staged.properties.inner_degrees;
+                else if (edit.property == "light.outer_angle" && staged.kind == LightKind::Spot) target = &staged.properties.outer_degrees;
+                if (!target) throw std::invalid_argument("This light does not expose that property.");
+                const float next = edit.property == "light.range" ? parse_distance_meters(value) : number(value);
+                if (*target == next) return false;
+                *target = next;
+            }
+            auto draft = document;
+            find_entity(draft, edit.entity).components.light = staged;
+            validate_components(draft);
+            entity.components.light = staged;
+            return true;
         }
     }
     throw std::invalid_argument(std::format("Unsupported property {} '{}'.", edit.value ? "edit for" : "reset for",
                                             edit.property));
+}
+
+EntityId create_entity(SceneDocument &document, assets::AssetDatabase &database, EntityTemplate kind,
+                       DirectX::XMFLOAT3 position) {
+    constexpr std::array names{"Group", "Box", "Column", "Point Light", "Spotlight"};
+    if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
+        throw std::invalid_argument("Entity position must be finite.");
+    }
+    SceneObject entity;
+    entity.name = names.at(static_cast<unsigned>(kind));
+    entity.position = position;
+    if (kind == EntityTemplate::Box || kind == EntityTemplate::Column) {
+        const bool column = kind == EntityTemplate::Column;
+        entity.components.mesh_renderer.emplace();
+        entity.components.mesh_renderer->mesh = ensure_primitive_asset(database, column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
+        if (column) entity.components.mesh_renderer->scale = {.5f, 1.8f, .5f};
+    } else if (kind == EntityTemplate::PointLight || kind == EntityTemplate::SpotLight) {
+        entity.components.light = LightComponent{kind == EntityTemplate::SpotLight ? LightKind::Spot : LightKind::Point, {}};
+    }
+    entity.id = allocate_entity_id(document);
+    return document.objects.emplace_back(std::move(entity)).id;
+}
+
+EntityId place_asset(SceneDocument &document, const assets::AssetDatabase &database, assets::AssetId id,
+                     DirectX::XMFLOAT3 position) {
+    const auto *record = database.find(id);
+    if (!record) throw std::invalid_argument("Unknown asset ID.");
+    if (record->kind() == assets::AssetKind::StaticMesh) return place_mesh(document, id, record->name, position);
+    if (const auto *composition = record->get<assets::PrefabAsset>()) {
+        const auto roots = instantiate_prefab(document, *composition, database, 0, position);
+        if (!roots.empty()) return roots.front();
+    }
+    throw std::invalid_argument("Select a Static Mesh, Scene, or Blueprint to place.");
+}
+
+void set_level_camera(SceneDocument &document, Camera camera) {
+    validate_camera_clip(camera);
+    if (auto *active = authored_camera(document)) {
+        using namespace DirectX;
+        const SceneTransforms transforms(document);
+        const auto inverse = XMMatrixInverse(nullptr, transforms.world(*transforms.index(document.active_camera)));
+        const auto forward = XMVector3Normalize(XMVector3TransformNormal(camera.forward(), inverse));
+        XMStoreFloat3(&camera.position, XMVector3TransformCoord(XMLoadFloat3(&camera.position), inverse));
+        camera.yaw = camera.pitch = 0;
+        camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)),
+                    std::asin(std::clamp(XMVectorGetY(forward), -1.f, 1.f)));
+        *active = camera;
+    } else {
+        SceneObject entity;
+        entity.name = "Camera";
+        entity.id = allocate_entity_id(document);
+        entity.components.camera = camera;
+        document.active_camera = entity.id;
+        document.objects.push_back(std::move(entity));
+    }
+}
+
+void set_level_environment(SceneDocument &document, const assets::AssetDatabase &database, Environment environment) {
+    validate_environment(environment);
+    if (environment.texture) {
+        const auto *record = database.find(environment.texture);
+        if (!record || record->kind() != assets::AssetKind::EnvironmentTexture) {
+            throw std::invalid_argument("Select an environment texture asset.");
+        }
+    }
+    if (auto *active = authored_environment(document)) {
+        *active = environment;
+    } else if (environment != Environment{}) {
+        SceneObject entity;
+        entity.name = "Environment";
+        entity.id = allocate_entity_id(document);
+        entity.components.environment = environment;
+        document.active_environment = entity.id;
+        document.objects.push_back(std::move(entity));
+    }
+}
+
+void set_camera_clip(SceneDocument &document, bool near_plane, float meters) {
+    auto camera = evaluate_scene_camera(document);
+    if (const auto *active = authored_camera(document)) camera = *active;
+    (near_plane ? camera.near_distance_m : camera.far_distance_m) = meters;
+    validate_camera_clip(camera);
+    if (auto *active = authored_camera(document)) *active = camera;
+    else set_level_camera(document, camera);
+}
+
+void reset_level_settings(SceneDocument &document, const RenderSettings &defaults) {
+    document.render_settings = defaults;
+    document.render_overrides = RenderSettingMask{};
+    if (auto *environment = authored_environment(document)) *environment = {};
+    if (auto *camera = authored_camera(document)) {
+        camera->near_distance_m = Camera::near_clip;
+        camera->far_distance_m = Camera::far_clip;
+    }
+}
+
+ImportPayload read_import_source(const std::filesystem::path &source, assets::AssetKind kind) {
+    const auto extension = source.extension().wstring();
+    if (_wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0) {
+        return assets::load_gltf(source);
+    }
+    if (_wcsicmp(extension.c_str(), L".hdr") == 0) kind = assets::AssetKind::EnvironmentTexture;
+    else if (kind == assets::AssetKind::StaticMesh) kind = assets::AssetKind::Texture2D;
+    return assets::read_texture_source(source, kind);
+}
+
+assets::AssetId import_source(assets::AssetDatabase &database, const std::filesystem::path &source,
+                              ImportPayload payload, bool reimport) {
+    if (auto *gltf = std::get_if<assets::GltfAsset>(&payload)) {
+        return assets::import_gltf_prefab(database, source, *gltf, reimport);
+    }
+    return assets::import_texture_asset(database, source, std::get<assets::AssetPayload>(std::move(payload)), reimport);
+}
+
+AssetEditResult apply_asset_edit(SceneDocument &document, assets::AssetDatabase &database, const AssetEdit &edit) {
+    using enum AssetOperation;
+    const auto *record = database.find(edit.asset);
+    if (!record && edit.operation != Create && edit.operation != AssignMaterial) {
+        throw std::invalid_argument("Unknown asset ID.");
+    }
+    AssetEditResult result{.selected = edit.asset};
+    const auto value = edit.value.value_or("");
+    switch (edit.operation) {
+    case Create:
+        if (edit.kind == assets::AssetKind::Material) {
+            result.selected = database.create(value, assets::MaterialAsset{}, L"Materials");
+        } else if (edit.kind == assets::AssetKind::MaterialInstance) {
+            result.selected = database.create(value, assets::MaterialInstanceAsset{.parent = edit.reference}, L"Materials");
+        } else if (edit.kind == assets::AssetKind::Prefab) {
+            auto composition = capture_prefab(document, edit.entity);
+            composition.role = edit.role;
+            result.selected = database.create(value, std::move(composition),
+                edit.role == assets::CompositionRole::Scene ? L"Scenes" : L"Blueprints");
+        } else throw std::invalid_argument("Import meshes and textures from source.");
+        break;
+    case Duplicate: result.selected = database.duplicate(edit.asset, value); break;
+    case Rename: database.rename(edit.asset, value); break;
+    case Move: {
+        const auto folder = std::u8string(value.begin(), value.end());
+        database.move(edit.asset, std::filesystem::path(folder));
+        break;
+    }
+    case Delete:
+        if (std::ranges::contains(scene_asset_references(document), edit.asset)) {
+            throw std::invalid_argument("Remove the asset's level references before deleting it.");
+        }
+        database.erase(edit.asset);
+        result.selected = {};
+        break;
+    case UpdateComposition: {
+        const auto *previous = record->get<assets::PrefabAsset>();
+        if (!previous) throw std::invalid_argument("Select a Blueprint or Scene.");
+        auto composition = capture_prefab(document, edit.entity);
+        composition.role = previous->role;
+        database.replace(edit.asset, std::move(composition));
+        break;
+    }
+    case CreateSlotInstance:
+    case AssignMaterial: {
+        const auto *component = &find_entity(document, edit.entity).components.mesh_renderer;
+        const auto *mesh_record = *component ? database.find((*component)->mesh) : nullptr;
+        const auto *mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
+        if (!mesh) throw std::invalid_argument("Select an entity with a Static Mesh Component.");
+        const auto &slot = edit.property.empty() ? mesh->slots.at(edit.slot).identifier() : edit.property;
+        if (std::ranges::find(mesh->slots, slot, &assets::MaterialSlot::identifier) == mesh->slots.end()) {
+            throw std::invalid_argument("The material slot is missing.");
+        }
+        auto material = edit.asset;
+        if (material && (!record || (record->kind() != assets::AssetKind::Material &&
+                                     record->kind() != assets::AssetKind::MaterialInstance))) {
+            throw std::invalid_argument("Select a Material or Material Instance for the slot.");
+        }
+        if (edit.operation == CreateSlotInstance) {
+            material = database.create(value, assets::MaterialInstanceAsset{.parent = edit.asset}, L"Materials");
+            result.selected = material;
+        }
+        set_material_slot(document, edit.entity, slot, material);
+        result.level_changed = result.affects_world = true;
+        break;
+    }
+    case SetMaterialParent: {
+        const auto *asset = record->get<assets::MaterialInstanceAsset>();
+        if (!asset) throw std::runtime_error("Select a material instance.");
+        auto instance = *asset;
+        instance.parent = edit.reference;
+        database.replace(edit.asset, std::move(instance));
+        result.affects_world = true;
+        break;
+    }
+    case SetMaterialParameter:
+        result.changed = database.set_material_parameter(edit.asset, edit.property, edit.value ? std::optional<std::string_view>(value) : std::nullopt);
+        result.affects_world = true;
+        break;
+    case SetMaterialTexture: {
+        const auto binding = edit.texture ? edit.texture
+            : edit.value ? std::optional(assets::AssetTextureBinding{edit.reference}) : std::nullopt;
+        database.set_material_texture(edit.asset, edit.property, binding);
+        result.affects_world = true;
+        break;
+    }
+    case SetMeshSlotMaterial: {
+        const auto *asset = record->get<assets::StaticMeshAsset>();
+        if (!asset) throw std::runtime_error("Select a static mesh.");
+        auto mesh = *asset;
+        mesh.slots.at(edit.slot).material = edit.reference;
+        database.replace(edit.asset, std::move(mesh));
+        result.affects_world = true;
+        break;
+    }
+    case SetMeshCollision: {
+        const auto *asset = record->get<assets::StaticMeshAsset>();
+        if (!asset || edit.slot > static_cast<unsigned>(assets::SharedCollision::MeshTriangles)) {
+            throw std::runtime_error("Select a mesh and a collision mode.");
+        }
+        const auto mode = static_cast<assets::SharedCollision>(edit.slot);
+        if (asset->collision == mode) return {.selected = edit.asset, .changed = false};
+        auto mesh = *asset;
+        mesh.collision = mode;
+        database.replace(edit.asset, std::move(mesh));
+        break;
+    }
+    case SetTextureColorSpace:
+    case SetTextureCompression:
+    case SetTextureMipmaps: {
+        const auto *asset = record->get<assets::Texture2DAsset>();
+        if (!asset) throw std::runtime_error("Select a Texture 2D asset.");
+        auto texture = *asset;
+        if (edit.operation == SetTextureColorSpace) {
+            if (value == "srgb") texture.color_space = assets::TextureColorSpace::SRgb;
+            else if (value == "linear") texture.color_space = assets::TextureColorSpace::Linear;
+            else if (value == "automatic") texture.color_space = assets::TextureColorSpace::Automatic;
+            else throw std::invalid_argument("Expected automatic, srgb, or linear.");
+        } else if (edit.operation == SetTextureCompression) {
+            using enum assets::TextureCompression;
+            if (value == "none") texture.compression = None;
+            else if (value == "bc1") texture.compression = BC1;
+            else if (value == "bc3") texture.compression = BC3;
+            else if (value == "bc5") texture.compression = BC5;
+            else if (value == "bc7") texture.compression = BC7;
+            else throw std::invalid_argument("Expected none, bc1, bc3, bc5, or bc7.");
+            if (texture.compression != None) {
+                const auto [width, height] = platform::texture_image_dimensions(texture.image->encoded);
+                if (width % 4 || height % 4) throw std::invalid_argument("Block compression needs width and height divisible by four.");
+                if (texture.compression == BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
+                    throw std::invalid_argument("BC5 needs a linear or automatic color space.");
+                }
+            }
+        } else if (value == "true" || value == "false") {
+            texture.generate_mips = value == "true";
+        } else {
+            throw std::invalid_argument("Mip generation expects true or false.");
+        }
+        if (texture.compression == assets::TextureCompression::BC5 && texture.color_space == assets::TextureColorSpace::SRgb) {
+            throw std::invalid_argument("BC5 needs a linear or automatic color space.");
+        }
+        database.replace(edit.asset, std::move(texture));
+        result.affects_world = true;
+        break;
+    }
+    }
+    return result;
 }
 
 } // namespace tajs::scene

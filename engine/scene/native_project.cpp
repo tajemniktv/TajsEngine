@@ -1,12 +1,14 @@
 #include "engine/scene/native_project.h"
 
 #include "engine/scene/components.h"
-#include "engine/scene/level_migration.h"
+#include "engine/assets/native_import.h"
+#include "engine/scene/evaluated_world.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
 #include <cwchar>
+#include <cmath>
 #include <fstream>
 #include <limits>
 #include <stdexcept>
@@ -43,7 +45,7 @@ bool contained_by(const fs::path &path, const fs::path &root) {
 fs::path checked_level_path(const fs::path &path, const fs::path &root) {
     const auto absolute = fs::weakly_canonical(fs::absolute(path));
     if (!is_native_level(absolute) || !contained_by(absolute, root)) {
-        throw std::invalid_argument("A native level must be a .tlevel file inside the project's Levels directory.");
+        throw std::invalid_argument("A level must be a .tlevel file inside the project's Content/Levels directory.");
     }
     return absolute;
 }
@@ -109,11 +111,6 @@ std::string encode_project(const NativeProjectDescriptor &descriptor) {
     return text;
 }
 
-std::string utf8_stem(const fs::path &path) {
-    const auto name = path.stem().u8string();
-    return {name.begin(), name.end()};
-}
-
 void publish_new_project(const fs::path &output, const NativeProjectDescriptor &descriptor,
                          std::span<const assets::NativeAssetWrite> asset_writes,
                          std::vector<assets::NativeDocumentWrite> documents) {
@@ -146,7 +143,7 @@ NativeProject::NativeProject(const fs::path &descriptor_path)
     assets_.with_read_lock([&] { descriptor_ = decode_project(read_document(path_)); });
 }
 
-fs::path NativeProject::levels_directory() const { return path_.parent_path() / L"Levels"; }
+fs::path NativeProject::levels_directory() const { return path_.parent_path() / native_levels_path; }
 
 std::vector<NativeLevelEntry> NativeProject::levels() const {
     const auto root = levels_directory();
@@ -195,7 +192,7 @@ NativeLevelSnapshot NativeProject::read_level(const fs::path &source) const {
     assets_.with_read_lock([&] { text = read_document(path); });
     auto level = decode_native_level(text);
     level.document.render_settings = apply_render_settings_layer(level_render_defaults(),
-        {level.document.render_settings, level.document.render_overrides.value_or(~RenderSettingMask{})});
+        {level.document.render_settings, level.document.render_overrides});
     validate_scene_metadata(level.document);
     return {std::move(level), std::move(path), std::move(text)};
 }
@@ -211,123 +208,90 @@ assets::NativeDocumentWrite NativeProject::level_write(const fs::path &path, con
             encode_native_level(level), scene_asset_references(level.document)};
 }
 
-void NativeProject::check_level_references(assets::AssetId asset) const {
+void NativeProject::check_level_references(assets::AssetId asset, const fs::path &ignored_level) const {
     for (const auto &entry : levels()) {
-        if (std::ranges::find(entry.metadata.dependencies, asset) != entry.metadata.dependencies.end()) {
+        if (entry.path != ignored_level && std::ranges::contains(entry.metadata.dependencies, asset)) {
             throw std::runtime_error("An authored level refers to this asset: " + entry.path.string());
         }
     }
 }
 
 void create_native_project(const fs::path &destination, std::string name) {
-    NativeLevel level{assets::new_asset_id(), "Main", 1, {}};
-    level.document.render_overrides = RenderSettingMask{};
-    assets::AssetDatabase database;
-    migrate_level_entities(level.document, database);
-    publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id}, {},
-                        {{L"Levels/Main.tlevel", std::nullopt, encode_native_level(level)}});
+    create_native_project(destination, std::move(name), {.name = "Main", .document = create_default_level()}, {});
 }
 
-void write_new_native_project(const fs::path &destination, const NativeProjectDescriptor &descriptor,
-                              std::span<const assets::NativeAssetWrite> asset_writes,
-                              std::vector<assets::NativeDocumentWrite> documents) {
-    publish_new_project(destination, descriptor, asset_writes, std::move(documents));
+void create_native_project(const fs::path &destination, std::string name, NativeLevel level,
+                           const assets::AssetDatabase &database) {
+    level.id = assets::new_asset_id();
+    level.revision = 1;
+    std::vector<assets::NativeAssetWrite> writes;
+    for (const auto &asset : database.records()) writes.push_back({asset, std::nullopt, {}});
+    publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id}, writes,
+                        {{fs::path(native_levels_path) / L"Main.tlevel", std::nullopt,
+                          encode_native_level(level), scene_asset_references(level.document)}});
 }
 
 namespace {
 
-void migrate_project_compositions(assets::AssetDatabase &database) {
-    std::vector<assets::AssetId> ids;
-    for (const auto &record : database.records()) {
-        if (record.get<assets::PrefabAsset>()) ids.push_back(record.id);
+OpenedLevel open_source_model(const fs::path &source) {
+    using namespace DirectX;
+    OpenedLevel opened{create_default_level(), {}};
+    const auto blueprint = assets::import_gltf_prefab(opened.assets, source, assets::load_gltf(source));
+    const auto &composition = *opened.assets.find(blueprint)->get<assets::PrefabAsset>();
+    instantiate_prefab(opened.document, composition, opened.assets);
+    const auto world = evaluate_world(opened.document, opened.assets);
+    if (world.sections.empty()) throw std::runtime_error("The selected glTF has no mesh placements.");
+    const auto minimum = XMLoadFloat3(&world.bounds.min);
+    const auto maximum = XMLoadFloat3(&world.bounds.max);
+    const auto center = minimum * 0.5f + maximum * 0.5f;
+    XMFLOAT3 half_extent;
+    XMStoreFloat3(&half_extent, maximum * 0.5f - minimum * 0.5f);
+    const double radius = std::hypot(static_cast<double>(half_extent.x), static_cast<double>(half_extent.y),
+                                     static_cast<double>(half_extent.z));
+    const double distance = radius > 0 ? radius * 2.65 : 0.25;
+    const double far = distance + radius * 2;
+    if (!std::isfinite(far) || far > std::numeric_limits<float>::max()) {
+        throw std::runtime_error("The glTF is too large to frame.");
     }
-    for (const auto id : ids) {
-        auto composition = *database.find(id)->get<assets::PrefabAsset>();
-        const auto first = composition.scene.find_first_not_of(" \t\r\n");
-        const bool native = first != std::string::npos && composition.scene[first] == '{';
-        auto document = native ? decode_native_graph(composition.scene) : decode_legacy_composition(composition.scene);
-        const auto before = native ? encode_native_graph(document) : std::string{};
-        migrate_composition_entities(document, database);
-        auto graph = encode_native_graph(document);
-        if (graph != before) {
-            composition.scene = std::move(graph);
-            composition.references = scene_asset_references(document);
-            database.replace(id, std::move(composition));
-        }
+    const auto camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1, 0));
+    auto &camera = *authored_camera(opened.document);
+    XMFLOAT3 position;
+    XMStoreFloat3(&position, center + camera_offset * static_cast<float>(distance));
+    set_world_position(opened.document, opened.document.active_camera, position);
+    if (distance < 0.25 || far > Camera::far_clip) {
+        camera.near_distance_m = static_cast<float>(
+            std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
+        camera.far_distance_m = static_cast<float>(far);
+        validate_camera_clip(camera);
     }
+    XMFLOAT3 direction;
+    XMStoreFloat3(&direction, -camera_offset);
+    camera.turn(std::atan2(direction.x, direction.z), std::asin(std::clamp(direction.y, -1.0f, 1.0f)));
+    return opened;
 }
 
 } // namespace
 
-void migrate_legacy_project(const fs::path &source, const fs::path &destination) {
-    const auto legacy = read_project(source);
-    auto database = legacy.native_database.empty() ? assets::AssetDatabase{} : assets::load_asset_database(legacy.native_database);
-    migrate_project_compositions(database);
-    NativeProjectDescriptor descriptor{assets::new_asset_id(), legacy.name, {}};
-    std::vector<assets::NativeDocumentWrite> levels;
-    for (const auto &path : legacy.scenes) {
-        auto document = legacy.native_database.empty() ? read_scene(path) : read_scene(path, database);
-        migrate_level_entities(document, database);
-        NativeLevel level{assets::new_asset_id(), utf8_stem(path), 1, std::move(document)};
-        if (path == legacy.startup_scene) descriptor.startup_level = level.id;
-        auto filename = path.filename();
-        filename.replace_extension(L".tlevel");
-        levels.push_back({fs::path(L"Levels") / filename, std::nullopt,
-                          encode_native_level(level), scene_asset_references(level.document)});
+OpenedLevel open_level(const fs::path &source) {
+    if (is_gltf(source)) return open_source_model(source);
+    if (!is_native_project(source) && !is_native_level(source)) {
+        throw std::invalid_argument("Open a .tproject or .tlevel document, or preview a glTF source model.");
     }
-    std::vector<assets::NativeAssetWrite> asset_writes;
-    for (const auto &record : database.records()) asset_writes.push_back({record, std::nullopt, {}});
-    publish_new_project(destination, descriptor, asset_writes, std::move(levels));
-}
-
-void consolidate_native_project(const fs::path &source) {
-    NativeProject project(source);
-    auto &store = project.asset_store();
-    std::vector<assets::AssetRecord> records;
-    std::vector<NativeLevelSnapshot> snapshots;
-    store.with_read_lock([&] {
-        for (const auto &entry : store.entries()) records.push_back(store.load(entry.metadata.id));
-        for (const auto &entry : project.levels()) snapshots.push_back(project.read_level(entry.path));
-    });
-    const auto saved = assets::AssetDatabase::from_records(records);
-    auto database = saved;
-    migrate_project_compositions(database);
-    std::vector<assets::NativeDocumentWrite> level_writes;
-    for (const auto &snapshot : snapshots) {
-        auto level = snapshot.level;
-        const auto before = encode_native_level(level);
-        migrate_level_entities(level.document, database);
-        if (encode_native_level(level) == before) continue;
-        if (level.revision == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Native level revision exhausted.");
-        ++level.revision;
-        level_writes.push_back(project.level_write(snapshot.path, level, &snapshot));
-    }
-    std::vector<assets::NativeAssetWrite> asset_writes;
-    for (const auto &record : database.records()) {
-        const auto *original = saved.find(record.id);
-        if (original && original->revision == record.revision) continue;
-        asset_writes.push_back({record, original ? std::optional(original->revision) : std::nullopt, {}});
-    }
-    store.write(asset_writes, level_writes);
-}
-
-SceneDocument read_native_scene(const fs::path &source) {
     const auto descriptor = is_native_project(source) ? std::optional(source) : find_native_project(source);
     if (!descriptor) {
         auto document = decode_native_level(read_document(source)).document;
         if (!scene_asset_references(document).empty()) throw std::runtime_error("This level needs its owning .tproject.");
-        return document;
+        return {std::move(document), {}};
     }
     NativeProject project(*descriptor);
-    SceneDocument document;
+    OpenedLevel opened;
     project.asset_store().with_read_lock([&] {
         project.asset_store().rebuild();
-        document = project.read_level(is_native_project(source) ? project.startup_level() : source).level.document;
-        const auto references = scene_asset_references(document);
-        const auto database = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
-        resolve_scene_assets(document, database);
+        opened.document = project.read_level(is_native_project(source) ? project.startup_level() : source).level.document;
+        const auto references = scene_asset_references(opened.document);
+        opened.assets = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
     });
-    return document;
+    return opened;
 }
 
 } // namespace tajs::scene

@@ -1,13 +1,11 @@
 #include "engine/scene/components.h"
 #include "engine/scene/native_level.h"
-
-#include "engine/scene/material_edit.h"
+#include "engine/scene/evaluated_world.h"
 
 #include <algorithm>
 #include <cmath>
 #include <format>
 #include <limits>
-#include <sstream>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -29,13 +27,6 @@ const SceneObject &require_entity(const SceneDocument &document, EntityId id) {
     return *found;
 }
 
-template<class T>
-const T &require_asset(const assets::AssetDatabase &database, assets::AssetId id) {
-    const auto *record = database.find(id);
-    if (const auto *payload = record ? record->get<T>() : nullptr) return *payload;
-    throw std::invalid_argument(std::format("Missing or incompatible scene asset {}.", assets::asset_id_string(id)));
-}
-
 bool valid_point(XMFLOAT3 point) {
     return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z);
 }
@@ -55,72 +46,24 @@ void validate_camera_component(const Camera &camera) {
     }
 }
 
-void validate_light_component(const LightComponent &light) {
-    if (light.kind == LightKind::Directional) {
-        SceneDocument directional;
-        directional.direction_to_light = light.properties.direction;
-        directional.directional_color = light.properties.color;
-        directional.directional_intensity = light.properties.intensity;
-        validate_directional_light(directional);
-    } else {
-        if (light.kind != LightKind::Point && light.kind != LightKind::Spot) {
-            throw std::invalid_argument("Unknown light component type.");
-        }
-        validate_local_light(light.kind == LightKind::Spot ? Shape::SpotLight : Shape::PointLight, light.properties);
-    }
+template<typename Document, typename Component>
+auto active_component(Document &document, EntityId id, std::optional<Component> EntityComponents::*field) {
+    auto found = std::ranges::find(document.objects, id, &SceneObject::id);
+    using Pointer = decltype(std::addressof(*(found->components.*field)));
+    if (!id || found == document.objects.end() || !(found->components.*field)) return Pointer{};
+    return std::addressof(*(found->components.*field));
 }
 
-void resolve_environment(Environment &environment, const assets::AssetDatabase &database) {
-    environment.encoded.reset();
-    if (environment.texture) {
-        const auto &texture = require_asset<assets::EnvironmentTextureAsset>(database, environment.texture);
-        // Alias bytes through their record so a queued renderer snapshot owns its data.
-        environment.encoded = {database.find(environment.texture)->payload_data(), &texture.encoded};
-    }
-}
-
-std::shared_ptr<const std::vector<ResolvedPrimitive>> resolve_mesh(const SceneObject &entity,
-    const assets::AssetDatabase &database, std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash> &materials) {
-    const auto &renderer = *entity.components.mesh_renderer;
-    const auto &mesh = require_asset<assets::StaticMeshAsset>(database, renderer.mesh);
-    if (mesh.primitives.empty()) throw std::invalid_argument("A static mesh needs geometry.");
-    std::vector<assets::AssetId> assignments;
-    assignments.reserve(mesh.slots.size());
-    for (const auto &slot : mesh.slots) assignments.push_back(slot.material);
-    for (const auto &override : renderer.materials) {
-        const auto slot = std::ranges::find(mesh.slots, override.slot, &assets::MaterialSlot::identifier);
-        if (slot == mesh.slots.end()) {
-            throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity.id, override.slot));
-        }
-        assignments[static_cast<std::size_t>(slot - mesh.slots.begin())] = override.material;
-    }
-
-    auto result = std::make_shared<std::vector<ResolvedPrimitive>>();
-    result->reserve(mesh.primitives.size());
-    for (const auto &primitive : mesh.primitives) {
-        const auto id = assignments.at(primitive.slot);
-        if (id) {
-            auto material = materials.find(id);
-            if (material == materials.end()) material = materials.emplace(id, database.resolve_material(id)).first;
-            result->push_back({primitive.mesh, material->second, primitive.authored_outward_normals, primitive.cylindrical_bounds});
-        } else {
-            result->push_back({primitive.mesh, {}, primitive.authored_outward_normals, primitive.cylindrical_bounds});
-        }
-        if (!entity.material_overrides.any()) validate_native_material_geometry(entity, result->back());
-    }
-    return result;
-}
 } // namespace
 
 EntityId place_mesh(SceneDocument &document, assets::AssetId mesh, std::string name, XMFLOAT3 position, EntityId parent) {
     if (!mesh || !valid_point(position)) throw std::invalid_argument("A mesh placement needs an asset ID and a finite position.");
     if (parent != 0) static_cast<void>(require_entity(document, parent));
     SceneObject entity;
-    entity.shape = Shape::Mesh;
     entity.name = std::move(name);
     entity.position = position;
     entity.parent = parent;
-    entity.components.mesh_renderer = MeshRendererComponent{mesh, {}};
+    entity.components.mesh_renderer = StaticMeshComponent{mesh, {}};
     entity.id = allocate_entity_id(document);
     return document.objects.emplace_back(std::move(entity)).id;
 }
@@ -128,7 +71,7 @@ EntityId place_mesh(SceneDocument &document, assets::AssetId mesh, std::string n
 void set_material_slot(SceneDocument &document, EntityId entity, std::string_view slot, assets::AssetId material) {
     auto *object = find_entity(document, entity);
     if (!object || !object->components.mesh_renderer || slot.empty()) {
-        throw std::invalid_argument("A material assignment needs a mesh renderer and a named slot.");
+        throw std::invalid_argument("A material assignment needs a Static Mesh component and a named slot.");
     }
     auto &overrides = object->components.mesh_renderer->materials;
     const auto found = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
@@ -145,8 +88,16 @@ void validate_components(const SceneDocument &document) {
     for (const auto &entity : document.objects) {
         const auto &parts = entity.components;
         if (parts.mesh_renderer) {
-            if (!parts.mesh_renderer->mesh || entity.shape != Shape::Mesh || !entity.mesh_source.empty()) {
-                throw std::invalid_argument("A native mesh renderer requires an asset ID and an entity with native mesh geometry.");
+            const auto &component = *parts.mesh_renderer;
+            if (!component.mesh || !valid_point(component.scale) || component.scale.x <= 0 ||
+                component.scale.y <= 0 || component.scale.z <= 0) {
+                throw std::invalid_argument("A static mesh requires an asset ID and finite, positive placement scale.");
+            }
+            const auto &basis = component.basis;
+            const auto determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
+            if (!std::isfinite(determinant) || determinant == 0 || basis._14 || basis._24 || basis._34 ||
+                basis._41 || basis._42 || basis._43 || basis._44 != 1) {
+                throw std::invalid_argument("A static mesh requires an invertible affine basis without translation.");
             }
             std::unordered_set<std::string_view> slots;
             for (const auto &override : parts.mesh_renderer->materials) {
@@ -155,7 +106,7 @@ void validate_components(const SceneDocument &document) {
                 }
             }
         }
-        if (parts.light) validate_light_component(*parts.light);
+        if (parts.light) validate_light(parts.light->kind, parts.light->properties);
         if (parts.camera) validate_camera_component(*parts.camera);
         if (parts.environment) validate_environment(*parts.environment);
         if (parts.collider) {
@@ -182,50 +133,6 @@ void validate_components(const SceneDocument &document) {
     }
 }
 
-void resolve_scene_assets(SceneDocument &document, const assets::AssetDatabase &database) {
-    validate_components(document);
-    using Primitives = std::shared_ptr<const std::vector<ResolvedPrimitive>>;
-    struct MeshUpdate { SceneObject *entity; Primitives primitives; assets::SurfaceMaterial preview; };
-    std::vector<MeshUpdate> meshes;
-    using EnvironmentBytes = std::shared_ptr<const std::vector<std::uint8_t>>;
-    std::vector<std::pair<Environment *, EnvironmentBytes>> environments;
-    const auto stage_environment = [&](Environment &environment) {
-        auto resolved = environment;
-        resolve_environment(resolved, database);
-        environments.emplace_back(&environment, std::move(resolved.encoded));
-    };
-    stage_environment(document.environment);
-    std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash> materials;
-    std::unordered_map<assets::AssetId, Primitives, assets::AssetIdHash> shared_meshes;
-    for (auto &entity : document.objects) {
-        if (const auto &renderer = entity.components.mesh_renderer) {
-            Primitives primitives;
-            if (renderer->materials.empty() && entity.material_overrides.none()) {
-                const auto [it, inserted] = shared_meshes.try_emplace(renderer->mesh);
-                if (inserted) it->second = resolve_mesh(entity, database, materials);
-                primitives = it->second;
-            } else {
-                primitives = resolve_mesh(entity, database, materials);
-                if (entity.material_overrides.any()) {
-                    for (const auto &primitive : *primitives) validate_native_material_geometry(entity, primitive);
-                }
-            }
-            auto preview = resolve_native_material(entity, primitives->front());
-            meshes.push_back({&entity, std::move(primitives), std::move(preview)});
-        }
-        if (entity.components.environment) stage_environment(*entity.components.environment);
-        if (entity.components.collider && entity.components.collider->mesh) {
-            static_cast<void>(require_asset<assets::StaticMeshAsset>(database, entity.components.collider->mesh));
-        }
-    }
-    for (auto &[entity, primitives, preview] : meshes) {
-        entity->mesh = primitives->front().mesh;
-        entity->material = std::move(preview);
-        entity->resolved_primitives = std::move(primitives);
-    }
-    for (auto &[environment, bytes] : environments) environment->encoded = std::move(bytes);
-}
-
 std::vector<assets::AssetId> entity_asset_references(const SceneObject &entity) {
     std::vector<assets::AssetId> references;
     const auto &parts = entity.components;
@@ -243,7 +150,6 @@ std::vector<assets::AssetId> entity_asset_references(const SceneObject &entity) 
 
 std::vector<assets::AssetId> scene_asset_references(const SceneDocument &document) {
     std::vector<assets::AssetId> references;
-    if (document.environment.texture) references.push_back(document.environment.texture);
     for (const auto &entity : document.objects) {
         const auto used = entity_asset_references(entity);
         references.insert(references.end(), used.begin(), used.end());
@@ -255,12 +161,12 @@ std::vector<assets::AssetId> scene_asset_references(const SceneDocument &documen
 }
 
 Camera evaluate_scene_camera(const SceneDocument &document) {
-    if (!document.active_camera) return document.camera;
+    if (!document.active_camera) return {};
     return evaluate_scene_camera(document, SceneTransforms(document));
 }
 
 Camera evaluate_scene_camera(const SceneDocument &document, const SceneTransforms &transforms) {
-    if (!document.active_camera) return document.camera;
+    if (!document.active_camera) return {};
     const auto &entity = require_entity(document, document.active_camera);
     auto camera = entity.components.camera.value();
     const auto world = transforms.world(static_cast<std::size_t>(&entity - document.objects.data()));
@@ -272,13 +178,33 @@ Camera evaluate_scene_camera(const SceneDocument &document, const SceneTransform
     return camera;
 }
 
+Camera *authored_camera(SceneDocument &document) {
+    return active_component(document, document.active_camera, &EntityComponents::camera);
+}
+const Camera *authored_camera(const SceneDocument &document) {
+    return active_component(document, document.active_camera, &EntityComponents::camera);
+}
+LightComponent *authored_sun(SceneDocument &document) {
+    return active_component(document, document.active_sun, &EntityComponents::light);
+}
+const LightComponent *authored_sun(const SceneDocument &document) {
+    return active_component(document, document.active_sun, &EntityComponents::light);
+}
+Environment *authored_environment(SceneDocument &document) {
+    return active_component(document, document.active_environment, &EntityComponents::environment);
+}
+const Environment *authored_environment(const SceneDocument &document) {
+    return active_component(document, document.active_environment, &EntityComponents::environment);
+}
+
 const Environment &scene_environment(const SceneDocument &document) {
-    if (!document.active_environment) return document.environment;
-    return require_entity(document, document.active_environment).components.environment.value();
+    static const Environment empty;
+    const auto *environment = authored_environment(document);
+    return environment ? *environment : empty;
 }
 
 DirectionalLight evaluate_scene_sun(const SceneDocument &document, const SceneTransforms &transforms) {
-    if (!document.active_sun) return {document.direction_to_light, document.directional_color, document.directional_intensity, true};
+    if (!document.active_sun) return {{0, 1, 0}, {}, 0, false};
     const auto &entity = require_entity(document, document.active_sun);
     const auto &light = entity.components.light.value().properties;
     const auto world = transforms.world(static_cast<std::size_t>(&entity - document.objects.data()));
@@ -321,16 +247,14 @@ std::vector<EntityId> instantiate_prefab(SceneDocument &document, const assets::
                                          const assets::AssetDatabase &database, EntityId parent, XMFLOAT3 offset) {
     if (!valid_point(offset)) throw std::invalid_argument("A prefab placement needs a finite offset.");
     if (parent) static_cast<void>(require_entity(document, parent));
-    const auto start = prefab.scene.find_first_not_of(" \t\r\n");
-    auto parsed = start != std::string::npos && prefab.scene[start] == '{'
-        ? decode_native_graph(prefab.scene) : decode_legacy_composition(prefab.scene);
+    auto parsed = decode_native_graph(prefab.scene);
     if (parsed.objects.empty()) throw std::invalid_argument("A reusable composition needs at least one entity.");
     auto references = prefab.references;
     std::ranges::sort(references);
     if (scene_asset_references(parsed) != references) {
         throw std::invalid_argument("Composition dependency metadata does not match its entity references.");
     }
-    resolve_scene_assets(parsed, database);
+    static_cast<void>(evaluate_world(parsed, database));
     auto next = document.next_entity_id;
     std::unordered_map<EntityId, EntityId> remapping;
     std::vector<EntityId> roots;

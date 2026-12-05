@@ -9,12 +9,17 @@ EntityId place_mesh(SceneDocument &document, assets::AssetId mesh, std::string n
                     DirectX::XMFLOAT3 position = {}, EntityId parent = 0);
 void set_material_slot(SceneDocument &document, EntityId entity, std::string_view slot, assets::AssetId material);
 void validate_components(const SceneDocument &document);
-void resolve_scene_assets(SceneDocument &document, const assets::AssetDatabase &database);
 std::vector<assets::AssetId> entity_asset_references(const SceneObject &entity);
 std::vector<assets::AssetId> scene_asset_references(const SceneDocument &document);
 
 Camera evaluate_scene_camera(const SceneDocument &document);
 Camera evaluate_scene_camera(const SceneDocument &document, const SceneTransforms &transforms);
+Camera *authored_camera(SceneDocument &document);
+const Camera *authored_camera(const SceneDocument &document);
+LightComponent *authored_sun(SceneDocument &document);
+const LightComponent *authored_sun(const SceneDocument &document);
+Environment *authored_environment(SceneDocument &document);
+const Environment *authored_environment(const SceneDocument &document);
 const Environment &scene_environment(const SceneDocument &document);
 
 struct DirectionalLight {

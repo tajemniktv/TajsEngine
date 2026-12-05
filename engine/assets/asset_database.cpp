@@ -1,6 +1,5 @@
 #include "engine/assets/asset_database.h"
 
-#include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/material_edit.h"
 
@@ -11,7 +10,8 @@
 #include <charconv>
 #include <cmath>
 #include <concepts>
-#include <fstream>
+#include <istream>
+#include <ostream>
 #include <format>
 #include <limits>
 #include <stdexcept>
@@ -23,12 +23,7 @@ namespace tajs::assets {
 namespace {
 
 using scene::MaterialProperty;
-using scene::MaterialPropertyKind;
 constexpr auto first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
-constexpr std::string_view signature = "TAJSASST";
-constexpr std::uint32_t database_version = 1;
-constexpr std::uint32_t payload_version = 3;
-
 AssetId generate_asset_id() {
     GUID guid{};
     if (FAILED(CoCreateGuid(&guid))) throw std::runtime_error("Could not create an asset ID.");
@@ -158,8 +153,6 @@ void check_payload(const AssetPayload &payload) {
             if (asset.encoded.empty()) throw std::invalid_argument("An environment texture needs HDR image data.");
         } else if constexpr (std::is_same_v<T, PrefabAsset>) {
             if (asset.scene.empty()) throw std::invalid_argument("A prefab must contain a scene payload.");
-        } else if constexpr (std::is_same_v<T, LevelAsset>) {
-            if (asset.scene.empty()) throw std::invalid_argument("A level must refer to a scene document.");
         }
     }, payload);
 }
@@ -291,8 +284,8 @@ AssetId parse_asset_id(std::string_view text) {
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
-    constexpr std::array<std::string_view, 7> names{"Static Mesh", "Material", "Material Instance", "Texture 2D",
-                                                   "Environment Texture", "Prefab", "Level"};
+    constexpr std::array<std::string_view, 6> names{"Static Mesh", "Material", "Material Instance", "Texture 2D",
+                                                   "Environment Texture", "Composition"};
     return names.at(static_cast<std::size_t>(kind));
 }
 
@@ -604,12 +597,6 @@ void AssetDatabase::validate() const {
 
 namespace {
 
-std::filesystem::path relative_source(const std::filesystem::path &file, const std::filesystem::path &base) {
-    if (file.empty()) return {};
-    const auto relative = file.lexically_relative(base);
-    return relative.empty() ? file : relative;
-}
-
 // The disk schema stores little-endian integers and one IEEE 754 value per
 // float. It never persists C++ layouts, pointers or padding.
 class AssetWriter {
@@ -618,7 +605,7 @@ public:
 
     void raw(const void *data, std::size_t size) {
         if (size && !stream_.write(static_cast<const char *>(data), static_cast<std::streamsize>(size))) {
-            throw std::runtime_error("Could not write the native asset database.");
+            throw std::runtime_error("Could not write the static mesh bulk data.");
         }
     }
 
@@ -637,16 +624,7 @@ public:
 
     void boolean(bool value) { integer<std::uint8_t>(value ? 1 : 0); }
     void number(float value) { integer(std::bit_cast<std::uint32_t>(value)); }
-    void id(AssetId value) { integer(value.high); integer(value.low); }
-    template<class E> void enumeration(E value) { integer<std::uint8_t>(static_cast<std::uint8_t>(value)); }
-
     void text(std::string_view value) { count(value.size()); raw(value.data(), value.size()); }
-    void path(const std::filesystem::path &value) {
-        const auto utf8 = value.generic_u8string();
-        text({reinterpret_cast<const char *>(utf8.data()), utf8.size()});
-    }
-
-    void bytes(std::span<const std::uint8_t> value) { count(value.size()); raw(value.data(), value.size()); }
 
     template<class V> void vector(const V &value) {
         number(value.x);
@@ -665,7 +643,7 @@ public:
 
     void raw(void *data, std::size_t size) {
         if (size > remaining_ || (size && !stream_.read(static_cast<char *>(data), static_cast<std::streamsize>(size)))) {
-            throw std::runtime_error("The native asset database is truncated.");
+            throw std::runtime_error("The static mesh bulk data is truncated.");
         }
         remaining_ -= size;
     }
@@ -691,28 +669,8 @@ public:
     }
 
     float number() { return std::bit_cast<float>(integer<std::uint32_t>()); }
-    AssetId id() { return {integer<std::uint64_t>(), integer<std::uint64_t>()}; }
-
-    template<class E> E enumeration(E maximum) {
-        const auto value = static_cast<E>(integer<std::uint8_t>());
-        if (value > maximum) throw std::runtime_error("Unknown option in a native asset payload.");
-        return value;
-    }
-
     std::string text() {
         std::string value(count(1), '\0');
-        raw(value.data(), value.size());
-        return value;
-    }
-
-    std::filesystem::path path() {
-        const auto utf8 = text();
-        if (utf8.find('\0') != utf8.npos) throw std::runtime_error("An asset path contains a null character.");
-        return std::filesystem::path(std::u8string(utf8.begin(), utf8.end()));
-    }
-
-    std::vector<std::uint8_t> bytes() {
-        std::vector<std::uint8_t> value(count(1));
         raw(value.data(), value.size());
         return value;
     }
@@ -732,51 +690,6 @@ private:
     std::istream &stream_;
     std::uint64_t remaining_;
 };
-
-void write_material(AssetWriter &out, const MaterialAsset &material, const MaterialMask &active) {
-    for (std::size_t i = 0; i < scene::material_property_count; ++i) {
-        if (!active.test(i)) continue;
-        if (i >= first_texture) {
-            const auto &binding = material.textures[i - first_texture];
-            out.id(binding.texture);
-            out.integer<std::uint8_t>(static_cast<std::uint8_t>(binding.texcoord));
-            out.enumeration(binding.address_u);
-            out.enumeration(binding.address_v);
-        } else {
-            const auto property = static_cast<MaterialProperty>(i);
-            std::visit([&](auto value) {
-                using T = std::decay_t<decltype(value)>;
-                if constexpr (std::is_same_v<T, DirectX::XMFLOAT3>) out.vector(value);
-                else if constexpr (std::is_same_v<T, bool>) out.boolean(value);
-                else out.number(value);
-            }, scene::material_property_value(material.surface, property));
-        }
-    }
-}
-
-MaterialAsset read_material(AssetReader &in, const MaterialMask &active) {
-    MaterialAsset material;
-    for (std::size_t i = 0; i < scene::material_properties.size(); ++i) {
-        if (!active.test(i)) continue;
-        const auto property = static_cast<MaterialProperty>(i);
-        switch (scene::material_properties[i].kind) {
-            case MaterialPropertyKind::Number:
-                scene::material_detail::set_value(material.surface, property, in.number());
-                break;
-            case MaterialPropertyKind::Color:
-                scene::material_detail::set_value(material.surface, property, in.vector<DirectX::XMFLOAT3>());
-                break;
-            case MaterialPropertyKind::Toggle:
-                scene::material_detail::set_value(material.surface, property, in.boolean());
-                break;
-            case MaterialPropertyKind::Texture:
-                material.textures[i - first_texture] = {in.id(), in.integer<std::uint8_t>(),
-                    in.enumeration(TextureAddress::Mirror), in.enumeration(TextureAddress::Mirror)};
-                break;
-        }
-    }
-    return material;
-}
 
 void write_mesh_geometry(AssetWriter &out, const MeshAsset &mesh) {
     out.text(mesh.source_mesh_name);
@@ -817,115 +730,6 @@ std::shared_ptr<const MeshAsset> read_mesh_geometry(AssetReader &in) {
     return mesh;
 }
 
-void write_mesh(AssetWriter &out, const StaticMeshAsset &asset) {
-    out.count(asset.slots.size());
-    for (const auto &slot : asset.slots) {
-        out.text(slot.name);
-        out.id(slot.material);
-        out.text(slot.id);
-        out.text(slot.source_key);
-    }
-    out.count(asset.primitives.size());
-    for (const auto &primitive : asset.primitives) {
-        out.integer<std::uint32_t>(primitive.slot);
-        write_mesh_geometry(out, *primitive.mesh);
-        out.boolean(primitive.authored_outward_normals);
-        out.boolean(primitive.cylindrical_bounds);
-    }
-    out.enumeration(asset.collision);
-}
-
-StaticMeshAsset read_mesh(AssetReader &in, std::uint32_t version) {
-    StaticMeshAsset asset;
-    asset.slots.resize(in.count(20));
-    for (auto &slot : asset.slots) {
-        slot.name = in.text();
-        slot.material = in.id();
-        if (version >= 2) {
-            slot.id = in.text();
-            slot.source_key = in.text();
-        }
-    }
-    asset.primitives.resize(in.count(47));
-    for (auto &primitive : asset.primitives) {
-        primitive.slot = in.integer<std::uint32_t>();
-        primitive.mesh = read_mesh_geometry(in);
-        if (version >= 3) {
-            primitive.authored_outward_normals = in.boolean();
-            primitive.cylindrical_bounds = in.boolean();
-        }
-    }
-    if (version >= 3) asset.collision = in.enumeration(SharedCollision::MeshTriangles);
-    return asset;
-}
-
-void write_payload(AssetWriter &out, const AssetPayload &payload, const std::filesystem::path &base) {
-    std::visit([&](const auto &asset) {
-        using T = std::decay_t<decltype(asset)>;
-        if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-            write_mesh(out, asset);
-        } else if constexpr (std::is_same_v<T, MaterialAsset>) {
-            write_material(out, asset, all_parameters);
-        } else if constexpr (std::is_same_v<T, MaterialInstanceAsset>) {
-            static_assert(scene::material_property_count <= 64);
-            out.id(asset.parent);
-            out.integer<std::uint64_t>(asset.overridden.to_ullong());
-            write_material(out, asset.overrides, asset.overridden);
-        } else if constexpr (std::is_same_v<T, Texture2DAsset>) {
-            out.enumeration(asset.color_space);
-            out.enumeration(asset.compression);
-            out.boolean(asset.generate_mips);
-            out.bytes(asset.image->encoded);
-        } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-            out.bytes(asset.encoded);
-        } else if constexpr (std::is_same_v<T, PrefabAsset>) {
-            out.text(asset.scene);
-            out.count(asset.references.size());
-            for (const auto dependency : asset.references) out.id(dependency);
-            out.enumeration(asset.role);
-        } else if constexpr (std::is_same_v<T, LevelAsset>) {
-            out.path(relative_source(asset.scene, base));
-        }
-    }, payload);
-}
-
-AssetPayload read_payload(AssetReader &in, AssetKind kind, std::uint32_t version, const std::filesystem::path &base) {
-    switch (kind) {
-        case AssetKind::StaticMesh:
-            return read_mesh(in, version);
-        case AssetKind::Material:
-            return read_material(in, all_parameters);
-        case AssetKind::MaterialInstance: {
-            const auto parent = in.id();
-            const auto serialized = in.integer<std::uint64_t>();
-            const MaterialMask overridden(serialized);
-            if (overridden.to_ullong() != serialized) throw std::runtime_error("Unknown material override bits.");
-            return MaterialInstanceAsset{parent, read_material(in, overridden), overridden};
-        }
-        case AssetKind::Texture2D: {
-            const auto color_space = in.enumeration(TextureColorSpace::Linear);
-            const auto compression = in.enumeration(TextureCompression::BC7);
-            const bool generate_mips = in.boolean();
-            return Texture2DAsset{std::make_shared<ImageAsset>(ImageAsset{in.bytes()}), color_space, compression, generate_mips};
-        }
-        case AssetKind::EnvironmentTexture:
-            return EnvironmentTextureAsset{in.bytes()};
-        case AssetKind::Prefab: {
-            PrefabAsset prefab;
-            prefab.scene = in.text();
-            prefab.references.resize(in.count(16));
-            for (auto &dependency : prefab.references) dependency = in.id();
-            if (version >= 2) prefab.role = in.enumeration(CompositionRole::Scene);
-            return prefab;
-        }
-        case AssetKind::Level: {
-            const auto scene = in.path();
-            return LevelAsset{scene.empty() ? scene : (base / scene).lexically_normal()};
-        }
-    }
-    throw std::runtime_error("Unknown native asset kind.");
-}
-
 } // namespace
 
 void write_static_mesh_bulk(std::ostream &output, const StaticMeshAsset &asset) {
@@ -947,69 +751,6 @@ std::vector<std::shared_ptr<const MeshAsset>> read_static_mesh_bulk(std::istream
     }
     if (!reader.at_end()) throw std::runtime_error("Unexpected trailing data in static mesh geometry.");
     return meshes;
-}
-
-AssetDatabase load_asset_database(const std::filesystem::path &path) {
-    if (path.empty() || !std::filesystem::exists(path)) return {};
-    if (!std::filesystem::is_regular_file(path)) throw std::runtime_error("The native asset database is not a regular file.");
-    std::ifstream stream(path, std::ios::binary | std::ios::ate);
-    const auto size = stream.tellg();
-    if (size < 0 || !stream.seekg(0)) throw std::runtime_error("Could not read the native asset database.");
-    AssetReader in(stream, static_cast<std::uint64_t>(size));
-    std::array<char, signature.size()> magic{};
-    in.raw(magic.data(), magic.size());
-    if (std::string_view(magic.data(), magic.size()) != signature || in.integer<std::uint32_t>() != database_version) {
-        throw std::runtime_error("Unsupported native asset database format.");
-    }
-    AssetDatabase database;
-    const auto count = in.count(45);
-    database.records_.reserve(count);
-    database.indices_.reserve(count);
-    const auto base = std::filesystem::absolute(path).parent_path();
-    for (std::size_t i = 0; i < count; ++i) {
-        AssetRecord record;
-        record.id = in.id();
-        record.revision = in.integer<std::uint64_t>();
-        const auto kind = in.enumeration(AssetKind::Level);
-        const auto version = in.integer<std::uint32_t>();
-        if (!version || version > payload_version) throw std::runtime_error("Unsupported native asset payload version.");
-        record.name = in.text();
-        record.folder = in.path();
-        const auto source = in.path();
-        record.source = source.empty() ? source : normalized_source(base / source);
-        record.source_key = in.text();
-        record.payload = std::make_shared<AssetPayload>(read_payload(in, kind, version, base));
-        database.insert(std::move(record));
-    }
-    if (!in.at_end()) throw std::runtime_error("Unexpected trailing data in the native asset database.");
-    database.validate();
-    return database;
-}
-
-void save_asset_database(const std::filesystem::path &path, const AssetDatabase &database) {
-    if (path.empty()) throw std::invalid_argument("Select where to save the native asset database.");
-    database.validate();
-    for (const auto &record : database.records()) {
-        if (record.is_deferred()) check_dependencies(database, record);
-    }
-    const auto base = std::filesystem::absolute(path).parent_path();
-    platform::write_atomic_file(path, [&](std::ostream &stream) {
-        AssetWriter out(stream);
-        out.raw(signature.data(), signature.size());
-        out.integer(database_version);
-        out.count(database.records().size());
-        for (const auto &record : database.records()) {
-            out.id(record.id);
-            out.integer(record.revision);
-            out.enumeration(record.kind());
-            out.integer(payload_version);
-            out.text(record.name);
-            out.path(record.folder);
-            out.path(relative_source(record.source, base));
-            out.text(record.source_key);
-            write_payload(out, *record.payload_data(), base);
-        }
-    });
 }
 
 } // namespace tajs::assets

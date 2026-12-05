@@ -1,6 +1,6 @@
 # Lab benchmarks
 
-Run the native capture benchmark from the repository root with Python 3.11 or later. It uses the Release editor and its staged Cornell scene by default. Each run writes a separate directory under `.codex/temp/benchmarks/` with `lab.json` and the capture reports, logs, PNG previews, and linear PFM images from each invocation.
+Run the native capture benchmark from the repository root with Python 3.11 or later. It uses the Release executable and the Cornell level in `projects/Lab` by default. Each run writes a separate directory under `.codex/temp/benchmarks/` with `lab.json` and the capture reports, logs, PNG previews, and linear PFM images from each invocation.
 
 ```powershell
 python tools/benchmarks/lab.py
@@ -8,7 +8,7 @@ python tools/benchmarks/lab.py --backend warp --validate --cornell-size 64x36 --
 python tools/benchmarks/lab.py --scale-scene 'E:\path\to\Sponza.gltf' --scale-size 640x360 --trials 5 --warmups 1
 ```
 
-Use `--exe` to select the installed `TajsEngine.exe` or a different staged build. Keep the corresponding `assets` folder next to the executable. For a scale run, keep the scene and its referenced mesh and texture files fixed. The report fingerprints the scene entry file, executable, and staged shader bytecode.
+Use `--exe` to select the installed `TajsEngine.exe` or a different build. Keep its runtime `assets` folder next to the executable. Set `--reference-level` to benchmark a level from another project. Keep the benchmark inputs and their referenced assets fixed. The report fingerprints the input level file, executable, and staged shader bytecode.
 
 ## Cornell accuracy
 
@@ -23,7 +23,7 @@ The report includes per-stage GPU times, local-memory telemetry after upload whe
 ## Capture reports
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\cmake-build-release\assets\cornell.scene --technique ray --output lighting --linear --capture-dir .codex\temp\cornell --capture-report .codex\temp\cornell\capture.json
+.\cmake-build-release\TajsEngine.exe --scene .\projects\Lab\Content\Levels\Cornell.tlevel --technique ray --output lighting --linear --capture-dir .codex\temp\cornell --capture-report .codex\temp\cornell\capture.json
 ```
 
 The capture report uses `schema_version: 1`. Each scene records residency and upload stats. Each capture records the output, requested and effective providers for the output and individual features, fallback reasons, reference sample counts, and artifact paths. Stage entries describe the final captured frame and distinguish work that executed, cached work, and work the view did not require. A stage's `milliseconds` is null when it has no measured duration. `--timings` also prints human-readable timing lines.

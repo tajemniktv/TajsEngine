@@ -89,6 +89,6 @@
   "schema_version": 1,
   "source": {
     "object": "material:name:Painted metal",
-    "path": "../textured.gltf"
+    "path": "Sources/Textured.gltf"
   }
 }

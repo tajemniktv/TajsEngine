@@ -83,29 +83,17 @@ Final lighting uses GGX direct lighting and a sky/ground ambient approximation. 
 
 The graphics layer publishes GPU timestamp intervals after the frame fence completes. The final viewport shows the total of the render and display pass intervals. Selecting an intermediate output shows that pass's interval. Capture runs use a fixed view with GPU completion and readback on each saved frame.
 
-## Scene files
+## Project files
 
 Editor and capture hosts open the startup Level by ID from a `.tproject` descriptor. `.tlevel` files serialize asset IDs, named slot assignments, and component data. `.tasset` files store reusable authored assets with project-owned immutable bulk for large payloads. The Content Browser imports glTF/GLB as native assets and a Blueprint. The capture tool can also read glTF/GLB directly for source inspection. See [asset and level authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts.
 
-Scene entities can reference a parent by stable ID. Local translation and an optional affine basis compose into a world transform used by the renderer, lights, picking, and motion history. Transform groups publish no geometry. Primitive dimensions and imported mesh basis remain intrinsic to the entity’s own geometry. Reparent and promote-on-delete operations preserve world placement. Existing flat scenes remain valid.
+Level entities can reference a parent by stable ID. Local translation and an optional affine basis compose into a world transform used by the renderer, lights, picking, and motion history. Static Mesh components reference native meshes and carry placement scale and material-slot assignments. Transform groups publish no geometry. Reparent and promote-on-delete operations preserve world placement.
 
-The bundled scenes in `editor/scenes/` and imported glTF geometry use meters and a Y-up coordinate system. Optional `clip NEAR FAR` values on the camera line are distances in meters. The editor converts explicit length suffixes to meters before publication. Camera speed is in meters per second and node scale is dimensionless.
+Levels and imported glTF geometry use meters and a Y-up coordinate system. Camera component clip distances use meters. The editor converts explicit length suffixes to meters before publication. Camera speed is in meters per second and node scale is dimensionless. The reference project at `projects/Lab` uses the same project layout and authoring commands as other projects.
 
-The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. Older directional `intensity` multipliers are converted using the authored color luminance. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
+The directional light publishes normal-incidence illuminance in lux. Point and spot light intensity is in candela, and normal-incidence illuminance within range is intensity divided by squared distance in meters. RGB emitter hue is normalized to unit Rec.709 luminance before applying the physical magnitude. The renderer stores radiance-bearing outputs in FP32 linear RGB with luminance in cd/m². Exposure compensation is applied at display time.
 
-Every file has a camera and a directional light. It can also define point lights, spotlights, a Radiance HDR environment, and static geometry. The camera line gives its position and look target. The light vector points toward the light. Boxes use center and full dimensions. Columns use base center, radius, and height. Geometry lines give linear RGB components between 0 and 1, followed by an optional quoted name and optional `surface ROUGHNESS METALLIC` values. Both surface values are in the range 0 to 1 and default to 0.62 and 0.
-
-Saved scenes include an `id` on each object, a `next_id` allocator value, and a `render` line of named settings. Older files receive deterministic IDs in file order and start with the default render settings.
-
-```text
-# Camera position and look target
-camera 4 3 -6   0 0.5 0
-light -0.6 0.9 -0.4
-box 0 -0.1 0    10 0.2 10   0.5 0.5 0.5
-column 0 0 0    0.35 1.5    0.7 0.4 0.2    "Test column" surface 0.35 0.8 id 2
-next_id 3
-render shadow_technique 1 ambient_occlusion true ao_radius 1.4
-```
+Levels and reusable compositions serialize component graphs with stable entity IDs in `graph.entities` and an allocator value in `graph.next_entity_id`. A level's `settings` object holds its render overrides and active camera, light, and environment selections. Shading parameters are authored in Material and Material Instance assets. [Example level](../projects/Lab/Content/Levels/Cornell.tlevel)
 
 | Area | Standalone inputs needed for the next port |
 | --- | --- |

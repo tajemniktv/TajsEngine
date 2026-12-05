@@ -15,6 +15,6 @@
   "schema_version": 1,
   "source": {
     "object": "texture:name:Occlusion, roughness, metallic",
-    "path": "../textured.gltf"
+    "path": "Sources/Textured.gltf"
   }
 }

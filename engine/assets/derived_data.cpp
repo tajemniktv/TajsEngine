@@ -153,10 +153,12 @@ bool managed_product(std::wstring_view name) {
 
 bool contains_bulk_directory(const std::filesystem::path &path) {
     return std::ranges::any_of(path, [](const std::filesystem::path &component) {
-        constexpr std::wstring_view reserved = L".tajs-bulk";
         std::wstring_view name = component.native();
         while (!name.empty() && (name.back() == L'.' || name.back() == L' ')) name.remove_suffix(1);
-        return name.size() == reserved.size() && _wcsnicmp(name.data(), reserved.data(), name.size()) == 0;
+        const auto same = [&](std::wstring_view reserved) {
+            return name.size() == reserved.size() && _wcsnicmp(name.data(), reserved.data(), name.size()) == 0;
+        };
+        return same(L"Bulk") || same(L".tajs-bulk");
     });
 }
 

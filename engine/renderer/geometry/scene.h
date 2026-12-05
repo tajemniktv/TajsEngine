@@ -27,15 +27,4 @@ struct InstanceData {
 
 using SceneInstance = scene::EvaluatedStaticMeshSection;
 
-struct Scene {
-    std::vector<SceneInstance> instances;
-    DirectX::XMFLOAT3 direction_to_light{};
-    DirectX::XMFLOAT3 min{};
-    DirectX::XMFLOAT3 max{};
-};
-
-// Compatibility adapters for document-based callers.
-Scene build_scene(const scene::SceneDocument &document);
-Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransforms &transforms);
-
 } // namespace tajs::renderer

@@ -1,6 +1,8 @@
 #pragma once
 
-#include "engine/scene/document.h"
+#include "engine/scene/material_property_types.h"
+
+#include <array>
 
 #include <string_view>
 

@@ -1,4 +1,4 @@
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
 
 #include <cmath>
 #include <iostream>
@@ -18,28 +18,26 @@ constexpr unsigned width = 99;
 constexpr unsigned height = 67;
 
 void verify_reflections(renderer::Renderer &renderer) {
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.directional_intensity = 0;
+    document.sun.illuminance = 0;
 
-    scene::SceneObject mirror;
-    mirror.id = scene::allocate_entity_id(document);
-    mirror.size = {4, 3, 0.1f};
+    auto mirror = test::section(document.sections.size() + 1);
+    test::set_scale(mirror, {4, 3, 0.1f});
     mirror.material.roughness = 0.06f;
     mirror.material.base_color = {0.1f, 0.1f, 0.1f};
     mirror.material.metallic = 1.0f;
-    document.objects.push_back(mirror);
-    scene::SceneObject emitter;
-    emitter.id = scene::allocate_entity_id(document);
-    emitter.position = {0, 0, -8};
-    emitter.size = {4, 3, 0.1f};
+    document.sections.push_back(mirror);
+    auto emitter = test::section(document.sections.size() + 1);
+    test::set_translation(emitter, {0, 0, -8});
+    test::set_scale(emitter, {4, 3, 0.1f});
     emitter.material.base_color = {0, 0, 0};
     emitter.material.metallic = 1.0f;
     emitter.material.emission = {4, 0, 0};
-    document.objects.push_back(emitter);
+    document.sections.push_back(emitter);
 
-    renderer.set_scene(document, true);
-    auto frame = renderer::frame_options(document.render_settings);
+    test::publish(renderer, document, true);
+    renderer::FrameOptions frame;
     frame.output = renderer::Output::Reflections;
     frame.ambient_occlusion = false;
     const auto capture = [&] {
@@ -53,16 +51,18 @@ void verify_reflections(renderer::Renderer &renderer) {
     const auto hybrid = capture();
     require(screen[0] < 5 && hybrid[0] > 140 && hybrid[1] < 24 && hybrid[2] < 24,
             "Only the world-ray fallback should see the emitter behind the camera.");
-    document.objects.pop_back();
-    renderer.set_scene(document, true);
+    document.sections.pop_back();
+    test::publish(renderer, document, true);
     require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");
 }
 
-void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &assets) {
-    auto document = scene::read_scene(assets / "lab.tajsproject");
-    require(document.objects.size() > 7, "The bundled project must resolve to its Cornell startup scene.");
-    renderer.set_scene(document, false);
-    auto frame = renderer::frame_options(document.render_settings);
+void verify_temporal(renderer::Renderer &renderer) {
+    const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
+    auto document = scene::evaluate_world(level.document, level.assets);
+    require(document.sections.size() == 7 && document.local_lights.size() == 2,
+            "Opening the Lab project must resolve the Cornell startup Level.");
+    test::publish(renderer, document, false);
+    auto frame = renderer::frame_options(level.document.render_settings);
     frame.temporal_antialiasing = true;
     renderer.draw(document.camera, frame);
     require(renderer.temporal_pending(), "Enabling TAA should request history samples.");
@@ -76,8 +76,8 @@ void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &
     require(linear.width == width && linear.height == height &&
                 linear.pixels.size() == 4 * width * height, "Temporal history should provide linear HDR at viewport size.");
 
-    document.objects.front().material.emission = {80, 30, 8};
-    renderer.set_scene(document, false);
+    document.sections.front().material.emission = {80, 30, 8};
+    test::publish(renderer, document, false);
     renderer.draw(document.camera, frame);
     require(renderer.temporal_pending(), "A material edit should restart settling.");
     const auto first_after_edit = renderer.capture_linear().pixels;
@@ -98,12 +98,11 @@ void verify_temporal(renderer::Renderer &renderer, const std::filesystem::path &
 
 void verify_provider_fallback(renderer::Renderer &renderer) {
     using namespace renderer;
-    scene::SceneDocument document;
-    auto &box = document.objects.emplace_back();
-    box.id = scene::allocate_entity_id(document);
-    box.size = {2, 2, 2};
+    auto document = test::world();
+    auto &box = document.sections.emplace_back(test::section(1));
+    test::set_scale(box, {2, 2, 2});
     document.camera.position = {0, 0, -5};
-    renderer.set_scene(document, false);
+    test::publish(renderer, document, false);
 
     FrameOptions options;
     options.technique = Technique::RayTraced;
@@ -125,7 +124,7 @@ void verify_provider_fallback(renderer::Renderer &renderer) {
         require(cleared[index] == cleared[index % 4], "An unavailable preview must clear the previously displayed image.");
     }
 
-    renderer.set_scene(document, true);
+    test::publish(renderer, document, true);
     renderer.draw(document.camera, options);
     require(renderer.frame_plan().available() && renderer.path_samples() == 1 && renderer.capture() != cleared,
             "Publishing the requested ray scene must make the reference preview available.");
@@ -133,13 +132,12 @@ void verify_provider_fallback(renderer::Renderer &renderer) {
 
 void verify_selection_overlay(renderer::Renderer &renderer) {
     using namespace renderer;
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -5};
-    auto &box = document.objects.emplace_back();
-    box.id = scene::allocate_entity_id(document);
-    box.size = {2, 2, 2};
-    const auto selection = scene::object_bounds(box);
-    renderer.set_scene(document, true);
+    auto &box = document.sections.emplace_back(test::section(1));
+    test::set_scale(box, {2, 2, 2});
+    const auto selection = test::bounds(box);
+    test::publish(renderer, document, true);
     FrameOptions frame;
     frame.reference_samples = 1;
     for (const auto output : {Output::PathReference, Output::Depth, Output::Normals, Output::ShadowMap}) {
@@ -174,7 +172,7 @@ int wmain(int argc, wchar_t **argv) {
         renderer::Renderer renderer(device, argv[1]);
         renderer.resize(width, height);
         verify_reflections(renderer);
-        verify_temporal(renderer, argv[1]);
+        verify_temporal(renderer);
         verify_provider_fallback(renderer);
         verify_selection_overlay(renderer);
         return 0;

@@ -22,17 +22,25 @@ struct EvaluatedLocalLight {
     LocalLight properties;
 };
 
+struct EvaluatedEnvironment {
+    float strength = 1;
+    float yaw_degrees = 0;
+    assets::AssetId texture;
+    std::shared_ptr<const std::vector<std::uint8_t>> encoded;
+
+    bool operator==(const EvaluatedEnvironment &) const = default;
+};
+
 struct EvaluatedWorld {
     std::vector<EvaluatedStaticMeshSection> sections;
     std::vector<EvaluatedLocalLight> local_lights;
     Camera camera;
-    Environment environment;
+    EvaluatedEnvironment environment;
     DirectionalLight sun{{0, 1, 0}, {}, 0, false};
     Bounds bounds{{-1, -1, -1}, {1, 1, 1}};
 };
 
-// Resolves transforms and placement data after authored asset references have been bound.
-EvaluatedWorld evaluate_world(const SceneDocument &document);
-EvaluatedWorld evaluate_world(const SceneDocument &document, const SceneTransforms &transforms);
+EvaluatedWorld evaluate_world(const SceneDocument &document, const assets::AssetDatabase &database = {});
+Bounds evaluated_bounds(const EvaluatedWorld &world, EntityId entity, DirectX::XMFLOAT3 position);
 
 } // namespace tajs::scene

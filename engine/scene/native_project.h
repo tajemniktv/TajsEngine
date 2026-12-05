@@ -7,6 +7,8 @@
 
 namespace tajs::scene {
 
+inline constexpr auto native_levels_path = L"Content/Levels";
+
 struct NativeProjectDescriptor {
     assets::AssetId id;
     std::string name;
@@ -25,6 +27,11 @@ struct NativeLevelSnapshot {
     NativeLevel level;
     std::filesystem::path path;
     std::string contents;
+};
+
+struct OpenedLevel {
+    SceneDocument document;
+    assets::AssetDatabase assets;
 };
 
 bool is_native_project(const std::filesystem::path &path);
@@ -47,7 +54,7 @@ public:
     NativeLevelSnapshot read_level(const std::filesystem::path &path) const;
     assets::NativeDocumentWrite level_write(const std::filesystem::path &path, const NativeLevel &level,
                                             const NativeLevelSnapshot *expected = nullptr) const;
-    void check_level_references(assets::AssetId asset) const;
+    void check_level_references(assets::AssetId asset, const std::filesystem::path &ignored_level = {}) const;
 
 private:
     std::filesystem::path path_;
@@ -56,11 +63,8 @@ private:
 };
 
 void create_native_project(const std::filesystem::path &destination, std::string name);
-void write_new_native_project(const std::filesystem::path &destination, const NativeProjectDescriptor &descriptor,
-                              std::span<const assets::NativeAssetWrite> asset_writes,
-                              std::vector<assets::NativeDocumentWrite> documents);
-void migrate_legacy_project(const std::filesystem::path &source, const std::filesystem::path &destination);
-void consolidate_native_project(const std::filesystem::path &source);
-SceneDocument read_native_scene(const std::filesystem::path &path);
+void create_native_project(const std::filesystem::path &destination, std::string name, NativeLevel level,
+                           const assets::AssetDatabase &assets);
+OpenedLevel open_level(const std::filesystem::path &path);
 
 } // namespace tajs::scene

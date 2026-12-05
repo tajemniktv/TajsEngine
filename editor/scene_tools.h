@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/scene/document.h"
+#include "engine/scene/evaluated_world.h"
 
 #include <optional>
 #include <string_view>
@@ -18,7 +18,6 @@ std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document);
 struct ViewportScene {
     std::optional<scene::SceneDocument> preview;
     std::vector<std::uint8_t> hidden;
-    bool sun_hidden = false;
 
     bool is_hidden(std::size_t object) const { return !hidden.empty() && hidden[object] != 0; }
     const scene::SceneDocument &document(const scene::SceneDocument &authored) const {
@@ -26,11 +25,11 @@ struct ViewportScene {
     }
 };
 
-ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden,
-                             bool sun_hidden);
+ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden);
 
-scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
+scene::EntityId pick_object(const scene::EvaluatedWorld &world, const scene::Camera &camera,
                             float x, float y, float width, float height);
+scene::Bounds entity_bounds(const scene::EvaluatedWorld &world, scene::EntityId entity, DirectX::FXMMATRIX transform);
 std::optional<DirectX::XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y,
                                             float width, float height, float elevation);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(const scene::Camera &camera, DirectX::XMFLOAT2 pixel,

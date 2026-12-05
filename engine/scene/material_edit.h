@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/assets/mesh_asset.h"
 #include "engine/scene/material_properties.h"
 
 namespace tajs::scene {
@@ -20,18 +21,12 @@ constexpr bool is_texture(MaterialProperty property) {
            material_property_metadata(property).kind == MaterialPropertyKind::Texture;
 }
 
-bool set_value(SceneObject &object, MaterialProperty property, const MaterialValue &value);
 bool set_value(assets::SurfaceMaterial &material, MaterialProperty property, const MaterialValue &value);
 void set_texture_binding(assets::SurfaceMaterial &material, MaterialProperty property, assets::TextureBinding binding);
-std::shared_ptr<const assets::ImageAsset> load_image(const std::filesystem::path &path);
-bool set_texture(SceneObject &object, MaterialProperty property, std::filesystem::path source,
-                 assets::TextureBinding binding);
-
 } // namespace tajs::scene::material_detail
 
 namespace tajs::scene {
 
-assets::SurfaceMaterial resolve_native_material(const SceneObject &object, const ResolvedPrimitive &primitive);
-void validate_native_material_geometry(const SceneObject &object, const ResolvedPrimitive &primitive);
+void validate_material_geometry(const assets::MeshAsset &mesh, const assets::SurfaceMaterial &material);
 
 } // namespace tajs::scene

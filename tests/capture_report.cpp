@@ -1,4 +1,5 @@
 #include "tools/capture/capture.h"
+#include "lab_fixture.h"
 
 #include <fstream>
 #include <iostream>
@@ -14,7 +15,7 @@ int wmain(int argc, wchar_t **argv) {
         const std::filesystem::path assets = argv[1];
         const std::filesystem::path output = argv[2];
         const auto report = capture::capture_batch({
-            .scene = assets / "fixture.scene",
+            .scene = test::lab_level("Fixture.tlevel"),
             .capture_directory = output,
             .warp = true,
             .gpu_frustum_culling = false,

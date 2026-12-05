@@ -1,12 +1,8 @@
 file(MAKE_DIRECTORY "${ROOT}")
-set(scene "${ROOT}/source.scene")
-set(edited "${ROOT}/edited.scene")
-set(reset "${ROOT}/reset.scene")
-file(WRITE "${scene}" [=[
-camera 0 1 -5 0 0.5 0
-light -0.6 0.8 -0.5
-box 0 0.5 0 1 1 1 0.5 0.5 0.5 "Target" id 42
-]=])
+string(RANDOM LENGTH 12 ALPHABET 0123456789abcdef run_id)
+set(project "${ROOT}/${run_id}/Authoring.tproject")
+set(level "${ROOT}/${run_id}/Content/Levels/Main.tlevel")
+set(edited "${ROOT}/${run_id}/Content/Levels/Edited.tlevel")
 
 function(check_output output needle)
     string(FIND "${output}" "${needle}" index)
@@ -18,38 +14,45 @@ endfunction()
 execute_process(COMMAND "${ENGINE}" --list-properties
     COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE properties)
 check_output("${properties}" "transform.position.x\tnumber\tm\tfalse")
-check_output("${properties}" "material.attenuation_color\tlinear_rgb\t-\ttrue")
+check_output("${properties}" "static_mesh.collision_enabled\tboolean\t-\ttrue")
+check_output("${properties}" "static_mesh.scale.x\tnumber\t-\tfalse")
+check_output("${properties}" "light.range\tnumber\tm\tfalse")
 
-execute_process(COMMAND "${ENGINE}" --scene "${scene}"
-    --set-property 42 name "A new name"
-    --set-property 42 transform.position.x "125 cm"
-    --set-property 42 material.thickness_m "25 mm"
-    --set-property 42 material.attenuation_color "1, 0.5, 0.25"
-    --set-property 42 material.unlit true
-    --set-roughness 42 0.25
+execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Property authoring"
+    COMMAND_ERROR_IS_FATAL ANY)
+file(READ "${level}" document)
+string(JSON camera GET "${document}" settings active_camera)
+
+execute_process(COMMAND "${ENGINE}" --scene "${level}"
+    --set-property "${camera}" name "A new name"
+    --set-property "${camera}" transform.position.x "125 cm"
     --save-scene "${edited}" COMMAND_ERROR_IS_FATAL ANY)
-file(READ "${edited}" output)
-check_output("${output}" "box 1.25 ")
-check_output("${output}" "\"A new name\"")
-check_output("${output}" "surface 0.25")
-check_output("${output}" "attenuation_color 1 0.5 0.25")
-check_output("${output}" "thickness_m 0.025")
-check_output("${output}" "unlit true")
-
-execute_process(COMMAND "${ENGINE}" --scene "${edited}" --reset-property 42 material.thickness_m
-    --save-scene "${reset}" COMMAND_ERROR_IS_FATAL ANY)
-file(READ "${reset}" output)
-if(output MATCHES "thickness_m")
-    message(FATAL_ERROR "The override survived a reset: ${output}")
+file(READ "${edited}" document)
+string(JSON entity_count LENGTH "${document}" graph entities)
+math(EXPR last_index "${entity_count} - 1")
+foreach(index RANGE ${last_index})
+    string(JSON id GET "${document}" graph entities ${index} id)
+    if(id STREQUAL camera)
+        set(entity_index "${index}")
+    endif()
+endforeach()
+if(NOT DEFINED entity_index)
+    message(FATAL_ERROR "The save lost the active camera entity.")
+endif()
+string(JSON name GET "${document}" graph entities ${entity_index} name)
+string(JSON x GET "${document}" graph entities ${entity_index} position 0)
+if(NOT name STREQUAL "A new name" OR NOT x EQUAL 1.25)
+    message(FATAL_ERROR "Expected the saved name and position in meters.")
 endif()
 
 file(SHA256 "${edited}" before)
-execute_process(COMMAND "${ENGINE}" --scene "${edited}" --set-property 42 name "Must not persist"
-    --set-property 42 material.ior 0.5 --save-scene "${edited}" RESULT_VARIABLE result ERROR_VARIABLE error)
+execute_process(COMMAND "${ENGINE}" --scene "${edited}" --set-property "${camera}" name "Must not persist"
+    --set-property "${camera}" transform.position.y "2 widgets" --save-scene "${edited}"
+    RESULT_VARIABLE result ERROR_VARIABLE error)
 if(result EQUAL 0)
-    message(FATAL_ERROR "The invalid IOR was accepted.")
+    message(FATAL_ERROR "The invalid distance was accepted.")
 endif()
-check_output("${error}" "Entity 42 property 'material.ior'")
+check_output("${error}" "Entity ${camera} property 'transform.position.y'")
 file(SHA256 "${edited}" after)
 if(NOT before STREQUAL after)
     message(FATAL_ERROR "A rejected batch changed the destination.")

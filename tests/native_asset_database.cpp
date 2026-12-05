@@ -1,4 +1,5 @@
-#include "engine/assets/asset_database.h"
+#include "engine/assets/native_asset_store.h"
+#include "engine/scene/components.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -23,7 +24,6 @@ void rejects(auto &&callback, const char *message) {
 }
 
 void native_assets(const std::filesystem::path &folder) {
-    const auto file = folder / "lab.tajsassets";
     const auto source = folder / "oak-normal.png";
     std::ofstream(source, std::ios::binary).put('x');
     const auto image = std::make_shared<ImageAsset>(ImageAsset{{1, 2, 3, 4}});
@@ -60,7 +60,9 @@ void native_assets(const std::filesystem::path &folder) {
     triangle->source_mesh_name = "ChairSeat";
     triangle->source_name_unique = true;
     const auto chair = assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}}, "Models");
-    const auto prefab = assets.create("Chair and lamp", PrefabAsset{"tajs-scene 1\n", {chair}}, "Prefabs");
+    tajs::scene::SceneDocument composition;
+    const auto root = tajs::scene::place_mesh(composition, chair, "Chair");
+    const auto prefab = assets.create("Chair and lamp", tajs::scene::capture_prefab(composition, root), "Blueprints");
 
     const auto previous = assets;
     const auto dark_revision = assets.find(dark)->revision;
@@ -88,8 +90,11 @@ void native_assets(const std::filesystem::path &folder) {
     assets.replace(texture, Texture2DAsset{replacement});
     expect(assets.resolve_material(smooth).normal_texture.image == replacement, "A texture replacement did not propagate.");
 
-    save_asset_database(file, assets);
-    const auto snapshot = load_asset_database(file);
+    NativeAssetStore store(folder, {"Content"});
+    std::vector<NativeAssetWrite> writes;
+    for (const auto &record : assets.records()) writes.push_back({record, std::nullopt, {}});
+    store.write(writes);
+    const auto snapshot = store.load_catalog();
     expect(snapshot.records().size() == assets.records().size() && snapshot.find(wood)->name == "Oak" &&
            snapshot.find(wood)->folder == std::filesystem::path("Furniture/Finishes") &&
            snapshot.find(texture)->revision == assets.find(texture)->revision && snapshot.find(source, "normal")->id == texture,
@@ -106,18 +111,19 @@ void native_assets(const std::filesystem::path &folder) {
     const auto moved = folder / "moved-project";
     std::filesystem::create_directories(moved);
     std::filesystem::copy_file(source, moved / source.filename(), std::filesystem::copy_options::overwrite_existing);
-    std::filesystem::copy_file(file, moved / file.filename(), std::filesystem::copy_options::overwrite_existing);
-    const auto portable = load_asset_database(moved / file.filename());
+    std::filesystem::copy(folder / "Content", moved / "Content", std::filesystem::copy_options::recursive);
+    std::filesystem::copy(folder / "Bulk", moved / "Bulk", std::filesystem::copy_options::recursive);
+    const auto portable = NativeAssetStore(moved, {"Content"}).load_catalog();
     expect(portable.find(moved / source.filename(), "normal")->id == texture,
            "Moving the project lost its relative source metadata.");
-    std::ofstream(file, std::ios::binary | std::ios::app).put('x');
-    rejects([&] { static_cast<void>(load_asset_database(file)); }, "Unexpected trailing database bytes were accepted.");
+    std::ofstream(store.find(texture)->path, std::ios::binary | std::ios::app).put('x');
+    rejects([&] { store.rebuild(); }, "Unexpected trailing asset document bytes were accepted.");
 }
 }
 
 int main(int argc, char **argv) {
     if (argc != 2) return 2;
-    const auto folder = std::filesystem::absolute(argv[1]);
+    const auto folder = std::filesystem::absolute(argv[1]) / asset_id_string(new_asset_id());
     try {
         std::filesystem::create_directories(folder);
         native_assets(folder);

@@ -20,26 +20,26 @@ A Static Mesh Component references a Static Mesh asset by ID. Each named slot ca
 
 Create or update a Blueprint or Scene from a selected hierarchy. A Blueprint is a reusable object definition. A Scene is a reusable spatial composition. Both use the same entity graph. Editable-copy placement remaps entity IDs and parent links while retaining mesh and material references. Definition edits are available to future placements.
 
-Entities can carry mesh renderer, light, camera, environment, collider, and script components. Camera, directional light, and environment components can be selected as the scene defaults. Collider dimensions use meters. Collider and script components persist authored data and references for future physics and gameplay runtimes. Skeletal meshes, animation, terrain, particle systems, audio, and node-based material authoring are future capabilities.
+Entities can carry static mesh, light, camera, environment, collider, and script components. Camera, directional light, and environment components can be selected as the level defaults. Collider dimensions use meters. Collider and script components persist authored data and references for future physics and gameplay runtimes. Skeletal meshes, animation, terrain, particle systems, audio, and node-based material authoring are future capabilities.
 
 ## Persistence and derived data
 
-The `.tproject` descriptor identifies the project and its startup Level by ID. The `Content/` tree holds `.tasset` documents and `Levels/` holds `.tlevel` documents. These are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `.tajs-bulk/` directory, addressed by content hash. Back up the descriptor and all three directories together. Asset and Level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
+The `.tproject` descriptor identifies the project and its startup Level by ID. The `Content/` tree holds `.tasset` documents and `Content/Levels/` holds `.tlevel` documents. These are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `Bulk/` directory, addressed by content hash. Keep the descriptor, `Content/`, and `Bulk/` together when copying a project. `Sources/` is a conventional location for optional original imports. Asset and level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
 
-Asset and entity edits participate in editor undo and redo. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. Deletion checks asset dependencies and saved Levels. Bundled Lab content can be saved to a writable project. **Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Clearing derived products leaves `.tajs-bulk/` intact.
+Asset and entity edits participate in editor undo and redo. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. Deletion checks asset dependencies and saved Levels. **Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Clearing derived products leaves the project's `Bulk/` intact.
 
 ## Command line
 
-The CLI and the editor use the same registry and material property validation. `--list-properties` lists the shared material property names and units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data.
+The CLI and the editor share the asset registry, property validation, and save operations. `--list-properties` lists entity and material properties with their units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data.
 
 ```powershell
 TajsEngine --project Study/Study.tproject --init-project Study
 TajsEngine --project Study/Study.tproject --import-asset Chair.glb --list-assets
 TajsEngine --project Study/Study.tproject --set-asset-property MATERIAL_ID roughness 0.45
-TajsEngine --project Study/Study.tproject --place-asset BLUEPRINT_ID --scene Study/Levels/Main.tlevel --save-scene Study/Levels/Main.tlevel
+TajsEngine --project Study/Study.tproject --place-asset BLUEPRINT_ID --scene Study/Content/Levels/Main.tlevel --save-scene Study/Content/Levels/Main.tlevel
 ```
 
-Use `--migrate-project Old.tajsproject --project Study/Study.tproject` to convert an experimental project into an empty project directory. The converter preserves existing native asset IDs. A source-backed legacy placement must be imported to native assets before it can be written in a native level.
+For a native project from the earlier layout, move `Levels/` into `Content/` and rename `.tajs-bulk/` to `Bulk/`. Level and asset references continue to resolve by ID. Keep any original sources at their recorded paths if you plan to reimport them.
 
 ## Render settings
 

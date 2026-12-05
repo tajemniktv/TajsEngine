@@ -35,7 +35,6 @@ add_library(tajs_engine STATIC
     renderer/frame/frame_targets.cpp
     renderer/indirect/diffuse_probes.cpp
     renderer/geometry/indexed_mesh.cpp
-    renderer/geometry/scene.cpp
     renderer/geometry/render_scene.cpp
     renderer/materials/material_textures.cpp
     renderer/reconstruction/view_history.cpp
@@ -49,10 +48,11 @@ add_library(tajs_engine STATIC
     scene/components.cpp
     scene/document.cpp
     scene/evaluated_world.cpp
-    scene/level_migration.cpp
+    scene/primitive_authoring.cpp
     scene/material_edit.cpp
     scene/native_level.cpp
     scene/native_project.cpp
+    scene/project_authoring.cpp
     scene/transforms.cpp
     ui/tajs_ui.cpp
     ui/d3d12_compositor.cpp

@@ -1,4 +1,5 @@
 #include "editor/asset_thumbnails.h"
+#include "engine/scene/evaluated_world.h"
 #include "editor/workspace.h"
 #include "engine/assets/derived_data.h"
 #include "engine/platform/hdr_image.h"
@@ -170,16 +171,10 @@ std::optional<platform::RgbaImage> preview_native(const assets::AssetDatabase &d
         if (const auto *prefab = record->get<assets::PrefabAsset>()) {
             scene::SceneDocument document;
             scene::instantiate_prefab(document, *prefab, database);
-            const scene::SceneTransforms transforms(document);
+            const auto world = scene::evaluate_world(document, database);
             std::vector<PreviewMesh> meshes;
-            for (std::size_t i = 0; i < document.objects.size(); ++i) {
-                const auto &object = document.objects[i];
-                if (!object.resolved_primitives) continue;
-                XMFLOAT4X4 transform;
-                XMStoreFloat4x4(&transform, scene::geometry_transform(object, transforms.world(i)));
-                for (const auto &primitive : *object.resolved_primitives) {
-                    meshes.push_back({primitive.mesh, transform, scene::resolve_native_material(object, primitive).base_color});
-                }
+            for (const auto &section : world.sections) {
+                meshes.push_back({section.mesh, section.transform, section.material.base_color});
             }
             return preview_meshes(meshes);
         }

@@ -3,6 +3,7 @@
 #include "editor/editor_commands.h"
 #include "editor/render_preferences.h"
 #include "engine/assets/asset_database.h"
+#include "engine/scene/native_project.h"
 #include "engine/platform/system_utilization.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/ui/tajs_ui.h"
@@ -16,10 +17,15 @@ namespace tajs::platform { class Window; }
 namespace tajs::editor {
 
 constexpr int no_selection = -1;
-constexpr int light_selection = -2;
+
+struct ProjectLevels {
+    std::string name;
+    std::filesystem::path startup_scene;
+    std::vector<std::filesystem::path> scenes;
+};
 
 enum class Field : unsigned {
-    Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
+    Name, X, Y, Z, Width, Height, Depth,
     LightRed, LightGreen, LightBlue, LightIntensity, LightRange,
     LightDirectionX, LightDirectionY, LightDirectionZ, SpotInner, SpotOuter, Count
 };
@@ -32,7 +38,6 @@ struct Event {
     Action action;
     int index = 0;
     std::wstring value{};
-    unsigned material_property = 0;
     scene::EntityId entity = 0;
     std::uint64_t scene_session = 0;
 };
@@ -41,7 +46,7 @@ enum class AssetAction {
     Import, Create, Duplicate, Rename, Move, Delete, Reimport, Save, Place, AssignMaterial,
     SetMaterialParent, SetMaterialParameter, SetMaterialTexture, SetMeshSlotMaterial,
     SetTextureColorSpace, SetTextureCompression, SetTextureMipmaps, OpenLevel, SetEnvironment,
-    AddComponent, RemoveComponent, MakeActive, UpdatePrefab, SetEntityProperty, CreateSlotInstance, SetMeshCollision
+    AddComponent, RemoveComponent, MakeActive, UpdateComposition, SetEntityProperty, CreateSlotInstance, SetMeshCollision
 };
 
 struct AssetEvent {
@@ -72,7 +77,7 @@ public:
     std::vector<Event> take_events();
     std::vector<AssetEvent> take_asset_events();
     void set_scene_session(std::uint64_t session);
-    void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
+    void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
     void set_transform_space(bool local);
@@ -83,8 +88,8 @@ public:
     void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
     enum class Panel { Inspector, SceneSettings, AssetInspector };
     void show_panel(Panel page);
-    void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
-    void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
+    void show_project_scenes(const ProjectLevels &project, const std::filesystem::path &active_scene, bool from_tabs);
+    void set_project_scene_tabs(const ProjectLevels &project, const std::filesystem::path &active_scene);
     void hide_project_scene_tab(const std::filesystem::path &scene);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();
@@ -97,6 +102,7 @@ public:
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
     const WorkspacePreferences &layout_preferences() const;
+    void set_project_levels(std::span<const scene::NativeLevelEntry> levels);
     void set_native_assets(const assets::AssetDatabase &database, assets::AssetId selected = {}, bool reset_selection = false);
     ui::TextureId native_asset_thumbnail(assets::AssetId asset) const;
     void set_assets_busy(bool busy);
@@ -106,11 +112,9 @@ public:
     void show_engine_preferences();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(const scene::SceneDocument &document, int selection);
-    std::optional<scene::MaterialProperty> material_reset_menu();
 
 
     static constexpr ui::TextureId viewport_texture = 1;
-    static constexpr ui::TextureId material_thumbnail_texture(unsigned property) { return (1ull << 62) + property; }
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);

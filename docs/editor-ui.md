@@ -17,13 +17,13 @@ The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The 
 
 Use the shared workspace button, numeric field, slider, and disclosure widgets. They handle focus, Tab traversal, and keyboard activation. Reserve dropdowns for choosing between options. Display editable values in labeled rows with scrollable groups.
 
-Use the workspace save prompt for an unsaved document or catalog. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel** or Escape keeps the current session.
+Launching the editor without a project opens an untitled Level. Save it to create a project descriptor and its first Level under `Content/Levels`. Use the workspace save prompt for an unsaved Level or catalog. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel** or Escape keeps the current session.
 
 ## Commands and selection
 
-`editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Global shortcuts, viewport shortcuts, buttons, menus, and semantic widget actions share the same action IDs. The editing session dispatches the events and owns their effects.
+`editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Global shortcuts, viewport shortcuts, buttons, menus, and semantic widget actions share the same action IDs. The editing session manages drafts and history and sends authored mutations through the shared authoring API.
 
-The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current document. The directional light has its own selection state. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching scenes clears selection, and undo or redo restores the selection stored with the edit.
+The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current Level. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching Levels clears selection, and undo or redo restores the selection stored with the edit.
 
 While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Undo and Redo are also available under **File**.
 
@@ -45,7 +45,7 @@ Inspector edits carry the scene session and, for entity fields, the target ID. A
 
 ### File-based authoring
 
-`scene::PropertyEdit` addresses an entity and a stable property key. `--list-properties` prints the supported keys, types, units, and reset availability as tab-separated columns. Use `--set-property ENTITY KEY VALUE` to set a name, local position axis, or material property. Enter vector-valued material colors as comma-separated linear RGB, booleans as `true` or `false`, and texture paths relative to your working directory or as absolute paths. An empty texture value clears the slot. Use `--reset-property ENTITY KEY` to restore an inherited material property. The older `--set-roughness` flag remains available.
+`scene::PropertyEdit` addresses an entity and a stable property key. `--list-properties` prints supported keys, types, units, and reset availability as tab-separated columns. Use `--set-property ENTITY KEY VALUE` to edit a level entity. Enter boolean values as `true` or `false`. Use `--reset-property ENTITY KEY` for resettable fields. Edit the material assigned to a mesh slot with the asset inspector or `--set-asset-property ASSET_ID KEY VALUE`.
 
 Both edit flags can appear in the same batch, and edits apply in command-line order. If any edit fails, the destination is left untouched. Use `--scene` for the source and `--save-scene` for the destination.
 

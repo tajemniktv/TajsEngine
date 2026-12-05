@@ -75,19 +75,10 @@ struct Workspace::State {
         int object = no_selection;
         unsigned depth = 0;
         std::wstring name;
-        std::optional<scene::Shape> shape;
-        DirectX::XMFLOAT3 base_color{};
+        Icon glyph = Icon::Group;
         bool hidden = false;
     };
-    struct SceneTexture {
-        scene::EntityId entity;
-        int object;
-        unsigned property;
-        std::wstring name;
-        std::wstring details;
-    };
     enum class OutlinerFilter { All, Visible, Hidden };
-    enum class ContentScope { Materials, Textures, Native };
     enum class AssetFilter { All, Meshes, Materials, Textures, Prefabs, Levels };
     enum class Category { Lighting, Indirect, Display, Geometry, Reference, Camera };
     enum class Splitter { LeftDock, RightDock, Drawer };
@@ -189,7 +180,6 @@ struct Workspace::State {
     bool pin_log = true;
     bool expand_objects = true;
     OutlinerFilter outliner_filter = OutlinerFilter::All;
-    ContentScope content_scope = ContentScope::Native;
     AssetFilter native_asset_filter = AssetFilter::All;
     bool show_asset_references = false;
     std::array<bool, 3> asset_material_sections{true, false, true};
@@ -224,8 +214,7 @@ struct Workspace::State {
     ui::TextureId next_asset_thumbnail = 1ull << 61;
     std::vector<std::pair<assets::AssetId, scene::EntityId>> asset_references;
     std::vector<OutlinerRow> outliner;
-    std::vector<SceneTexture> scene_textures;
-    std::optional<std::pair<scene::EntityId, unsigned>> reveal_texture;
+    std::vector<scene::NativeLevelEntry> project_levels;
     std::vector<std::size_t> visible_objects, visible_logs;
     float outliner_y = 0, details_y = 0, assets_y = 0, asset_details_y = 0, log_y = 0, menu_y = 0;
     std::wstring outliner_search, asset_search, log_search, menu_search, log_subsystem;

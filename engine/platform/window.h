@@ -55,8 +55,8 @@ public:
     std::filesystem::path select_mesh_asset() const;
     std::filesystem::path select_material_texture() const;
     void wait_for_events(DWORD timeout = INFINITE) const;
-    std::filesystem::path select_scene_destination(const std::wstring &filename, bool native = false) const;
-    std::filesystem::path select_project_destination(const std::wstring &filename, bool native = false) const;
+    std::filesystem::path select_scene_destination(const std::wstring &filename) const;
+    std::filesystem::path select_project_destination(const std::wstring &filename) const;
     std::filesystem::path select_environment() const;
     std::filesystem::path select_capture(const std::wstring &filename) const;
 

@@ -1,4 +1,5 @@
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
+#include "engine/scene/primitive_authoring.h"
 
 #include <algorithm>
 #include <array>
@@ -56,27 +57,25 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     graphics::Device device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
-    document.directional_intensity = 0;
-    scene::SceneObject offscreen;
-    offscreen.id = 81;
-    offscreen.position = {50, 0, 0};
-    scene::SceneObject box;
-    box.id = visible_id;
-    box.position = {-0.9f, 0, 0};
-    scene::SceneObject other = box;
+    document.sun.illuminance = 0;
+    auto offscreen = test::section(81);
+    test::set_translation(offscreen, {50, 0, 0});
+    auto box = test::section(visible_id);
+    test::set_translation(box, {-0.9f, 0, 0});
+    auto other = box;
     other.id = other_id;
-    other.position.x = 1.5f;
+    other.transform._41 = 1.5f;
     // The two visible rows compact past the off-screen row. The visible IDs share their low 32 bits.
-    document.objects = {offscreen, box, other};
-    viewer.set_scene(document, false);
+    document.sections = {offscreen, box, other};
+    test::publish(viewer, document, false);
 
     renderer::FrameOptions frame;
     frame.output = renderer::Output::SurfaceId;
     const auto render = [&] { viewer.draw(document.camera, frame); };
-    const XMFLOAT3 front{box.position.x, box.position.y, -0.5f * box.size.z};
-    const XMFLOAT3 other_front{other.position.x, other.position.y, -0.5f * other.size.z};
+    const XMFLOAT3 front{box.transform._41, box.transform._42, -0.5f * box.transform._33};
+    const XMFLOAT3 other_front{other.transform._41, other.transform._42, -0.5f * other.transform._33};
     const auto box_initial = project(front, document.camera);
     const auto other_initial = project(other_front, document.camera);
     render();
@@ -101,10 +100,10 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(still_preview[4 * pixel(box_initial)] >= 127 && still_preview[4 * pixel(box_initial)] <= 128,
             "Motion preview should show a stationary covered surface at the center of its signed range.");
 
-    document.objects[1].position.x += 0.11f;
-    viewer.set_scene(document, false);
-    document.objects[1].position.x += 0.29f;
-    viewer.set_scene(document, false);
+    document.sections[1].transform._41 += 0.11f;
+    test::publish(viewer, document, false);
+    document.sections[1].transform._41 += 0.29f;
+    test::publish(viewer, document, false);
     const XMFLOAT3 moved_front{front.x + 0.4f, front.y, front.z};
     const auto moved = project(moved_front, document.camera);
     render();
@@ -124,11 +123,11 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     check_motion(sample(viewer.capture_linear(frame.output), pixel(camera_move)), 0, 0, camera_move.depth);
 
     // An ID removed between draws has no correspondence when restored, even at identical coordinates.
-    const auto restored = document.objects[1];
-    document.objects.erase(document.objects.begin() + 1);
-    viewer.set_scene(document, false);
-    document.objects.insert(document.objects.begin() + 1, restored);
-    viewer.set_scene(document, false);
+    const auto restored = document.sections[1];
+    document.sections.erase(document.sections.begin() + 1);
+    test::publish(viewer, document, false);
+    document.sections.insert(document.sections.begin() + 1, restored);
+    test::publish(viewer, document, false);
     render();
     require(viewer.capture_surface_ids().pixels[pixel(camera_move)] == visible_id &&
                 sample(viewer.capture_linear(frame.output), pixel(camera_move))[3] == 0,
@@ -158,45 +157,50 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
                  0.25f / resized_width, (1.0f / 3.0f) / resized_height, jittered.depth);
     frame.temporal_antialiasing = false;
 
-    auto cutout = scene::read_scene(assets / "textured.gltf");
+    auto cutout = test::open_world(test::lab_directory / "Sources" / "Textured.gltf");
     viewer.resize(width, height);
     viewer.reset_surface_history();
     frame.output = renderer::Output::SurfaceId;
-    viewer.set_scene(cutout, false);
+    test::publish(viewer, cutout, false);
     viewer.draw(cutout.camera, frame);
     auto masked = viewer.capture_surface_ids();
-    cutout.objects.front().material.alpha_cutoff = 0;
-    viewer.set_scene(cutout, false);
+    cutout.sections.front().material.alpha_cutoff = 0;
+    test::publish(viewer, cutout, false);
     viewer.draw(cutout.camera, frame);
     const auto opaque = viewer.capture_surface_ids();
     bool saw_hole = false;
     for (std::size_t i = 0; i < opaque.pixels.size(); ++i) {
-        saw_hole |= masked.pixels[i] == 0 && opaque.pixels[i] == cutout.objects.front().id;
+        saw_hole |= masked.pixels[i] == 0 && opaque.pixels[i] == cutout.sections.front().id;
     }
     require(saw_hole, "Alpha-masked pixels must leave the raw surface ID cleared.");
 
-    scene::SceneDocument hierarchy;
-    hierarchy.camera.position = {0, 0, -6};
+    scene::Camera hierarchy_camera;
+    hierarchy_camera.position = {0, 0, -6};
+    auto hierarchy = scene::create_default_level(hierarchy_camera);
+    assets::AssetDatabase hierarchy_assets;
+    const auto mesh_id = scene::ensure_primitive_asset(hierarchy_assets, assets::PrimitiveKind::Box);
+    hierarchy.next_entity_id = 12;
     scene::SceneObject child;
     child.id = 10;
     child.parent = 11;
+    child.components.mesh_renderer = scene::StaticMeshComponent{.mesh = mesh_id};
     scene::SceneObject group;
     group.id = 11;
-    group.shape = scene::Shape::Group;
     group.position.x = -0.4f;
-    hierarchy.objects = {child, group};
+    hierarchy.objects.push_back(child);
+    hierarchy.objects.push_back(group);
 
     viewer.reset_surface_history();
     frame.output = renderer::Output::MotionVectors;
-    viewer.set_scene(hierarchy, true);
-    viewer.draw(hierarchy.camera, frame, renderer::FrameDestination::Window);
-    const auto before_group_move = project({-0.4f, 0, -0.5f}, hierarchy.camera);
-    hierarchy.objects[1].position.x = 0.6f;
-    const auto publication = viewer.set_scene(hierarchy, true);
+    viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
+    viewer.draw(hierarchy_camera, frame, renderer::FrameDestination::Window);
+    const auto before_group_move = project({-0.4f, 0, -0.5f}, hierarchy_camera);
+    hierarchy.objects.back().position.x = 0.6f;
+    const auto publication = viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
     require(publication.ray_tlas_refitted && !publication.ray_blas_uploaded,
             "Moving a group must refit the child's world-space TLAS placement and retain mesh BLAS data.");
-    viewer.draw(hierarchy.camera, frame, renderer::FrameDestination::Window);
-    const auto after_group_move = project({0.6f, 0, -0.5f}, hierarchy.camera);
+    viewer.draw(hierarchy_camera, frame, renderer::FrameDestination::Window);
+    const auto after_group_move = project({0.6f, 0, -0.5f}, hierarchy_camera);
     const auto location = pixel(after_group_move);
     require(viewer.capture_surface_ids().pixels[location] == child.id,
             "A group transform must move its child without replacing the child's surface ID.");
@@ -204,8 +208,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
                  before_group_move.x - after_group_move.x, 0, before_group_move.depth);
 
     scene::remove_entity(hierarchy, group.id);
-    viewer.set_scene(hierarchy, true);
-    viewer.draw(hierarchy.camera, frame);
+    viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
+    viewer.draw(hierarchy_camera, frame);
     require(viewer.capture_surface_ids().pixels[location] == child.id,
             "Removing the group should preserve the child's world position and surface identity.");
     check_motion(sample(viewer.capture_linear(frame.output), location), 0, 0, after_group_move.depth);

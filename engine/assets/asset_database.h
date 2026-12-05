@@ -21,7 +21,7 @@
 
 namespace tajs::assets {
 
-enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Prefab, Level };
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Prefab };
 std::string_view asset_kind_name(AssetKind kind);
 
 struct MaterialSlot {
@@ -88,12 +88,8 @@ struct PrefabAsset {
     CompositionRole role = CompositionRole::Blueprint;
 };
 
-struct LevelAsset {
-    std::filesystem::path scene;
-};
-
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset,
-                                  EnvironmentTextureAsset, PrefabAsset, LevelAsset>;
+                                  EnvironmentTextureAsset, PrefabAsset>;
 
 class DeferredAssetPayload {
 public:
@@ -172,7 +168,6 @@ public:
     static AssetDatabase from_records(std::span<const AssetRecord> records);
 
 private:
-    friend AssetDatabase load_asset_database(const std::filesystem::path &path);
 
     const AssetRecord &require(AssetId id) const;
     void check_edit(const AssetRecord &record) const;
@@ -182,8 +177,6 @@ private:
     std::unordered_map<AssetId, std::size_t, AssetIdHash> indices_;
 };
 
-AssetDatabase load_asset_database(const std::filesystem::path &path);
-void save_asset_database(const std::filesystem::path &path, const AssetDatabase &database);
 void write_static_mesh_bulk(std::ostream &output, const StaticMeshAsset &asset);
 std::vector<std::shared_ptr<const MeshAsset>> read_static_mesh_bulk(std::istream &input, std::uint64_t size);
 

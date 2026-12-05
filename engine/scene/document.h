@@ -2,25 +2,16 @@
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/asset_id.h"
-#include "engine/scene/material_property_types.h"
 
 #include <DirectXMath.h>
 
-#include <array>
 #include <bitset>
 #include <cstdint>
 #include <filesystem>
-#include <iosfwd>
-#include <memory>
 #include <optional>
 #include <string>
 #include <unordered_map>
-#include <variant>
 #include <vector>
-
-namespace tajs::assets {
-class AssetDatabase;
-}
 
 namespace tajs::scene {
 
@@ -45,16 +36,6 @@ struct Camera {
     void turn(float yaw_delta, float pitch_delta);
 };
 
-enum class Shape { Box, Column, Mesh, PointLight, SpotLight, Group };
-
-constexpr bool is_local_light(Shape shape) {
-    return shape == Shape::PointLight || shape == Shape::SpotLight;
-}
-
-constexpr bool has_geometry(Shape shape) {
-    return shape == Shape::Box || shape == Shape::Column || shape == Shape::Mesh;
-}
-
 struct LocalLight {
     DirectX::XMFLOAT3 color{1, 1, 1};
     float intensity = 120; // Candela.
@@ -66,11 +47,9 @@ struct LocalLight {
 };
 
 struct Environment {
-    std::filesystem::path source;
     float strength = 1; // cd/m² per source unit.
     float yaw_degrees = 0;
     assets::AssetId texture;
-    std::shared_ptr<const std::vector<std::uint8_t>> encoded;
 
     bool operator==(const Environment &) const = default;
 };
@@ -86,11 +65,13 @@ struct StaticMeshComponent {
     bool visible = true;
     bool casts_shadows = true;
     bool collision_enabled = true;
+    // Mesh-local placement retains the entity origin and its child transforms.
+    DirectX::XMFLOAT3 scale{1, 1, 1};
+    DirectX::XMFLOAT4X4 basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
 };
 
-using MeshRendererComponent = StaticMeshComponent;
-
 enum class LightKind { Point, Spot, Directional };
+constexpr bool is_local_light(LightKind kind) { return kind == LightKind::Point || kind == LightKind::Spot; }
 struct LightComponent {
     LightKind kind = LightKind::Point;
     LocalLight properties; // Lux for directional lights, candela for local lights.
@@ -116,32 +97,13 @@ struct EntityComponents {
     std::optional<ScriptComponent> script;
 };
 
-struct ResolvedPrimitive {
-    std::shared_ptr<const assets::MeshAsset> mesh;
-    assets::SurfaceMaterial material;
-    bool authored_outward_normals = false;
-    bool cylindrical_bounds = false;
-};
-
 struct SceneObject {
-    Shape shape = Shape::Box;
     std::string name;
     DirectX::XMFLOAT3 position{};
-    DirectX::XMFLOAT3 size{1, 1, 1};
-    assets::SurfaceMaterial material;
     EntityId id = 0; // Unassigned until the object is added to a document.
-    std::shared_ptr<const assets::MeshAsset> mesh;
-    std::filesystem::path mesh_source;
-    std::size_t mesh_index = 0;
-    DirectX::XMFLOAT4X4 mesh_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    LocalLight light;
     EntityId parent = 0; // Zero is the document root.
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    std::bitset<material_property_count> material_overrides;
-    std::array<std::filesystem::path, material_texture_count> material_texture_sources;
     EntityComponents components;
-    // Resolved publication data. Persistent references live in components.
-    std::shared_ptr<const std::vector<ResolvedPrimitive>> resolved_primitives;
 };
 
 struct RenderSettings {
@@ -202,20 +164,14 @@ inline constexpr unsigned render_setting_count = 19;
 using RenderSettingMask = std::bitset<render_setting_count>;
 
 struct SceneDocument {
-    Camera camera;
-    DirectX::XMFLOAT3 direction_to_light{-0.62f, 0.95f, -0.48f};
     std::vector<SceneObject> objects;
     RenderSettings render_settings;
     EntityId next_entity_id = 1;
-    DirectX::XMFLOAT3 directional_color = default_directional_color;
-    float directional_intensity = default_directional_intensity; // Lux.
-    Environment environment;
-    std::filesystem::path asset_database;
     EntityId active_camera = 0;
     EntityId active_environment = 0;
     EntityId active_sun = 0;
-    // Native levels track which render settings they own. Legacy files own their full settings record.
-    std::optional<RenderSettingMask> render_overrides;
+    // A new level inherits project settings until an override is authored.
+    RenderSettingMask render_overrides;
 };
 
 struct Bounds {
@@ -237,51 +193,18 @@ private:
     std::vector<DirectX::XMFLOAT4X4> world_;
 };
 
-struct Project {
-    std::string name;
-    std::filesystem::path startup_scene;
-    std::vector<std::filesystem::path> scenes;
-    std::filesystem::path native_database;
-};
-
+SceneDocument create_default_level(Camera camera = {});
 EntityId allocate_entity_id(SceneDocument &document);
 void reparent(SceneDocument &document, EntityId entity, EntityId parent);
 void remove_entity(SceneDocument &document, EntityId entity);
 void set_world_position(SceneDocument &document, EntityId entity, DirectX::XMFLOAT3 position);
-bool material_property_available(const SceneObject &object, MaterialProperty property);
-bool material_overridden(const SceneObject &object, MaterialProperty property);
-MaterialValue material_property_value(const SceneObject &object, MaterialProperty property);
-bool set_material_property(SceneDocument &document, EntityId entity, MaterialProperty property, const MaterialValue &value);
-bool reset_material_property(SceneDocument &document, EntityId entity, MaterialProperty property);
-const assets::TextureBinding &material_texture(const SceneObject &object, MaterialProperty property);
-const std::filesystem::path &material_texture_source(const SceneObject &object, MaterialProperty property);
-// An empty path explicitly clears this slot. With no UV selection, preserve the binding's sampler and UVs.
-bool set_material_texture(SceneDocument &document, EntityId entity, MaterialProperty property,
-                          const std::filesystem::path &source, std::optional<unsigned> texcoord = std::nullopt,
-                          assets::TextureAddress address_u = assets::TextureAddress::Repeat,
-                          assets::TextureAddress address_v = assets::TextureAddress::Repeat);
-bool set_material_roughness(SceneDocument &document, EntityId entity, float roughness);
+DirectX::XMMATRIX geometry_transform(const StaticMeshComponent &component, DirectX::FXMMATRIX node_world);
 DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATRIX node_world);
-DirectX::XMMATRIX mesh_transform(const SceneObject &object);
-Bounds object_bounds(const SceneObject &object);
-Bounds object_bounds(const SceneObject &object, DirectX::FXMMATRIX node_world);
 Bounds mesh_bounds(const assets::MeshAsset &mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
 void validate_camera_clip(const Camera &camera);
-void validate_directional_light(const SceneDocument &document);
-void validate_local_light(Shape shape, const LocalLight &light);
+void validate_light(LightKind kind, const LocalLight &light);
 void validate_environment(const Environment &environment);
 bool is_gltf(const std::filesystem::path &path);
-bool is_project(const std::filesystem::path &path);
-Project read_project(const std::filesystem::path &path);
-void write_project(std::ostream &target, const Project &project, const std::filesystem::path &destination);
-SceneDocument read_scene(const std::filesystem::path &path);
-SceneDocument read_scene(const std::filesystem::path &path, const assets::AssetDatabase &assets);
-SceneDocument parse_scene(std::istream &source, const std::filesystem::path &location = {},
-                          const assets::AssetDatabase *assets = nullptr, bool resolve_assets = true);
-void validate_scene_metadata(const SceneDocument &document);
-void write_scene(std::ostream &target, const SceneDocument &document,
-                 const std::filesystem::path &destination = {});
-void save_project_file(const std::filesystem::path &path, const Project &project);
-void save_scene_file(const std::filesystem::path &path, const SceneDocument &document);
+SceneTransforms validate_scene_metadata(const SceneDocument &document);
 
 } // namespace tajs::scene

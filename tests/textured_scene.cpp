@@ -1,5 +1,5 @@
 #include "engine/platform/image.h"
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
 #include "engine/renderer/materials/material_textures.h"
 
 #include <algorithm>
@@ -72,24 +72,23 @@ std::shared_ptr<const assets::ImageAsset> solid_texture(bool visible) {
 }
 
 void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewer) {
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -6};
     constexpr unsigned texture_count = 260;
     for (unsigned index = 0; index < texture_count; ++index) {
-        auto &object = document.objects.emplace_back();
-        object.id = scene::allocate_entity_id(document);
-        object.position.x = 120;
+        auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
+        object.transform._41 = 120;
         object.material.base_color = {1, 1, 1};
         object.material.base_color_texture.image = solid_texture(false);
     }
-    auto &visible = document.objects.back();
-    visible.position.x = 0;
+    auto &visible = document.sections.back();
+    visible.transform._41 = 0;
     visible.material.base_color_texture.image = solid_texture(true);
 
     if (renderer::MaterialTextures::capacity_for(device) == renderer::MaterialTextures::tier1_capacity) {
         bool reported_limit = false;
         try {
-            viewer.set_scene(document, false);
+            test::publish(viewer, document, false);
         } catch (const std::length_error &) {
             reported_limit = true;
         }
@@ -98,9 +97,9 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
         return;
     }
 
-    const auto initial = viewer.set_scene(document, false);
+    const auto initial = test::publish(viewer, document, false);
     require(initial.texture_uploads == texture_count, "All 260 distinct material texture views should publish.");
-    auto frame = renderer::frame_options(document.render_settings);
+    renderer::FrameOptions frame;
     frame.output = renderer::Output::BaseColor;
     frame.ambient_occlusion = false;
     const auto capture = [&] {
@@ -112,8 +111,8 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
             "A visible texture above slot 255 must sample its own SRV.");
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
     // Keep the highest binding resident while freeing earlier slots used by a submitted frame.
-    document.objects.erase(document.objects.begin(), document.objects.end() - 1);
-    require(viewer.set_scene(document, false).texture_uploads == 0,
+    document.sections.erase(document.sections.begin(), document.sections.end() - 1);
+    require(test::publish(viewer, document, false).texture_uploads == 0,
             "Removing lower texture slots must preserve the retained high binding.");
     require(capture() == many, "Releasing earlier textures must preserve the high binding's pixels.");
     std::cout << "Verified 260 material views and sampling past slot 255.\n";
@@ -136,11 +135,10 @@ void check_textured_primitives(renderer::Renderer &viewer) {
             "Texture thumbnails must retain aspect ratio, RGBA channel order and top-down rows after scaling.");
     constexpr unsigned side = 80;
     viewer.resize(side, side);
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -5};
-    document.directional_intensity = 0;
-    auto &object = document.objects.emplace_back();
-    object.id = scene::allocate_entity_id(document);
+    document.sun.illuminance = 0;
+    auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
     object.material.base_color = {0, 0, 0};
     object.material.emission = {4, 4, 4};
     object.material.emissive_texture = {
@@ -151,11 +149,12 @@ void check_textured_primitives(renderer::Renderer &viewer) {
     frame.ambient_occlusion = false;
     frame.reference_samples = 1;
     frame.reference_bounces = 1;
-    for (const auto shape : {scene::Shape::Box, scene::Shape::Column}) {
-        object.shape = shape;
-        object.size = shape == scene::Shape::Box ? DirectX::XMFLOAT3{2, 2, 2} : DirectX::XMFLOAT3{1, 2, 1};
-        object.position.y = shape == scene::Shape::Column ? -1.0f : 0.0f;
-        viewer.set_scene(document, true);
+    for (const auto kind : {assets::PrimitiveKind::Box, assets::PrimitiveKind::Column}) {
+        object.mesh = assets::primitive_mesh(kind);
+        const bool column = kind == assets::PrimitiveKind::Column;
+        test::set_scale(object, column ? DirectX::XMFLOAT3{1, 2, 1} : DirectX::XMFLOAT3{2, 2, 2});
+        object.transform._42 = column ? -1.0f : 0.0f;
+        test::publish(viewer, document, true);
         for (const auto output : {renderer::Output::Lighting, renderer::Output::PathReference}) {
             frame.output = output;
             viewer.draw(document.camera, frame);
@@ -214,14 +213,13 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
         return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
     };
     viewer.resize(side, side);
-    scene::SceneDocument document;
+    auto document = test::world();
     document.camera.position = {0, 0, -4};
-    document.direction_to_light = {0, 0, -1};
-    document.directional_color = {1, 1, 1};
-    document.directional_intensity = 10;
-    auto &object = document.objects.emplace_back();
-    object.id = scene::allocate_entity_id(document);
-    object.size = {2, 2, 1};
+    document.sun.direction_to_light = {0, 0, -1};
+    document.sun.color = {1, 1, 1};
+    document.sun.illuminance = 10;
+    auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
+    test::set_scale(object, {2, 2, 1});
     object.material.base_color = {1, 1, 1};
     object.material.roughness = 1;
     object.material.specular_factor = 0;
@@ -231,13 +229,13 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
     frame.reference_bounces = 1;
     const auto paint = [&](renderer::Output output) {
         frame.output = output;
-        viewer.set_scene(document, output == renderer::Output::PathReference);
+        test::publish(viewer, document, output == renderer::Output::PathReference);
         viewer.draw(document.camera, frame);
         return viewer.capture();
     };
     const auto reference = [&] {
         frame.output = renderer::Output::PathReference;
-        viewer.set_scene(document, true);
+        test::publish(viewer, document, true);
         viewer.draw(document.camera, frame);
         return viewer.capture_linear(frame.output).pixels.at(center);
     };
@@ -276,9 +274,10 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
 }
 
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
-    auto document = scene::read_scene(assets / "textured.gltf");
-    require(document.objects.size() == 2 && document.objects[0].mesh &&
-                document.objects[0].mesh == document.objects[1].mesh,
+    auto imported = scene::open_level(test::lab_directory / "Sources" / "Textured.gltf");
+    auto document = scene::evaluate_world(imported.document, imported.assets);
+    require(document.sections.size() == 2 && document.sections[0].mesh &&
+                document.sections[0].mesh == document.sections[1].mesh,
             "Two imported nodes should share one source mesh.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
@@ -286,9 +285,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     graphics::Device device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
-    auto frame = renderer::frame_options(document.render_settings);
+    renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
-    const auto initial = viewer.set_scene(document, true);
+    const auto initial = test::publish(viewer, document, true);
     require(initial.meshes_in_use == 1 && initial.mesh_uploads == 1 && initial.texture_uploads == 4 &&
                 initial.ray_tlas_rebuilt, "The imported instances must share mesh and typed texture GPU allocations.");
     const auto capture = [&](renderer::Output output) {
@@ -315,24 +314,24 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
             "Metallic must read the linear blue channel.");
 
     const auto masked_depth = capture(renderer::Output::Depth);
-    document.objects[0].material.alpha_cutoff = 0.0f;
-    const auto alpha_edit = viewer.set_scene(document, true);
+    const auto original_cutoff = document.sections.front().material.alpha_cutoff;
+    document.sections[0].material.alpha_cutoff = 0.0f;
+    const auto alpha_edit = test::publish(viewer, document, true);
     require(!alpha_edit.ray_tlas_rebuilt && !alpha_edit.ray_blas_uploaded && !alpha_edit.ray_tlas_refitted,
             "Material coverage should update without rebuilding ray geometry.");
     require(!half_matches(masked_depth, capture(renderer::Output::Depth), false),
             "Opening the cutout should change camera coverage.");
-    document.objects[0].material.alpha_cutoff = document.objects[0].mesh->material.alpha_cutoff;
+    document.sections[0].material.alpha_cutoff = original_cutoff;
 
     // Angle the light so the left panel's hole projects onto a visible area of the receiver,
     // outside both panels' camera footprints. The receiver stays visible in both cases.
-    const auto original_direction = document.direction_to_light;
-    document.direction_to_light = {-0.8f, 0, -1};
-    scene::SceneObject receiver;
-    receiver.id = scene::allocate_entity_id(document);
-    receiver.position = {0, 0, 2};
-    receiver.size = {8, 4, 0.2f};
-    document.objects.push_back(receiver);
-    viewer.set_scene(document, true);
+    const auto original_direction = document.sun.direction_to_light;
+    document.sun.direction_to_light = {-0.8f, 0, -1};
+    auto receiver = test::section(imported.document.next_entity_id);
+    test::set_translation(receiver, {0, 0, 2});
+    test::set_scale(receiver, {8, 4, 0.2f});
+    document.sections.push_back(receiver);
+    test::publish(viewer, document, true);
     constexpr unsigned sample_x = 186;
     constexpr unsigned sample_y = 120;
     frame.technique = renderer::Technique::RayTraced;
@@ -340,8 +339,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     frame.technique = renderer::Technique::Hard;
     const auto raster_hole = capture(renderer::Output::Visibility);
 
-    document.objects[0].material.alpha_cutoff = 0.0f;
-    viewer.set_scene(document, true);
+    document.sections[0].material.alpha_cutoff = 0.0f;
+    test::publish(viewer, document, true);
     const auto raster_blocked = capture(renderer::Output::Visibility);
     frame.technique = renderer::Technique::RayTraced;
     const auto ray_blocked = capture(renderer::Output::Visibility);
@@ -350,32 +349,38 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(pixel(raster_hole, sample_x, sample_y)[0] > 240 && pixel(raster_blocked, sample_x, sample_y)[0] < 15,
             "The raster shadow map must preserve the same hole as software rays.");
     frame.technique = renderer::Technique::Hard;
-    document.objects.pop_back();
-    document.direction_to_light = original_direction;
-    document.objects[0].material.alpha_cutoff = document.objects[0].mesh->material.alpha_cutoff;
-    document.objects[0].material.roughness = 0.25f;
-    viewer.set_scene(document, true);
+    document.sections.pop_back();
+    document.sun.direction_to_light = original_direction;
+    document.sections[0].material.alpha_cutoff = original_cutoff;
+    document.sections[0].material.roughness = 0.25f;
+    test::publish(viewer, document, true);
     const auto after = capture(renderer::Output::Roughness);
     require(!half_matches(roughness, after, false) && half_matches(roughness, after, true),
             "An authored roughness override must only change its own instance.");
-    const auto unchanged = viewer.set_scene(document, true);
+    const auto unchanged = test::publish(viewer, document, true);
     require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 &&
                 !unchanged.ray_tlas_rebuilt, "Unchanged material instances should reuse their GPU resources.");
 
-    const auto saved = assets.parent_path() / "textured-test-save.scene";
-    {
-        std::ofstream out(saved);
-        scene::write_scene(out, document, saved);
-        require(static_cast<bool>(out), "Could not save the imported scene.");
-    }
-    auto reopened = scene::read_scene(saved);
-    std::filesystem::remove(saved);
-    require(reopened.objects.size() == 2 && reopened.objects[0].id == document.objects[0].id &&
-                reopened.objects[0].mesh == reopened.objects[1].mesh &&
-                reopened.objects[0].material.base_color_texture.image &&
-                reopened.objects[0].material.roughness == 0.25f,
+    const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::SceneObject::id);
+    require(first_entity != imported.document.objects.end() && first_entity->components.mesh_renderer,
+            "The first evaluated surface must reference its authored placement.");
+    const auto mesh = imported.assets.find(first_entity->components.mesh_renderer->mesh)->get<assets::StaticMeshAsset>();
+    const auto &slot = mesh->slots.at(mesh->primitives.front().slot);
+    assets::MaterialInstanceAsset painted;
+    painted.parent = slot.material;
+    painted.overrides.surface.roughness = .25f;
+    painted.overridden.set(static_cast<unsigned>(scene::MaterialProperty::Roughness));
+    const auto painted_id = imported.assets.create("Rough panel", painted);
+    scene::set_material_slot(imported.document, first_entity->id, slot.identifier(), painted_id);
+    const auto saved = scene::encode_native_level({assets::new_asset_id(), "Textured", 1, imported.document});
+    const auto reopened = scene::decode_native_level(saved);
+    auto restored = scene::evaluate_world(reopened.document, imported.assets);
+    require(restored.sections.size() == 2 && restored.sections.front().id == document.sections.front().id &&
+                restored.sections[0].mesh == restored.sections[1].mesh &&
+                restored.sections.front().material.base_color_texture.image &&
+                restored.sections.front().material.roughness == 0.25f,
             "Saving must preserve imported asset sharing, stable IDs, and material overrides.");
-    viewer.set_scene(reopened, true);
+    test::publish(viewer, restored, true);
     require(after == capture(renderer::Output::Roughness), "Reopening must produce matching material output.");
     check_extended_bindings(device, viewer);
     check_textured_primitives(viewer);

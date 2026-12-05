@@ -1,12 +1,11 @@
-#include "engine/assets/asset_database.h"
+#include "engine/assets/native_import.h"
+#include "engine/scene/authoring.h"
 #include "engine/platform/png.h"
-#include "engine/scene/document.h"
+#include "engine/scene/evaluated_world.h"
 
 #include <filesystem>
 #include <fstream>
 #include <iostream>
-#include <iterator>
-#include <limits>
 #include <stdexcept>
 
 namespace {
@@ -19,41 +18,6 @@ void require(bool condition, const char *message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
-}
-
-void check_roughness() {
-    SceneDocument scene;
-    scene.objects = {
-        {.shape = Shape::Group, .id = 19},
-        {.shape = Shape::Box, .id = 42},
-        {.shape = Shape::Column, .id = 7},
-        {.shape = Shape::PointLight, .id = 3},
-    };
-    scene.objects[1].material.metallic = 0.25f;
-    require(set_material_roughness(scene, 42, 0.0f) && scene.objects[1].material.roughness == 0.0f &&
-                scene.objects[1].material.metallic == 0.25f && scene.objects[2].material.roughness == 0.62f,
-            "Editing by entity ID must change only the selected geometry's roughness, including zero.");
-    require(!set_material_roughness(scene, 42, 0.0f), "An unchanged roughness must be reported as a no-op.");
-    require(set_material_roughness(scene, 42, 1.0f), "Roughness must permit the upper bound.");
-
-    const auto reject = [&](EntityId id, float roughness) {
-        try {
-            static_cast<void>(set_material_roughness(scene, id, roughness));
-        } catch (const std::runtime_error &) {
-            return;
-        }
-        throw std::runtime_error("Roughness edit accepted invalid input.");
-    };
-    for (const auto id : {EntityId{0}, EntityId{19}, EntityId{3}, EntityId{100}}) {
-        reject(id, 0.5f);
-    }
-    for (const auto value : {-0.01f, 1.01f, std::numeric_limits<float>::infinity(),
-                             std::numeric_limits<float>::quiet_NaN()}) {
-        reject(42, value);
-    }
-    require(scene.objects[1].material.roughness == 1.0f && scene.objects[0].material.roughness == 0.62f &&
-                scene.objects[3].material.roughness == 0.62f,
-            "Rejected edits must leave the authored scene unchanged.");
 }
 
 void write_mesh(const std::filesystem::path &path, Fixture fixture) {
@@ -86,127 +50,82 @@ void write_mesh(const std::filesystem::path &path, Fixture fixture) {
     require(static_cast<bool>(target), "Could not write the glTF asset fixture.");
 }
 
-void check_material_authoring(const std::filesystem::path &directory, const std::filesystem::path &source) {
-    using enum MaterialProperty;
-    auto scene = read_scene(source);
-    const auto imported = scene.objects[0].id;
-    const auto cleared = scene.objects[2].id;
-    const auto box = allocate_entity_id(scene);
-    scene.objects.push_back({.shape = Shape::Box, .id = box});
+void check_reimport_and_material_authoring(const std::filesystem::path &directory, const std::filesystem::path &source) {
+    assets::AssetDatabase database;
+    const auto first = assets::import_gltf_assets(database, source, assets::load_gltf(source));
+    require(first.size() == 2 && first[0] && first[1] && first[0] != first[1],
+            "Named source meshes must import as independent native assets.");
+    const auto beacon = first[0];
+    const auto original = *database.find(beacon)->get<assets::StaticMeshAsset>();
+    const auto slot = original.slots.front().identifier();
+    const auto parent = original.slots.front().material;
+    const auto original_binding = database.resolve_authored_material(parent).textures.front();
+    require(original_binding.texture && original_binding.texcoord == 1 &&
+                original_binding.address_u == assets::TextureAddress::Clamp &&
+                original_binding.address_v == assets::TextureAddress::Mirror,
+            "Import must preserve the authored UV channel and independent addressing axes.");
+
     const auto image = directory / "authored texture.png";
     platform::write_png(image, 1, 1, {48, 93, 211, 255});
+    const auto replacement = assets::import_texture_asset(database, image,
+        assets::read_texture_source(image, assets::AssetKind::Texture2D));
+    const auto instance = database.create("Beacon paint", assets::MaterialInstanceAsset{.parent = parent});
+    auto binding = original_binding;
+    binding.texture = replacement;
+    database.set_material_texture(instance, "base_color_texture", binding);
+    database.set_material_texture(instance, "emissive_texture", assets::AssetTextureBinding{replacement});
+    database.set_material_texture(instance, "coat_normal_texture", assets::AssetTextureBinding{replacement});
+    require(database.set_material_parameter(instance, "metallic", "0.25") &&
+                !database.set_material_parameter(instance, "metallic", "0.25") &&
+                database.set_material_parameter(instance, "specular", "1"),
+            "Equal-value material instance overrides must be authored exactly once.");
+    database.set_material_parameter(instance, "emission", "27, 3, 0");
+    database.set_material_parameter(instance, "alpha_cutoff", "0.25");
+    database.set_material_parameter(instance, "ior", "1.75");
+    database.set_material_parameter(instance, "attenuation_distance_m", "25 cm");
+    database.set_material_parameter(instance, "unlit", "true");
 
-    require(!material_overridden(scene.objects[0], BaseColorTexture) &&
-            set_material_texture(scene, imported, BaseColorTexture, image) &&
-            set_material_texture(scene, cleared, BaseColorTexture, {}) &&
-            set_material_texture(scene, box, EmissiveTexture, image, 0, assets::TextureAddress::Clamp) &&
-            set_material_property(scene, box, Emission, DirectX::XMFLOAT3{27, 3, 0}) &&
-            set_material_property(scene, box, Opacity, 0.5f) &&
-            set_material_property(scene, box, AlphaCutoff, 0.25f),
-            "Authoring must support imported replacements and explicit removals as well as procedural UV0 slots.");
-    const auto &override = material_texture(scene.objects[0], BaseColorTexture);
-    require(override.texcoord == 1 && override.address_u == assets::TextureAddress::Clamp &&
-                override.address_v == assets::TextureAddress::Mirror &&
-                override.image == material_texture(scene.objects.back(), EmissiveTexture).image,
-            "Replacing an inherited image must preserve its UV/sampler, and the same source must share CPU image data.");
-    require(set_material_property(scene, imported, Metallic, 0.25f) &&
-                material_overridden(scene.objects[0], Metallic) &&
-                !set_material_property(scene, imported, Metallic, 0.25f),
-            "Authoring the inherited metallic factor must persist an explicit override exactly once.");
-    require(set_material_property(scene, imported, SpecularFactor, 1.0f) &&
-                material_overridden(scene.objects[0], SpecularFactor) &&
-                set_material_property(scene, box, SpecularColor, DirectX::XMFLOAT3{1.5f, 1, 1}) &&
-                set_material_property(scene, box, IndexOfRefraction, 1.75f) &&
-                set_material_property(scene, box, AttenuationDistance, 0.25f) &&
-                set_material_property(scene, box, Unlit, true) &&
-                set_material_texture(scene, box, CoatNormalTexture, image),
-            "Native optics must support explicit inherited values, color and flag edits, and layer maps.");
-    const auto saved = directory / "materials.scene";
-    save_scene_file(saved, scene);
+    SceneDocument level;
+    const auto override_placement = place_asset(level, database, beacon);
+    static_cast<void>(place_asset(level, database, beacon));
+    apply_asset_edit(level, database, {.operation = AssetOperation::AssignMaterial, .asset = instance,
+                                       .slot = 0, .entity = override_placement});
+    database.set_material_parameter(parent, "metallic", "0.75");
     write_mesh(source, Fixture::Reordered);
-    auto reopened = read_scene(saved);
-    const auto &native = reopened.objects.back();
-    require(reopened.objects[0].mesh_index == 1 && reopened.objects[0].mesh->source_mesh_name == "Beacon" &&
-                reopened.objects[1].mesh_index == 0 && reopened.objects[1].mesh->source_mesh_name == "Bracket" &&
-                reopened.objects[0].mesh == reopened.objects[2].mesh,
-            "A saved scene resolves reordered named glTF primitives and keeps their shared geometry.");
-    require(reopened.objects[0].material.metallic == 0.25f && reopened.objects[2].material.metallic == 0.9f &&
-                material_overridden(reopened.objects[2], BaseColorTexture) &&
-                !material_texture(reopened.objects[2], BaseColorTexture).image &&
-                material_texture(reopened.objects[0], BaseColorTexture).image == material_texture(native, EmissiveTexture).image &&
-                material_texture_source(native, EmissiveTexture) == image &&
-                material_texture(native, EmissiveTexture).address_u == assets::TextureAddress::Clamp &&
-                native.material.emission.x == 27 && native.material.emission.y == 3 &&
-                native.material.opacity == 0.5f && native.material.alpha_cutoff == 0.25f,
-            "Reopening must retain equal-value overrides, explicit clears, sampler state, physical emission and coverage.");
-    require(reopened.objects[0].material.specular_factor == 1 && reopened.objects[2].material.specular_factor == 0.6f &&
-                std::get<DirectX::XMFLOAT3>(material_property_value(native, SpecularColor)).x == 1.5f &&
-                std::get<float>(material_property_value(native, IndexOfRefraction)) == 1.75f &&
-                std::get<float>(material_property_value(native, AttenuationDistance)) == 0.25f &&
-                std::get<bool>(material_property_value(native, Unlit)) &&
-                material_texture(native, CoatNormalTexture).image == material_texture(native, EmissiveTexture).image,
-            "Optical factors, typed property reads, and shared layer maps must survive a scene round trip.");
+    const auto second = assets::import_gltf_assets(database, source, assets::load_gltf(source), true);
+    require(second.size() == 2 && second[0] == first[1] && second[1] == beacon,
+            "Reordered named meshes must retain stable native identities.");
+    const auto &updated = *database.find(beacon)->get<assets::StaticMeshAsset>();
+    require(updated.slots.front().identifier() == slot && updated.slots.front().material == parent &&
+                updated.primitives.front().mesh->max.x > original.primitives.front().mesh->max.x,
+            "Reimport must refresh geometry without replacing stable material slots or authored defaults.");
 
-    require(reset_material_property(reopened, imported, Metallic) &&
-                reset_material_property(reopened, imported, SpecularFactor) &&
-                reset_material_property(reopened, cleared, BaseColorTexture) &&
-                reopened.objects[0].material.metallic == 0.9f && reopened.objects[0].material.specular_factor == 0.6f &&
-                material_texture(reopened.objects[2], BaseColorTexture).image ==
-                    reopened.objects[2].mesh->material.base_color_texture.image &&
-                !material_overridden(reopened.objects[2], BaseColorTexture),
-            "Reset must restore the current imported source and clear override presence.");
+    const auto world = evaluate_world(level, database);
+    const auto &painted = world.sections.at(0);
+    const auto &shared = world.sections.at(1);
+    require(painted.mesh == shared.mesh && painted.material.metallic == 0.25f && shared.material.metallic == 0.75f,
+            "Independent material assignments must preserve shared geometry and inherited authored values.");
+    const auto &surface = painted.material;
+    require(surface.base_color_texture.texcoord == original_binding.texcoord &&
+                surface.base_color_texture.address_u == original_binding.address_u &&
+                surface.base_color_texture.address_v == original_binding.address_v &&
+                surface.base_color_texture.image == surface.emissive_texture.image &&
+                surface.base_color_texture.image == surface.coat_normal_texture.image &&
+                surface.base_color_texture.image != shared.material.base_color_texture.image &&
+                surface.emission.x == 27 && surface.emission.y == 3 && surface.alpha_cutoff == 0.25f &&
+                surface.specular_factor == 1 && surface.index_of_refraction == 1.75f &&
+                surface.attenuation_distance_m == 0.25f &&
+                surface.unlit,
+            "Typed optical edits and shared texture payloads must survive renderer extraction.");
 
-    bool rejected_uv = false;
-    try {
-        set_material_texture(reopened, box, EmissiveTexture, image, 1);
-    } catch (const std::runtime_error &) {
-        rejected_uv = true;
-    }
-    require(rejected_uv && material_texture(native, EmissiveTexture).texcoord == 0,
-            "Procedural surfaces must reject UV1 without changing their existing binding.");
-}
-
-void check_catalog(const std::filesystem::path &directory) {
-    const auto startup = directory / "startup.scene";
-    const auto database_path = directory / "Content" / "library.tajsassets";
-    std::filesystem::create_directories(database_path.parent_path());
-    assets::AssetDatabase database;
-    const auto material_id = database.create("Default material", assets::MaterialAsset{});
-    assets::save_asset_database(database_path, database);
-    const Project project{"Asset Lab", startup, {startup}, database_path};
-    const auto manifest = directory / "project.tajsproject";
-    {
-        std::ofstream target(manifest, std::ios::binary | std::ios::trunc);
-        write_project(target, project, manifest);
-        require(static_cast<bool>(target), "Could not write the project fixture.");
-    }
-    const auto reopened = read_project(manifest);
-    const auto saved_database = assets::load_asset_database(reopened.native_database);
-    require(reopened.native_database == database_path && saved_database.find(material_id),
-            "Saving and reopening a project preserves the native asset database path and its asset identity.");
-    {
-        std::ifstream saved(manifest, std::ios::binary);
-        std::string header;
-        std::getline(saved, header);
-        const std::string contents{std::istreambuf_iterator<char>(saved), {}};
-        require(header == "tajs_project 4" && contents.find("asset_database \"Content/library.tajsassets\"") != contents.npos,
-                "Project manifests write version 4 with a relative asset database path.");
-    }
-    const auto reject = [&](std::string_view body) {
-        std::ofstream target(manifest, std::ios::binary | std::ios::trunc);
-        target << body;
-        target.close();
-        try {
-            static_cast<void>(read_project(manifest));
-        } catch (const std::runtime_error &) {
-            return;
-        }
-        throw std::runtime_error("Project accepted an obsolete manifest format or numeric asset entry.");
-    };
-    reject("tajs_project 1\nstartup_scene \"startup.scene\"\n");
-    reject("tajs_project 2\nstartup_scene \"startup.scene\"\n");
-    reject("tajs_project 3\nstartup_scene \"startup.scene\"\nnext_asset_id 1\n");
-    reject("tajs_project 4\nstartup_scene \"startup.scene\"\nasset 1 \"sample.gltf\"\n");
+    database.set_material_texture(instance, "base_color_texture", assets::AssetTextureBinding{});
+    require(!database.resolve_material(instance).base_color_texture.image,
+            "An explicit empty texture assignment must suppress the inherited texture.");
+    database.set_material_texture(instance, "base_color_texture", std::nullopt);
+    database.set_material_parameter(instance, "metallic", std::nullopt);
+    const auto reset = database.resolve_material(instance);
+    require(reset.base_color_texture.image == shared.material.base_color_texture.image && reset.metallic == 0.75f,
+            "Reset must restore the current native parent settings.");
 }
 
 } // namespace
@@ -219,9 +138,7 @@ int wmain(int argc, wchar_t **argv) {
         const auto source = directory / "sample.gltf";
         platform::write_png(directory / "parent.png", 1, 1, {240, 240, 240, 255});
         write_mesh(source, Fixture::Original);
-        check_roughness();
-        check_catalog(directory);
-        check_material_authoring(directory, source);
+        check_reimport_and_material_authoring(directory, source);
         return 0;
     } catch (const std::exception &error) {
         std::cerr << error.what() << '\n';

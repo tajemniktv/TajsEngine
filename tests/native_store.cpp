@@ -1,6 +1,8 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/scene/components.h"
+#include "engine/scene/evaluated_world.h"
 #include "engine/scene/native_project.h"
+#include "engine/scene/project_authoring.h"
 
 #include <algorithm>
 #include <array>
@@ -87,10 +89,11 @@ void run(const fs::path &base) {
     require(!fs::exists(journal) && !fs::exists(root / L"Content/Partial.tasset") &&
             reopened.asset_store().load(mesh).revision == 2,
             "Reopening did not recover an interrupted multi-file save.");
-    const auto renderable = scene::read_native_scene(descriptor);
-    const auto placement = std::ranges::find(renderable.objects, "Placed triangle", &scene::SceneObject::name);
-    require(placement != renderable.objects.end() && placement->mesh &&
-            placement->mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
+    const auto opened = scene::open_level(descriptor);
+    const auto placement = std::ranges::find(opened.document.objects, "Placed triangle", &scene::SceneObject::name);
+    const auto evaluated = scene::evaluate_world(opened.document, opened.assets);
+    require(placement != opened.document.objects.end() && evaluated.sections.size() == 1 &&
+            evaluated.sections.front().mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
             "The closed level lost the geometry of an independently moved asset.");
 
     auto &reopened_store = reopened.asset_store();
@@ -106,19 +109,45 @@ void run(const fs::path &base) {
     const auto revised_write = reopened.level_write(authored.path, revised_level, &authored);
     const auto revised_mesh = assets::NativeAssetWrite{updated, 2, {}};
     reopened_store.write(std::span(&revised_mesh, 1), std::span(&revised_write, 1));
-    const auto final = scene::read_native_scene(descriptor);
-    const auto entity = std::ranges::find(final.objects, placement->id, &scene::SceneObject::id);
-    require(entity != final.objects.end() && entity->components.mesh_renderer->materials.front().slot == "surface" &&
-            entity->resolved_primitives->size() == 1,
+    const auto final = scene::open_level(descriptor);
+    const auto final_world = scene::evaluate_world(final.document, final.assets);
+    const auto entity = std::ranges::find(final.document.objects, placement->id, &scene::SceneObject::id);
+    require(entity != final.document.objects.end() && entity->components.mesh_renderer->materials.front().slot == "surface" &&
+            final_world.sections.size() == 1,
             "Renaming a material slot label invalidated its placement assignment.");
 
-    fs::rename(root / L".tajs-bulk", root / L"offline-bulk");
+    fs::rename(root / L"Bulk", root / L"offline-bulk");
     const auto index_only = reopened_store.load_catalog();
     const auto *metadata = index_only.find(mesh);
     require(metadata && metadata->kind() == assets::AssetKind::StaticMesh && metadata->dependencies() == std::vector{material},
             "The native catalog opened unrelated authored bulk during metadata discovery.");
     expect_failure([&] { static_cast<void>(metadata->get<assets::StaticMeshAsset>()); }, "bulk");
-    fs::rename(root / L"offline-bulk", root / L".tajs-bulk");
+    fs::rename(root / L"offline-bulk", root / L"Bulk");
+
+    auto revisions = scene::project_asset_revisions(reopened);
+    const auto saved_assets = reopened_store.load_catalog();
+    auto removed_assets = saved_assets;
+    removed_assets.erase(mesh);
+    expect_failure([&] { scene::write_project_changes(reopened, saved_assets, removed_assets, revisions); },
+                   "authored level refers");
+
+    const auto saved_level = reopened.read_level(authored.path);
+    auto removed_level = saved_level.level;
+    ++removed_level.revision;
+    scene::remove_entity(removed_level.document, placement->id);
+    const auto removed_write = reopened.level_write(saved_level.path, removed_level, &saved_level);
+    scene::write_project_changes(reopened, saved_assets, removed_assets, revisions, std::span(&removed_write, 1));
+    require(!reopened_store.find(mesh), "Removing the final level reference in the same save should allow deletion.");
+
+    const auto committed_removal = reopened.read_level(saved_level.path);
+    auto restored_level = saved_level.level;
+    restored_level.revision = committed_removal.level.revision + 1;
+    const auto restored_write = reopened.level_write(saved_level.path, restored_level, &committed_removal);
+    scene::write_project_changes(reopened, removed_assets, saved_assets, revisions, std::span(&restored_write, 1));
+    const auto restored = scene::open_level(descriptor);
+    require(reopened_store.load(mesh).revision == saved_assets.find(mesh)->revision + 1 &&
+                scene::evaluate_world(restored.document, restored.assets).sections.size() == 1,
+            "Restoring an authored revision should bring back its stable asset identity with a newer saved revision.");
 }
 
 } // namespace

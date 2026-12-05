@@ -72,6 +72,7 @@ private:
     void check_unchanged(AssetId id, std::uint64_t expected_revision) const;
     std::string read_current_manifest(const NativeAssetEntry &entry) const;
     AssetRecord decode_entry(const NativeAssetEntry &entry) const;
+    AssetRecord defer_entry(const NativeAssetEntry &entry) const;
     void write_locked(std::span<const NativeAssetWrite> assets, std::span<const NativeDocumentWrite> documents,
                       std::span<const NativeAssetDelete> deletions = {},
                       const std::function<void(AssetId)> &check_external_references = {});

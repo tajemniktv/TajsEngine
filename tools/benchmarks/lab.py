@@ -240,9 +240,12 @@ def main():
                         help="Parent directory for uniquely named runs")
     parser.add_argument("--backend", choices=("hardware", "warp"), default="hardware")
     parser.add_argument("--validate", action="store_true", help="Enable D3D12 validation for correctness runs")
+    parser.add_argument("--reference-level", type=Path,
+                        default=ROOT / "projects" / "Lab" / "Content" / "Levels" / "Cornell.tlevel",
+                        help="Level for the raster and Path Reference comparison")
     parser.add_argument("--cornell-size", type=image_size, default="192x108")
     parser.add_argument("--reference-samples", type=int, default=64)
-    parser.add_argument("--scale-scene", type=Path, help="Optional larger .tlevel, .gltf, .glb, or legacy .scene")
+    parser.add_argument("--scale-scene", type=Path, help="Optional larger .tlevel, .gltf, or .glb")
     parser.add_argument("--scale-size", type=image_size, default="640x360")
     parser.add_argument("--trials", type=int, default=3, help="Measured culling pairs")
     parser.add_argument("--warmups", type=int, default=1, help="Discarded whole-process culling pairs")
@@ -252,12 +255,14 @@ def main():
         parser.error("Use 1–4096 reference samples, at least one trial, nonnegative warmups, and a positive timeout.")
     exe = args.exe.resolve()
     assets = exe.parent / "assets"
-    cornell = assets / "Lab" / "Levels" / "cornell.tlevel"
-    if not exe.is_file() or not cornell.is_file():
-        parser.error("Set --exe to a built or installed editor with assets/Lab/Levels/cornell.tlevel beside it.")
+    cornell = args.reference_level.resolve()
+    if not exe.is_file() or not assets.is_dir():
+        parser.error("Set --exe to a built or installed TajsEngine executable with its runtime assets beside it.")
+    if not cornell.is_file() or cornell.suffix.lower() != ".tlevel":
+        parser.error("--reference-level must be an existing .tlevel file.")
     scale = args.scale_scene.resolve() if args.scale_scene else None
-    if scale and (not scale.is_file() or scale.suffix.lower() not in (".tlevel", ".gltf", ".glb", ".scene")):
-        parser.error("--scale-scene must be an existing .tlevel, .gltf, .glb, or legacy .scene file.")
+    if scale and (not scale.is_file() or scale.suffix.lower() not in (".tlevel", ".gltf", ".glb")):
+        parser.error("--scale-scene must be an existing .tlevel, .gltf, or .glb file.")
     flags = ["--warp"] if args.backend == "warp" else []
     if args.validate:
         flags.append("--validate")

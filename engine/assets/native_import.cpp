@@ -155,7 +155,6 @@ AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path 
     scene::SceneDocument definition;
     scene::SceneObject root;
     root.name = clean_import_name(utf8_stem(source));
-    root.shape = scene::Shape::Group;
     root.id = scene::allocate_entity_id(definition);
     const auto root_id = root.id;
     definition.objects.push_back(std::move(root));
@@ -170,7 +169,6 @@ AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path 
             scene::SceneObject group;
             group.id = scene::allocate_entity_id(definition);
             group.name = clean_import_name(node.name);
-            group.shape = scene::Shape::Group;
             group.parent = parent;
             ids.push_back(group.id);
             definition.objects.push_back(std::move(group));
@@ -181,7 +179,6 @@ AssetId import_gltf_prefab(AssetDatabase &database, const std::filesystem::path 
         entity.position = {node.transform._41, node.transform._42, node.transform._43};
         entity.local_basis._41 = entity.local_basis._42 = entity.local_basis._43 = 0;
     }
-    scene::resolve_scene_assets(definition, staged);
     auto prefab = scene::capture_prefab(definition, root_id);
     const auto result = store(staged, source, "prefab", utf8_stem(source), L"Blueprints", std::move(prefab), reimport);
     database = std::move(staged);

@@ -36,47 +36,6 @@ Ray viewport_ray(const scene::Camera &camera, float x, float y, float width, flo
     return ray;
 }
 
-float column_hit(const Ray &ray, const XMFLOAT3 &size) {
-    const auto [x, y, z] = ray.direction;
-    const auto [ox, oy, oz] = ray.origin;
-    const float radius_squared = size.x * size.x;
-    float nearest = std::numeric_limits<float>::infinity();
-    const float length_squared = x * x + z * z;
-    if (length_squared > 1e-8f) {
-        const float half_b = ox * x + oz * z;
-        const float discriminant = half_b * half_b - length_squared * (ox * ox + oz * oz - radius_squared);
-        if (discriminant >= 0) {
-            const float root = std::sqrt(discriminant);
-            for (const float t : {(-half_b - root) / length_squared, (-half_b + root) / length_squared}) {
-                const float elevation = oy + t * y;
-                if (t >= 0 && elevation >= 0 && elevation <= size.y) {
-                    nearest = std::min(nearest, t);
-                }
-            }
-        }
-    }
-    if (std::abs(y) > 1e-6f) {
-        for (const float plane : {0.0f, size.y}) {
-            const float t = (plane - oy) / y;
-            const float radial_x = ox + t * x;
-            const float radial_z = oz + t * z;
-            if (t >= 0 && radial_x * radial_x + radial_z * radial_z <= radius_squared) {
-                nearest = std::min(nearest, t);
-            }
-        }
-    }
-    return nearest;
-}
-
-float box_hit(const Ray &ray, const XMFLOAT3 &size) {
-    const BoundingBox box{{}, {size.x / 2, size.y / 2, size.z / 2}};
-    float distance;
-    if (box.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
-        return std::max(distance, 0.0f);
-    }
-    return std::numeric_limits<float>::infinity();
-}
-
 float mesh_hit(const Ray &ray, const assets::MeshAsset &mesh) {
     const auto origin = XMLoadFloat3(&ray.origin);
     const auto direction = XMLoadFloat3(&ray.direction);
@@ -102,50 +61,16 @@ float mesh_hit(const Ray &ray, const assets::MeshAsset &mesh) {
     return nearest;
 }
 
-float object_hit(const Ray &ray, const scene::SceneObject &object, const XMMATRIX &world) {
-    float nearest = std::numeric_limits<float>::infinity();
-    const bool local_light = object.components.light ? object.components.light->kind != scene::LightKind::Directional :
-                              scene::is_local_light(object.shape);
-    if (local_light) {
-        XMFLOAT3 center;
-        XMStoreFloat3(&center, world.r[3]);
-        const BoundingSphere marker{center, scene::local_light_marker_radius};
-        float distance;
-        if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
-            nearest = std::max(distance, 0.0f);
-        }
-    }
-    if (!scene::has_geometry(object.shape) || (object.components.mesh_renderer && !object.components.mesh_renderer->visible)) {
-        return nearest;
-    }
-    const auto transform = object.shape == scene::Shape::Mesh ? scene::geometry_transform(object, world) : world;
-    const auto inverse = XMMatrixInverse(nullptr, transform);
+float section_hit(const Ray &ray, const scene::EvaluatedStaticMeshSection &section) {
+    const auto inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&section.transform));
     const auto direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);
     const auto scale = XMVectorGetX(XMVector3Length(direction));
-    if (!(scale > 0) || !std::isfinite(scale)) {
-        return nearest;
-    }
+    if (!(scale > 0) || !std::isfinite(scale)) return std::numeric_limits<float>::infinity();
     Ray local;
     XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
     XMStoreFloat3(&local.direction, direction / scale);
     local.limit = ray.limit * scale;
-    switch (object.shape) {
-        case scene::Shape::Box: return std::min(nearest, box_hit(local, object.size) / scale);
-        case scene::Shape::Column: return std::min(nearest, column_hit(local, object.size) / scale);
-        case scene::Shape::Mesh:
-            if (object.resolved_primitives) {
-                for (const auto &primitive : *object.resolved_primitives) {
-                    nearest = std::min(nearest, mesh_hit(local, *primitive.mesh) / scale);
-                }
-            } else if (object.mesh) {
-                nearest = std::min(nearest, mesh_hit(local, *object.mesh) / scale);
-            }
-            break;
-        case scene::Shape::PointLight:
-        case scene::Shape::SpotLight:
-        case scene::Shape::Group: break;
-    }
-    return nearest;
+    return mesh_hit(local, *section.mesh) / scale;
 }
 
 } // namespace
@@ -176,10 +101,8 @@ std::vector<OutlinerEntry> scene_outliner(const scene::SceneDocument &document) 
     return ordered;
 }
 
-ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden,
-                             bool sun_hidden) {
+ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::unordered_set<scene::EntityId> &hidden) {
     ViewportScene result;
-    result.sun_hidden = sun_hidden;
     std::size_t hidden_count = 0;
     if (!hidden.empty()) {
         result.hidden.resize(authored.objects.size());
@@ -193,11 +116,10 @@ ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::un
             hidden_count += invisible;
         }
     }
-    if (hidden_count == 0 && !sun_hidden) {
+    if (hidden_count == 0) {
         return result;
     }
     auto &preview = result.preview.emplace(authored);
-    bool active_sun_hidden = false;
     std::size_t written = 0;
     for (std::size_t index = 0; index < preview.objects.size(); ++index) {
         if (!result.is_hidden(index)) {
@@ -209,40 +131,52 @@ ViewportScene viewport_scene(const scene::SceneDocument &authored, const std::un
             const auto id = preview.objects[index].id;
             if (id == preview.active_camera) preview.active_camera = 0;
             if (id == preview.active_environment) preview.active_environment = 0;
-            if (id == preview.active_sun) {
-                preview.active_sun = 0;
-                active_sun_hidden = true;
-            }
+            if (id == preview.active_sun) preview.active_sun = 0;
         }
     }
     preview.objects.resize(written);
-    if (sun_hidden && preview.active_sun) {
-        const auto entity = std::ranges::find(preview.objects, preview.active_sun, &scene::SceneObject::id);
-        if (entity != preview.objects.end() && entity->components.light) entity->components.light->properties.intensity = 0;
-    } else if (sun_hidden || active_sun_hidden) {
-        preview.directional_intensity = 0;
-    }
     return result;
 }
 
-scene::EntityId pick_object(const scene::SceneDocument &document, const scene::Camera &camera,
+scene::EntityId pick_object(const scene::EvaluatedWorld &world, const scene::Camera &camera,
                             float x, float y, float width, float height) {
-    if (width <= 0 || height <= 0) {
-        return 0;
-    }
-    const Ray ray = viewport_ray(camera, x, y, width, height);
-    const scene::SceneTransforms transforms(document);
+    if (width <= 0 || height <= 0) return 0;
+    const auto ray = viewport_ray(camera, x, y, width, height);
     scene::EntityId selected = 0;
     float nearest = ray.limit;
-    for (std::size_t index = 0; index < document.objects.size(); ++index) {
-        const auto &object = document.objects[index];
-        const float distance = object_hit(ray, object, transforms.world(index));
+    const auto consider = [&](scene::EntityId entity, float distance) {
         if (distance < nearest) {
             nearest = distance;
-            selected = object.id;
+            selected = entity;
+        }
+    };
+    for (const auto &section : world.sections) consider(section.id, section_hit(ray, section));
+    for (const auto &light : world.local_lights) {
+        const BoundingSphere marker{light.position, scene::local_light_marker_radius};
+        float distance;
+        if (marker.Intersects(XMLoadFloat3(&ray.origin), XMLoadFloat3(&ray.direction), distance)) {
+            consider(light.entity, std::max(distance, 0.0f));
         }
     }
     return selected;
+}
+
+scene::Bounds entity_bounds(const scene::EvaluatedWorld &world, scene::EntityId entity, FXMMATRIX transform) {
+    std::optional<scene::Bounds> result;
+    for (const auto &section : world.sections) {
+        if (section.id != entity) continue;
+        if (!result) result = section.bounds;
+        else {
+            XMStoreFloat3(&result->min, XMVectorMin(XMLoadFloat3(&result->min), XMLoadFloat3(&section.bounds.min)));
+            XMStoreFloat3(&result->max, XMVectorMax(XMLoadFloat3(&result->max), XMLoadFloat3(&section.bounds.max)));
+        }
+    }
+    if (result) return *result;
+    const auto extent = XMVectorReplicate(scene::local_light_marker_radius);
+    scene::Bounds point;
+    XMStoreFloat3(&point.min, transform.r[3] - extent);
+    XMStoreFloat3(&point.max, transform.r[3] + extent);
+    return point;
 }
 
 std::optional<XMFLOAT3> ground_point(const scene::Camera &camera, float x, float y, float width, float height,

@@ -2,6 +2,7 @@
 
 #include "engine/scene/document.h"
 
+#include <array>
 #include <string_view>
 #include <variant>
 
@@ -46,6 +47,5 @@ std::vector<assets::AssetId> inspect_native_level_dependencies(std::string_view 
 std::string encode_native_graph(const SceneDocument &document);
 SceneDocument decode_native_graph(std::string_view source);
 std::vector<assets::AssetId> inspect_native_graph_dependencies(std::string_view source);
-SceneDocument decode_legacy_composition(std::string_view source);
 
 } // namespace tajs::scene

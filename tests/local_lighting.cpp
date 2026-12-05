@@ -1,4 +1,4 @@
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
 #include "engine/renderer/shadows/local_shadow_maps.h"
 
 #include <algorithm>
@@ -92,10 +92,11 @@ void check_nonblocking_submissions(graphics::Device &device) {
     require(status == std::future_status::ready, "All free ring slots should submit while the GPU is gated.");
 }
 
-void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument document) {
+void check_submission_ring(renderer::Renderer &viewer, scene::EvaluatedWorld document,
+                           const scene::RenderSettings &settings) {
     constexpr unsigned width = 64;
     constexpr unsigned height = 48;
-    auto frame = renderer::frame_options(document.render_settings);
+    auto frame = renderer::frame_options(settings);
     frame.output = renderer::Output::PathReference;
     frame.reference_bounces = 2;
     frame.reference_samples = graphics::CommandQueue::slot_count + 2;
@@ -108,7 +109,7 @@ void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument docu
         return capture();
     };
 
-    viewer.set_scene(document, true);
+    test::publish(viewer, document, true);
     viewer.resize(width, height);
     const auto serial = sequence(renderer::FrameDestination::Offscreen);
     viewer.resize(width + 1, height);
@@ -117,12 +118,8 @@ void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument docu
     require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
 
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-    for (auto &object : document.objects) {
-        if (scene::is_local_light(object.shape)) {
-            object.light.intensity = 0;
-        }
-    }
-    viewer.set_scene(document, true);
+    for (auto &light : document.local_lights) light.properties.intensity = 0;
+    test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
     viewer.resize(width / 2, height / 2);
@@ -133,12 +130,13 @@ void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument docu
             "Scene publication and resize must safely retire queued work and capture the new frame.");
 }
 
-void check_placement_shadows(renderer::Renderer &viewer, const scene::SceneDocument &document) {
-    const auto casting = scene::evaluate_world(document);
+void check_placement_shadows(renderer::Renderer &viewer, const scene::EvaluatedWorld &document,
+                             const scene::RenderSettings &settings) {
+    const auto &casting = document;
     auto noncasting = casting;
     for (auto &section : noncasting.sections) section.casts_shadows = false;
 
-    auto frame = renderer::frame_options(document.render_settings);
+    auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
     for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
         frame.technique = technique;
@@ -195,35 +193,30 @@ void check_placement_shadows(renderer::Renderer &viewer, const scene::SceneDocum
 }
 
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
-    auto doc = scene::read_scene(assets / "cornell.scene");
-    const auto luminaires = static_cast<unsigned>(std::ranges::count_if(doc.objects,
-        [](const auto &object) { return scene::is_local_light(object.shape); }));
-    require(luminaires == 2 && doc.directional_intensity == 0, "Cornell fixture must exercise both local light kinds.");
+    const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto doc = scene::evaluate_world(level.document, level.assets);
+    const auto &settings = level.document.render_settings;
+    require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0,
+            "Cornell fixture must exercise both local light kinds.");
 
     graphics::Device device(nullptr, warp, validate);
     check_local_shadow_budget(device);
     check_nonblocking_submissions(device);
     renderer::Renderer renderer(device, assets);
     renderer.resize(160, 120);
-    auto frame = renderer::frame_options(doc.render_settings);
+    auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
-    const auto capture = [&](const scene::SceneDocument &scene, renderer::Technique technique) {
+    const auto capture = [&](const scene::EvaluatedWorld &scene, renderer::Technique technique) {
         frame.technique = technique;
-        renderer.set_scene(scene, technique == renderer::Technique::RayTraced);
+        test::publish(renderer, scene, technique == renderer::Technique::RayTraced);
         renderer.draw(scene.camera, frame);
         return linear_sum(renderer.capture_linear());
     };
 
     auto unlit = doc;
-    for (auto &object : unlit.objects) {
-        if (scene::is_local_light(object.shape)) {
-            object.light.intensity = 0;
-        }
-    }
+    for (auto &light : unlit.local_lights) light.properties.intensity = 0;
     auto no_shadows = doc;
-    for (auto &object : no_shadows.objects) {
-        object.light.shadows = false;
-    }
+    for (auto &light : no_shadows.local_lights) light.properties.shadows = false;
 
     for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
         const auto dark = capture(unlit, technique);
@@ -233,7 +226,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
         require(unshadowed > shadowed * 1.005, "Disabling local-light shadows should reveal blocked radiance.");
     }
 
-    renderer.set_scene(doc, true);
+    test::publish(renderer, doc, true);
     frame.output = renderer::Output::Occlusion;
     frame.ray_ambient_occlusion = true;
     frame.ao_radius = 0.9f;
@@ -248,8 +241,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(std::ranges::count_if(contact, [](std::uint8_t value) { return value < 220; }) > 200,
             "Ray AO should detect near-field blockers in the Cornell room.");
 
-    check_placement_shadows(renderer, doc);
-    check_submission_ring(renderer, doc);
+    check_placement_shadows(renderer, doc, settings);
+    check_submission_ring(renderer, doc, settings);
 }
 } // namespace
 

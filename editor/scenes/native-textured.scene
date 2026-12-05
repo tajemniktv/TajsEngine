@@ -1,9 +1,0 @@
-camera -1.73950362 1.11825228 -6.21251249   -1.47383523 0.94746542 -5.26369619
-light -0.620000005 0.949999988 -0.479999989 illuminance 2.39967394
-asset_database "lab.tajsassets"
-render shadow_technique 0 ambient_occlusion true screen_reflections false exposure_ev 0 ao_radius 1.14999998 ao_intensity 2.4000001 reflection_range 28 reflection_strength 0.349999994 shadow_filter_scale 1
-next_id 4
-
-group 0 0 0   "textured"   id 1
-native_mesh 7e4922a6-cb77-4d5b-9129-d3be6f7dc9da   -1.32000005 0 0   1 1 1   "Left panel"   parent 1   id 2
-native_mesh 7e4922a6-cb77-4d5b-9129-d3be6f7dc9da   1.32000005 0 0   1 1 1   "Right panel"   parent 1   id 3

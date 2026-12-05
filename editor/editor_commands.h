@@ -6,23 +6,21 @@
 
 namespace tajs::editor {
 
-enum class MaterialWidgetCommand : unsigned { PickColor = 3, ChooseTexture, ClearTexture, ResetTexture };
-
 enum class Action : unsigned {
     AddGroup = 520, ChooseParent, SetParent,
-    Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
+    Open = 100, Save, SaveAs, NewScene, Capture = 106, Close, OpenFile,
     Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, UseCamera = 117,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
     ShowOutliner, ShowAssets,
     ToggleOcclusion = 304, ToggleReflections, ResetSettings = 307,
-    AddPointLight = 309, AddSpotLight, ToggleLightShadows, ToggleGpuCulling,
+    AddPointLight = 309, AddSpotLight, ToggleGpuCulling = 312,
     ChooseEnvironment, ClearEnvironment, ToggleRayOcclusion, SaveProject,
     ToggleHybridReflections, ToggleTemporalAntialiasing, ToggleDiffuseProbes,
-    SelectObject = 400, CommitField, SetOutput = 403, SetTechnique, CommitExposure,
+    SelectObject = 400, SetOutput = 403, SetTechnique, CommitExposure,
     CommitRenderParameter = 407, OpenProjectScene, CloseProjectSceneTab,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
-    ResetMaterial = 611, CommitMaterialProperty = 621, ToggleTransformSpace = 630, ToggleDiagnostics,
+    ToggleTransformSpace = 630, ToggleDiagnostics,
     MinimizeWindow, ToggleMaximizeWindow, EngineSettings
 };
 

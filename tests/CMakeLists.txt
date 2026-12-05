@@ -3,8 +3,12 @@ if(MSVC)
     add_link_options("$<$<CONFIG:Debug>:/INCREMENTAL:NO>")
 endif()
 
+set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab")
+add_compile_definitions(TAJS_LAB_DIR="${tajs_lab_directory}")
+
 add_test(NAME renderer.warp_capture
-    COMMAND TajsEngine --warp --size 320x180 --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
+    COMMAND TajsEngine --scene "${tajs_lab_directory}/Lab.tproject" --all-levels --warp --size 320x180
+            --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
 )
 
 add_test(NAME scene.property_authoring
@@ -150,7 +154,7 @@ target_link_libraries(tajs_project_assets_test PRIVATE Tajs::Engine)
 if(MSVC)
     target_compile_options(tajs_project_assets_test PRIVATE /W4 /permissive-)
 endif()
-add_test(NAME assets.project_catalog
+add_test(NAME assets.reimport_material_authoring
     COMMAND tajs_project_assets_test "${CMAKE_CURRENT_BINARY_DIR}/project-assets"
 )
 
@@ -177,16 +181,10 @@ add_test(NAME assets.native_database COMMAND tajs_native_asset_database_test "${
 add_executable(tajs_native_scene_test native_scene.cpp)
 target_link_libraries(tajs_native_scene_test PRIVATE Tajs::Engine)
 add_test(NAME scene.native_components COMMAND tajs_native_scene_test)
-add_test(NAME assets.native_import
-    COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
-            "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-import"
-            "-DFIXTURE=${PROJECT_SOURCE_DIR}/editor/scenes/textured.gltf"
-            -P "${CMAKE_CURRENT_SOURCE_DIR}/native_import.cmake"
-)
 add_test(NAME assets.native_storage
     COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
             "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-storage"
-            "-DFIXTURE=${PROJECT_SOURCE_DIR}/editor/scenes/textured.gltf"
+            "-DFIXTURE=${tajs_lab_directory}/Sources/Textured.gltf"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/native_storage.cmake"
 )
 add_executable(tajs_native_store_test native_store.cpp)

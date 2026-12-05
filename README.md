@@ -18,12 +18,12 @@ Use the `release` configure and build presets for an optimized build. CMake comp
 cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\TajemnikTV\TajsEngine"
 ```
 
-## Edit a scene
+## Edit a level
 
 | Input | Action |
 | --- | --- |
 | File → Open | Open a `.tproject` or `.tlevel`, or import glTF/GLB |
-| Scene tabs and + | Switch or start a scene. Close the active tab to return to another scene, or use the scene menu to reopen it |
+| Level tabs and + | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it |
 | File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement |
 | Content (bottom left) or Ctrl+Space | Browse and author project assets, or inspect materials and textures used by the current scene |
 | Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
@@ -33,20 +33,19 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | Move arrows, World / Local, or L | Drag a labeled axis or switch its coordinate space. Drag the center handle to move on the ground plane |
 | F or Outliner double-click | Frame the selected object with the editor camera |
-| Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
-| Surface, Optics, Textures | Edit the selected object's material in the Details inspector |
-| Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
+| Details | Edit entity transforms and components. Open a Material or Material Instance from its mesh slot to edit shading |
+| Ctrl+S, Ctrl+Shift+S | Save the level or save a copy |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |
-| Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
+| Set level camera from viewport | Use the current view as the default camera for the level and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
-| Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
+| Level settings | Tune the active level’s lighting, display, geometry, camera, and reference settings |
 | Editor or Ctrl+, | Open editor preferences for viewport pacing, fly speed, GPU timings, and distance units |
 | View mode or F7 | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views |
 | 1–9 | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting |
 | Save PNG or F12 | Save the selected output as a PNG |
 
-The editor opens **TajsEngine Lab** by default and starts in Cornell. The project includes Courtyard, the shadow and textured glTF fixtures, and [three scenes for comparing materials](docs/materials.md#lab-scenes). File → Save Project saves the active catalog with the current scene as its startup scene. Scene settings apply live and are saved with the `.scene` file.
+[TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` with **File → Open** or `--scene` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Level settings are saved in the `.tlevel` file.
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
 
@@ -63,18 +62,18 @@ The editor retains the latest 2,048 session messages for Output Log, including s
 For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
 ```powershell
-.\cmake-build-debug\TajsEngine.exe --capture-dir .codex\temp\captures
+.\cmake-build-debug\TajsEngine.exe --scene .\projects\Lab\Lab.tproject --all-levels --capture-dir .codex\temp\captures
 ctest --test-dir cmake-build-debug --output-on-failure
 ```
 
 Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON report](docs/lab-benchmarks.md#capture-reports) with the effective providers, pass execution, timings, and artifact paths.
 
-Use `--scene FILE` to open or capture a project, native Level, or glTF/GLB. Import through the Content Browser to create native assets that work even after moving the original source. The Lab's native textured level shows two placements of one mesh. [Asset and level authoring](docs/asset-authoring.md)
+Use `--scene FILE` to open a project or native level. Captures require an explicit input. A `.tproject` selects its startup level, and `--all-levels` captures the project's levels. Import glTF/GLB through the Content Browser to create native assets that work even after moving the original source. The Lab's native textured level shows two placements of one mesh. [Asset and level authoring](docs/asset-authoring.md)
 
 Use `--list-properties` to discover keys for file-based authoring. Find entity IDs in the Level's `graph.entities` array. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\Study\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-scene .\Study\Levels\Main.tlevel
+.\cmake-build-release\TajsEngine.exe --scene .\Study\Content\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-scene .\Study\Content\Levels\Main.tlevel
 ```
 
 See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.
@@ -94,7 +93,7 @@ Lab’s Cornell scene combines point and spot lights with matte, metallic, and e
 The **Probe diffuse** output isolates cached diffuse lighting. **Motion vectors** and **Surface IDs** show the camera surface inputs used by temporal antialiasing. The viewport shows the active output provider and reports fallbacks. [Repeatable Lab benchmarks](docs/lab-benchmarks.md) compare raster captures against the path reference and measure culling on a larger scene.
 
 ```powershell
-./cmake-build-release/TajsEngine.exe --scene ./cmake-build-release/assets/Lab/Lab.tproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
+./cmake-build-release/TajsEngine.exe --scene ./projects/Lab/Lab.tproject --capture-dir .codex/temp/reference --path-samples 32 --size 640x360
 ```
 
 The reference capture writes a display PNG and a scene-linear PFM. For raster experiments, use `--technique hard|filtered|soft|ray` and `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM. `--no-gpu-culling` selects the direct-draw control for capture.
@@ -103,4 +102,4 @@ The reference capture writes a display PNG and a scene-linear PFM. For raster ex
 
 See [Author materials](docs/materials.md) for texture channels, inheritance, and scene format options.
 
-The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Scenes support static boxes, columns, imported mesh instances, one directional light, and multiple point and spot lights. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. The [.scene format and renderer notes](docs/architecture.md) describe how to add a scene or experiment.
+The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is installed. Levels support Static Mesh, camera, environment, directional light, point light, and spot light components. Software ray shadows and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera image. See the [renderer and project notes](docs/architecture.md) for implementation details.

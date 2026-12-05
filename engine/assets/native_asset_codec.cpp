@@ -303,7 +303,6 @@ std::vector<AssetId> inspect_dependencies(AssetKind kind, const Json &payload) {
             return scene::inspect_native_graph_dependencies(payload.at("graph").dump());
         case AssetKind::Texture2D:
         case AssetKind::EnvironmentTexture:
-        case AssetKind::Level:
             break;
     }
     std::erase(dependencies, AssetId{});
@@ -383,9 +382,7 @@ StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &proj
 }
 
 Json write_composition(const PrefabAsset &asset) {
-    const auto first = asset.scene.find_first_not_of(" \t\r\n");
-    const auto composition = first != asset.scene.npos && asset.scene[first] == '{'
-        ? scene::decode_native_graph(asset.scene) : scene::decode_legacy_composition(asset.scene);
+    const auto composition = scene::decode_native_graph(asset.scene);
     auto references = asset.references;
     std::ranges::sort(references);
     if (scene::scene_asset_references(composition) != references) {
@@ -420,10 +417,8 @@ AssetPayload read_payload(const Json &payload, const NativeAssetMetadata &metada
             auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
             return PrefabAsset{std::move(graph), std::move(references), metadata.composition_role.value()};
         }
-        case AssetKind::Level:
-            break;
     }
-    throw std::runtime_error("A level is an independent .tlevel document.");
+    throw std::runtime_error("Unknown native asset kind.");
 }
 
 Json write_payload(const AssetPayload &payload, const std::filesystem::path &project_root) {
@@ -474,7 +469,6 @@ AssetRecord decode_native_asset(std::string_view json, const std::filesystem::pa
 
 std::string encode_native_asset(const AssetRecord &record, const std::filesystem::path &project_root) {
     if (!record.id || !record.has_payload() || !record.revision) throw std::invalid_argument("Invalid native asset record identity.");
-    if (record.kind() == AssetKind::Level) throw std::invalid_argument("A level is an independent .tlevel document.");
     Json document{
         {"schema_version", schema_version}, {"id", asset_id_string(record.id)},
         {"kind", asset_kinds.at(static_cast<std::size_t>(record.kind()))},

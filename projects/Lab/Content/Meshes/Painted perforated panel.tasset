@@ -27,6 +27,6 @@
   "schema_version": 2,
   "source": {
     "object": "mesh:name:Painted perforated panel",
-    "path": "../textured.gltf"
+    "path": "Sources/Textured.gltf"
   }
 }

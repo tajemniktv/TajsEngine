@@ -1,6 +1,6 @@
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
-#include "engine/renderer/frame/renderer.h"
+#include "render_fixture.h"
 
 #include <chrono>
 #include <exception>
@@ -42,29 +42,29 @@ void run_with_gpu_held(graphics::Device &device, Work work) {
 }
 
 void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
-    auto document = scene::read_scene(assets_dir / "textured.gltf");
-    require(document.objects.size() == 2 && document.objects[0].mesh, "Resource fixture must have shared textured geometry.");
-    auto alternate = document.objects[0].material.metallic_roughness_texture.image;
-    require(alternate && alternate != document.objects[0].material.base_color_texture.image,
+    auto document = test::open_world(test::lab_directory / "Sources" / "Textured.gltf");
+    require(document.sections.size() == 2 && document.sections[0].mesh, "Resource fixture must have shared textured geometry.");
+    auto alternate = document.sections[0].material.metallic_roughness_texture.image;
+    require(alternate && alternate != document.sections[0].material.base_color_texture.image,
             "Resource fixture must contain a second image for typed view replacement.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
     graphics::Device device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets_dir);
     viewer.resize(128, 96);
-    auto frame = renderer::frame_options(document.render_settings);
+    renderer::FrameOptions frame;
     frame.output = renderer::Output::BaseColor;
-    viewer.set_scene(document, false);
+    test::publish(viewer, document, false);
     viewer.draw(document.camera, frame);
     const auto original = viewer.capture();
 
     auto recolored_document = document;
-    for (auto &object : recolored_document.objects) {
+    for (auto &object : recolored_document.sections) {
         object.material.base_color_texture.image = alternate;
     }
     run_with_gpu_held(device, [&] {
         viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-        const auto upload = viewer.set_scene(recolored_document, false);
+        const auto upload = test::publish(viewer, recolored_document, false);
         require(upload.texture_uploads == 1, "A replacement SRGB view should stage once across both instances.");
         require(device.upload_staging_stats().deferred_resources > 0, "The old texture must survive the queued draw.");
     });
@@ -74,10 +74,10 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     require(recolored != original, "The next draw must sample the replacement texture.");
 
     auto empty = recolored_document;
-    empty.objects.clear();
+    empty.sections.clear();
     run_with_gpu_held(device, [&] {
         viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-        viewer.set_scene(empty, false);
+        test::publish(viewer, empty, false);
         require(device.upload_staging_stats().deferred_resources >= 2, "Submitted geometry buffers must survive removal.");
     });
     require(viewer.capture() == recolored, "Submitted indirect draws must retain removed geometry and material textures.");
@@ -104,10 +104,11 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
             "Oversized uploads must retire transient staging without increasing persistent capacity.");
     require(completed.deferred_resources == 0, "Completed scene resources must be reaped after the fence.");
 
-    const auto cornell = scene::read_scene(assets_dir / "cornell.scene");
-    frame = renderer::frame_options(cornell.render_settings);
+    const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto cornell = scene::evaluate_world(level.document, level.assets);
+    frame = renderer::frame_options(level.document.render_settings);
     frame.output = renderer::Output::PathReference;
-    viewer.set_scene(cornell, true);
+    test::publish(viewer, cornell, true);
     viewer.resize(96, 64);
     require(!viewer.preview_texture().resource, "A new preview target must remain unpublished until recorded.");
     device.wait_idle();

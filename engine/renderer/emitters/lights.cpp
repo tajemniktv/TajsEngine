@@ -22,14 +22,6 @@ XMFLOAT3 photometric_rgb(const XMFLOAT3 &color, float magnitude) {
 
 } // namespace
 
-std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document) {
-    return build_lights(scene::evaluate_world(document));
-}
-
-std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document, const scene::SceneTransforms &transforms) {
-    return build_lights(scene::evaluate_world(document, transforms));
-}
-
 std::vector<AnalyticLight> build_lights(const scene::EvaluatedWorld &world) {
     std::vector<AnalyticLight> lights;
     lights.reserve(1 + world.local_lights.size());

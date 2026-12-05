@@ -35,7 +35,7 @@ public:
     bool ray_ready() const { return rays_.ready(); }
     const scene::Bounds &bounds() const { return world_bounds_; }
     bool has_environment() const { return environment_texture_.resource != nullptr; }
-    const scene::Environment &environment() const { return environment_; }
+    const scene::EvaluatedEnvironment &environment() const { return environment_; }
     const graphics::SampledTexture *sampled_image(const assets::ImageAsset &image) const {
         return material_textures_.sampled_image(image);
     }
@@ -46,7 +46,7 @@ private:
     MaterialTextures material_textures_;
     FrustumCulling culling_;
     graphics::SampledTexture environment_texture_;
-    scene::Environment environment_;
+    scene::EvaluatedEnvironment environment_;
     scene::Bounds world_bounds_{};
     std::vector<AnalyticLight> lights_;
     RayScene rays_;

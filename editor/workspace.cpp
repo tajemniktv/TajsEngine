@@ -601,7 +601,7 @@ void Workspace::State::build_header(Item &root) {
     }), maximized ? Icon::Restore : Icon::Maximize, false, true, true);
     style_button(command(title, {width - 42, 8, 32, 28}, L"Close window", Action::Close), Icon::Close, false, true, true);
 
-    auto &tabs = region(root, "workspace.scenes", Role::TabList, {7, 48, width - 14, 31}, L"Scene tabs", header);
+    auto &tabs = region(root, "workspace.scenes", Role::TabList, {7, 48, width - 14, 31}, L"Level tabs", header);
     tabs.clip_children = true;
     float x = 4;
     const auto shown = [this](const std::filesystem::path &path) {
@@ -648,7 +648,7 @@ void Workspace::State::build_header(Item &root) {
         x += active_width + 4;
     }
     if (project_scenes.size() > 0) {
-        style_button(button(tabs, "scene.browse", {x, 2, 33, 27}, L"Browse project scenes",
+        style_button(button(tabs, "scene.browse", {x, 2, 33, 27}, L"Browse project levels",
                             [this] { send({Action::ProjectScenes, 1}); }), Icon::More, false, true, true);
         x += 36;
     }
@@ -1122,12 +1122,10 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.frame = frame;
     s.gpu_timings = preferences.gpu_timings;
     s.meters = preferences.always_meters;
-    s.environment = scene::scene_environment(document);
-    s.authored_camera = document.camera;
-    if (document.active_camera) {
-        const auto active = std::ranges::find(document.objects, document.active_camera, &scene::SceneObject::id);
-        if (active != document.objects.end() && active->components.camera) s.authored_camera = *active->components.camera;
-    }
+    const auto *environment = scene::authored_environment(document);
+    s.environment = environment ? *environment : scene::Environment{};
+    const auto *camera = scene::authored_camera(document);
+    s.authored_camera = camera ? *camera : scene::Camera{};
     if (!s.gpu_timings) {
         s.timing.clear();
         s.gpu_timing.clear();
@@ -1280,7 +1278,7 @@ void Workspace::show_open_menu() {
     };
     s.open_menu("menu.file", {171, 8, 72, 28}, {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save),
         entry(Action::SaveAs), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo),
-        entry(Action::OpenLab), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectScenes, L"Project levels\u2026"),
+        entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectScenes, L"Project levels\u2026"),
         entry(Action::Settings, L"Level settings"), entry(Action::UseCamera, L"Set level camera from viewport")});
 }
 
@@ -1370,7 +1368,7 @@ void Workspace::show_view_picker() {
     s.tree.focus("menu.search");
 }
 
-void Workspace::set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &path) {
+void Workspace::set_project_scene_tabs(const ProjectLevels &project, const std::filesystem::path &path) {
     auto &s = *state_;
     if (s.project_scenes == project.scenes && s.active_scene == path) return;
     s.project_scenes = project.scenes;
@@ -1389,7 +1387,7 @@ void Workspace::hide_project_scene_tab(const std::filesystem::path &scene) {
     }
 }
 
-void Workspace::show_project_scenes(const scene::Project &project, const std::filesystem::path &active, bool from_tabs) {
+void Workspace::show_project_scenes(const ProjectLevels &project, const std::filesystem::path &active, bool from_tabs) {
     auto &s = *state_;
     std::vector<State::MenuItem> items;
     for (std::size_t i = 0; i < project.scenes.size(); ++i) {
@@ -1400,7 +1398,7 @@ void Workspace::show_project_scenes(const scene::Project &project, const std::fi
         items.push_back({State::key("menu.scene", i), std::move(title),
                          [&s, i] { s.send({Action::OpenProjectScene, static_cast<int>(i)}); }});
     }
-    if (items.empty()) items.push_back({"menu.scenes.empty", L"No scenes in this project", {}, false});
+    if (items.empty()) items.push_back({"menu.scenes.empty", L"No levels in this project", {}, false});
     const auto *browse = from_tabs ? s.tree.find("scene.browse") : nullptr;
     s.open_menu("menu.scenes", browse ? browse->bounds : State::Box{171, 8, 72, 28}, std::move(items));
 }
@@ -1412,7 +1410,7 @@ void Workspace::show_parent_menu(const scene::SceneDocument &document, int selec
     const auto row = std::ranges::find(hierarchy, static_cast<std::size_t>(selection), &OutlinerEntry::object);
     if (row == hierarchy.end()) return;
     const auto subtree_end = std::find_if(row + 1, hierarchy.end(), [&](const auto &entry) { return entry.depth <= row->depth; });
-    std::vector<State::MenuItem> menu{{"parent.root", L"Scene root", [&s] { s.send({Action::SetParent, no_selection}); }}};
+    std::vector<State::MenuItem> menu{{"parent.root", L"Level root", [&s] { s.send({Action::SetParent, no_selection}); }}};
     for (auto it = hierarchy.begin(); it != hierarchy.end(); ++it) {
         if (it >= row && it < subtree_end) continue;
         const auto i = static_cast<int>(it->object);
@@ -1424,24 +1422,5 @@ void Workspace::show_parent_menu(const scene::SceneDocument &document, int selec
     s.open_menu("menu.parent", {b.x + 12, b.y + b.height - 34, 92, 29}, std::move(menu));
 }
 
-std::optional<scene::MaterialProperty> Workspace::material_reset_menu() {
-    using scene::MaterialProperty;
-    auto &s = *state_;
-    if (s.reset_property) return std::exchange(s.reset_property, std::nullopt);
-    if (!s.object) return std::nullopt;
-    std::vector<State::MenuItem> menu;
-    const auto entry = [&s](MaterialProperty property, std::wstring title) {
-        return State::MenuItem{State::key("material.reset", static_cast<unsigned>(property)), std::move(title),
-                               [&s, property] { s.reset_property = property; s.send({Action::ResetMaterial}); }};
-    };
-    menu.push_back(entry(MaterialProperty::Count, L"Reset all overrides"));
-    for (unsigned i = 0; i < scene::material_property_count; ++i) {
-        const auto property = static_cast<MaterialProperty>(i);
-        if (scene::material_overridden(*s.object, property)) menu.push_back(entry(property, scene::material_properties[i].label));
-    }
-    const auto b = State::box(s.regions_.details);
-    s.open_menu("menu.reset", {b.x + 11, b.y + b.height - 34, 120, 28}, std::move(menu));
-    return std::nullopt;
-}
 
 } // namespace tajs::editor
