@@ -1958,29 +1958,34 @@ cgltf_result cgltf_validate(cgltf_data * data)
 
 cgltf_result cgltf_copy_extras_json(const cgltf_data * data, const cgltf_extras * extras, char * dest, cgltf_size * dest_size)
     {
-    cgltf_size json_size = extras -> end_offset - extras -> start_offset;
-
-    if (!dest)
+    if (!data || !extras || !dest_size || extras -> start_offset > extras -> end_offset ||
+        extras -> end_offset > data -> json_size)
         {
-        if (dest_size)
-            {
-            *dest_size = json_size + 1;
-            return cgltf_result_success;
-            }
         return cgltf_result_invalid_options;
         }
 
-    if (*dest_size + 1 < json_size)
+    const cgltf_size json_size = extras -> end_offset - extras -> start_offset;
+    if (!dest)
         {
-        strncpy(dest, data -> json + extras -> start_offset, *dest_size - 1);
-        dest[*dest_size - 1] = 0;
-        }
-    else
-        {
-        strncpy(dest, data -> json + extras -> start_offset, json_size);
-        dest[json_size] = 0;
+        if (json_size == SIZE_MAX)
+            {
+            return cgltf_result_invalid_options;
+            }
+        *dest_size = json_size + 1;
+        return cgltf_result_success;
         }
 
+    if (*dest_size == 0 || (!data -> json && json_size != 0))
+        {
+        return cgltf_result_invalid_options;
+        }
+
+    const cgltf_size copied = json_size < *dest_size ? json_size : *dest_size - 1;
+    if (copied != 0)
+        {
+        memcpy(dest, data -> json + extras -> start_offset, copied);
+        }
+    dest[copied] = '\0';
     return cgltf_result_success;
     }
 
