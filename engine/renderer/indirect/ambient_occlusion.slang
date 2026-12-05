@@ -51,13 +51,13 @@ float3 view_normal(float3 world_normal)
 {
     // For this perspective projection, clip x/y and w are scaled view axes.
     const float3 right = float3(view_projection[0] [0], view_projection[1] [0],
-        view_projection[2] [0]) /
+            view_projection[2] [0]) /
     projection_coefficients.x;
     const float3 up = float3(view_projection[0] [1], view_projection[1] [1],
-        view_projection[2] [1]) /
+            view_projection[2] [1]) /
     projection_coefficients.y;
     const float3 forward = float3(view_projection[0] [3], view_projection[1] [3],
-        view_projection[2] [3]);
+            view_projection[2] [3]);
     return float3(dot(world_normal, right), dot(world_normal, up), dot(world_normal, forward));
 }
 
@@ -94,7 +94,7 @@ float AmbientOcclusion(float4 position : SV_Position) : SV_Target
     }
     const float3 normal = normal_sample * rsqrt(normal_length_squared);
     const float2 disk_in_pixels = projection_coefficients.xy * float2(
-        dimensions) *(0.425 * radius / center.z);
+            dimensions) *(0.425 * radius / center.z);
     float total = 0.0;
     float total_weight = 0.0;
     [unroll]

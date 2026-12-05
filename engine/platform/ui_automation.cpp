@@ -5,6 +5,8 @@
 
 #include <algorithm>
 #include <atomic>
+#include <bit>
+#include <limits>
 #include <mutex>
 #include <utility>
 
@@ -79,16 +81,36 @@ namespace tajs::platform
 
         BSTR bstr(std::wstring_view value)
             {
+            if (value . size() > std::numeric_limits <UINT>::max())
+                return nullptr;
             return SysAllocStringLen(value . data(), static_cast <UINT>(value . size()));
             }
 
-        std::wstring wide(std::string_view utf8)
+        HRESULT automation_id(std::string_view utf8, BSTR & result)
             {
-            const auto   length = MultiByteToWideChar(CP_UTF8, 0, utf8 . data(), static_cast <int>(utf8 . size()), nullptr, 0);
-            std::wstring result(length, L'\0');
-            if (length)
-                MultiByteToWideChar(CP_UTF8, 0, utf8 . data(), static_cast <int>(utf8 . size()), result . data(), length);
-            return result;
+            result = nullptr;
+            if (utf8 . empty())
+                {
+                result = bstr({});
+                return result ? S_OK : E_OUTOFMEMORY;
+                }
+            if (utf8 . size() > std::numeric_limits <int>::max())
+                return E_INVALIDARG;
+            const auto bytes = static_cast <int>(utf8 . size());
+            const int length = MultiByteToWideChar(CP_UTF8, 0, utf8 . data(), bytes, nullptr, 0);
+            if (length == 0)
+                return HRESULT_FROM_WIN32(GetLastError());
+            auto * value = SysAllocStringLen(nullptr, static_cast <UINT>(length));
+            if (!value)
+                return E_OUTOFMEMORY;
+            if (MultiByteToWideChar(CP_UTF8, 0, utf8 . data(), bytes, value, length) == 0)
+                {
+                const HRESULT error = HRESULT_FROM_WIN32(GetLastError());
+                SysFreeString(value);
+                return error;
+                }
+            result = value;
+            return S_OK;
             }
         }
 
@@ -215,11 +237,6 @@ namespace tajs::platform
                     const auto * node = element(*tree);
                     if (!node)
                         return UIA_E_ELEMENTNOTAVAILABLE;
-                    const auto string = [&](std::wstring_view s)
-                        {
-                        result -> vt      = VT_BSTR;
-                        result -> bstrVal = bstr(s);
-                        };
                     const auto boolean = [&](bool value)
                         {
                         result -> vt      = VT_BOOL;
@@ -228,11 +245,24 @@ namespace tajs::platform
                     switch (property)
                         {
                         case UIA_NamePropertyId:
-                            string(node -> id . starts_with("title.") && !node -> value . empty() ? node -> value : node -> label);
-                            break;
+                            {
+                            auto * name = bstr(node -> id . starts_with("title.") && !node -> value . empty() ? node -> value : node -> label);
+                            if (!name)
+                                return E_OUTOFMEMORY;
+                            result -> vt      = VT_BSTR;
+                            result -> bstrVal = name;
+                            return S_OK;
+                            }
                         case UIA_AutomationIdPropertyId:
-                            string(wide(node -> id));
-                            break;
+                            {
+                            BSTR id = nullptr;
+                            const auto status = automation_id(node -> id, id);
+                            if (FAILED(status))
+                                return status;
+                            result -> vt      = VT_BSTR;
+                            result -> bstrVal = id;
+                            return S_OK;
+                            }
                         case UIA_ControlTypePropertyId:
                             result -> vt = VT_I4;
                             result -> lVal = control_type(node -> role);
@@ -320,14 +350,22 @@ namespace tajs::platform
                     std::uint64_t id = 14695981039346656037ull;
                     for (unsigned char ch : id_)
                         id = (id ^ ch) * 1099511628211ull;
-                    const int values[]{UiaAppendRuntimeId, static_cast <int>(id >> 32), static_cast <int>(id)};
+                    const LONG values[]{
+                            UiaAppendRuntimeId,
+                            std::bit_cast <LONG>(static_cast <std::uint32_t>(id >> 32)),
+                            std::bit_cast <LONG>(static_cast <std::uint32_t>(id))
+                            };
                     auto *    array = SafeArrayCreateVector(VT_I4, 0, 3);
                     if (!array)
                         return E_OUTOFMEMORY;
                     for (LONG i = 0; i < 3; ++i)
                         {
                         auto value = values[i];
-                        SafeArrayPutElement(array, &i, &value);
+                        if (const auto status = SafeArrayPutElement(array, &i, &value); FAILED(status))
+                            {
+                            SafeArrayDestroy(array);
+                            return status;
+                            }
                         }
                     *result = array;
                     return S_OK;
@@ -454,10 +492,12 @@ namespace tajs::platform
         auto next       = std::make_shared <Snapshot>();
         next -> nodes   = tree . semantics();
         const auto hwnd = state_ -> window . load();
-        if (!hwnd)
+        if (!hwnd || !ClientToScreen(hwnd, &next -> origin))
             return;
-        ClientToScreen(hwnd, &next -> origin);
-        next -> dpi_scale  = GetDpiForWindow(hwnd) / 96.0;
+        const auto dpi = GetDpiForWindow(hwnd);
+        if (dpi == 0)
+            return;
+        next -> dpi_scale = dpi / static_cast <double>(USER_DEFAULT_SCREEN_DPI);
         const auto focused = [](const Snapshot & snapshot) -> std::string
             {
             const auto match = std::ranges::find(snapshot . nodes, true, &SemanticNode::focused);
