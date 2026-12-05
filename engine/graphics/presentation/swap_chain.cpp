@@ -8,8 +8,9 @@
 
 namespace tajs::graphics {
 
-SwapChain::SwapChain(IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND window, DXGI_FORMAT format)
-    : format_(format) {
+SwapChain::SwapChain(ID3D12Device &device, IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND window, DXGI_FORMAT format)
+    : device_(device), format_(format),
+      rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast<unsigned>(buffers_.size())) {
     Microsoft::WRL::ComPtr<IDXGIFactory5> presentation;
     BOOL tearing = FALSE;
     if (SUCCEEDED(factory.QueryInterface(IID_PPV_ARGS(&presentation))) &&
@@ -36,7 +37,7 @@ SwapChain::SwapChain(IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND win
                              static_cast<unsigned>(waitable_error));
         }
     }
-    check(result, "Create viewer swap chain");
+    check(result, "Create window swap chain");
     flags_ = desc.Flags;
     check(factory.MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Set window association");
     check(swap_chain.As(&swap_chain_), "Get the swap chain interface");
@@ -52,7 +53,7 @@ SwapChain::SwapChain(IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND win
 }
 
 void SwapChain::resize(unsigned width, unsigned height) {
-    if (width == 0 || height == 0 || (width == width_ && height == height_)) {
+    if (!needs_resize(width, height)) {
         return;
     }
     // The Device only permits resize after command and present retirement.
@@ -60,6 +61,10 @@ void SwapChain::resize(unsigned width, unsigned height) {
     width_ = height_ = 0;
     check(swap_chain_->ResizeBuffers(static_cast<UINT>(buffers_.size()), width, height, format_, flags_), "Resize swap chain");
     acquire_buffers(width, height);
+}
+
+bool SwapChain::needs_resize(unsigned width, unsigned height) const {
+    return width != 0 && height != 0 && (width != width_ || height != height_);
 }
 
 HRESULT SwapChain::present(bool vsync) const {
@@ -75,10 +80,15 @@ ID3D12Resource &SwapChain::back_buffer() const {
     return *buffer.Get();
 }
 
+D3D12_CPU_DESCRIPTOR_HANDLE SwapChain::back_buffer_rtv() const {
+    return rtvs_.cpu(swap_chain_->GetCurrentBackBufferIndex());
+}
+
 void SwapChain::acquire_buffers(unsigned width, unsigned height) {
     decltype(buffers_) acquired;
     for (unsigned index = 0; index < acquired.size(); ++index) {
         check(swap_chain_->GetBuffer(index, IID_PPV_ARGS(&acquired[index])), "Get swap chain buffer");
+        device_.CreateRenderTargetView(acquired[index].Get(), nullptr, rtvs_.cpu(index));
     }
     buffers_ = std::move(acquired);
     width_ = width;

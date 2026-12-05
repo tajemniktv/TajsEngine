@@ -36,6 +36,7 @@ public:
     Publication prepare(std::span<const SceneInstance> instances);
     void retiring_resources(const Publication &publication, std::vector<ID3D12Resource *> &resources) const;
     void publish(Publication publication);
+    const graphics::SampledTexture *sampled_image(const assets::ImageAsset &image) const;
 
 private:
     void write_descriptor(unsigned index, const Entry &entry) const;

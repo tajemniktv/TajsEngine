@@ -48,14 +48,24 @@ public:
     std::optional<VideoMemoryBudget> video_memory_budget(
         DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList &begin();
+    // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
+    ID3D12GraphicsCommandList *try_begin_frame();
+    ID3D12GraphicsCommandList &recording_list() const { return commands_->recording_list(); }
     void submit(bool present_frame = false, bool wait = true);
+    std::uint64_t last_submission() const { return commands_->last_submission(); }
+    bool submission_complete(std::uint64_t submission) const { return commands_->submission_complete(submission); }
     void wait_idle();
     void enqueue_wait(ID3D12Fence &fence, std::uint64_t value);
     unsigned command_slot() const { return commands_->slot(); }
     void resize_swap_chain(unsigned width, unsigned height);
+    bool try_resize_swap_chain(unsigned width, unsigned height);
+    SIZE back_buffer_size() const { return swap_chain_ ? swap_chain_->size() : SIZE{}; }
     // Borrowed from the swap chain. Window hosts wait before starting each presented frame.
     HANDLE frame_ready_event() const;
     void set_vsync(bool enabled) { vsync_ = enabled; }
+    // Bracket composition in the active list. The host binds and clears the returned RTV.
+    D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer();
+    void end_back_buffer();
     void copy_to_back_buffer(ID3D12Resource &image);
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<const std::byte> bytes) const;
@@ -64,7 +74,8 @@ public:
     void retain_upload_targets(std::span<ID3D12Resource *const> resources);
     void defer_release(std::span<ID3D12Resource *const> resources);
     UploadStagingStats upload_staging_stats() const;
-    std::vector<std::uint8_t> read_rgba(ID3D12Resource &image);
+    std::vector<std::uint8_t> read_rgba(ID3D12Resource &image,
+                                        D3D12_RESOURCE_STATES current_state = D3D12_RESOURCE_STATE_COPY_SOURCE);
     std::vector<std::uint8_t> read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state);
 
     static void transition(ID3D12GraphicsCommandList &list, ID3D12Resource &resource,
@@ -78,6 +89,7 @@ private:
     Microsoft::WRL::ComPtr<ID3D12InfoQueue> info_;
     UINT64 validation_cursor_ = 0;
     bool vsync_ = true;
+    bool back_buffer_recording_ = false;
     std::optional<CommandQueue> commands_;
     std::optional<SwapChain> swap_chain_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;

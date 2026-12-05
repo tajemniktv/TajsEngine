@@ -66,6 +66,15 @@ struct PreviewConstants {
 };
 static_assert(sizeof(PreviewConstants) == pass_constant_count * sizeof(std::uint32_t));
 
+void write_constants(ID3D12Resource &buffer, std::span<const std::byte> bytes) {
+    const D3D12_RANGE no_read{0, 0};
+    void *mapped{};
+    check(buffer.Map(0, &no_read, &mapped), "Map frame constants");
+    std::memcpy(mapped, bytes.data(), bytes.size());
+    const D3D12_RANGE written{0, bytes.size()};
+    buffer.Unmap(0, &written);
+}
+
 void draw_viewport_overlay(ID3D12GraphicsCommandList &list, ID3D12PipelineState *pipeline,
                            std::span<const OverlayTriangle> overlay) {
     if (overlay.empty()) {
@@ -174,6 +183,31 @@ void Renderer::resize(unsigned width, unsigned height) {
 
 void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestination destination, const Bounds *selection,
                     std::span<const OverlayTriangle> overlay) {
+    if (!targets_.preview_) {
+        throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
+    }
+    const bool present = destination == FrameDestination::Window;
+    if (present) {
+        graphics_.resize_swap_chain(targets_.width_, targets_.height_);
+    }
+    const auto slot = graphics_.command_slot();
+    graphics_.begin();
+    record(camera, requested, selection, present ? overlay : std::span<const OverlayTriangle>{});
+    if (present) {
+        graphics_.copy_to_back_buffer(*targets_.preview_.Get());
+    }
+    graphics_.submit(present, !present);
+    if (!present) {
+        frame_slots_[slot].read_timings(timings_);
+    }
+}
+
+void Renderer::record(const Camera &camera, FrameOptions requested, const Bounds *selection,
+                      std::span<const OverlayTriangle> overlay) {
+    auto &list = graphics_.recording_list();
+    if (!targets_.preview_) {
+        throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
+    }
     const auto ray_scene = !scene_.ray_ready() ? RaySceneStatus::Unavailable :
                            scene_.has_ray_geometry() ? RaySceneStatus::Populated : RaySceneStatus::Empty;
     auto plan = make_frame_plan(requested, {.ray_scene = ray_scene,
@@ -221,17 +255,11 @@ void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestinati
     plan.set_probes_cached(!probes_.needs_update());
 
     auto &slot = frame_slots_[graphics_.command_slot()];
-    auto &list = graphics_.begin();
     srvs_.begin_frame(graphics_.command_slot());
     if (slot.submitted) {
         slot.read_timings(timings_);
     }
-    const D3D12_RANGE no_read{0, 0};
-    void *mapped{};
-    check(slot.constants->Map(0, &no_read, &mapped), "Map frame constants");
-    std::memcpy(mapped, &frame, sizeof(frame));
-    const D3D12_RANGE written{0, sizeof(frame)};
-    slot.constants->Unmap(0, &written);
+    write_constants(*slot.constants.Get(), std::as_bytes(std::span(&frame, 1)));
     camera_culling_ = plan.executes(Stage::Culling);
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Culling));
     if (camera_culling_) {
@@ -295,25 +323,19 @@ void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestinati
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Preview));
     viewport(list, targets_.width_, targets_.height_);
-    draw_preview(list, options, selection, temporal, camera, accumulate, plan.available(),
-                 destination == FrameDestination::Window ? overlay : std::span<const OverlayTriangle>{});
+    const auto reference = options.output == Output::PathReference;
+    const auto source = temporal || reference ? history_.preview_srv(reference, accumulate) : static_cast<unsigned>(options.output);
+    const PreviewInputs preview{frame.view_projection, camera.near_distance_m, camera.far_distance_m, source};
+    draw_preview(list, plan, preview, selection, overlay);
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Count));
     if (plan.executes(Stage::Surface)) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    }
-    const bool present = destination == FrameDestination::Window;
-    if (present) {
-        graphics_.copy_to_back_buffer(*targets_.preview_.Get());
     }
     slot.timestamps.resolve(list);
     for (unsigned index = 0; index < slot.stages.size(); ++index) {
         slot.stages[index] = plan.passes[index].execute;
     }
-    graphics_.submit(present, !present);
     slot.submitted = true;
-    if (!present) {
-        slot.read_timings(timings_);
-    }
     shadows_.finish_frame(plan.update_directional_shadow, plan.update_local_shadows);
     if (plan.executes(Stage::Surface)) {
         finish_surface_frame(frame.view_projection);
@@ -322,7 +344,42 @@ void Renderer::draw(const Camera &camera, FrameOptions requested, FrameDestinati
         probes_.finish_update();
     }
     history_.finish_frame(frame.view_projection, options, accumulate, temporal);
+    last_preview_inputs_ = preview;
     last_plan_ = std::move(plan);
+}
+
+void Renderer::record_preview_overlay(const Bounds *selection, std::span<const OverlayTriangle> overlay) {
+    if (!last_plan_.executes(Stage::Preview)) {
+        return;
+    }
+    auto &list = graphics_.recording_list();
+    const auto slot = graphics_.command_slot();
+    srvs_.begin_frame(slot);
+    auto &constants = *frame_slots_[slot].constants.Get();
+    write_constants(constants, std::as_bytes(std::span(&last_preview_inputs_.view_projection, 1)));
+
+    ID3D12DescriptorHeap *heaps[] = {srvs_.native()};
+    list.SetDescriptorHeaps(static_cast<UINT>(std::size(heaps)), heaps);
+    list.SetGraphicsRootSignature(pipelines_.root_.Get());
+    list.SetGraphicsRootConstantBufferView(0, constants.GetGPUVirtualAddress());
+    list.SetGraphicsRootDescriptorTable(8, srvs_.gpu(lights_srv));
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    viewport(list, targets_.width_, targets_.height_);
+    const bool depth = last_plan_.available() && last_plan_.effective.output == Output::Depth;
+    if (depth) {
+        Device::transition(list, *targets_.view_depth_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, sampled_depth);
+    }
+    draw_preview(list, last_plan_, last_preview_inputs_, selection, overlay);
+    if (depth) {
+        Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+    }
+}
+
+PreviewTexture Renderer::preview_texture() const {
+    if (!last_plan_.executes(Stage::Preview)) {
+        return {};
+    }
+    return {targets_.preview_.Get(), targets_.width_, targets_.height_};
 }
 
 void Renderer::reset_surface_history() {
@@ -501,11 +558,12 @@ void Renderer::draw_material_preview(ID3D12GraphicsCommandList &list, Output out
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
 
-void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options,
-                            const Bounds *selection, bool temporal, const Camera &camera, bool accumulate, bool available,
-                            std::span<const OverlayTriangle> overlay) {
+void Renderer::draw_preview(ID3D12GraphicsCommandList &list, const FramePlan &plan, const PreviewInputs &inputs,
+                            const Bounds *selection, std::span<const OverlayTriangle> overlay) {
+    const auto &options = plan.effective;
+    const bool available = plan.available();
     const auto output = options.output;
-    Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    Device::transition(list, *targets_.preview_.Get(), PreviewTexture::state, D3D12_RESOURCE_STATE_RENDER_TARGET);
     const auto target = rtvs_.cpu(2);
     list.OMSetRenderTargets(1, &target, FALSE, nullptr);
     list.ClearRenderTargetView(target, preview_background, 0, nullptr);
@@ -516,12 +574,10 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions option
     if (available) {
         const auto index = static_cast<unsigned>(output);
         list.SetPipelineState(pipelines_.preview_pipeline_.Get());
-        const auto reference = output == Output::PathReference;
-        const unsigned source = temporal || reference ? history_.preview_srv(reference, accumulate) : index;
-        list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(source));
+        list.SetGraphicsRootDescriptorTable(1, srvs_.gpu(inputs.source));
         list.SetGraphicsRootDescriptorTable(3, srvs_.gpu(static_cast<unsigned>(Output::Reflections)));
         const PreviewConstants constants{outputs[index].preview_mode, options.exposure_ev,
-            output == Output::Lighting && options.screen_reflections ? 1U : 0U, camera.near_distance_m, camera.far_distance_m,
+            output == Output::Lighting && options.screen_reflections ? 1U : 0U, inputs.near_distance_m, inputs.far_distance_m,
             options.reflection_strength};
         list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
         list.DrawInstanced(3, 1, 0, 0);
@@ -537,14 +593,14 @@ void Renderer::draw_preview(ID3D12GraphicsCommandList &list, FrameOptions option
     if (output != Output::ShadowMap) {
         draw_viewport_overlay(list, pipelines_.overlay_pipeline_.Get(), overlay);
     }
-    Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    Device::transition(list, *targets_.preview_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, PreviewTexture::state);
 }
 
 std::vector<std::uint8_t> Renderer::capture() {
     if (!last_plan_.executes(Stage::Preview)) {
         throw std::logic_error("Draw a frame before capturing its preview.");
     }
-    return graphics_.read_rgba(*targets_.preview_.Get());
+    return graphics_.read_rgba(*targets_.preview_.Get(), PreviewTexture::state);
 }
 
 SurfaceIdImage Renderer::capture_surface_ids() {

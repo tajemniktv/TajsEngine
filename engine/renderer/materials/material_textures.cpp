@@ -44,6 +44,15 @@ unsigned MaterialTextures::capacity_for(graphics::Device &device) {
     return options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
 }
 
+const graphics::SampledTexture *MaterialTextures::sampled_image(const assets::ImageAsset &image) const {
+    const auto match = current_.slots.find(&image);
+    if (match == current_.slots.end()) return nullptr;
+    for (const auto slot : match->second) {
+        if (slot != 0 && current_.entries[slot].texture.resource) return &current_.entries[slot].texture;
+    }
+    return nullptr;
+}
+
 MaterialTextures::MaterialTextures(graphics::Device &device, const graphics::DescriptorHeap &heap, unsigned first_slot,
                                    unsigned capacity)
     : device_(device), heap_(heap), first_slot_(first_slot), capacity_(capacity) {

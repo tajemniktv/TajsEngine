@@ -52,7 +52,7 @@ Device::Device(HWND window, bool warp, bool validation) {
 
     commands_.emplace(*device_.Get());
     if (window) {
-        swap_chain_.emplace(*factory.Get(), commands_->native(), window, color_format);
+        swap_chain_.emplace(native(), *factory.Get(), commands_->native(), window, color_format);
     }
     core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | GPU validation {}",
                      warp ? "WARP" : "Hardware", window ? "windowed" : "offscreen", validation ? "on" : "off");
@@ -93,7 +93,17 @@ ID3D12GraphicsCommandList &Device::begin() try {
     throw;
 }
 
+ID3D12GraphicsCommandList *Device::try_begin_frame() try {
+    return commands_->try_begin();
+} catch (...) {
+    check_device_removed(native(), "Begin graphics commands");
+    throw;
+}
+
 void Device::submit(bool present_frame, bool wait) {
+    if (back_buffer_recording_) {
+        throw std::logic_error("End back-buffer composition before submitting graphics commands.");
+    }
     try {
         commands_->execute();
     } catch (...) {
@@ -103,8 +113,8 @@ void Device::submit(bool present_frame, bool wait) {
     const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_->present(vsync_) : S_OK;
     commands_->retire(wait);
     if (FAILED(present_result)) {
-        check_device_removed(native(), "Present viewer frame");
-        check(present_result, "Present viewer frame");
+        check_device_removed(native(), "Present window frame");
+        check(present_result, "Present window frame");
     }
     validate(wait);
 }
@@ -144,10 +154,26 @@ void Device::validate(bool clear) {
 }
 
 void Device::resize_swap_chain(unsigned width, unsigned height) try {
-    if (swap_chain_) {
-        wait_idle();
+    if (swap_chain_ && swap_chain_->needs_resize(width, height)) {
+        if (!commands_->all_complete()) {
+            wait_idle();
+        }
         swap_chain_->resize(width, height);
     }
+} catch (...) {
+    check_device_removed(native(), "Resize swap chain");
+    throw;
+}
+
+bool Device::try_resize_swap_chain(unsigned width, unsigned height) try {
+    if (!swap_chain_ || !swap_chain_->needs_resize(width, height)) {
+        return true;
+    }
+    if (!commands_->all_complete()) {
+        return false;
+    }
+    swap_chain_->resize(width, height);
+    return true;
 } catch (...) {
     check_device_removed(native(), "Resize swap chain");
     throw;
@@ -157,12 +183,39 @@ HANDLE Device::frame_ready_event() const {
     return swap_chain_ ? swap_chain_->frame_ready_event() : nullptr;
 }
 
+D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer() {
+    if (!swap_chain_ || back_buffer_recording_) {
+        throw std::logic_error("A window back buffer is unavailable for composition.");
+    }
+    transition(recording_list(), swap_chain_->back_buffer(), D3D12_RESOURCE_STATE_PRESENT,
+               D3D12_RESOURCE_STATE_RENDER_TARGET);
+    back_buffer_recording_ = true;
+    return swap_chain_->back_buffer_rtv();
+}
+
+void Device::end_back_buffer() {
+    if (!back_buffer_recording_) {
+        throw std::logic_error("No window back buffer is open for composition.");
+    }
+    transition(recording_list(), swap_chain_->back_buffer(), D3D12_RESOURCE_STATE_RENDER_TARGET,
+               D3D12_RESOURCE_STATE_PRESENT);
+    back_buffer_recording_ = false;
+}
+
 void Device::copy_to_back_buffer(ID3D12Resource &image) {
     if (!swap_chain_) {
         return;
     }
-    auto &list = commands_->recording_list();
+    if (back_buffer_recording_) {
+        throw std::logic_error("Finish back-buffer composition before copying to the window.");
+    }
+    auto &list = recording_list();
     auto &back_buffer = swap_chain_->back_buffer();
+    const auto source = image.GetDesc();
+    const auto destination = back_buffer.GetDesc();
+    if (source.Width != destination.Width || source.Height != destination.Height || source.Format != destination.Format) {
+        throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
+    }
     transition(list, back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
     list.CopyResource(&back_buffer, &image);
     transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
@@ -223,11 +276,11 @@ UploadStagingStats Device::upload_staging_stats() const {
     return stats;
 }
 
-std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image) {
+std::vector<std::uint8_t> Device::read_rgba(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state) {
     if (image.GetDesc().Format != color_format) {
         throw std::invalid_argument("Preview readback requires an RGBA8 UNORM texture.");
     }
-    return read_texture_2d(image, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    return read_texture_2d(image, current_state);
 }
 
 std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource &image, D3D12_RESOURCE_STATES current_state) {

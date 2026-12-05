@@ -1,4 +1,5 @@
 #include "engine/graphics/memory/static_upload.h"
+#include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/renderer.h"
 
 #include <chrono>
@@ -102,6 +103,73 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
                 completed.reusable_capacity_bytes == reused.reusable_capacity_bytes,
             "Oversized uploads must retire transient staging without increasing persistent capacity.");
     require(completed.deferred_resources == 0, "Completed scene resources must be reaped after the fence.");
+
+    const auto cornell = scene::read_scene(assets_dir / "cornell.scene");
+    frame = renderer::frame_options(cornell.render_settings);
+    frame.output = renderer::Output::PathReference;
+    viewer.set_scene(cornell, true);
+    viewer.resize(96, 64);
+    require(!viewer.preview_texture().resource, "A new preview target must remain unpublished until recorded.");
+    device.wait_idle();
+    auto copied = graphics::create_texture_2d(device.native(), 48, 40, renderer::PreviewTexture::format,
+        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, L"Preview subregion test");
+    std::uint64_t scene_submission = 0;
+    run_with_gpu_held(device, [&] {
+        require(device.try_begin_frame(), "A free submission slot must open while the GPU is busy.");
+        viewer.record(cornell.camera, frame);
+        const auto preview = viewer.preview_texture();
+        require(preview.resource && preview.width == 96 && preview.height == 64,
+                "The application must be able to use the recorded preview immediately in this list.");
+        device.submit(false, false);
+        scene_submission = device.last_submission();
+        require(!device.submission_complete(scene_submission), "An application must see that GPU scene work is still in flight.");
+        const auto samples = viewer.path_samples();
+        require(samples == 1, "The scene recording must advance reference accumulation once.");
+
+        auto *list = device.try_begin_frame();
+        require(list, "A following composition-only submission must have its own free slot.");
+        const renderer::OverlayTriangle triangle{{DirectX::XMFLOAT2{-1, 1}, {0, 1}, {-1, 0}}, 0xff0000ff};
+        viewer.record_preview_overlay(nullptr, std::span(&triangle, 1));
+        const D3D12_TEXTURE_COPY_LOCATION source{.pResource = preview.resource,
+            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_TEXTURE_COPY_LOCATION destination{.pResource = copied.Get(),
+            .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX};
+        const D3D12_BOX region{0, 0, 0, 48, 40, 1};
+        list->CopyTextureRegion(&destination, 0, 0, 0, &source, &region);
+        device.submit(false, false);
+        require(viewer.path_samples() == samples && viewer.preview_texture().resource == preview.resource,
+                "Composition must preserve scene accumulation and the current preview resource.");
+
+        require(device.try_begin_frame(), "The last free slot must remain available.");
+        device.submit(false, false);
+        require(!device.try_begin_frame(), "A saturated command ring must report backpressure without waiting.");
+        viewer.resize(80, 60);
+        require(!viewer.preview_texture().resource, "Resize must invalidate the published preview view.");
+        require(device.upload_staging_stats().deferred_resources >= 13,
+                "Resize must retire the old frame products and path history after in-flight composition.");
+    });
+    const auto cropped = device.read_rgba(*copied.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
+    const auto triangle_pixel = (4 * 48 + 4) * 4;
+    require(cropped.size() == 48 * 40 * 4 && cropped[triangle_pixel] == 255 && cropped[triangle_pixel + 1] == 0 &&
+            cropped[triangle_pixel + 2] == 0 && cropped[triangle_pixel + 3] == 255,
+            "A composition-only list must be able to consume the previous preview across resize.");
+    require(device.submission_complete(scene_submission), "Readback must observe completion of previously queued scene work.");
+    viewer.draw(cornell.camera, frame);
+    const auto resized = viewer.preview_texture();
+    require(resized.resource && resized.width == 80 && resized.height == 60 && viewer.path_samples() == 1,
+            "The resized target must be independently republished with fresh accumulation.");
+
+    for (const auto output : {renderer::Output::Depth, renderer::Output::Lighting}) {
+        frame.output = output;
+        frame.temporal_antialiasing = true;
+        viewer.draw(cornell.camera, frame);
+        const auto expected_preview = viewer.capture();
+        device.begin();
+        viewer.record_preview_overlay(nullptr);
+        device.submit(false, false);
+        require(viewer.capture() == expected_preview,
+                "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
+    }
 }
 } // namespace
 

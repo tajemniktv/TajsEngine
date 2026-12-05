@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/ui/tajs_ui.h"
+
 #include <windows.h>
 
 #include <array>
@@ -27,11 +29,18 @@ public:
     Window &operator=(const Window &) = delete;
 
     HWND handle() const { return window_; }
-    HWND viewport() const { return viewport_; }
-    void show() const;
+    void show(bool activate = true) const;
     using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
     void set_handler(Handler handler);
-    void use_client_caption(int height);
+    using PointTest = std::function<bool(POINT)>;
+    using UiHandler = std::function<bool(const ui::InputEvent &)>;
+    void use_client_caption(PointTest draggable);
+    void set_ui_input(UiHandler input, PointTest scene_hit);
+    void set_ui_capture(bool capture);
+    void set_scene_region(RECT region) { scene_region_ = region; }
+    void focus_scene() { scene_focused_ = true; }
+    SIZE client_size() const;
+    float dpi_scale() const;
     void set_shortcuts(std::span<ACCEL> shortcuts);
     bool poll() const;
     bool take_key(unsigned key);
@@ -52,9 +61,8 @@ public:
 
 private:
     static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
-    static LRESULT CALLBACK viewport_procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
     LRESULT on_message(UINT message, WPARAM wparam, LPARAM lparam);
-    LRESULT on_viewport_message(UINT message, WPARAM wparam, LPARAM lparam);
+    std::optional<LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
     void begin_mouse_look(POINT position);
     void end_mouse_look();
     void read_raw_mouse(HRAWINPUT input);
@@ -64,9 +72,11 @@ private:
                                       const std::wstring &filename) const;
 
     HWND window_ = nullptr;
-    HWND viewport_ = nullptr;
-    int caption_height_ = 0;
+    PointTest caption_drag_;
     Handler handler_;
+    UiHandler ui_input_;
+    PointTest scene_hit_;
+    RECT scene_region_{};
     HACCEL shortcuts_ = nullptr;
     std::array<bool, 256> pressed_{};
     std::vector<PointerEvent> pointer_events_;
@@ -79,6 +89,9 @@ private:
     bool raw_mouse_registered_ = false;
     bool looking_ = false;
     bool dragging_ = false;
+    bool ui_capture_ = false;
+    bool track_mouse_ = false;
+    bool scene_focused_ = true;
     bool redraw_ = true;
 };
 

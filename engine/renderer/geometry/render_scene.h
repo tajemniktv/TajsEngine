@@ -35,6 +35,9 @@ public:
     const scene::Bounds &bounds() const { return world_bounds_; }
     bool has_environment() const { return environment_texture_.resource != nullptr; }
     const scene::Environment &environment() const { return environment_; }
+    const graphics::SampledTexture *sampled_image(const assets::ImageAsset &image) const {
+        return material_textures_.sampled_image(image);
+    }
 
 private:
     graphics::Device &graphics_;

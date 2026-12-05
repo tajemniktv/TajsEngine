@@ -6,6 +6,8 @@
 
 namespace tajs::editor {
 
+enum class MaterialWidgetCommand : unsigned { PickColor = 3, ChooseTexture, ClearTexture, ResetTexture };
+
 enum class Action : unsigned {
     AddGroup = 520, ChooseParent, SetParent,
     Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,

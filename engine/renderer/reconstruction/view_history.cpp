@@ -30,6 +30,12 @@ float radical_inverse(unsigned value, unsigned base) {
 } // namespace
 
 void ViewHistory::resize(unsigned width, unsigned height) {
+    if (path_history_[0] || temporal_history_[0].color) {
+        ID3D12Resource *retired[] = {path_history_[0].Get(), path_history_[1].Get(),
+                                    temporal_history_[0].color.Get(), temporal_history_[0].surface.Get(),
+                                    temporal_history_[1].color.Get(), temporal_history_[1].surface.Get()};
+        graphics_.defer_release(retired);
+    }
     width_ = width;
     height_ = height;
     path_history_ = {};

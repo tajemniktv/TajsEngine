@@ -37,6 +37,7 @@ struct Options {
     tajs::capture::CaptureOptions capture;
     std::vector<tajs::scene::PropertyEdit> edits;
     std::filesystem::path save_scene;
+    std::filesystem::path ui_script;
     bool help = false;
     bool list_properties = false;
 };
@@ -89,7 +90,8 @@ Options parse_options(int argc, wchar_t **argv) {
     bool legacy_roughness = false;
     for (int index = 1; index < argc; ++index) {
         const std::wstring_view flag(argv[index]);
-        if (flag == L"--scene" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-scene") {
+        if (flag == L"--scene" || flag == L"--capture-dir" || flag == L"--capture-report" ||
+            flag == L"--save-scene" || flag == L"--ui-script") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
@@ -99,6 +101,8 @@ Options parse_options(int argc, wchar_t **argv) {
                 capture.capture_directory = argv[index];
             } else if (flag == L"--capture-report") {
                 capture.report_path = argv[index];
+            } else if (flag == L"--ui-script") {
+                options.ui_script = argv[index];
             } else {
                 options.save_scene = argv[index];
             }
@@ -220,6 +224,7 @@ void apply_edits(const Options &options) {
 
 int wmain(int argc, wchar_t **argv) {
     bool interactive = false;
+    bool scripted = false;
     bool logging_attempted = false;
     try {
         const auto options = parse_options(argc, argv);
@@ -228,6 +233,7 @@ int wmain(int argc, wchar_t **argv) {
             std::cout << "TajsEngine [--scene FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
             std::cout << "TajsEngine --scene FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-scene FILE\n";
             std::cout << "TajsEngine --list-properties\n";
+            std::cout << "TajsEngine --ui-script FILE [--scene FILE] [--warp] [--validate]\n";
             std::cout << "FILE may be a .tajsproject, .scene, .gltf or .glb file. --save-scene writes a .scene file.\n";
             return 0;
         }
@@ -242,6 +248,11 @@ int wmain(int argc, wchar_t **argv) {
         logging_attempted = true;
         const bool has_capture_options = !capture.report_path.empty() || capture.linear_capture || capture.path_samples != 0 ||
             capture.technique || capture.output || capture.width != 1280 || capture.height != 720;
+        scripted = !options.ui_script.empty();
+        if (scripted && (!capture.capture_directory.empty() || has_capture_options ||
+                         !options.edits.empty() || !options.save_scene.empty())) {
+            throw std::runtime_error("--ui-script runs the editor and requires an interactive session.");
+        }
         if (!options.edits.empty() || !options.save_scene.empty()) {
             if (has_capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
                 !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.warp || capture.validation) {
@@ -274,7 +285,7 @@ int wmain(int argc, wchar_t **argv) {
             if (GetConsoleProcessList(console_processes, 2) == 1) {
                 ShowWindow(GetConsoleWindow(), SW_HIDE);
             }
-            tajs::editor::run(assets, capture.scene, capture.warp, capture.validation, capture.ambient_occlusion);
+            tajs::editor::run(assets, capture.scene, capture.warp, capture.validation, capture.ambient_occlusion, options.ui_script);
         } else {
             const auto report = tajs::capture::capture_batch(capture, assets, &std::wcout);
             if (!capture.report_path.empty()) {
@@ -292,7 +303,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         core::log(core::LogLevel::Error, "host", error.what());
         std::cerr << "TajsEngine: " << error.what() << '\n';
-        if (interactive) {
+        if (interactive && !scripted) {
             MessageBoxA(nullptr, error.what(), "TajsEngine", MB_OK | MB_ICONERROR);
         }
         return 1;

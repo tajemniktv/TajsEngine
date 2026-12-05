@@ -29,7 +29,22 @@ public:
     ~Renderer();
 
     SceneUploadStats set_scene(const scene::SceneDocument &document, bool ray_queries);
+    // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
+    // Record one scene frame into the Device's active direct list. Submit that list once, in order.
+    // Scene publication and resizes take place between lists.
+    void record(const scene::Camera &camera, FrameOptions options, const scene::Bounds *selection = nullptr,
+                std::span<const OverlayTriangle> overlay = {});
+    // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
+    void record_preview_overlay(const scene::Bounds *selection, std::span<const OverlayTriangle> overlay = {});
+    // Read-only display-encoded UNORM image. Sample in this list after record, or in a later list on
+    // this Device's direct queue. The renderer owns the resource and transitions it when recording.
+    // Re-query after a resize, which returns an empty view until the new target has been recorded.
+    // Recorded references on the direct queue outlive resize via fence retirement.
+    PreviewTexture preview_texture() const;
+    // Borrowed until the next scene publication. The compositor retains bindings
+    // referenced by recorded commands for the lifetime of the submission.
+    const graphics::SampledTexture *sampled_image(const assets::ImageAsset &image) const { return scene_.sampled_image(image); }
     void draw(const scene::Camera &camera, FrameOptions options, FrameDestination destination = FrameDestination::Offscreen,
               const scene::Bounds *selection = nullptr, std::span<const OverlayTriangle> overlay = {});
     void reset_surface_history();
@@ -51,13 +66,19 @@ private:
     void draw_sky(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &inverse_view);
     void draw_reflections(ID3D12GraphicsCommandList &list, const DirectX::XMMATRIX &view_projection, bool hybrid);
     void draw_material_preview(ID3D12GraphicsCommandList &list, Output output);
-    void draw_preview(ID3D12GraphicsCommandList &list, FrameOptions options, const scene::Bounds *selection, bool temporal,
-                      const scene::Camera &camera, bool accumulate, bool available,
+    struct PreviewInputs {
+        DirectX::XMFLOAT4X4 view_projection;
+        float near_distance_m, far_distance_m;
+        unsigned source;
+    };
+    void draw_preview(ID3D12GraphicsCommandList &list, const FramePlan &plan, const PreviewInputs &inputs,
+                      const scene::Bounds *selection,
                       std::span<const OverlayTriangle> overlay);
 
     graphics::Device &graphics_;
     PassTimings timings_;
     FramePlan last_plan_;
+    PreviewInputs last_preview_inputs_{};
     struct FrameSlot {
         graphics::GpuTimestamps timestamps;
         Microsoft::WRL::ComPtr<ID3D12Resource> constants;

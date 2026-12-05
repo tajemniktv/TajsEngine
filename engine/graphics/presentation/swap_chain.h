@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/graphics/descriptors/descriptor_heap.h"
+
 #include <d3d12.h>
 #include <dxgi1_6.h>
 #include <wrl/client.h>
@@ -11,7 +13,7 @@ namespace tajs::graphics {
 
 class SwapChain {
 public:
-    SwapChain(IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND window, DXGI_FORMAT format);
+    SwapChain(ID3D12Device &device, IDXGIFactory2 &factory, ID3D12CommandQueue &queue, HWND window, DXGI_FORMAT format);
     SwapChain(const SwapChain &) = delete;
     SwapChain &operator=(const SwapChain &) = delete;
 
@@ -19,6 +21,9 @@ public:
     HANDLE frame_ready_event() const { return frame_ready_event_.get(); }
     HRESULT present(bool vsync) const;
     ID3D12Resource &back_buffer() const;
+    D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv() const;
+    bool needs_resize(unsigned width, unsigned height) const;
+    SIZE size() const { return {static_cast<LONG>(width_), static_cast<LONG>(height_)}; }
 
 private:
     struct CloseEvent {
@@ -27,11 +32,13 @@ private:
 
     void acquire_buffers(unsigned width, unsigned height);
 
+    ID3D12Device &device_;
     DXGI_FORMAT format_;
     UINT flags_ = 0;
     Microsoft::WRL::ComPtr<IDXGISwapChain3> swap_chain_;
     std::unique_ptr<void, CloseEvent> frame_ready_event_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 2> buffers_;
+    DescriptorHeap rtvs_;
     unsigned width_ = 0;
     unsigned height_ = 0;
 };

@@ -1,29 +1,21 @@
 #pragma once
 
-#include "editor/details_sections.h"
 #include "editor/editor_commands.h"
-#include "editor/material_inspector.h"
-#include "editor/outliner.h"
 #include "editor/render_preferences.h"
-#include "editor/output_log.h"
-#include "editor/project_scene_tabs.h"
-#include "editor/scene_tools.h"
-#include "editor/toolbar_icons.h"
-#include "editor/viewport_views.h"
-#include "editor/workspace_layout.h"
-#include "engine/renderer/frame/frame_plan.h"
-#include "engine/platform/window.h"
 #include "engine/platform/system_utilization.h"
-#include "engine/renderer/frame/renderer.h"
-#include "engine/scene/document.h"
+#include "engine/renderer/frame/frame_plan.h"
+#include "engine/ui/tajs_ui.h"
 
-#include <array>
+#include <memory>
+#include <functional>
 #include <span>
+
+namespace tajs::platform { class Window; }
 
 namespace tajs::editor {
 
 constexpr int no_selection = -1;
-constexpr int light_selection = Outliner::directional_light;
+constexpr int light_selection = -2;
 
 enum class Field : unsigned {
     Name, X, Y, Z, Width, Height, Depth, Roughness, Metallic,
@@ -44,7 +36,7 @@ struct Event {
     std::uint64_t scene_session = 0;
 };
 
-class WorkspacePositions;
+
 
 class Workspace {
 public:
@@ -54,7 +46,7 @@ public:
     Workspace &operator=(const Workspace &) = delete;
 
     std::vector<Event> take_events();
-    void set_scene_session(std::uint64_t session) { scene_session_ = session; }
+    void set_scene_session(std::uint64_t session);
     void set_scene(const scene::SceneDocument &document, std::span<const std::uint8_t> hidden, bool sun_hidden);
     void set_inspector(const scene::SceneDocument &document, int selection);
     void update_drag(DirectX::XMFLOAT3 local_position, bool dirty);
@@ -78,137 +70,36 @@ public:
     void toggle_viewport_focus();
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
-    const WorkspacePreferences &layout_preferences() const { return layout_preferences_; }
+    const WorkspacePreferences &layout_preferences() const;
     void set_assets(const scene::Project &project, scene::AssetId selected = 0);
     void set_assets_busy(bool busy);
     scene::AssetId selected_asset() const;
     void show_open_menu();
+    void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond);
+    void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
+    void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(const scene::SceneDocument &document, int selection);
     std::optional<scene::MaterialProperty> material_reset_menu();
 
+
+    static constexpr ui::TextureId viewport_texture = 1;
+    static constexpr ui::TextureId thumbnail_texture(std::size_t catalog_index) { return (1ull << 63) + catalog_index; }
+    static constexpr ui::TextureId material_thumbnail_texture(unsigned property) { return (1ull << 62) + property; }
+    void resize(float width_dip, float height_dip);
+    ui::Rect viewport_rect();
+    bool viewport_interactive(ui::Point point);
+    bool caption_interactive(ui::Point point) const;
+    const ui::DrawList &draw_list();
+    bool consume_present_dirty();
+    bool input(const ui::InputEvent &event);
+    bool input_captured() const;
+    void cancel_input();
+    ui::Tree &semantic_tree();
+    void poll();
+
 private:
-    enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
-    enum class Splitter { None, LeftDock, RightDock, Drawer };
-
-    struct Button {
-        Action action;
-        HWND handle;
-    };
-
-    struct AssetRow {
-        scene::AssetId id;
-        std::wstring name;
-    };
-
-    HWND button(Action action, const wchar_t *label);
-    void queue_scene_event(Event event);
-    HWND control(const wchar_t *type, const wchar_t *text, unsigned id, DWORD style);
-    HWND combo(unsigned id);
-    HWND number_field(unsigned id, UINT_PTR subclass);
-    HWND button_handle(Action action) const;
-    std::optional<LRESULT> message(UINT type, WPARAM wparam, LPARAM lparam);
-    void layout();
-    void layout_dock_tabs(WorkspacePositions &positions);
-    void layout_details(WorkspacePositions &positions, RECT pane);
-    void layout_outliner(WorkspacePositions &positions, RECT pane);
-    void layout_assets(WorkspacePositions &positions, RECT pane);
-    void apply_layout(WorkspacePreferences preferences);
-    void activate_dock_panel(DockPanel panel);
-    Splitter splitter_at(POINT point) const;
-    void update_splitter(POINT point);
-    void refresh_assets(scene::AssetId selected, bool preserve_scroll);
-    void paint();
-    HDC paint_buffer(HDC destination, const RECT &client);
-    void paint_content(HDC dc, const RECT &client) const;
-    void paint_details(HDC dc) const;
-    void paint_diagnostics(HDC dc) const;
-    void paint_settings(HDC dc, int side) const;
-    void paint_control(const DRAWITEMSTRUCT &item) const;
-    void set_field(Field field, const std::wstring &value, bool visible);
-    void sync_panels();
-    void sync_asset_browser();
-    void refresh_settings();
-    void update_title();
-    void invalidate_viewport_readouts() const;
-    void invalidate_status() const;
-    float render_parameter_value(unsigned index) const;
-    std::wstring render_parameter_text(unsigned index) const;
-    static LRESULT CALLBACK edit_message(HWND field, UINT message, WPARAM wparam, LPARAM lparam,
-                                         UINT_PTR id, DWORD_PTR context);
-
-    platform::Window &window_;
-    ToolbarIcons toolbar_icons_;
-    DetailsSections details_sections_;
-    std::vector<Button> buttons_;
-    std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
-    std::array<std::wstring, static_cast<unsigned>(Field::Count)> field_values_{};
-    std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
-    std::array<bool, static_cast<unsigned>(scene::MaterialProperty::Count)> material_overrides_{};
-    bool material_surface_ = false;
-    MaterialInspector material_inspector_;
-    std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
-    Outliner outliner_;
-    HWND asset_list_ = nullptr;
-    HWND asset_grid_ = nullptr;
-    HWND asset_search_ = nullptr;
-    HWND technique_choice_ = nullptr;
-    HWND exposure_field_ = nullptr;
-    HWND settings_category_ = nullptr;
-    HWND indirect_effects_ = nullptr;
-    HWND indirect_probes_ = nullptr;
-    HFONT body_ = nullptr;
-    HFONT heading_ = nullptr;
-    HFONT title_ = nullptr;
-    HBRUSH field_background_ = nullptr;
-    HBRUSH panel_background_ = nullptr;
-    HDC paint_dc_ = nullptr;
-    HBITMAP paint_bitmap_ = nullptr;
-    SIZE paint_size_{};
-    std::vector<Event> events_;
-    std::vector<scene::Shape> object_shapes_;
-    bool local_position_ = false;
-    std::vector<AssetRow> assets_;
-    std::vector<std::size_t> asset_rows_;
-    bool assets_busy_ = false;
-    std::wstring scene_name_;
-    std::wstring project_name_;
-    std::wstring object_kind_;
-    std::wstring status_;
-    platform::SystemLoad system_load_;
-    HWND utilization_readout_ = nullptr;
-    bool diagnostics_visible_ = false;
-    bool can_undo_ = false, can_redo_ = false;
-    renderer::PassTimings diagnostic_timings_{};
-    std::wstring diagnostic_provider_;
-    std::wstring timing_label_;
-    std::wstring producer_status_;
-    ViewPicker view_picker_;
-    OutputLog output_log_;
-    ProjectSceneTabs scene_tabs_;
-    WorkspacePreferences layout_preferences_;
-    std::array<HWND, 3> dock_tabs_{};
-    WorkspaceLayout regions_;
-    bool focus_viewport_ = false;
-    Splitter dragging_ = Splitter::None;
-    POINT drag_origin_{};
-    RECT drag_guide_{};
-    WorkspacePreferences drag_preferences_;
-    int selection_ = no_selection;
-    scene::EntityId selection_entity_ = 0;
-    std::uint64_t scene_session_ = 0;
-    bool dirty_ = false;
-    bool move_tool_ = false;
-    bool local_transform_space_ = false;
-    Panel panel_ = Panel::Inspector;
-    bool probe_settings_ = false;
-    bool gpu_timings_ = true;
-    bool always_meters_ = false;
-    bool light_shadows_ = false;
-    SettingsCategory category_ = SettingsCategory::Lighting;
-    renderer::FrameOptions frame_;
-    scene::Environment environment_;
-    float camera_near_m_ = scene::Camera::near_clip;
-    float camera_far_m_ = scene::Camera::far_clip;
+    struct State;
+    std::unique_ptr<State> state_;
 };
 
 } // namespace tajs::editor

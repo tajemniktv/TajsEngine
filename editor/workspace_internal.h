@@ -1,0 +1,188 @@
+#pragma once
+
+#include "editor/workspace.h"
+#include "editor/workspace_layout.h"
+#include "engine/core/log.h"
+#include "engine/platform/window.h"
+
+#include <array>
+#include <functional>
+#include <string_view>
+#include <unordered_map>
+
+namespace tajs::editor {
+
+struct Workspace::State {
+    using Box = ui::Rect;
+    using Item = ui::Widget;
+    using Color = ui::Color;
+
+    struct MenuItem {
+        std::string id;
+        std::wstring label;
+        std::function<void()> choose;
+        bool enabled = true;
+        std::wstring_view keywords{};
+        std::wstring_view tooltip{};
+        unsigned shortcut = 0;
+    };
+    struct Edit {
+        struct Revision {
+            std::wstring text;
+            std::size_t caret;
+            std::size_t anchor;
+        };
+        std::string id;
+        std::wstring text;
+        std::wstring original;
+        std::size_t caret = 0;
+        std::size_t anchor = 0;
+        std::function<void(std::wstring)> commit;
+        std::vector<Revision> undo, redo;
+    };
+    struct SliderEdit {
+        std::string id;
+        float pending = 0;
+    };
+    struct Modal {
+        std::wstring title;
+        std::wstring message;
+        std::wstring error;
+        std::function<void(unsigned)> respond;
+        std::function<void(EditorPreferences)> apply;
+        std::function<void(DirectX::XMFLOAT3)> apply_color;
+        EditorPreferences draft;
+        DirectX::XMFLOAT3 color{};
+    };
+    struct OutlinerRow {
+        scene::EntityId entity = 0;
+        int object = no_selection;
+        unsigned depth = 0;
+        std::wstring name;
+        std::wstring glyph;
+        bool hidden = false;
+    };
+    enum class Category { Lighting, Indirect, Display, Geometry, Reference, Camera };
+    enum class Splitter { LeftDock, RightDock, Drawer };
+    enum LogLevel { All, Debug, Info, Warning, Error };
+
+    explicit State(platform::Window &window) : window(window) {}
+
+    static Color rgb(unsigned hex) {
+        return {((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1};
+    }
+    inline static const Color canvas = rgb(0x1a1a28), header = rgb(0x202030), panel = rgb(0x28293a),
+        field = rgb(0x37384c), border = rgb(0x424358), selected = rgb(0x54476f), text = rgb(0xc6d0f5),
+        muted = rgb(0xa5adce), accent = rgb(0xca9ee6), live = rgb(0x81c8be), warning = rgb(0xef9f76);
+
+    static Box box(RECT r) {
+        return {static_cast<float>(r.left), static_cast<float>(r.top), static_cast<float>(r.right - r.left),
+                static_cast<float>(r.bottom - r.top)};
+    }
+    static bool inside(Box b, ui::Point p) {
+        return p.x >= b.x && p.y >= b.y && p.x < b.x + b.width && p.y < b.y + b.height;
+    }
+    static std::wstring number(float value);
+    static bool matches(std::wstring_view value, std::wstring_view query);
+    static Item node(std::string id, ui::Role role, Box b, std::wstring label = {});
+    static void surface(ui::DrawList &out, Box b, Color color, bool outline = false);
+    static void caption(ui::DrawList &out, Box b, std::wstring_view value, Color color = text, bool heading = false);
+    static std::string key(std::string_view group, std::size_t id);
+    Item &region(Item &parent, std::string id, ui::Role role, Box b, std::wstring label = {}, Color fill = panel);
+    Item &label(Item &parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false);
+    Item &button(Item &parent, std::string id, Box b, std::wstring label, std::function<void()> activate,
+                 bool enabled = true, bool active = false, ui::Role role = ui::Role::Button, std::wstring value = {});
+    Item &command(Item &parent, Box b, std::wstring label, Action action, bool enabled = true, bool active = false);
+    Item &edit_field(Item &parent, std::string id, Box b, std::wstring label, std::wstring value,
+                     std::function<void(std::wstring)> commit, bool enabled = true, bool live = false);
+    void slider(Item &parent, std::string id, Box b, std::wstring label, float value,
+                std::function<void(float)> commit, bool enabled);
+    Item &scroll(Item &parent, std::string id, Box b, std::wstring title, float &offset, float content_height);
+    void scrollbar(Item &parent, std::string id, Box b, float &offset, float content_height);
+    void splitter(Item &parent, Box b, Splitter kind);
+
+    void send(Event event, bool scene = false);
+    void update_title();
+    void request(bool layout = true);
+    void arrange_workspace();
+    void apply_layout(WorkspacePreferences value, bool persist = true);
+    void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false);
+    void close_menu();
+    void build_menu(Item &root);
+    void build_modal(Item &root);
+    void finish_modal(unsigned choice);
+    void build_header(Item &root);
+    void build_viewport(Item &root);
+    void build_chrome(Item &root);
+    void build_outliner(Item &root, Box b);
+    void build_details(Item &root, Box b);
+    void build_settings(Item &root, Box b);
+    void build_content(Item &root, Box b);
+    void build_log(Item &root, Box b);
+    void build_diagnostics(Item &root, Box b);
+    void refresh_outliner();
+    void refresh_assets();
+    void refresh_log();
+    void copy_log();
+    bool write_clipboard(std::wstring_view text) const;
+    std::wstring read_clipboard() const;
+    void commit_edit(bool discard);
+    bool menu_matches(const MenuItem &item) const;
+
+    platform::Window &window;
+    ui::Tree tree;
+    ui::DrawList draws;
+    std::unordered_map<std::string, std::wstring> tooltips;
+    std::string hovered_tooltip;
+    std::chrono::steady_clock::time_point hover_time;
+    bool tooltip_visible = false;
+    WorkspaceLayout regions_;
+    WorkspacePreferences layout;
+    std::vector<Event> events;
+    float width = 0, height = 0;
+    bool rebuild = true, repaint = true, present_dirty = true;
+    bool focus_viewport = false, diagnostics_visible = false;
+    bool pin_log = true;
+    Panel page = Panel::Inspector;
+    Category category = Category::Lighting;
+    std::array<bool, 6> sections{false, false, true, true, false, true};
+    std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
+    std::optional<scene::SceneObject> object;
+    int selection = no_selection;
+    std::uint64_t session = 0;
+    bool move_tool = false, dirty = false, can_undo = false, can_redo = false, local = false, gpu_timings = true;
+    bool meters = false, assets_busy = false;
+    bool indirect_probes = false;
+    std::wstring scene_name, project_name, status, timing, fallback;
+    platform::SystemLoad system_load;
+    renderer::FrameOptions frame;
+    renderer::PassTimings timings;
+    std::wstring provider;
+    scene::Environment environment;
+    scene::Camera authored_camera;
+    scene::Project project;
+    std::filesystem::path active_scene;
+    scene::AssetId asset = 0;
+    std::vector<OutlinerRow> outliner;
+    std::vector<std::size_t> visible_objects, visible_assets, visible_logs;
+    float outliner_y = 0, details_y = 0, assets_y = 0, log_y = 0, menu_y = 0;
+    std::wstring outliner_search, asset_search, log_search, menu_search, log_subsystem;
+    std::vector<core::LogRecord> logs;
+    std::uint64_t log_sequence = 0;
+    std::uint64_t log_clear_through = 0;
+    std::uint64_t log_selected = 0;
+    LogLevel severity = All;
+    std::optional<Edit> edit;
+    std::optional<SliderEdit> slide;
+    std::optional<scene::MaterialProperty> reset_property;
+    std::string menu_id;
+    std::string pending_focus;
+    Box menu_anchor{};
+    bool search_menu = false;
+    std::vector<MenuItem> menu;
+    std::optional<Modal> modal;
+    std::optional<ui::Point> splitter_start;
+    WorkspacePreferences before_split;
+};
+
+} // namespace tajs::editor

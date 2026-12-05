@@ -41,7 +41,9 @@ void CommandQueue::prepare_slot() {
 }
 
 void CommandQueue::keep_alive(std::span<ID3D12Resource *const> resources) {
-    prepare_slot();
+    if (state_ != State::Recording) {
+        prepare_slot();
+    }
     auto &kept = slots_[slot_].resources;
     kept.reserve(kept.size() + resources.size());
     for (auto *resource : resources) {
@@ -52,8 +54,13 @@ void CommandQueue::keep_alive(std::span<ID3D12Resource *const> resources) {
 }
 
 void CommandQueue::defer_release(std::span<ID3D12Resource *const> resources) {
+    if (state_ == State::Recording) {
+        // The direct queue executes in order. This slot's fence also covers earlier uses.
+        keep_alive(resources);
+        return;
+    }
     if (state_ != State::Idle) {
-        throw std::logic_error("Resources can be retired only between command lists.");
+        throw std::logic_error("Cannot retire resources during command submission.");
     }
     collect_retired();
     const auto fence = fence_.latest();
@@ -97,6 +104,16 @@ ID3D12GraphicsCommandList &CommandQueue::begin() {
     return *slot.list.Get();
 }
 
+ID3D12GraphicsCommandList *CommandQueue::try_begin() {
+    if (state_ != State::Idle) {
+        throw std::logic_error("The graphics queue cannot start a new command list.");
+    }
+    if (fence_.completed() < slots_[slot_].fence) {
+        return nullptr;
+    }
+    return &begin();
+}
+
 ID3D12GraphicsCommandList &CommandQueue::recording_list() const {
     if (state_ != State::Recording) {
         throw std::logic_error("The graphics command list is not recording.");
@@ -125,6 +142,13 @@ void CommandQueue::retire(bool wait) {
     if (wait) {
         wait_idle();
     }
+}
+
+bool CommandQueue::all_complete() const {
+    if (state_ != State::Idle) {
+        throw std::logic_error("Completion queries require a closed graphics command list.");
+    }
+    return submission_complete(last_submission());
 }
 
 void CommandQueue::wait_idle() {

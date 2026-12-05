@@ -7,20 +7,18 @@
 namespace tajs::renderer {
 using namespace frame_layout;
 using graphics::create_texture_2d;
-using graphics::Device;
 
 bool FrameTargets::resize(unsigned width, unsigned height) {
     if (width == 0 || height == 0 || (width == width_ && height == height_)) {
         return false;
     }
-    graphics_.wait_idle();
     auto &device = graphics_.native();
     D3D12_CLEAR_VALUE depth_clear{.Format = depth_format};
     depth_clear.DepthStencil = {1, 0};
     const auto visibility_clear = color_clear(visibility_format, visibility_background);
     const auto lighting_clear = color_clear(lighting_format, light_background);
     const auto radiance_clear = color_clear(lighting_format, empty_background);
-    const auto preview_clear = color_clear(Device::color_format, preview_background);
+    const auto preview_clear = color_clear(PreviewTexture::format, preview_background);
     const auto occlusion_clear = color_clear(visibility_format, occlusion_background);
     const auto surface_clear = color_clear(scene_color_format, empty_background);
     auto view_depth = create_texture_2d(device, width, height, DXGI_FORMAT_R32_TYPELESS,
@@ -30,8 +28,8 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility");
     auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting");
-    auto preview = create_texture_2d(device, width, height, Device::color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
-                                     D3D12_RESOURCE_STATE_COPY_SOURCE, &preview_clear, L"Display preview");
+    auto preview = create_texture_2d(device, width, height, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                     PreviewTexture::state, &preview_clear, L"Display preview");
     auto occlusion = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion");
     auto normals = create_texture_2d(device, width, height, scene_color_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
@@ -50,7 +48,14 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
                                      D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &motion_clear, L"Surface motion vectors");
     auto surface_id = create_texture_2d(device, width, height, surface_id_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                          D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &id_clear, L"Raster surface entity IDs");
-    graphics_.resize_swap_chain(width, height);
+    if (preview_) {
+        // CPU-only RTVs/DSVs are copied during recording. Earlier command lists keep their
+        // own shader-visible descriptor versions, plus these backing resources until the fence.
+        ID3D12Resource *retired[] = {view_depth_.Get(), visibility_.Get(), lighting_.Get(), occlusion_.Get(), preview_.Get(),
+                                    normals_.Get(), geometric_normals_.Get(), reflections_.Get(), material_preview_.Get(),
+                                    motion_.Get(), surface_id_.Get()};
+        graphics_.defer_release(retired);
+    }
     view_depth_ = std::move(view_depth);
     visibility_ = std::move(visibility);
     lighting_ = std::move(lighting);

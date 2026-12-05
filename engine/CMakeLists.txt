@@ -40,13 +40,16 @@ add_library(tajs_engine STATIC
     scene/material_edit.cpp
     scene/transforms.cpp
     scene/project_assets.cpp
+    ui/tajs_ui.cpp
+    ui/d3d12_compositor.cpp
+    ui/glyph_atlas.cpp
 )
 add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)
-target_link_libraries(tajs_engine PRIVATE d3d12 dxgi comdlg32 dwmapi ole32 pdh windowscodecs)
+target_link_libraries(tajs_engine PRIVATE d3d12 dxgi dwrite comdlg32 dwmapi ole32 pdh windowscodecs)
 if(MSVC)
     target_compile_options(tajs_engine PRIVATE /W4 /permissive-)
 endif()

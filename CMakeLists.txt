@@ -36,26 +36,20 @@ endif()
 
 add_executable(TajsEngine
     editor/main.cpp
-    editor/material_inspector.cpp
-    editor/outliner.cpp
-    editor/output_log.cpp
-    editor/project_scene_tabs.cpp
+    editor/asset_thumbnails.cpp
     editor/editor.cpp
     editor/editor_commands.cpp
     editor/editor_shortcuts.cpp
-    editor/editor_settings_window.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp
     editor/translate_gizmo.cpp
-    editor/scrollbars.cpp
-    editor/toolbar_icons.cpp
     editor/tajsengine.manifest
-    editor/ui_dialog.cpp
-    editor/viewport_views.cpp
+    editor/ui_script.cpp
     editor/workspace.cpp
     editor/workspace_layout.cpp
+    editor/workspace_panels.cpp
 )
-target_link_libraries(TajsEngine PRIVATE Tajs::Capture comctl32 comdlg32 uxtheme)
+target_link_libraries(TajsEngine PRIVATE Tajs::Capture)
 if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()
@@ -162,6 +156,8 @@ tajs_shader("${shader_frame_dir}/outline.slang" OutlineVertex vertex)
 tajs_shader("${shader_frame_dir}/outline.slang" OutlinePixel fragment)
 tajs_shader("${shader_frame_dir}/viewport_overlay.slang" OverlayVertex vertex)
 tajs_shader("${shader_frame_dir}/viewport_overlay.slang" OverlayPixel fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeVertex vertex)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositePixel fragment)
 
 add_custom_target(TajsEngineAssets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/assets"

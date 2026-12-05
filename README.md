@@ -41,7 +41,7 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Set scene camera | Use the current view as the default camera for the scene and offscreen captures |
 | F5, Home, End | Bookmark the current camera for this session, return to it, or reset to the saved scene view |
 | Scene Settings | Tune the active scene’s lighting, display, geometry, camera, and reference settings |
-| Settings or Ctrl+, | Open the separate preferences window for viewport pacing, fly speed, GPU timings, and distance units |
+| Editor or Ctrl+, | Open editor preferences for viewport pacing, fly speed, GPU timings, and distance units |
 | View mode or F7 | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views |
 | 1–9 | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting |
 | Save PNG or F12 | Save the selected output as a PNG |
@@ -50,9 +50,9 @@ The editor opens **TajsEngine Lab** by default and starts in Cornell. The projec
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene restores its authored visibility. Hiding a parent hides its subtree.
 
-See the [editor UI contracts](docs/editor-ui.md) for reusable controls, design tokens, and editing behavior.
+TajsUI draws the workspace and viewport into one D3D12 swap chain. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and the [TajsUI reference](docs/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
 
-The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap continuous rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
+The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a frame limit to cap scene rendering. Menus and other UI can present using the current viewport image. A limit of 0 leaves pacing to the graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
 
 The view picker explains each output. The viewport shows timings for the last completed frame and reports an effective fallback when one is needed. In Path Reference, the viewport reports progress in samples per pixel.
 

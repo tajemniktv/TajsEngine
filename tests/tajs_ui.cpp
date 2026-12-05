@@ -1,0 +1,246 @@
+#include "engine/ui/tajs_ui.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <utility>
+
+namespace {
+using namespace tajs::ui;
+
+void expect(bool accepted, const char *check) {
+    if (!accepted) {
+        throw std::runtime_error(check);
+    }
+}
+
+Widget node(std::string id, Rect placement = {}) {
+    Widget widget;
+    widget.id = std::move(id);
+    widget.placement = placement;
+    return widget;
+}
+
+InputEvent mouse(InputType type, float x, float y, PointerButton button = PointerButton::None) {
+    return {.type = type, .position = {x, y}, .button = button};
+}
+
+void draw_list() {
+    DrawList list;
+    list.push_clip({10, 10, 100, 100});
+    list.push_clip({50, 60, 90, 80});
+    list.rectangle({0, 0, 30, 30}, rgb(0xffffff));
+    list.image({20, 40, 100, 100}, 42, {0.25f, 0, 0.5f, 1});
+    list.text({18, 70, 80, 20}, L"Surface", 14, rgb(0xccaaff), true);
+    list.pop_clip();
+    list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0.5f));
+    const auto commands = list.commands();
+    expect(commands.size() == 3, "only visible draw commands survive clipping");
+    expect(commands[0].type == DrawType::Image && commands[0].texture == 42 &&
+           commands[0].bounds == Rect{20, 40, 100, 100} && commands[0].clip == Rect{50, 60, 60, 50} &&
+           commands[0].uv == Rect{0.25f, 0, 0.5f, 1}, "clip preserves image mapping");
+    expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold,
+           "text owns the text run and weight");
+    expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
+}
+
+void layout_and_scroll() {
+    Tree tree;
+    auto root = node("workspace");
+    root.layout = Layout::DockPanel;
+    root.padding = Insets::all(4);
+    root.gap = 6;
+    auto bar = node("toolbar");
+    bar.layout = Layout::Row;
+    bar.dock = Dock::Top;
+    bar.preferred_size = {200, 30};
+    bar.gap = 4;
+    auto a = node("a");
+    a.preferred_size = {40, 20};
+    a.max_size.width = 60;
+    a.weight = 1;
+    auto b = node("b");
+    b.preferred_size = {50, 20};
+    b.weight = 2;
+    bar.add(std::move(a));
+    bar.add(std::move(b));
+    root.add(std::move(bar));
+    auto scroll = node("scroll");
+    scroll.layout = Layout::ScrollView;
+    for (int i = 0; i < 5; ++i) {
+        auto row = node("row-" + std::to_string(i));
+        row.role = Role::TreeItem;
+        row.focusable = true;
+        row.preferred_size.height = 40;
+        row.actions = {Action::ScrollIntoView};
+        scroll.add(std::move(row));
+    }
+    root.add(std::move(scroll));
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 240, 120});
+    expect(tree.find("a")->bounds == Rect{4, 4, 60, 30}, "row caps weighted track at maximum");
+    expect(tree.find("b")->bounds == Rect{68, 4, 168, 30}, "row redistributes a capped track's remaining space");
+    expect(tree.find("scroll")->bounds == Rect{4, 40, 232, 76}, "dock fills remaining area");
+    expect(tree.dispatch({.type = InputType::Wheel, .position = {60, 75}, .wheel = -1}), "wheel reaches scroll view");
+    expect(has(tree.dirty(), Dirty::Layout) && !has(tree.dirty(), Dirty::Scene | Dirty::View),
+           "a scroll only invalidates layout and presentation");
+    tree.arrange({0, 0, 240, 120});
+    expect(tree.find("row-1")->bounds.y == 38, "scroll offset shifts virtual content origin");
+    expect(tree.perform("row-4", Action::ScrollIntoView), "semantic scroll request accepted");
+    expect(tree.find("row-4")->bounds.bottom() == 116, "semantic scroll reveals previously clipped row");
+    expect(tree.perform("row-0", Action::Focus) && tree.find("row-0")->bounds.y == 40,
+           "focusing a clipped row reveals it");
+
+    const auto visible = visible_items(100000, 20, 401.0f, 46.0f, 1);
+    expect(visible.begin == 19 && visible.end == 24, "overscan only realizes nearby rows");
+    const auto end = visible_items(30, 20, 591.0f, 80.0f);
+    expect(end.begin == 28 && end.end == 30, "virtual range clamps at the end");
+}
+
+void pointer_and_semantics() {
+    int edit_count = 0;
+    int cancel_count = 0;
+    int commit_count = 0;
+    const auto workspace = [&](bool modal) {
+        auto root = node("workspace");
+        auto slider = node("selected-surface.roughness", {10, 10, 100, 30});
+        slider.role = Role::Slider;
+        slider.label = L"Roughness";
+        slider.value = L"0.6";
+        slider.focusable = true;
+        slider.actions = {Action::SetValue};
+        slider.on_input = [&](Widget &, const InputEvent &event) {
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+                return InputReply::Capture;
+            }
+            if (event.type == InputType::PointerCancel) {
+                ++cancel_count;
+                return InputReply::Release;
+            }
+            if (event.type == InputType::PointerUp && event.button == PointerButton::Left) {
+                ++commit_count;
+                return InputReply::Release;
+            }
+            return InputReply::Ignored;
+        };
+        slider.on_action = [&](Widget &widget, Action action, std::wstring_view value) {
+            if (action != Action::SetValue || value != L"0.3") {
+                return false;
+            }
+            widget.value = value;
+            ++edit_count;
+            return true;
+        };
+        root.add(std::move(slider));
+        auto button = node("other", {20, 70, 100, 30});
+        button.focusable = true;
+        button.role = Role::Button;
+        root.add(std::move(button));
+        if (modal) {
+            auto backdrop = node("modal", {0, 0, 200, 200});
+            backdrop.block_input = true;
+            root.add(std::move(backdrop));
+        }
+        return root;
+    };
+    Tree tree;
+    tree.replace(workspace(false));
+    tree.arrange({0, 0, 200, 200});
+    tree.clear_dirty(Dirty::Paint | Dirty::Present);
+    expect(tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left)) &&
+           tree.captured() && tree.focused() == tree.captured(), "pointer capture belongs to focused slider");
+    expect(!has(tree.dirty(), Dirty::Layout | Dirty::Scene | Dirty::View) && has(tree.dirty(), Dirty::Paint | Dirty::Present),
+           "capture only invalidates paint and present");
+    tree.replace(workspace(false));
+    tree.arrange({0, 0, 200, 200});
+    expect(tree.captured() && tree.captured()->captured && tree.focused()->focused, "capture and focus follow stable identity");
+    tree.dispatch(mouse(InputType::PointerUp, 150, 175, PointerButton::Right));
+    expect(tree.captured() && commit_count == 0, "unrelated mouse release keeps drag active");
+    tree.dispatch(mouse(InputType::PointerUp, 150, 175, PointerButton::Left));
+    expect(!tree.captured() && commit_count == 1, "matching release outside the control commits once");
+    tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left));
+    expect(tree.dispatch({.type = InputType::KeyDown, .key = 0x1b}) && cancel_count == 1 && !tree.captured(),
+           "Escape cancels captured drag");
+    expect(tree.dispatch({.type = InputType::KeyDown, .key = 0x09}) && tree.focused()->id == "other",
+           "Tab navigates the retained focus order");
+    expect(!tree.perform("selected-surface.roughness", Action::SetValue, L"invalid") && edit_count == 0,
+           "invalid semantic action is rejected by widget");
+    expect(tree.perform("selected-surface.roughness", Action::SetValue, L"0.3") && edit_count == 1,
+           "valid semantic action invokes the bound control exactly once");
+    const auto nodes = tree.semantics();
+    expect(nodes[1].role == Role::Slider && nodes[1].parent_id == "workspace" && nodes[1].value == L"0.3" &&
+           nodes[1].bounds == Rect{10, 10, 100, 30} && nodes[1].enabled, "semantic snapshot describes live control");
+    tree.replace(workspace(true));
+    tree.arrange({0, 0, 200, 200});
+    expect(tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left)) && !tree.captured(),
+           "a topmost modal backdrop prevents click-through");
+    tree.replace(workspace(false));
+    tree.arrange({0, 0, 200, 200});
+    tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left));
+    tree.replace(node("workspace"));
+    expect(cancel_count == 2 && !tree.captured() && !tree.focused(), "removing an active widget cancels capture and clears focus");
+}
+
+void splitter_and_grid() {
+    Tree tree;
+    auto root = node("split");
+    root.layout = Layout::Splitter;
+    root.orientation = Axis::Horizontal;
+    root.gap = 6;
+    auto grid = node("grid");
+    grid.layout = Layout::Grid;
+    grid.columns = 2;
+    grid.gap = 4;
+    grid.add(node("cell-0"));
+    grid.add(node("cell-1"));
+    grid.add(node("cell-2"));
+    root.add(std::move(grid));
+    root.add(node("trailing"));
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 206, 104});
+    expect(tree.find("cell-2")->bounds == Rect{0, 54, 48, 50}, "grid lays out incomplete final row");
+    expect(tree.dispatch(mouse(InputType::PointerDown, 103, 40, PointerButton::Left)), "splitter handle captures");
+    tree.dispatch(mouse(InputType::PointerMove, 143, 40));
+    tree.arrange({0, 0, 206, 104});
+    expect(std::abs(tree.find("grid")->bounds.width - 140.0f) < 0.01f, "splitter reflows the grid");
+    tree.cancel();
+    tree.arrange({0, 0, 206, 104});
+    expect(tree.find("grid")->bounds.width == 100.0f, "splitter cancel restores its initial layout");
+}
+
+void overlay_and_column() {
+    Tree tree;
+    auto root = node("root");
+    root.layout = Layout::Overlay;
+    auto column = node("column");
+    column.layout = Layout::Column;
+    auto label = node("label");
+    label.on_measure = [](const Widget &, Size) { return Size{90, 18}; };
+    column.add(std::move(label));
+    auto fill = node("fill");
+    fill.weight = 1;
+    column.add(std::move(fill));
+    root.add(std::move(column));
+    root.add(node("front"));
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 180, 70});
+    expect(tree.find("label")->bounds == Rect{0, 0, 180, 18}, "column uses intrinsic measurement");
+    expect(tree.find("fill")->bounds == Rect{0, 18, 180, 52}, "column allocates remaining space using weight");
+    expect(tree.find("front")->bounds == Rect{0, 0, 180, 70}, "overlay shares available space between layers");
+}
+
+} // namespace
+
+int main() {
+    try {
+        draw_list();
+        layout_and_scroll();
+        pointer_and_semantics();
+        splitter_and_grid();
+        overlay_and_column();
+        return 0;
+    } catch (const std::exception &error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

@@ -8,6 +8,15 @@ class Device;
 
 namespace tajs::renderer {
 
+struct PreviewTexture {
+    static constexpr DXGI_FORMAT format = DXGI_FORMAT_R8G8B8A8_UNORM;
+    static constexpr auto state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_COPY_SOURCE;
+
+    ID3D12Resource *resource = nullptr;
+    unsigned width = 0;
+    unsigned height = 0;
+};
+
 struct FrameTargets {
     graphics::Device &graphics_;
     const graphics::DescriptorHeap &rtvs_, &dsvs_, &srvs_;

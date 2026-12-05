@@ -1,21 +1,25 @@
 #include "editor/editor.h"
 
-#include "editor/property_widgets.h"
+#include "editor/asset_thumbnails.h"
 #include "editor/editor_commands.h"
 #include "editor/editor_shortcuts.h"
-#include "editor/editor_settings_window.h"
 #include "editor/render_preferences.h"
 #include "editor/scene_tools.h"
 #include "editor/translate_gizmo.h"
-#include "editor/ui_dialog.h"
+#include "editor/ui_script.h"
 #include "editor/workspace.h"
 #include "engine/assets/gltf.h"
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
+#include "engine/platform/window.h"
+#include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/material_edit.h"
+#include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
+#include "engine/ui/d3d12_compositor.h"
 
 #include <algorithm>
 #include <array>
@@ -181,9 +185,40 @@ class Editor {
 public:
     Editor(const std::filesystem::path &assets, const std::filesystem::path &scene, bool warp, bool validation,
            bool ambient_occlusion)
-        : assets_(assets), window_(nullptr), workspace_(window_), graphics_(window_.viewport(), warp, validation),
+        : assets_(assets), window_(nullptr), workspace_(window_), graphics_(window_.handle(), warp, validation),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
-          renderer_(graphics_, assets_), no_ao_override_(!ambient_occlusion) {
+          renderer_(graphics_, assets_), compositor_(graphics_, assets_), no_ao_override_(!ambient_occlusion) {
+        window_.set_handler([this](UINT message, WPARAM wparam, LPARAM) -> std::optional<LRESULT> {
+            if (message == WM_CLOSE) {
+                window_events_.push_back({Action::Close});
+                return 0;
+            }
+            if (message == WM_COMMAND && HIWORD(wparam) == 1) {
+                const auto action = static_cast<Action>(LOWORD(wparam));
+                const auto *focus = workspace_.semantic_tree().focused();
+                if (focus && focus->role == ui::Role::TextField && (action == Action::Undo || action == Action::Redo)) {
+                    ui::InputEvent edit_key{ui::InputType::KeyDown, {}};
+                    edit_key.key = action == Action::Undo ? 'Z' : 'Y';
+                    edit_key.control = true;
+                    workspace_.input(edit_key);
+                } else {
+                    window_events_.push_back({action});
+                }
+                return 0;
+            }
+            return std::nullopt;
+        });
+        auto shortcuts = editor_accelerators();
+        window_.set_shortcuts(shortcuts);
+        window_.set_ui_input([this](const ui::InputEvent &event) {
+            const bool handled = workspace_.input(event);
+            window_.set_ui_capture(workspace_.input_captured());
+            return handled;
+        }, [this](POINT point) { return workspace_.viewport_interactive(dip_point(point)); });
+        window_.use_client_caption([this](POINT point) {
+            const auto position = dip_point(point);
+            return workspace_.caption_interactive(position);
+        });
         std::wstring preference_issue;
         try {
             preferences_path_ = editor_preferences_path();
@@ -207,8 +242,11 @@ public:
         }
     }
 
-    void run() {
-        window_.show();
+    void run(const std::filesystem::path &script_path) {
+        std::optional<UiScript> script;
+        if (!script_path.empty()) script.emplace(script_path);
+        UiScriptState script_state;
+        window_.show(!script);
         using Clock = platform::MessageTimer::Clock;
         platform::MessageTimer frame_timer;
         auto previous_tick = Clock::now();
@@ -220,13 +258,29 @@ public:
         double displayed_frame_seconds = 0;
         while (!closed_ && window_.poll()) {
             const auto tick = Clock::now();
+            workspace_.poll();
+            present_dirty_ = thumbnails_.poll() || present_dirty_;
             if (tick >= next_load_update) {
                 workspace_.set_system_load(utilization_.latest());
                 next_load_update = tick + std::chrono::seconds(1);
             }
             const float elapsed = std::min(0.05f, std::chrono::duration<float>(tick - previous_tick).count());
             previous_tick = tick;
-            for (auto events = workspace_.take_events(); !events.empty() && !closed_; events = workspace_.take_events()) {
+            for (auto callbacks = std::exchange(ui_callbacks_, {}); auto &callback : callbacks) {
+                try {
+                    callback();
+                } catch (const std::exception &error) {
+                    core::log_format(core::LogLevel::Warning, "editor", "Editor dialog action failed: {}", error.what());
+                    workspace_.set_status(wide(error.what()));
+                }
+            }
+            const auto take_events = [&] {
+                auto events = std::exchange(window_events_, {});
+                auto widgets = workspace_.take_events();
+                std::ranges::move(widgets, std::back_inserter(events));
+                return events;
+            };
+            for (auto events = take_events(); !events.empty() && !closed_; events = take_events()) {
                 for (const auto &event : events) {
                     try {
                         dispatch(event);
@@ -243,20 +297,66 @@ public:
             if (closed_) {
                 break;
             }
+            if (script && script->done()) break;
             finish_asset_operation();
             handle_keys();
+            const auto client = window_.client_size();
+            const float dpi = window_.dpi_scale();
+            workspace_.resize(client.cx / dpi, client.cy / dpi);
+            const auto viewport_bounds = workspace_.viewport_rect();
+            window_.set_scene_region({std::lround(viewport_bounds.x * dpi), std::lround(viewport_bounds.y * dpi),
+                                      std::lround(viewport_bounds.right() * dpi), std::lround(viewport_bounds.bottom() * dpi)});
             const SIZE size = window_.viewport_size();
             for (const auto &event : window_.take_pointer_events()) {
                 handle_pointer(event, size);
             }
             const bool moving_camera = update_camera(elapsed);
-            const bool window_redraw = window_.take_redraw();
-            redraw_ = redraw_ || moving_camera || window_redraw;
-            if (size.cx <= 0 || size.cy <= 0 || (!redraw_ && !preferences_.realtime_viewport)) {
-                last_frame = {};
-                next_frame = {};
-                displayed_frame_seconds = 0;
-                window_.wait_for_events(pending_asset_ ? 32 : 1000);
+            const bool window_dirty = window_.take_redraw();
+            present_dirty_ = workspace_.consume_present_dirty() || window_dirty || present_dirty_;
+            auto script_delay = std::chrono::milliseconds(0);
+            if (script) {
+                script_state.path_samples = renderer_.path_samples();
+                if (script->step(workspace_.semantic_tree(), script_state, tick)) {
+                    // Apply widget actions through the normal editor event loop before
+                    // the script observes the resulting semantic tree.
+                    continue;
+                }
+                script_delay = script->delay_remaining(tick);
+                if (script_delay.count() == 0 && script->waiting_for_frame(script_state.presented)) present_dirty_ = true;
+            }
+            if (moving_camera || size.cx != scene_extent_.cx || size.cy != scene_extent_.cy) {
+                scene_dirty_ = scene_dirty_ | ui::Dirty::View;
+            }
+            const bool scene_visible = size.cx > 0 && size.cy > 0;
+            const bool reference_pending = frame_.output == Output::PathReference &&
+                                           renderer_.path_samples() < frame_.reference_samples &&
+                                           renderer_.frame_plan().available();
+            const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
+                                          renderer_.temporal_pending();
+            const bool preview_ready = renderer_.preview_texture().resource != nullptr;
+            const bool has_scene_change = scene_dirty_ != ui::Dirty::None;
+            const bool live_scene = frame_.output != Output::PathReference && preferences_.realtime_viewport;
+            const bool can_record_scene = graphics_.submission_complete(scene_submission_);
+            bool render_scene = scene_visible && can_record_scene && (!preview_ready ||
+                (has_scene_change && (moving_camera || scene_waits_for_ui_)) ||
+                (!present_dirty_ && (has_scene_change || reference_pending ||
+                                                                            temporal_pending || live_scene)));
+            const bool refresh_overlay = overlay_dirty_ && preview_ready && !has_scene_change;
+            if (client.cx <= 0 || client.cy <= 0 || (!present_dirty_ && !render_scene && !refresh_overlay)) {
+                const bool waiting_for_scene = scene_visible && !can_record_scene &&
+                                               (has_scene_change || reference_pending || temporal_pending || live_scene);
+                if (!waiting_for_scene) {
+                    last_frame = {};
+                    next_frame = {};
+                    displayed_frame_seconds = 0;
+                }
+                DWORD delay = waiting_for_scene ? 4 : (pending_asset_ || thumbnails_.pending()) ? 32 : 1000;
+                if (script_delay.count() > 0) delay = std::min(delay, static_cast<DWORD>(script_delay.count()));
+                window_.wait_for_events(delay);
+                continue;
+            }
+            if (!graphics_.try_resize_swap_chain(static_cast<unsigned>(client.cx), static_cast<unsigned>(client.cy))) {
+                window_.wait_for_events(8);
                 continue;
             }
             if (frame_limit != preferences_.frame_limit) {
@@ -264,14 +364,22 @@ public:
                 next_frame = {};
             }
             const auto frame_start = Clock::now();
-            if (frame_start < next_frame) {
-                const auto deadline = moving_camera || pending_asset_
+            if (render_scene && preview_ready && frame_start < next_frame) {
+                if (present_dirty_ || refresh_overlay) {
+                    // A viewport limit schedules scene work. The workspace keeps
+                    // composing in response to input while the scene is paced.
+                    render_scene = false;
+                } else {
+                    auto deadline = moving_camera || pending_asset_ || thumbnails_.pending()
                                       ? std::min(next_frame, frame_start + std::chrono::milliseconds(16)) : next_frame;
-                frame_timer.wait_until(deadline);
-                continue;
+                    if (script_delay.count() > 0) deadline = std::min(deadline, tick + script_delay);
+                    frame_timer.wait_until(deadline);
+                    continue;
+                }
             }
             if (const auto event = graphics_.frame_ready_event(); event && event != ready_frame_event) {
-                const auto result = platform::wait_for_messages_or_event(event, moving_camera || pending_asset_ ? 16 : INFINITE);
+                const auto result = platform::wait_for_messages_or_event(
+                    event, moving_camera || pending_asset_ || thumbnails_.pending() ? 16 : INFINITE);
                 if (result != WAIT_FAILED) {
                     if (result == WAIT_OBJECT_0) {
                         ready_frame_event = event;
@@ -280,47 +388,90 @@ public:
                     continue;
                 }
             }
-            if (frame_limit != 0) {
+            if (render_scene) {
+                renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
+            }
+            auto *commands = graphics_.try_begin_frame();
+            if (!commands) {
+                window_.wait_for_events(4);
+                continue;
+            }
+            if (render_scene && frame_limit != 0) {
                 const auto period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / frame_limit));
                 // Keep the cadence through small wake-up delays, but never catch up missed frames.
                 next_frame = next_frame != Clock::time_point{} && frame_start - next_frame < period
                              ? next_frame + period : frame_start + period;
             }
-            if (last_frame != Clock::time_point{}) {
+            if (render_scene && last_frame != Clock::time_point{}) {
                 const auto since_last = std::chrono::duration<double>(frame_start - last_frame).count();
                 if (since_last > 0.0) {
                     displayed_frame_seconds = displayed_frame_seconds > 0.0
                                               ? std::lerp(displayed_frame_seconds, since_last, 0.15) : since_last;
                 }
             }
-            last_frame = frame_start;
-            renderer_.resize(static_cast<unsigned>(size.cx), static_cast<unsigned>(size.cy));
-            const XMFLOAT2 viewport{static_cast<float>(size.cx), static_cast<float>(size.cy)};
-            overlay_.clear();
-            if (frame_.output != Output::ShadowMap) {
-                draw_view_orientation(camera_, viewport, overlay_);
+            if (render_scene) last_frame = frame_start;
+            if (render_scene || refresh_overlay) {
+                const XMFLOAT2 viewport{static_cast<float>(size.cx), static_cast<float>(size.cy)};
+                overlay_.clear();
+                if (frame_.output != Output::ShadowMap) {
+                    draw_view_orientation(camera_, viewport, overlay_);
+                }
+                if (const auto gizmo = viewport_gizmo(viewport)) {
+                    const auto axis = move_ ? std::get_if<TranslateConstraint>(&move_->constraint) : nullptr;
+                    draw_translate_gizmo(*gizmo, viewport, axis ? std::optional{axis->axis} : std::nullopt, overlay_);
+                }
+                const auto *selection = selection_bounds_ ? &*selection_bounds_ : nullptr;
+                if (render_scene) {
+                    renderer_.record(camera_, frame_, selection, overlay_);
+                    scene_extent_ = size;
+                    scene_dirty_ = ui::Dirty::None;
+                    const float displayed_fps = preferences_.realtime_viewport && displayed_frame_seconds > 0.0
+                                               ? static_cast<float>(1.0 / displayed_frame_seconds) : 0.0f;
+                    workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), renderer_.path_samples(), displayed_fps);
+                } else {
+                    renderer_.record_preview_overlay(selection, overlay_);
+                }
+                overlay_dirty_ = false;
             }
-            if (const auto gizmo = viewport_gizmo(viewport)) {
-                const auto axis = move_ ? std::get_if<TranslateConstraint>(&move_->constraint) : nullptr;
-                draw_translate_gizmo(*gizmo, viewport, axis ? std::optional{axis->axis} : std::nullopt, overlay_);
+            const auto preview = renderer_.preview_texture();
+            std::vector<ui::ImageBinding> images{{Workspace::viewport_texture, preview.resource, PreviewTexture::format}};
+            const auto &draw = workspace_.draw_list();
+            if (const auto index = selection_index(); index >= 0) {
+                const auto &entity = current_.document.objects[index];
+                constexpr auto material_mask = 1ull << 62;
+                for (const auto &item : draw.commands()) {
+                    if (item.type != ui::DrawType::Image || (item.texture >> 62) != 1) continue;
+                    const auto property = static_cast<scene::MaterialProperty>(item.texture - material_mask);
+                    const auto &binding = scene::material_texture(entity, property);
+                    if (binding.image) {
+                        if (const auto *texture = renderer_.sampled_image(*binding.image)) {
+                            images.push_back({item.texture, texture->resource.Get(), texture->srv_format});
+                        }
+                    }
+                }
             }
-            renderer_.draw(camera_, frame_, FrameDestination::Window,
-                           selection_bounds_ ? &*selection_bounds_ : nullptr, overlay_);
+            thumbnails_.append(graphics_, *commands, draw, project_.assets, images);
+            const auto destination = graphics_.begin_back_buffer();
+            compositor_.record(*commands, destination, static_cast<unsigned>(client.cx), static_cast<unsigned>(client.cy),
+                               dpi, draw, images);
+            graphics_.end_back_buffer();
+            graphics_.submit(true, false);
+            if (render_scene) scene_submission_ = graphics_.last_submission();
+            scene_waits_for_ui_ = !render_scene && has_scene_change;
+            ++script_state.presented;
+            if (render_scene) ++script_state.scene_frames;
             ready_frame_event = nullptr;
-            const auto path_samples = renderer_.path_samples();
-            const float displayed_fps = preferences_.realtime_viewport && displayed_frame_seconds > 0.0
-                                       ? static_cast<float>(1.0 / displayed_frame_seconds) : 0.0f;
-            workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), path_samples, displayed_fps);
-            const bool reference_pending = frame_.output == Output::PathReference && path_samples != 0 &&
-                                           path_samples < frame_.reference_samples;
-            const bool temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing &&
-                                          renderer_.temporal_pending();
-            redraw_ = reference_pending || temporal_pending;
+            workspace_.consume_present_dirty();
+            present_dirty_ = false;
         }
         graphics_.wait_idle();
     }
 
 private:
+    ui::Point dip_point(POINT point) const {
+        const auto dpi = window_.dpi_scale();
+        return {point.x / dpi, point.y / dpi};
+    }
     std::filesystem::path lab_path() const {
         return assets_ / L"lab.tajsproject";
     }
@@ -342,6 +493,7 @@ private:
             auto document = scene::read_scene(startup);
             establish(std::move(document), startup.stem().wstring(), scene_destination(startup), startup);
             project_ = std::move(project);
+            thumbnails_.clear();
             project_path_ = path;
             project_assets_dirty_ = false;
             workspace_.set_assets(project_);
@@ -358,6 +510,7 @@ private:
         const auto frame = effective_frame(document);
         renderer_.set_scene(document, renderer::frame_needs_ray_scene(frame));
         renderer_.reset_surface_history();
+        scene_dirty_ = ui::Dirty::Scene | ui::Dirty::View;
         hidden_objects_.clear();
         viewport_scene_ = {};
         frame_ = frame;
@@ -380,13 +533,28 @@ private:
         return current_.revision != saved_revision_ || (move_ && move_->changed);
     }
 
-    bool finish_before_leaving() {
+    using Continuation = std::function<void()>;
+
+    void confirm_leave(std::wstring message, std::function<bool()> save_action, Continuation proceed) {
+        transition_prompt_ = true;
+        workspace_.show_prompt(L"Unsaved changes", std::move(message),
+            [this, save_action = std::move(save_action), proceed = std::move(proceed)](unsigned answer) mutable {
+                ui_callbacks_.emplace_back([this, answer, save_action = std::move(save_action),
+                                            proceed = std::move(proceed)]() mutable {
+                    transition_prompt_ = false;
+                    if (answer == 1 || (answer == 0 && save_action())) proceed();
+                });
+            });
+    }
+
+    void finish_before_leaving(Continuation proceed) {
         finish_move(false);
         if (!dirty()) {
-            return true;
+            proceed();
+            return;
         }
-        const auto answer = ask_to_save(window_.handle(), L"Save changes to \u201C" + name_ + L"\u201D before leaving?");
-        return answer == UnsavedDecision::Discard || (answer == UnsavedDecision::Save && save(false));
+        confirm_leave(L"Save changes to \u201C" + name_ + L"\u201D before leaving?",
+                      [this] { return save(false); }, std::move(proceed));
     }
 
     bool save(bool use_picker) {
@@ -416,15 +584,15 @@ private:
 
     enum class ProjectSave { SaveAs, Catalog };
 
-    bool finish_before_project_change() {
-        if (!finish_before_leaving()) {
-            return false;
-        }
-        if (!project_assets_dirty_) {
-            return true;
-        }
-        const auto answer = ask_to_save(window_.handle(), L"Save changes to the project asset catalog before leaving?");
-        return answer == UnsavedDecision::Discard || (answer == UnsavedDecision::Save && save_project(ProjectSave::Catalog));
+    void finish_before_project_change(Continuation proceed) {
+        finish_before_leaving([this, proceed = std::move(proceed)]() mutable {
+            if (project_assets_dirty_) {
+                confirm_leave(L"Save changes to the project asset catalog before leaving?",
+                              [this] { return save_project(ProjectSave::Catalog); }, std::move(proceed));
+            } else {
+                proceed();
+            }
+        });
     }
 
     bool save_project(ProjectSave mode = ProjectSave::SaveAs) {
@@ -499,6 +667,7 @@ private:
                 if (updated != 0) {
                     change(std::move(document), current_.selection);
                 }
+                thumbnails_.invalidate(pending.path);
                 workspace_.set_status(updated == 0 ? L"Asset verified. The current scene has no instances."
                                                     : std::format(L"Reimported {} mesh instances.", updated));
                 return;
@@ -534,7 +703,6 @@ private:
         workspace_.set_view(name_, project_name(), dirty(), move_tool_, !undo_.empty(), !redo_.empty(), frame_, preferences_,
                             current_.document);
         workspace_.set_project_scene_tabs(project_, active_scene_);
-        redraw_ = true;
     }
 
     void sync_camera_clip() {
@@ -586,6 +754,7 @@ private:
         auto staged = viewport_scene(document, hidden_objects_, viewport_scene_.sun_hidden);
         renderer_.set_scene(staged.document(document), ray_scene);
         viewport_scene_ = std::move(staged);
+        scene_dirty_ = scene_dirty_ | ui::Dirty::Scene;
     }
 
     void change_viewport_visibility(std::unordered_set<scene::EntityId> hidden, bool sun_hidden) {
@@ -596,7 +765,7 @@ private:
         renderer_.reset_surface_history();
         sync_outliner();
         sync_outline(selection_index());
-        redraw_ = true;
+        scene_dirty_ = scene_dirty_ | ui::Dirty::View;
     }
 
     void toggle_object_visibility(int index) {
@@ -673,14 +842,14 @@ private:
         const float distance = radius * std::sqrt(1 + scale * scale) * 1.1f + camera_.near_distance_m;
         XMStoreFloat3(&camera_.position, center - camera_.forward() * distance);
         renderer_.reset_surface_history();
-        redraw_ = true;
-        SetFocus(window_.viewport());
+        scene_dirty_ = scene_dirty_ | ui::Dirty::View;
+        window_.focus_scene();
     }
 
     void select(Selection selection) {
         current_.selection = selection;
         sync_inspector();
-        redraw_ = true;
+        overlay_dirty_ = true;
     }
 
     std::uint64_t record_edit(Edit previous, Selection after) {
@@ -702,6 +871,7 @@ private:
         const auto revision = record_edit(std::move(current_), selection);
         current_ = {std::move(document), selection, revision};
         frame_ = frame;
+        scene_dirty_ = scene_dirty_ | ui::Dirty::Scene;
         sync_camera_clip();
         workspace_.set_status({});
         if (update_geometry) {
@@ -734,6 +904,7 @@ private:
     void change_render_settings(RenderSettings settings) {
         if (current_.document.render_settings == settings) {
             frame_ = effective_frame(current_.document);
+            scene_dirty_ = scene_dirty_ | ui::Dirty::View;
             sync_view();
             return;
         }
@@ -941,12 +1112,15 @@ private:
             edit_material_texture(object, property, widget);
         } else if (metadata.kind == scene::MaterialPropertyKind::Color && widget == MaterialWidgetCommand::PickColor) {
             const auto color = std::get<XMFLOAT3>(scene::material_property_value(object, property));
-            if (const auto chosen = pick_linear_color(window_.handle(), color)) {
-                auto document = current_.document;
-                if (scene::set_material_property(document, object.id, property, *chosen)) {
-                    change(std::move(document), current_.selection);
-                }
-            }
+            workspace_.show_color_picker(color, [this, entity = object.id, session = scene_session_, property](XMFLOAT3 chosen) {
+                ui_callbacks_.emplace_back([this, entity, session, property, chosen] {
+                    if (session != scene_session_ || entity != current_.selection.id) return;
+                    auto document = current_.document;
+                    if (scene::set_material_property(document, entity, property, chosen)) {
+                        change(std::move(document), current_.selection);
+                    }
+                });
+            });
         } else {
             auto document = current_.document;
             if (set_material_value(document, object, property, static_cast<unsigned>(event.index), event.value)) {
@@ -1063,11 +1237,11 @@ private:
         renderer_.draw(camera_, frame_);
         platform::write_png(path, width, height, renderer_.capture());
         workspace_.set_status(L"Saved " + path.filename().wstring());
-        redraw_ = true;
+        overlay_dirty_ = true;
     }
 
     void dispatch(const Event &event) {
-        if (event.scene_session && event.scene_session != scene_session_) {
+        if (transition_prompt_ || (event.scene_session && event.scene_session != scene_session_)) {
             return;
         }
         finish_move(false);
@@ -1076,12 +1250,11 @@ private:
             case Action::AddMenu: workspace_.show_add_menu(); break;
             case Action::LayoutMenu: workspace_.show_layout_menu(); break;
             case Action::ViewModeMenu: workspace_.show_view_picker(); break;
-            case Action::ToggleViewportFocus: workspace_.toggle_viewport_focus(); redraw_ = true; break;
+            case Action::ToggleViewportFocus: workspace_.toggle_viewport_focus(); break;
             case Action::SearchOutliner: workspace_.search_outliner(); break;
             case Action::SaveWorkspaceLayout:
                 preferences_.workspace = workspace_.layout_preferences();
                 save_preferences();
-                redraw_ = true;
                 break;
             case Action::FrameSelection: frame_selection(); break;
             case Action::ToggleObjectVisibility:
@@ -1090,28 +1263,28 @@ private:
                 break;
             case Action::ShowAllObjects: change_viewport_visibility({}, false); break;
             case Action::OpenFile:
-                if (const auto path = window_.select_scene(); !path.empty() &&
-                    (scene::is_project(path) ? finish_before_project_change() : finish_before_leaving())) {
-                    open(path);
+                if (auto path = window_.select_scene(); !path.empty()) {
+                    const bool project = scene::is_project(path);
+                    auto complete = [this, path = std::move(path)] { open(path); };
+                    if (project) finish_before_project_change(std::move(complete));
+                    else finish_before_leaving(std::move(complete));
                 }
                 break;
             case Action::NewScene:
-                if (finish_before_leaving()) {
+                finish_before_leaving([this] {
                     auto document = SceneDocument{};
                     document.camera = current_.document.camera;
                     establish(std::move(document), L"Untitled", {}, {});
-                }
+                });
                 break;
             case Action::OpenLab:
-                if (finish_before_project_change()) {
-                    open(lab_path());
-                }
+                finish_before_project_change([this] { open(lab_path()); });
                 break;
             case Action::ProjectScenes: workspace_.show_project_scenes(project_, active_scene_, event.index != 0); break;
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
-            case Action::ShowAssets: workspace_.toggle_asset_browser(); redraw_ = true; break;
-            case Action::ToggleOutputLog: workspace_.toggle_output_log(); redraw_ = true; break;
-            case Action::ToggleDiagnostics: workspace_.toggle_diagnostics(); redraw_ = true; break;
+            case Action::ShowAssets: workspace_.toggle_asset_browser(); break;
+            case Action::ToggleOutputLog: workspace_.toggle_output_log(); break;
+            case Action::ToggleDiagnostics: workspace_.toggle_diagnostics(); break;
             case Action::ImportAsset:
                 if (!pending_asset_) {
                     begin_asset_operation(AssetOperation::Place, window_.select_mesh_asset());
@@ -1127,15 +1300,14 @@ private:
                 break;
             }
             case Action::OpenProjectScene:
-                if (event.index >= 0 && static_cast<std::size_t>(event.index) < project_.scenes.size() &&
-                    finish_before_leaving()) {
-                    open(project_.scenes[event.index]);
+                if (event.index >= 0 && static_cast<std::size_t>(event.index) < project_.scenes.size()) {
+                    finish_before_leaving([this, path = project_.scenes[event.index]] { open(path); });
                 }
                 break;
             case Action::Save: save(false); break;
             case Action::SaveAs: save(true); break;
             case Action::SaveProject: save_project(); break;
-            case Action::Close: closed_ = finish_before_project_change(); break;
+            case Action::Close: finish_before_project_change([this] { closed_ = true; }); break;
             case Action::Undo: restore(undo_, redo_); break;
             case Action::Redo: restore(redo_, undo_); break;
             case Action::SelectTool:
@@ -1143,15 +1315,16 @@ private:
                 move_tool_ = event.action == Action::MoveTool;
                 workspace_.set_status({});
                 sync_view();
-                SetFocus(window_.viewport());
+                overlay_dirty_ = true;
+                window_.focus_scene();
                 break;
             case Action::ToggleTransformSpace:
                 if (move_tool_) {
                     local_translate_ = !local_translate_;
                     workspace_.set_transform_space(local_translate_);
                     workspace_.set_status(local_translate_ ? L"Move along local axes" : L"Move along world axes");
-                    redraw_ = true;
-                    SetFocus(window_.viewport());
+                    overlay_dirty_ = true;
+                    window_.focus_scene();
                 }
                 break;
             case Action::AddGroup: add(Shape::Group); break;
@@ -1208,10 +1381,12 @@ private:
             case Action::Inspector: workspace_.show_panel(Workspace::Panel::Inspector); break;
             case Action::Settings: workspace_.show_panel(Workspace::Panel::SceneSettings); break;
             case Action::EditorSettings:
-                settings_window_.show(window_.handle(), preferences_, [this](EditorPreferences preferences) {
-                    preferences.workspace = preferences_.workspace;
-                    preferences_ = preferences;
-                    apply_editor_preferences();
+                workspace_.show_preferences(preferences_, [this](EditorPreferences preferences) {
+                    ui_callbacks_.emplace_back([this, preferences]() mutable {
+                        preferences.workspace = preferences_.workspace;
+                        preferences_ = preferences;
+                        apply_editor_preferences();
+                    });
                 });
                 break;
             case Action::SetTechnique:
@@ -1232,6 +1407,7 @@ private:
                         core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}", utf8(outputs[event.index].name));
                     }
                     frame_ = frame;
+                    scene_dirty_ = scene_dirty_ | ui::Dirty::View;
                     workspace_.set_status({});
                     sync_view();
                 }
@@ -1326,7 +1502,7 @@ private:
             case Action::ResetCamera:
                 camera_ = event.action == Action::RestoreCamera ? bookmark_ : current_.document.camera;
                 renderer_.reset_surface_history();
-                redraw_ = true;
+                scene_dirty_ = scene_dirty_ | ui::Dirty::View;
                 break;
         }
     }
@@ -1349,6 +1525,8 @@ private:
 
     bool update_camera(float seconds) {
         const auto mouse = window_.take_mouse_delta();
+        const auto *focus = workspace_.semantic_tree().focused();
+        if (focus && focus->role == ui::Role::TextField) return false;
         const float forward = static_cast<float>(window_.down('W') - window_.down('S'));
         const float right = static_cast<float>(window_.down('D') - window_.down('A'));
         const float up = static_cast<float>(window_.down('E') - window_.down('Q'));
@@ -1374,7 +1552,7 @@ private:
             if (const auto gizmo = viewport_gizmo(viewport)) {
                 if (const auto axis = begin_axis_drag(*gizmo, camera_, pixel, viewport)) {
                     move_ = Move{current_, current_.selection.id, *axis, gizmo->origin, gizmo->origin};
-                    redraw_ = true;
+                    overlay_dirty_ = true;
                     return;
                 }
                 if (hit_gizmo_center(*gizmo, pixel)) {
@@ -1442,7 +1620,7 @@ private:
             const auto handle = !axis ? std::wstring{} : std::wstring(1, L"XYZ"[axis->axis]);
             workspace_.set_status(std::format(L"{} {}    World position  X {}   Y {}   Z {}",
                                               mode, handle, format(world.x), format(world.y), format(world.z)));
-            redraw_ = true;
+            scene_dirty_ = scene_dirty_ | ui::Dirty::Scene;
         } catch (const std::exception &error) {
             workspace_.set_status(wide(error.what()));
         }
@@ -1464,6 +1642,7 @@ private:
         }
         workspace_.set_status({});
         sync_document();
+        overlay_dirty_ = true;
     }
 
     std::filesystem::path assets_;
@@ -1472,6 +1651,10 @@ private:
     graphics::Device graphics_;
     platform::SystemUtilization utilization_;
     Renderer renderer_;
+    ui::D3D12Compositor compositor_;
+    AssetThumbnails thumbnails_;
+    std::vector<Event> window_events_;
+    std::vector<std::function<void()>> ui_callbacks_;
     Edit current_;
     std::deque<HistoryEntry> undo_, redo_;
     std::optional<Move> move_;
@@ -1492,11 +1675,16 @@ private:
     std::uint64_t saved_revision_ = 0;
     FrameOptions frame_;
     EditorPreferences preferences_;
-    EditorSettingsWindow settings_window_;
     std::filesystem::path preferences_path_;
     bool move_tool_ = false;
     bool local_translate_ = false;
-    bool redraw_ = true;
+    ui::Dirty scene_dirty_ = ui::Dirty::Scene | ui::Dirty::View;
+    SIZE scene_extent_{};
+    std::uint64_t scene_submission_ = 0;
+    bool overlay_dirty_ = true;
+    bool present_dirty_ = true;
+    bool scene_waits_for_ui_ = false;
+    bool transition_prompt_ = false;
     bool closed_ = false;
     bool no_ao_override_ = false;
 };
@@ -1504,8 +1692,8 @@ private:
 } // namespace
 
 void run(const std::filesystem::path &assets, const std::filesystem::path &scene, bool warp, bool validation,
-         bool ambient_occlusion) {
-    Editor(assets, scene, warp, validation, ambient_occlusion).run();
+         bool ambient_occlusion, const std::filesystem::path &ui_script) {
+    Editor(assets, scene, warp, validation, ambient_occlusion).run(ui_script);
 }
 
 } // namespace tajs::editor

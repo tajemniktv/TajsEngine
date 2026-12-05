@@ -158,3 +158,10 @@ endif()
 add_test(NAME graphics.resource_lifetimes
     COMMAND tajs_resource_lifetimes_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
 )
+
+add_executable(tajs_ui_test tajs_ui.cpp)
+target_link_libraries(tajs_ui_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_ui_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME ui.retained_core COMMAND tajs_ui_test)

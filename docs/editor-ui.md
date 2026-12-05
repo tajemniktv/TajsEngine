@@ -1,10 +1,10 @@
 # Editor UI
 
-The Win64 editor uses native windows and controls with Catppuccin Frappé styling. Keep related properties visible together, name a command for what it does, and make the same action available wherever it is needed. The material inspector and save prompt apply the grouping and messaging patterns from Unity Editor Foundations. [Content organization](https://www.foundations.unity.com/patterns/content-organization) · [Errors and messaging](https://www.foundations.unity.com/patterns/errors-and-messaging) · [Windowing](https://www.foundations.unity.com/patterns/windowing)
+The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The workspace is drawn into the application window's D3D12 swap chain. File selection uses the Windows file picker.
 
 ## Design tokens and components
 
-`editor/editor_theme.h` owns the palette and reusable Win32 drawing functions.
+`engine/ui/tajs_ui.h` defines the palette and reusable theme tokens.
 
 | Token | Value | Use |
 | --- | --- | --- |
@@ -12,17 +12,16 @@ The Win64 editor uses native windows and controls with Catppuccin Frappé stylin
 | Field / border / selected | `#37384C` / `#424358` / `#54476F` | Inputs, separators, and pressed or highlighted rows |
 | Text / muted | `#C6D0F5` / `#A5ADCE` | Labels and secondary text |
 | Accent / live / warning | `#CA9EE6` / `#81C8BE` / `#EF9F76` | Primary actions and focus, live status, and warnings |
-| Type | Segoe UI Variable, 15 px body and headings, 17 px title | Regular body, semibold headings and title at 96 DPI |
-| Spacing | 4, 8, 16 px | Tight gaps, standard control padding, section spacing |
-| Control height / corner diameter | 28 / 12 px | Standard control geometry at 96 DPI |
+| Type | Segoe UI, 14 DIP body | Regular body and semibold headings |
+| Spacing and control height | 8 and 28 DIP | Standard control geometry |
 
-Use `theme::paint_button` for owner-drawn native buttons. The painter handles the states for primary, selected, pressed, focused, and disabled controls. Preserve native focus, Tab traversal, and keyboard activation when providing custom paint. Reserve dropdowns for choosing between options. Display editable values in labeled rows, with related rows in scrollable groups.
+Use the shared workspace button, numeric field, slider, and disclosure widgets. They handle focus, Tab traversal, and keyboard activation. Reserve dropdowns for choosing between options. Display editable values in labeled rows with scrollable groups.
 
-Use `ask_to_save` for an unsaved document or catalog. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel**, Escape, or closing the prompt keeps the current session. File pickers stay on the OS file-dialog path.
+Use the workspace save prompt for an unsaved document or catalog. **Save** completes the requested action only if saving succeeds, **Discard** proceeds without saving that scope, and **Cancel** or Escape keeps the current session.
 
 ## Commands and selection
 
-`editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win32 keys to those actions. Workspace accelerators, viewport shortcuts, buttons, and menus share the same action IDs. The workspace translates control notifications into events. The editing session dispatches them and owns the effect.
+`editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Global shortcuts, viewport shortcuts, buttons, menus, and semantic widget actions share the same action IDs. The editing session dispatches the events and owns their effects.
 
 The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current document. The directional light has its own selection state. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching scenes clears selection, and undo or redo restores the selection stored with the edit.
 
@@ -36,9 +35,9 @@ The axis marker in the lower left shows the camera's orientation in world space.
 
 Details shows **Transform**, **Dimensions** or **Scale**, and **Lighting** according to the selection. A selected surface exposes its material sections below the transform fields. Opening or closing a group is local UI state and leaves scene history intact.
 
-**Surface**, **Optics**, and **Textures** share a scrollable inspector. Normalized values such as roughness and metallic offer sliders alongside precise numeric input when there is room. Lavender labels mark overrides. Texture rows show the bound image and direct **Choose**, **Clear**, and **Reset** controls. Hover **Choose** to see the source path and UV channel for the current binding.
+**Surface**, **Optics**, and **Textures** share a scrollable inspector. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides. Texture bindings have direct **Choose**, **Clear**, and **Reset** controls.
 
-Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the native picker. For HDR colors, the swatch and picker use the current peak channel as the scale when it exceeds 1, so choosing a new tint retains the HDR range. Use the numeric fields to set absolute channel values. Distance fields follow the editor's units preference.
+Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the TajsUI color editor. The linear channels retain HDR values. Distance fields follow the editor's units preference.
 
 Numeric and color channel fields commit on Enter or focus loss and restore their last accepted value with Escape. Invalid values leave the document untouched and report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same scene publication and history path.
 
@@ -56,4 +55,4 @@ Use the **Layout** menu in the title bar to place the Outliner and Details in ei
 
 The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes, and missing counters appear as a dash. Frame timing and path sample progress remain in the viewport. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
-Dock rectangles and splitters belong to `workspace_layout`. The Outliner owns its controls, search, row drawing, and input translation. The workspace coordinates placement and forwards entity actions to the editing session. Workspace layout is saved with editor preferences and is independent of scene save and undo.
+Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. The Content drawer generates cached display thumbnails through a separate preview camera and lighting context. These previews do not use the scene renderer or reset its history. Workspace layout is saved with editor preferences independently of scene save and undo.
