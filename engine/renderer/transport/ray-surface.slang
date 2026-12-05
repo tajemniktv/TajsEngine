@@ -18,7 +18,7 @@ public float3 ray_surface_normalize(float3 vector, float3 fallback)
 {
     const float length_squared = dot(vector, vector);
     return isfinite(length_squared) && length_squared > 1e-20 ? vector * rsqrt(
-        length_squared) : fallback;
+            length_squared) : fallback;
 }
 
 float4 ray_surface_texture(uint binding, RayHit hit)
@@ -69,7 +69,7 @@ float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale)
         return normal;
     }
     const float3x3 local_to_world = transpose(float3x3(cofactor_x, cofactor_y,
-            cofactor_z)) / determinant;
+                    cofactor_z)) / determinant;
     const float3 edge_ab = mul(triangle.b - triangle.a, local_to_world);
     const float3 edge_ac = mul(triangle.c - triangle.a, local_to_world);
     float3 tangent =(edge_ab * ac.y - edge_ac * ab.y) / uv_determinant;
@@ -85,7 +85,7 @@ float3 ray_surface_map(RayHit hit, float3 normal, uint binding, float scale)
     float3 mapped = decode_material_normal(binding, ray_surface_texture(binding, hit).xyz);
     mapped.xy *= scale;
     return ray_surface_normalize(
-        tangent * mapped.x + cross_bitangent *(sign * mapped.y) + normal * mapped.z, normal);
+            tangent * mapped.x + cross_bitangent *(sign * mapped.y) + normal * mapped.z, normal);
 }
 
 public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
@@ -93,28 +93,28 @@ public RaySurfaceMaterial ray_surface_material(RayHit hit, float3 view)
     const RayGpuMaterial source = ray_materials[hit.instance];
     RaySurfaceMaterial material;
     const float3 color = saturate(source.color_opacity.rgb * ray_surface_texture(source.textures.x,
-            hit).rgb);
+                    hit).rgb);
     material.emission = max(source.emission_cutoff.rgb * ray_surface_texture(
-            source.emissive_sided.x, hit).rgb, 0.0);
+                    source.emissive_sided.x, hit).rgb, 0.0);
     const float2 packed = ray_surface_texture(source.textures.y, hit).gb;
     const float2 factors = saturate(source.material_factors.xy * packed);
     material.geometric_normal = dot(hit.geometric_normal,
-        view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
+            view) >= 0.0 ? hit.geometric_normal : -hit.geometric_normal;
     const float3 surface_normal = ray_surface_normal(hit, material.geometric_normal);
     float3 normal = ray_surface_map(hit, surface_normal, source.textures.z,
-        source.material_factors.z);
+            source.material_factors.z);
     if (dot(normal, view) <= 0.0 || dot(normal, material.geometric_normal) <= 0.0)
     {
         normal = material.geometric_normal;
     }
     float3 coat_normal = ray_surface_map(hit, surface_normal, source.layers.maps1.x,
-        source.layers.coat.w);
+            source.layers.coat.w);
     if (dot(coat_normal, view) <= 0.0 || dot(coat_normal, material.geometric_normal) <= 0.0)
     {
         coat_normal = material.geometric_normal;
     }
     material.pbr = evaluate_layers(source.layers, color, factors.x, factors.y, normal, coat_normal,
-        float4(hit.uv0, hit.uv1), true);
+            float4(hit.uv0, hit.uv1), true);
     if (material.pbr.unlit)
     {
         material.emission = color;
@@ -147,7 +147,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         float3 incident = light.radiance;
         float distance = 3.402823e38;
         if (light.kind != 0u && !local_light_incident(light, hit.position, direction, incident,
-                distance))
+                        distance))
         {
             continue;
         }

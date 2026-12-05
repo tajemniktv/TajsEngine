@@ -31,7 +31,7 @@ PathFrame path_frame(float3 normal)
 float3 path_local(PathFrame frame, float3 vector)
 {
     return float3(dot(frame.tangent, vector), dot(frame.bitangent, vector), dot(frame.normal,
-            vector));
+                    vector));
 }
 
 float3 path_world(PathFrame frame, float3 vector)
@@ -80,18 +80,18 @@ float path_remaining_dielectric(PbrSurface material, PathBoundary boundary)
 }
 
 void path_lobe_probabilities(PbrSurface material, PathBoundary boundary, float3 view,
-    out float probabilities[path_lobe_count])
+        out float probabilities[path_lobe_count])
 {
     const float nv = saturate(dot(material.normal, view));
     const float4 dielectric = pbr_dielectric(material);
     const float dielectric_share =(1.0 - material.metallic) * path_remaining_dielectric(material,
-        boundary);
+            boundary);
     const float diffuse_share = dielectric_share * pbr_dielectric_transmittance(dielectric, nv);
     probabilities[path_diffuse_reflection] = boundary.optical_only ? 0.0 :
     diffuse_share *(1.0 - material.diffuse_transmission) * path_luminance(material.base_color);
     probabilities[path_diffuse_transmission] = boundary.optical_only ? 0.0 :
     diffuse_share * material.diffuse_transmission * path_luminance(
-        material.diffuse_transmission_color);
+            material.diffuse_transmission_color);
     const float3 reflective = dielectric_share * pbr_fresnel(dielectric, nv) +
     material.metallic * pbr_fresnel(float4(material.base_color, 1.0), nv);
     // All nonzero lobes must retain positive proposal density even when the
@@ -123,8 +123,8 @@ void path_lobe_probabilities(PbrSurface material, PathBoundary boundary, float3 
 // Delta emitters arrive at a known direction, so use the sum of compatible
 // scattering lobes and leave the discrete equal-IOR event to continuation.
 public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
-    float3 geometric_normal,
-    float3 view, float3 outgoing)
+        float3 geometric_normal,
+        float3 view, float3 outgoing)
 {
     const PbrLobes lobes = pbr_evaluate_lobes(material, view, outgoing);
     const float gl = dot(geometric_normal, outgoing);
@@ -139,20 +139,20 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
     if (boundary.fraction > 0.0 && same_side)
     {
         const PathInterfaceEvaluation optical = path_evaluate_interface(boundary.interface_data,
-            pbr_dielectric(material), pbr_roughness_alpha(material.roughness), material.normal,
-            view, outgoing);
+                pbr_dielectric(material), pbr_roughness_alpha(material.roughness), material.normal,
+                view, outgoing);
         const float3 tint = dot(material.normal, outgoing) < 0.0 ?
         path_interface_tint(material, boundary) : float3(1.0);
         value += optical.scattering * tint * boundary.fraction * pbr_substrate_transmittance(
-            material, view, outgoing);
+                material, view, outgoing);
     }
     return value;
 }
 
 public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
-    float3 geometric_normal,
-    float3 view, float choice, float2 xi, float interface_event,
-    out float3 direction, out float3 weight, out bool refracts)
+        float3 geometric_normal,
+        float3 view, float choice, float2 xi, float interface_event,
+        out float3 direction, out float3 weight, out bool refracts)
 {
     direction = 0.0;
     weight = 0.0;
@@ -187,18 +187,18 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         case path_diffuse_transmission:
             back = selected == path_diffuse_transmission;
             direction = path_world(path_frame(back ? -material.normal : material.normal),
-                path_cosine_sample(xi));
+                    path_cosine_sample(xi));
             break;
         case path_gloss_reflection:
             direction = reflect(-view, path_visible_normal(material.normal, view, alpha, xi));
             break;
         case path_coat_reflection:
             direction = reflect(-view, path_visible_normal(material.coat_normal, view, coat_alpha,
-                    xi));
+                            xi));
             break;
         case path_sheen_reflection:
             direction = reflect(-view, path_world(path_frame(material.normal), pbr_sample_charlie(
-                        material.sheen_roughness, xi)));
+                                    material.sheen_roughness, xi)));
             break;
         case path_optical_interface:
             {
@@ -212,7 +212,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
             {
                 const float3 half_vector = path_visible_normal(material.normal, view, alpha, xi);
                 back = path_transmit_interface(boundary.interface_data, pbr_dielectric(material),
-                    material.normal, view, half_vector, interface_event, direction);
+                        material.normal, view, half_vector, interface_event, direction);
             }
             refracts = back;
             break;
@@ -225,14 +225,14 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     // Rejected microfacet samples contribute zero. Keep the original proposal
     // probability rather than resampling until an outgoing direction succeeds.
     if (!all(isfinite(
-                direction)) ||(back ?(nl >= 0.0 || gl >= 0.0) : gl <= 0.0) ||(selected == path_coat_reflection ? coat_nl <= 0.0 :(!back && nl <= 0.0)))
+                            direction)) ||(back ?(nl >= 0.0 || gl >= 0.0) : gl <= 0.0) ||(selected == path_coat_reflection ? coat_nl <= 0.0 :(!back && nl <= 0.0)))
     {
         return false;
     }
     if (optical_delta)
     {
         weight = path_interface_tint(material, boundary) * pbr_substrate_transmittance(material,
-            view, direction) *(boundary.fraction / probabilities[selected]);
+                view, direction) *(boundary.fraction / probabilities[selected]);
         return all(isfinite(weight));
     }
 
@@ -242,7 +242,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     if (boundary.fraction > 0.0 &&(nl > 0.0 || refracts))
     {
         optical = path_evaluate_interface(boundary.interface_data, pbr_dielectric(material), alpha,
-            material.normal, view, direction);
+                material.normal, view, direction);
     }
     float density;
     float3 contribution;
@@ -253,8 +253,8 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         density = refracts ? probabilities[path_optical_interface] * optical.density :
         probabilities[path_diffuse_transmission] *(-nl / pbr_pi);
         contribution = refracts ? optical.scattering * path_interface_tint(material,
-            boundary) *(boundary.fraction * pbr_substrate_transmittance(material, view,
-                direction)) : lobes.diffuse;
+                boundary) *(boundary.fraction * pbr_substrate_transmittance(material, view,
+                        direction)) : lobes.diffuse;
     }
     else
     {
@@ -268,14 +268,14 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         {
             density += probabilities[path_diffuse_reflection] *(nl / pbr_pi) +
             probabilities[path_gloss_reflection] * pbr_ggx_reflection_pdf(material.normal, view,
-                direction, alpha) +
+                    direction, alpha) +
             probabilities[path_sheen_reflection] * pbr_charlie_reflection_pdf(material.normal, view,
-                direction,
-                material.sheen_roughness);
+                    direction,
+                    material.sheen_roughness);
         }
         contribution =
         lobes.layers + optical.scattering *(boundary.fraction * pbr_substrate_transmittance(
-                material, view, direction));
+                        material, view, direction));
         if (!boundary.optical_only && nl > 0.0)
         {
             contribution += lobes.diffuse + lobes.metallic_reflection +

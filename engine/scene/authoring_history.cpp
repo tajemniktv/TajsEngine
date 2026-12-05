@@ -24,15 +24,6 @@ namespace tajs::scene
             }
         } // namespace
 
-    std::uint64_t AuthoringHistory::allocate_revision()
-        {
-        if (next_revision_ == std::numeric_limits <std::uint64_t>::max())
-            {
-            throw std::overflow_error("Authoring history revision exhausted.");
-            }
-        return next_revision_++;
-        }
-
     void AuthoringHistory::reset(AuthoringSnapshot & current, AuthoringSnapshot initial)
         {
         if (!initial . level)
@@ -42,12 +33,6 @@ namespace tajs::scene
         undo_ . clear();
         redo_ . clear();
         parked_ . clear();
-        }
-
-    const LevelDraft * AuthoringHistory::parked_level(assets::AssetId level) const
-        {
-        const auto found = parked_ . find(level);
-        return found == parked_ . end() ? nullptr : &found -> second;
         }
 
     void AuthoringHistory::visit(AuthoringSnapshot & current, AuthoringSnapshot next, const Prepare & prepare)
@@ -88,12 +73,10 @@ namespace tajs::scene
         current = std::move(next);
         }
 
-    void AuthoringHistory::finish_commit()
+    const LevelDraft * AuthoringHistory::parked_level(assets::AssetId level) const
         {
-        constexpr std::size_t history_limit = 64;
-        if (undo_ . size() > history_limit)
-            undo_ . pop_front();
-        redo_ . clear();
+        const auto found = parked_ . find(level);
+        return found == parked_ . end() ? nullptr : &found -> second;
         }
 
     void AuthoringHistory::commit(
@@ -184,5 +167,22 @@ namespace tajs::scene
         current                            = std::move(staged);
         from . pop_back();
         return true;
+        }
+
+    std::uint64_t AuthoringHistory::allocate_revision()
+        {
+        if (next_revision_ == std::numeric_limits <std::uint64_t>::max())
+            {
+            throw std::overflow_error("Authoring history revision exhausted.");
+            }
+        return next_revision_++;
+        }
+
+    void AuthoringHistory::finish_commit()
+        {
+        constexpr std::size_t history_limit = 64;
+        if (undo_ . size() > history_limit)
+            undo_ . pop_front();
+        redo_ . clear();
         }
     } // namespace tajs::scene

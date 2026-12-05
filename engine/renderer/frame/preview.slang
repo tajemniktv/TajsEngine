@@ -48,7 +48,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         }
         const uint color = hash_id(id.x ^ hash_id(id.y));
         return float4(0.18 + 0.82 * float3(color & 255u,(color >> 8u) & 255u,
-                (color >> 16u) & 255u) / 255.0, 1);
+                        (color >> 16u) & 255u) / 255.0, 1);
     }
     const float4 value = pass_input.SampleLevel(point_clamp, input.uv, 0);
     if (preview_mode == 6u)
@@ -74,7 +74,7 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
     if (preview_mode == 3)
     {
         const float3 normal_color = dot(value.xyz,
-            value.xyz) > 0.25 ? 0.5 + 0.5 * value.xyz : float3(0.0);
+                value.xyz) > 0.25 ? 0.5 + 0.5 * value.xyz : float3(0.0);
         return float4(normal_color, 1);
     }
     if (preview_mode == 5)

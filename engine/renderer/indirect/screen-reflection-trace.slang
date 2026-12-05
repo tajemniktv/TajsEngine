@@ -25,7 +25,7 @@ float2 reflection_screen_position(float4 clip, float2 dimensions)
 }
 
 public bool reflection_surface(int2 pixel, int2 dimensions, out float3 point,
-    out float4 normal_roughness)
+        out float4 normal_roughness)
 {
     point = 0.0;
     normal_roughness = 0.0;
@@ -167,7 +167,7 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         }
         const float3 hit = origin + hit_distance * direction;
         const float2 hit_screen = reflection_screen_position(mul(float4(hit, 1.0), view_projection),
-            image_extent);
+                image_extent);
         if (any(abs(hit_screen - sample_screen) > pixel_tolerance))
         {
             continue;
@@ -178,13 +178,13 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         float3 visible_point;
         float4 visible_geometry;
         if (!reflection_surface(hit_pixel, dimensions, visible_point, visible_geometry) ||
-            dot(visible_geometry.xyz, sample_geometry.xyz) < 0.92)
+                dot(visible_geometry.xyz, sample_geometry.xyz) < 0.92)
         {
             continue;
         }
         const float separation = abs(dot(visible_point - hit, visible_geometry.xyz));
         const float thickness = min(0.018, 0.36 * camera_clip_distances.x) + 0.0015 * length(
-            visible_point - camera_position.xyz);
+                visible_point - camera_position.xyz);
         if (separation >= thickness)
         {
             continue;
@@ -193,9 +193,9 @@ public float4 trace_screen_reflections(float4 position, Texture2D<float4> reflec
         const float2 sides = min(hit_screen, image_extent - hit_screen);
         const float edge_weight = smoothstep(1.0, 16.0, min(sides.x, sides.y));
         const float range_weight = 1.0 - smoothstep(0.72 * reflection_range, reflection_range,
-            hit_distance);
+                hit_distance);
         const float surface_weight = smoothstep(incidence_threshold, 0.25,
-            facing) *(1.0 - smoothstep(0.45 * thickness, thickness, separation));
+                facing) *(1.0 - smoothstep(0.45 * thickness, thickness, separation));
         const float confidence = smoothness * edge_weight * range_weight * surface_weight;
         if (confidence > 0.0)
         {

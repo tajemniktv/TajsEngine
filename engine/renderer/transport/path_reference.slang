@@ -64,7 +64,7 @@ PathMedium path_material_medium(PbrSurface material, uint instance, float ior)
 }
 
 float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
-    PathMedium incident_medium, PathMedium opposite_medium, float3 view, float bias)
+        PathMedium incident_medium, PathMedium opposite_medium, float3 view, float bias)
 {
     float3 result = 0.0;
     uint light_count, stride;
@@ -76,7 +76,7 @@ float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundar
         float3 incident = light.radiance;
         float distance = path_infinity;
         if (light.kind != 0u && !local_light_incident(light, hit.position, outgoing, incident,
-                distance))
+                        distance))
         {
             continue;
         }
@@ -88,25 +88,25 @@ float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundar
             continue;
         }
         const float3 response = path_evaluate_direct(material.pbr, boundary,
-            material.geometric_normal, view, outgoing);
+                material.geometric_normal, view, outgoing);
         if (!any(response > 0.0))
         {
             continue;
         }
         const float3 origin = hit.position +(material.geometric_normal * side + outgoing) * bias;
         if (light.shadows != 0u && ray_shadowed(origin, outgoing, 0.0, max(0.0,
-                    distance - 2.0 * bias)))
+                                distance - 2.0 * bias)))
         {
             continue;
         }
         result += response * incident * path_beer_filter(medium.attenuation_color,
-            medium.attenuation_distance, distance);
+                medium.attenuation_distance, distance);
     }
     return result;
 }
 
 float3 path_sample(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
-    uint bounce_limit, inout uint random_state)
+        uint bounce_limit, inout uint random_state)
 {
     float3 radiance = 0.0;
     float3 throughput = 1.0;
@@ -118,8 +118,8 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
     {
         RayHit hit;
         if (path_options.z == 0u ||
-            !ray_nearest(origin, direction, bounce == 0u ? primary_minimum : 0.0,
-                bounce == 0u ? primary_maximum : path_infinity, hit, true))
+                !ray_nearest(origin, direction, bounce == 0u ? primary_minimum : 0.0,
+                        bounce == 0u ? primary_maximum : path_infinity, hit, true))
         {
             if (medium_count == 0u)
             {
@@ -154,8 +154,8 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
             throughput[color_channel] = 3.0 * selected;
         }
         const float interface_ior = path_rgb_ior(max(1.0, material_ior),
-            closed ? material.pbr.dispersion : 0.0,
-            color_channel);
+                closed ? material.pbr.dispersion : 0.0,
+                color_channel);
         bool inside = tracked_boundary;
         if (exiting && !inside && transmits)
         {
@@ -166,7 +166,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
             // The camera can start inside a closed volume. The first back face
             // supplies the initial medium when its boundary is visible.
             PathMedium initial_medium = path_material_medium(material.pbr, hit.instance,
-                interface_ior);
+                    interface_ior);
             initial_medium.entered_optically = diffuse_fraction == 0.0;
             media[medium_count++] = initial_medium;
             inside = true;
@@ -174,7 +174,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         const PathMedium incident_medium =
         medium_count > 0u ? media[medium_count - 1u] : path_air();
         throughput *= path_beer_filter(incident_medium.attenuation_color,
-            incident_medium.attenuation_distance, hit.distance);
+                incident_medium.attenuation_distance, hit.distance);
         radiance += throughput * material.emission;
         if (material.pbr.unlit)
         {
@@ -190,7 +190,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         // the thickness map is for the raster estimate, not path distances.
         PathMedium opposite_medium =
         inside ?(medium_count > 1u ? media[medium_count - 2u] : path_air()) :(closed && transmits ? path_material_medium(
-                material.pbr, hit.instance, interface_ior) : incident_medium);
+                        material.pbr, hit.instance, interface_ior) : incident_medium);
         boundary.interface_data =
         {
             incident_medium.ior, inside ? opposite_medium.ior : interface_ior, material_ior, !closed
@@ -202,9 +202,10 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         // Delta lights are sampled explicitly. Emissive triangles and the
         // environment are reached by BSDF sampling.
         radiance += throughput *(boundary.fraction == 0.0 && medium_count == 0u && !(closed && transmits) ?
-            ray_surface_direct(hit, material, view, bias) :
-            path_direct_lighting(hit, material, boundary, incident_medium, opposite_medium, view,
-                bias));
+                ray_surface_direct(hit, material, view, bias) :
+                path_direct_lighting(hit, material, boundary, incident_medium, opposite_medium,
+                        view,
+                        bias));
         if (bounce + 1u == bounce_limit)
         {
             break;
@@ -217,7 +218,8 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         const float sample_y = path_random(random_state);
         const float interface_event = boundary.fraction > 0.0 ? path_random(random_state) : 0.0;
         if (!path_scatter_surface(material.pbr, boundary, material.geometric_normal, view, choice,
-                float2(sample_x, sample_y), interface_event, continuation, weight, refracts))
+                        float2(sample_x, sample_y), interface_event, continuation, weight,
+                        refracts))
         {
             break;
         }
@@ -279,8 +281,8 @@ float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV
     const float3 direction = ray / ray_length;
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
     const float3 sample = path_sample(camera_position.xyz, direction,
-        camera_clip_distances.x * ray_length,
-        camera_clip_distances.y * ray_length, bounce_limit, random_state);
+            camera_clip_distances.x * ray_length,
+            camera_clip_distances.y * ray_length, bounce_limit, random_state);
     if (sample_index == 0u)
     {
         return float4(sample, 1.0);

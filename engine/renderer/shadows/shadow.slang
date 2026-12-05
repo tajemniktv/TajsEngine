@@ -37,7 +37,7 @@ float2 receiver_depth_gradient(float3 location)
         return 0.0;
     }
     return clamp(float2(dy.y * dx.z - dx.y * dy.z, dx.x * dy.z - dy.x * dx.z) / determinant, -8.0,
-        8.0);
+            8.0);
 }
 
 float shadow_compare(float3 location, float2 depth_gradient, int2 offset, int2 size)
@@ -67,7 +67,7 @@ float HardVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
         return 0.0;
     }
     return outside_map(location) ? 1.0 : shadow_compare(location, depth_gradient, int2(0, 0), int2(
-            width, height));
+                    width, height));
 }
 
 float FilteredVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
@@ -93,7 +93,7 @@ float FilteredVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_T
         [unroll] for (int x = -2; x <= 2; ++x)
         {
             visibility += shadow_compare(location, depth_gradient, int2(round(float2(x,
-                            y) * filter_scale)), size);
+                                            y) * filter_scale)), size);
         }
     }
     return visibility / 25.0;

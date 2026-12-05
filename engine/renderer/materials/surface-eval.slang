@@ -14,8 +14,8 @@ public void require_coverage(Surface input, bool front_face)
     }
     const float cutoff = input.emission_cutoff.w;
     if (cutoff > 0.0 &&
-        sample_alpha(input.textures.x, texture_uv(input.textures.x,
-                input.uv)) * input.color_opacity.w < cutoff)
+            sample_alpha(input.textures.x, texture_uv(input.textures.x,
+                            input.uv)) * input.color_opacity.w < cutoff)
     {
         discard;
     }
@@ -40,7 +40,7 @@ public float3 material_geometric_normal(Surface input, bool front_face)
 }
 
 float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
-    bool use_supplied_tangent)
+        bool use_supplied_tangent)
 {
     if (binding == 0u)
     {
@@ -83,13 +83,13 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
 public float3 shading_normal(Surface input, bool front_face)
 {
     return mapped_normal(input, material_geometric_normal(input, front_face), input.textures.z,
-        input.material_factors.z, true);
+            input.material_factors.z, true);
 }
 
 public float2 roughness_metallic(Surface input)
 {
     const float4 packed = sample_material_texture(input.textures.y, texture_uv(input.textures.y,
-            input.uv));
+                    input.uv));
     return saturate(input.material_factors.xy * packed.gb);
 }
 
@@ -102,16 +102,16 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face)
     material.roughness = parameters.x;
     material.metallic = parameters.y;
     material.ao = lerp(1.0, sample_material_texture(input.textures.w, texture_uv(input.textures.w,
-                input.uv)).r,
-        input.material_factors.w);
+                            input.uv)).r,
+            input.material_factors.w);
     material.emission = input.emission_cutoff.xyz *
         sample_material_texture(input.emissive_sided.x, texture_uv(input.emissive_sided.x,
-            input.uv)).rgb;
+                    input.uv)).rgb;
     material.normal = shading_normal(input, front_face);
     const float3 coat_normal = mapped_normal(input, material_geometric_normal(input, front_face),
-        input.maps1.x, input.coat.w, false);
+            input.maps1.x, input.coat.w, false);
     material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness,
-        material.metallic,
-        material.normal, coat_normal, input.uv, false);
+            material.metallic,
+            material.normal, coat_normal, input.uv, false);
     return material;
 }

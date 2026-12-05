@@ -32,8 +32,8 @@ bool camera_visible(Bounds box)
     {
         float4 plane = planes[i];
         float4 support = float4(plane.x < 0 ? box.minimum.x : box.maximum.x,
-            plane.y < 0 ? box.minimum.y : box.maximum.y,
-            plane.z < 0 ? box.minimum.z : box.maximum.z, 1.0);
+                plane.y < 0 ? box.minimum.y : box.maximum.y,
+                plane.z < 0 ? box.minimum.z : box.maximum.z, 1.0);
         float tolerance = 1e-6 * dot(abs(plane), abs(support));
         if (dot(plane, support) < -tolerance)
         {
@@ -51,7 +51,7 @@ void copy_instance(uint source, uint destination)
     for (; offset + 16 <= instance_stride; offset += 16)
     {
         visible_instances.Store4(destination_bytes + offset, instances.Load4(
-                source_bytes + offset));
+                        source_bytes + offset));
     }
     for (; offset < instance_stride; offset += 4)
     {
@@ -94,7 +94,7 @@ void CullInstances(uint3 group : SV_GroupID, uint lane : SV_GroupIndex)
         if (visible)
         {
             uint prefix = word == 0 ? countbits(lower &(bit - 1)) : countbits(lower) + countbits(
-                upper &(bit - 1));
+                    upper &(bit - 1));
             copy_instance(source, batch.first + visible_count + prefix);
         }
         visible_count += countbits(lower) + countbits(upper);

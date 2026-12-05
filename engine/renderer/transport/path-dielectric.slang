@@ -49,17 +49,17 @@ float3 path_boundary_fresnel(PathInterface boundary, float4 dielectric, float co
     const float material_f0 = material_ratio * material_ratio;
     const float grazing = material_f0 > 0.0 ? dielectric.a : 1.0;
     const float3 f0 = material_f0 > 0.0 ? dielectric.rgb *(interface_f0 / material_f0) : float3(
-        interface_f0);
+            interface_f0);
     const float angular = saturate((physical - interface_f0) / max(1.0 - interface_f0, 1e-20));
     return lerp(clamp(f0, 0.0, grazing), float3(grazing), angular);
 }
 
 public bool path_transmit_interface(PathInterface boundary, float4 dielectric, float3 normal,
-    float3 view,
-    float3 half_vector, float event, out float3 direction)
+        float3 view,
+        float3 half_vector, float event, out float3 direction)
 {
     const float probability = path_max_channel(path_boundary_fresnel(boundary, dielectric,
-            saturate(dot(view, half_vector))));
+                    saturate(dot(view, half_vector))));
     if (event >= probability)
     {
         direction = boundary.thin ? reflect(reflect(-view, half_vector), normal)
@@ -74,8 +74,8 @@ public bool path_transmit_interface(PathInterface boundary, float4 dielectric, f
 // thin transmission share a Jacobian. A closed boundary uses the refracted
 // half vector and the additional eta factor for radiance.
 public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, float4 dielectric,
-    float alpha,
-    float3 normal, float3 view, float3 outgoing)
+        float alpha,
+        float3 normal, float3 view, float3 outgoing)
 {
     PathInterfaceEvaluation result =
     {};
@@ -95,7 +95,7 @@ public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, f
         return result;
     }
     const float3 half_vector = half_sum *(dot(normal, half_sum) < 0.0 ? -rsqrt(half_length_squared)
-        : rsqrt(half_length_squared));
+            : rsqrt(half_length_squared));
     const float vh = dot(view, half_vector);
     const float lh = dot(light, half_vector);
     const float nh = saturate(dot(normal, half_vector));
@@ -122,7 +122,7 @@ public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, f
         const float denominator = lh + vh / eta;
         const float jacobian = abs(lh) / max(denominator * denominator, 1e-30);
         result.scattering =(1.0 - reflection_probability) * d_v *(4.0 * vh * jacobian * abs(
-                nl) /(eta * eta));
+                        nl) /(eta * eta));
         result.density = normal_pdf *(1.0 - reflection_probability) * jacobian;
     }
     return result;

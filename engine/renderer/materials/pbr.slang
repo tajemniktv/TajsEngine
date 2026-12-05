@@ -209,15 +209,15 @@ float charlie_albedo_cell(uint3 row, uint column)
 public float pbr_sheen_albedo(float cosine, float roughness)
 {
     const float2 lookup = saturate(float2((sqrt(saturate(cosine)) - 0.01) / 0.99,
-            (roughness - 0.07) / 0.93)) * 11.0;
+                    (roughness - 0.07) / 0.93)) * 11.0;
     const uint2 cell = min(uint2(lookup), uint2(10));
     const float2 blend = lookup - float2(cell);
     const uint3 top = charlie_albedo_row(cell.y);
     const uint3 bottom = charlie_albedo_row(cell.y + 1u);
     return lerp(lerp(charlie_albedo_cell(top, cell.x), charlie_albedo_cell(top, cell.x + 1u),
-            blend.x),
-        lerp(charlie_albedo_cell(bottom, cell.x), charlie_albedo_cell(bottom, cell.x + 1u),
-            blend.x), blend.y);
+                    blend.x),
+            lerp(charlie_albedo_cell(bottom, cell.x), charlie_albedo_cell(bottom, cell.x + 1u),
+                    blend.x), blend.y);
 }
 
 float charlie_lambda_fit(float cosine, float4 fit, float offset)
@@ -238,7 +238,7 @@ float charlie_cosine_visibility(float nv, float nl, float roughness)
     const float alpha = max(roughness, 0.07) * max(roughness, 0.07);
     const float shape =(1.0 - alpha) *(1.0 - alpha);
     const float4 fit = lerp(float4(21.5473, 3.82987, 0.19823, -1.97760),
-        float4(25.3245, 3.32435, 0.16801, -1.27393), shape);
+            float4(25.3245, 3.32435, 0.16801, -1.27393), shape);
     const float offset = lerp(-4.32054, -4.85967, shape);
     const float midpoint = charlie_lambda_fit(0.5, fit, offset);
     const float masking = 1.0 + charlie_lambda(nv, fit, offset, midpoint) +
@@ -265,9 +265,9 @@ public float pbr_substrate_transmittance(PbrSurface surface, float3 view, float3
     if (sheen > 0.0)
     {
         const float view_albedo = pbr_sheen_albedo(abs(dot(surface.normal, view)),
-            surface.sheen_roughness);
+                surface.sheen_roughness);
         const float light_albedo = pbr_sheen_albedo(abs(dot(surface.normal, outgoing)),
-            surface.sheen_roughness);
+                surface.sheen_roughness);
         weight *= 1.0 - sheen * max(view_albedo, light_albedo);
     }
     return weight;
@@ -285,7 +285,7 @@ float3 ggx_reflection(float4 reflectance, float alpha, float3 n, float3 v, float
     }
     const float3 h = half_sum * rsqrt(length_squared);
     return pbr_fresnel(reflectance, dot(v, h)) *(pbr_ggx_distribution(saturate(dot(n, h)),
-            alpha) * pbr_ggx_visibility(nv, nl, alpha) * nl);
+                    alpha) * pbr_ggx_visibility(nv, nl, alpha) * nl);
 }
 
 public struct PbrLobes
@@ -321,7 +321,7 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
                                        pbr_dielectric_transmittance(dielectric, abs(nl));
         lobes.diffuse =
         diffuse_albedo *(substrate_diffuse * substrate_weight * interface_weight * abs(
-                nl) / pbr_pi);
+                        nl) / pbr_pi);
         const float3 half_sum = view + outgoing;
         const float half_squared = dot(half_sum, half_sum);
         if (nl > 0.0 && half_squared > 1.0e-20)
@@ -330,15 +330,15 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
             const float nh = saturate(dot(surface.normal, h));
             const float vh = dot(view, h);
             const float reflection = pbr_ggx_distribution(nh, alpha) * pbr_ggx_visibility(nv, nl,
-                alpha) *(nl * substrate_weight);
+                    alpha) *(nl * substrate_weight);
             lobes.dielectric_reflection = pbr_fresnel(dielectric,
-                vh) *((1.0 - surface.metallic) * reflection);
+                    vh) *((1.0 - surface.metallic) * reflection);
             lobes.metallic_reflection = pbr_fresnel(float4(surface.base_color, 1.0),
-                vh) *(surface.metallic * reflection);
+                    vh) *(surface.metallic * reflection);
             if (pbr_max_component(surface.sheen_color) > 0.0)
             {
                 lobes.layers = surface.sheen_color *(charlie_distribution(nh,
-                        surface.sheen_roughness) *
+                                surface.sheen_roughness) *
                      charlie_cosine_visibility(nv, saturate(nl), surface.sheen_roughness) *
                      coat_crossing_weight(surface, view, outgoing));
             }
@@ -347,8 +347,8 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
     if (surface.coat > 0.0)
     {
         lobes.layers += surface.coat * ggx_reflection(float4(float3(pbr_dielectric_f0), 1.0),
-            pbr_roughness_alpha(surface.coat_roughness),
-            surface.coat_normal, view, outgoing);
+                pbr_roughness_alpha(surface.coat_roughness),
+                surface.coat_normal, view, outgoing);
     }
     return lobes;
 }
@@ -364,7 +364,7 @@ public float3 pbr_evaluate(PbrSurface surface, float3 view, float3 outgoing)
 public float3 pbr_environment_specular(float4 reflectance, float nv, float roughness)
 {
     const float4 fit = clamp(roughness, pbr_min_roughness, 1.0) * float4(-1.0, -0.0275, -0.572,
-        0.022) +
+            0.022) +
     float4(1.0, 0.0425, 1.04, -0.04);
     const float a004 = min(fit.x * fit.x, exp2(-9.28 * saturate(nv))) * fit.x + fit.y;
     const float2 integrated = float2(-1.04, 1.04) * a004 + fit.zw;
@@ -379,7 +379,7 @@ float3 hemispherical_irradiance(float3 direction, float3 ground, float3 sky)
 float3 hemispherical_reflection(float3 direction, float roughness, float3 ground, float3 sky)
 {
     const float fraction = lerp(saturate(0.5 + 0.5 * direction.y), 0.5, pbr_roughness_alpha(
-            roughness));
+                    roughness));
     return lerp(ground, sky, fraction);
 }
 
@@ -399,12 +399,12 @@ public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, 
         const float3 incoming = hemispherical_irradiance(surface.normal, ground, sky);
         const float3 reverse = hemispherical_irradiance(-surface.normal, ground, sky);
         const float3 reflected = hemispherical_reflection(reflect(-view, surface.normal),
-            surface.roughness, ground, sky);
+                surface.roughness, ground, sky);
         const float diffuse_weight =(1.0 - surface.metallic) *(1.0 - surface.transmission) *
                                      pbr_dielectric_transmittance(dielectric, nv) *
                                      pbr_dielectric_average_transmittance(dielectric);
         base = lerp(surface.base_color * incoming, surface.diffuse_transmission_color * reverse,
-            surface.diffuse_transmission) * diffuse_weight +
+                surface.diffuse_transmission) * diffuse_weight +
         reflected * pbr_environment_specular(pbr_reflectance(surface), nv, surface.roughness);
         if (pbr_max_component(surface.sheen_color) > 0.0)
         {
@@ -415,16 +415,16 @@ public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, 
     }
     // In the procedural environment the incoming coat crossing is unresolved.
     const float coat_weight = pbr_coat_transmittance(surface.coat,
-        nc) *(1.0 - surface.coat *(pbr_dielectric_f0 +(1.0 - pbr_dielectric_f0) / 21.0));
+            nc) *(1.0 - surface.coat *(pbr_dielectric_f0 +(1.0 - pbr_dielectric_f0) / 21.0));
     float3 result =(base + sheen) * coat_weight;
     if (surface.coat > 0.0 && nc > 0.0)
     {
         const float3 light = hemispherical_reflection(reflect(-view, surface.coat_normal),
-            surface.coat_roughness,
-            ground, sky);
+                surface.coat_roughness,
+                ground, sky);
         result += surface.coat * light * pbr_environment_specular(float4(float3(pbr_dielectric_f0),
-                1.0),
-            nc, surface.coat_roughness);
+                        1.0),
+                nc, surface.coat_roughness);
     }
     return result;
 }

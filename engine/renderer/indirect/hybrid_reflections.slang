@@ -17,7 +17,7 @@ float3 reflected_surface_radiance(RayHit hit, float3 view)
         return material.emission;
     }
     return material.emission + ray_surface_direct(hit, material, view) + material_environment(
-        material.pbr, view);
+            material.pbr, view);
 }
 
 float4 HybridReflections(float4 position : SV_Position) : SV_Target0
@@ -56,8 +56,8 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
         return screen;
     }
     const float3 geometric = ray_surface_normalize(reflection_geometric_normal.Load(int3(pixel,
-                0)).xyz,
-        geometry.xyz);
+                            0)).xyz,
+            geometry.xyz);
     const float3 direction = reflect(-view, geometry.xyz);
     const float hemisphere = dot(direction, geometric);
     if (hemisphere <= 0.0)
@@ -74,7 +74,7 @@ float4 HybridReflections(float4 position : SV_Position) : SV_Target0
     }
 
     const float range_fade = 1.0 - smoothstep(0.72 * reflection_distance, reflection_distance,
-        hit.distance);
+            hit.distance);
     const float world_weight = max(smoothness - screen.a, 0.0) * world_gate * range_fade *
                                smoothstep(0.0, 0.08, hemisphere);
     if (world_weight <= 0.0)

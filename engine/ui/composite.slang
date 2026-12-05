@@ -29,7 +29,7 @@ Varyings UiCompositeVertex(Vertex vertex)
     return
     {
         float4(vertex.position, 0,
-            1), vertex.uv, vertex.color, vertex.mode, vertex.shape, vertex.stroke, vertex.corner
+                1), vertex.uv, vertex.color, vertex.mode, vertex.shape, vertex.stroke, vertex.corner
     };
 }
 
@@ -54,7 +54,7 @@ float4 UiCompositePixel(Varyings input) : SV_Target0
         {
             float3 rgb = saturate(texel.rgb);
             texel.rgb = lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308,
-                    rgb));
+                            rgb));
         }
         if (input.shape.z > 0)
         {
@@ -74,7 +74,7 @@ float4 UiCompositePixel(Varyings input) : SV_Target0
         // Fill and stroke cover separate parts of the same pixel.
         float opacity = fillAlpha + strokeAlpha;
         return float4((input.color.rgb * fillAlpha + input.stroke.rgb * strokeAlpha) / max(opacity,
-                0.00001), opacity);
+                        0.00001), opacity);
     }
     return input.color;
 }

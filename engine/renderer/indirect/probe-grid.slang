@@ -29,8 +29,8 @@ float4 probe_lobe(uint3 cell, uint axis)
 float4 probe_directional_lobes(uint3 cell, float3 direction)
 {
     const uint3 axis = uint3(direction.x < 0.0 ? 1u : 0u,
-        direction.y < 0.0 ? 3u : 2u,
-        direction.z < 0.0 ? 5u : 4u);
+            direction.y < 0.0 ? 3u : 2u,
+            direction.z < 0.0 ? 5u : 4u);
     const float3 weights = direction * direction;
     return probe_lobe(cell, axis.x) * weights.x +
     probe_lobe(cell, axis.y) * weights.y +
@@ -42,8 +42,8 @@ public float3 probe_irradiance(float3 world, float3 geometric_normal)
 {
     const float normal_squared = dot(geometric_normal, geometric_normal);
     if (!probe_grid_valid() || !all(isfinite(world)) ||
-        !isfinite(probe_controls.y) || probe_controls.y <= 0.0 ||
-        !isfinite(normal_squared) || normal_squared < 1e-12)
+            !isfinite(probe_controls.y) || probe_controls.y <= 0.0 ||
+            !isfinite(normal_squared) || normal_squared < 1e-12)
     {
         return 0.0;
     }
@@ -84,7 +84,7 @@ public float3 probe_irradiance(float3 world, float3 geometric_normal)
         const float3 to_probe = probe_position - world;
         const float distance_squared = dot(to_probe, to_probe);
         const float facing = distance_squared > 1e-12 ? dot(normal, to_probe) * rsqrt(
-            distance_squared) : 1.0;
+                distance_squared) : 1.0;
         const float weight = trilinear * smoothstep(-0.2, 0.25, facing);
         if (weight <= 0.0)
         {
@@ -94,9 +94,9 @@ public float3 probe_irradiance(float3 world, float3 geometric_normal)
         const float distance = length(offset);
         const float3 probe_to_surface = distance > 1e-6 ? offset / distance : -normal;
         const float visibility_distance = probe_directional_lobes(cell,
-            probe_to_surface).a * probe_controls.x;
+                probe_to_surface).a * probe_controls.x;
         const float visibility = 1.0 - smoothstep(visibility_distance + 0.03 * spacing,
-            visibility_distance + 0.25 * spacing, distance);
+                visibility_distance + 0.25 * spacing, distance);
         sum += probe_directional_lobes(cell, normal).rgb *(weight * visibility);
         // A set of occluded probes should go dark even if a little trilinear weight survives.
         weights += weight;

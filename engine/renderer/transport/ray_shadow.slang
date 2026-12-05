@@ -22,7 +22,7 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
         return 0.0;
     }
     const float4 homogeneous = mul(float4(uv * float2(2, -2) + float2(-1, 1), depth, 1),
-        inverse_view_projection);
+            inverse_view_projection);
     const float3 world = homogeneous.xyz / homogeneous.w;
     const float bias = world_ray_bias(world);
     const float3 origin = world +(normal + direction) * bias;

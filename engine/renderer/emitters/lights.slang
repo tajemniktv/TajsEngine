@@ -17,7 +17,7 @@ public struct AnalyticLight
 public StructuredBuffer<AnalyticLight> scene_lights : register(t116);
 
 public bool local_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
-    out float3 incident, out float distance)
+        out float3 incident, out float distance)
 {
     const float3 separation = light.position - world;
     const float distance_squared = dot(separation, separation);
@@ -37,7 +37,7 @@ public bool local_light_incident(AnalyticLight light, float3 world, out float3 d
     {
         const float cosine = dot(-direction_to_emitter, light.direction);
         const float cone = saturate((cosine - light.outer_cosine) / max(1e-6,
-                light.inner_cosine - light.outer_cosine));
+                        light.inner_cosine - light.outer_cosine));
         profile *= cone * cone *(3.0 - 2.0 * cone);
     }
     // A candela at one meter delivers one lux to a perpendicular receiver.

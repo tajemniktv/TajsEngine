@@ -38,11 +38,11 @@ float SoftVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
     // The standalone light camera is orthographic. Each xyz column is a
     // world-space projection axis scaled by its change in clip units per meter.
     const float3 clip_x = float3(light_view_projection[0] [0], light_view_projection[1] [0],
-        light_view_projection[2] [0]);
+            light_view_projection[2] [0]);
     const float3 clip_y = float3(light_view_projection[0] [1], light_view_projection[1] [1],
-        light_view_projection[2] [1]);
+            light_view_projection[2] [1]);
     const float3 clip_z = float3(light_view_projection[0] [2], light_view_projection[1] [2],
-        light_view_projection[2] [2]);
+            light_view_projection[2] [2]);
     const float3 world_per_clip_x = clip_x / dot(clip_x, clip_x);
     const float3 world_per_clip_y = clip_y / dot(clip_y, clip_y);
     const float3 world_per_depth = clip_z / dot(clip_z, clip_z);
@@ -59,7 +59,7 @@ float SoftVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
     // The projected receiver plane has linear depth in shadow-map UV space.
     // Evaluate it at each sampled texel center even when the penumbra is wide.
     const float2 tangent_plane = float2(dot(normal, world_per_clip_x), -dot(normal,
-            world_per_clip_y));
+                    world_per_clip_y));
     const float depth_plane = dot(normal, world_per_depth);
     float2 gradient = 0.0;
     if (abs(depth_plane) > 1e-4 * max(abs(tangent_plane.x), abs(tangent_plane.y)))
@@ -96,7 +96,7 @@ float SoftVisibility(Surface input, bool front_face : SV_IsFrontFace) : SV_Targe
     }
 
     const float filter_step = clamp(blocker_gap * radius_per_depth / float(blockers), 1.0,
-        max_radius_texels) * 0.5;
+            max_radius_texels) * 0.5;
     float visibility = 0.0;
     [unroll] for (int y = -2; y <= 2; ++y)
     {

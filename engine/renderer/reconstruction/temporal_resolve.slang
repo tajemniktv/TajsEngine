@@ -41,7 +41,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     const uint2 entity = current_entity.Load(int3(pixel, 0));
     output.surface = uint4(asuint(depth), entity, 0u);
     if (!(temporal_controls.x > 0.0) || !geometry_depth(depth) ||
-        !any(entity != 0u) || !all(isfinite(output.color.rgb)))
+            !any(entity != 0u) || !all(isfinite(output.color.rgb)))
     {
         return output;
     }
@@ -49,7 +49,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     const float4 motion = current_motion.Load(int3(pixel, 0));
     const float2 reprojection = uv + motion.xy;
     if (!(motion.w > 0.0) || !all(isfinite(motion)) || !geometry_depth(motion.z) ||
-        any(reprojection < 0.0) || any(reprojection >= 1.0))
+            any(reprojection < 0.0) || any(reprojection >= 1.0))
     {
         return output;
     }
@@ -84,7 +84,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             const uint4 surface = previous_surface.Load(int3(tap, 0));
             const float tap_depth = asfloat(surface.x);
             if (any(surface.yz != entity) || !geometry_depth(tap_depth) || abs(
-                    tap_depth - motion.z) > tolerance)
+                            tap_depth - motion.z) > tolerance)
             {
                 continue;
             }
@@ -120,7 +120,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             }
             const float tap_depth = current_depth.Load(int3(tap, 0));
             if (any(current_entity.Load(int3(tap, 0)) != entity) ||
-                !geometry_depth(tap_depth) || abs(tap_depth - depth) > neighbor_tolerance)
+                    !geometry_depth(tap_depth) || abs(tap_depth - depth) > neighbor_tolerance)
             {
                 continue;
             }

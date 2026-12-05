@@ -38,7 +38,7 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
     float3 ambient = material_environment(material.pbr, view);
     const float3 geometric_normal = material_geometric_normal(input, front_face);
     const float3 probe_diffuse = material_diffuse_tint(material.pbr, view) * probe_irradiance(
-        input.world, geometric_normal);
+            input.world, geometric_normal);
     if (show_probe_diffuse != 0u)
     {
         return float4(probe_diffuse, 1.0);
@@ -46,7 +46,7 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
     if (probe_dimensions.w != 0u)
     {
         ambient = max(0.0, ambient - material_environment_diffuse(material.pbr,
-                view)) + probe_diffuse;
+                        view)) + probe_diffuse;
     }
 
     const float visibility = pass_input.Load(pixel).r;
@@ -57,16 +57,16 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
     const float bias = world_ray_bias(input.world);
     float directional_visibility = visibility;
     if (material.pbr.diffuse_transmission > 0.0 && dot(geometric_normal,
-            direction_to_light.xyz) < 0.0)
+                    direction_to_light.xyz) < 0.0)
     {
         directional_visibility = trace_local_shadows == 0u ||
         !ray_shadowed(input.world +(direction_to_light.xyz - geometric_normal) * bias,
-            direction_to_light.xyz, 0.0, 3.402823e38) ? 1.0 : 0.0;
+                direction_to_light.xyz, 0.0, 3.402823e38) ? 1.0 : 0.0;
     }
     const float3 sun_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
     material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
     float3 direct = pbr_evaluate(material.pbr, view,
-        direction_to_light.xyz) * sun_radiance * directional_visibility * sun_filter;
+            direction_to_light.xyz) * sun_radiance * directional_visibility * sun_filter;
     [loop] for (uint index = 1; index < count; ++index)
     {
         const AnalyticLight light = scene_lights[index];
@@ -86,20 +86,20 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target
             }
             const bool occluded = trace_local_shadows != 0u && light.shadows != 0u &&
             ray_shadowed(input.world +(side * geometric_normal + direction) * bias,
-                direction, 0.0, max(0.0, distance - 2.0 * bias));
+                    direction, 0.0, max(0.0, distance - 2.0 * bias));
             if (!occluded)
             {
                 const float local_visibility = raster_local_shadows != 0u ?
                 raster_local_visibility(light, input.world, side * geometric_normal,
-                    filter_local_shadows) : 1.0;
+                        filter_local_shadows) : 1.0;
                 const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr,
-                    direction) : float3(1.0);
+                        direction) : float3(1.0);
                 direct += response * incident * local_visibility * slab_filter;
             }
         }
     }
     const float emission_weight = pbr_coat_transmittance(material.pbr.coat, dot(
-            material.pbr.coat_normal, view));
+                    material.pbr.coat_normal, view));
     return float4(ambient *(material.ao * openness) + direct + material.emission * emission_weight,
-        1);
+            1);
 }

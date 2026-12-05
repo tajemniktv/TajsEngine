@@ -25,7 +25,7 @@ uint local_shadow_point_face(float3 separation)
 }
 
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
-    uint filtered)
+        uint filtered)
 {
     if (light.shadow_slice == 0xffffffffu ||(light.kind != 1u && light.kind != 2u))
     {
@@ -38,7 +38,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         return 1.0;
     }
     const uint slice = light.shadow_slice +(light.kind == 1u ? local_shadow_point_face(
-            separation) : 0u);
+                    separation) : 0u);
     uint width, height, layers;
     local_shadow_depth.GetDimensions(width, height, layers);
     if (slice >= layers || width == 0u || height == 0u)
@@ -53,7 +53,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         return 1.0;
     }
     const float3 clip_x = float3(view_projection[0] [0], view_projection[1] [0],
-        view_projection[2] [0]);
+            view_projection[2] [0]);
     const float world_texel =(2.0 * clip.w) /(length(clip_x) * float(width));
     const float3 toward_light = -separation / distance;
     const float facing = saturate(dot(normal, toward_light));
@@ -62,7 +62,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     world + world_texel *(0.2 * toward_light +(0.2 + 0.55 *(1.0 - facing)) * normal);
     const float4 biased_clip = mul(float4(receiver, 1.0), view_projection);
     if (biased_clip.w <= 0.0 || biased_clip.z < 0.0 || biased_clip.z > biased_clip.w || any(abs(
-                biased_clip.xy) > biased_clip.w))
+                            biased_clip.xy) > biased_clip.w))
     {
         return 1.0;
     }
@@ -82,7 +82,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         {
             const int2 tap = clamp(center + int2(x, y), int2(0), size - 1);
             visible += receiver_depth <= local_shadow_depth.Load(int4(tap, int(slice),
-                    0)) ? 1.0 : 0.0;
+                            0)) ? 1.0 : 0.0;
         }
     }
     return visible / 9.0;

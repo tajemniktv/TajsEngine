@@ -95,8 +95,8 @@ RaySegment ray_segment(float3 origin, float3 direction, float minimum)
     ray.origin = origin;
     ray.direction = direction;
     ray.inverse_direction = float3(direction.x == 0.0 ? 0.0 : rcp(direction.x),
-        direction.y == 0.0 ? 0.0 : rcp(direction.y),
-        direction.z == 0.0 ? 0.0 : rcp(direction.z));
+            direction.y == 0.0 ? 0.0 : rcp(direction.y),
+            direction.z == 0.0 ? 0.0 : rcp(direction.z));
     ray.minimum = minimum;
     return ray;
 }
@@ -126,8 +126,8 @@ bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out f
 }
 
 void ray_queue_children(RaySegment ray, RayBvhNode parent, StructuredBuffer<RayBvhNode> nodes,
-    float maximum,
-    inout uint pending, inout RayWork stack[ray_stack_size])
+        float maximum,
+        inout uint pending, inout RayWork stack[ray_stack_size])
 {
     const uint left = parent.left_or_first;
     const uint right = parent.right_or_count;
@@ -181,9 +181,9 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics)
 }
 
 bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material,
-    float maximum,
-    bool reverse_sidedness, bool optical_boundaries,
-    out float distance, out float2 barycentrics, out bool front_face)
+        float maximum,
+        bool reverse_sidedness, bool optical_boundaries,
+        out float distance, out float2 barycentrics, out bool front_face)
 {
     distance = 0.0;
     barycentrics = 0.0;
@@ -197,7 +197,7 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     const bool volume_boundary =
     optical_boundaries && material.layers.transmission.y > 0.0 &&(material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0);
     if (determinant == 0.0 || !isfinite(
-            determinant) ||(material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness))
+                    determinant) ||(material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness))
     {
         return false;
     }
@@ -230,7 +230,7 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
 }
 
 bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries,
-    inout RayCandidate candidate)
+        inout RayCandidate candidate)
 {
     const RayGpuInstance instance = ray_instances[instance_slot];
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
@@ -271,8 +271,8 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
             float2 barycentrics;
             bool front_face;
             if (ray_intersects_triangle(ray, ray_triangles[index], material, candidate.distance,
-                    false, optical_boundaries,
-                    distance, barycentrics, front_face))
+                            false, optical_boundaries,
+                            distance, barycentrics, front_face))
             {
                 candidate.instance = instance_slot;
                 candidate.triangle = index;
@@ -287,7 +287,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
 }
 
 bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries,
-    out RayCandidate candidate)
+        out RayCandidate candidate)
 {
     candidate =
     {};
@@ -378,8 +378,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                     float2 barycentrics;
                     bool front_face;
                     blocked = ray_intersects_triangle(local, ray_triangles[index], material,
-                        maximum, shadow_query, false,
-                        distance, barycentrics, front_face);
+                            maximum, shadow_query, false,
+                            distance, barycentrics, front_face);
                 }
             }
         }
@@ -405,7 +405,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                     continue;
                 }
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
-                    mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum);
+                        mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum);
                 material = ray_materials[instance_slot];
                 blas_stack[blas_pending++] = instance.blas_root;
             }
@@ -438,14 +438,14 @@ public float3 ray_unpack_normal(uint code, float3 fallback)
 }
 
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
-    out RayHit hit,
-    bool optical_boundaries = false)
+        out RayHit hit,
+        bool optical_boundaries = false)
 {
     hit =
     {};
     RayCandidate candidate;
     if (!ray_walk_scene(ray_segment(origin, direction, minimum), maximum, optical_boundaries,
-            candidate))
+                    candidate))
     {
         return false;
     }
@@ -455,7 +455,7 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
     float3 local_normal = cross(triangle.b - triangle.a, triangle.c - triangle.a);
     hit.front_face = candidate.front_face;
     if (optical_boundaries && ray_materials[candidate.instance].emissive_sided.y == 2u &&
-        dot(local_normal, ray_unpack_normal(triangle.normal_a, local_normal)) < 0.0)
+            dot(local_normal, ray_unpack_normal(triangle.normal_a, local_normal)) < 0.0)
     {
         // Procedural side triangles and caps can have different winding. Use the authored outward normal.
         local_normal = -local_normal;
@@ -465,9 +465,9 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
     hit.position = origin + direction * candidate.distance;
     hit.geometric_normal = normalize(world_normal);
     hit.uv0 = ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c,
-        candidate.barycentrics);
+            candidate.barycentrics);
     hit.uv1 = ray_interpolate_uv(triangle.uv1_a, triangle.uv1_b, triangle.uv1_c,
-        candidate.barycentrics);
+            candidate.barycentrics);
     hit.barycentrics = candidate.barycentrics;
     hit.distance = candidate.distance;
     hit.instance = candidate.instance;

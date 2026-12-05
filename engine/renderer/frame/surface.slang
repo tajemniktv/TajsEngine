@@ -44,14 +44,14 @@ float4 project_motion(RasterSurface input)
 {
     const float4 previous = input.previous_clip;
     if (surface_controls.z == 0.0 || input.has_previous == 0u || previous.w <= 0.0 || !all(isfinite(
-                previous)))
+                            previous)))
     {
         return 0.0;
     }
     const float3 previous_ndc = previous.xyz / previous.w;
     const float2 previous_uv = previous_ndc.xy * float2(0.5, -0.5) + 0.5;
     if (any(previous_uv < 0.0) || any(
-            previous_uv >= 1.0) || previous_ndc.z < 0.0 || previous_ndc.z > 1.0)
+                    previous_uv >= 1.0) || previous_ndc.z < 0.0 || previous_ndc.z > 1.0)
     {
         return 0.0;
     }
@@ -64,7 +64,7 @@ SurfaceTargets SurfaceProducts(RasterSurface input, bool front_face : SV_IsFront
     require_coverage(input.surface, front_face);
     SurfaceTargets output;
     output.shading_normal_roughness = float4(shading_normal(input.surface, front_face),
-        roughness_metallic(input.surface).x);
+            roughness_metallic(input.surface).x);
     output.geometric_normal = float4(material_geometric_normal(input.surface, front_face), 1.0);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;

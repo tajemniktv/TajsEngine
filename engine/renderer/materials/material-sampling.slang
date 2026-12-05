@@ -21,7 +21,7 @@ public float4 sample_material_texture(uint binding, float2 uv)
     }
     const uint sampler =(binding >> 17u) & 15u;
     return material_textures[NonUniformResourceIndex(texture)].Sample(
-        material_samplers[NonUniformResourceIndex(sampler)], uv);
+            material_samplers[NonUniformResourceIndex(sampler)], uv);
 }
 
 public float4 sample_material_texture_base_level(uint binding, float2 uv)
@@ -34,7 +34,7 @@ public float4 sample_material_texture_base_level(uint binding, float2 uv)
     const uint sampler =(binding >> 17u) & 15u;
     // Base-level reads give raster cutouts and rays the same texture lookup.
     return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
-        material_samplers[NonUniformResourceIndex(sampler)], uv, 0);
+            material_samplers[NonUniformResourceIndex(sampler)], uv, 0);
 }
 
 public float sample_alpha(uint binding, float2 uv)

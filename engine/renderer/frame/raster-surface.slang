@@ -78,11 +78,11 @@ public Surface instance_surface(Vertex input)
     output.world = instance_direction(input, input.position) + input.origin;
     output.position = mul(float4(output.world, 1.0), view_projection);
     output.normal = normalize(input.normal.x * input.normal_x + input.normal.y * input.normal_y +
-        input.normal.z * input.normal_z);
+            input.normal.z * input.normal_z);
     output.uv = float4(input.uv, input.uv1);
     output.orientation =(input.source_row_orientation & 0x80000000u) != 0u ? -1.0 : 1.0;
     output.tangent = float4(instance_direction(input, input.tangent.xyz),
-        input.tangent.w * output.orientation);
+            input.tangent.w * output.orientation);
     output.color_opacity = input.color_opacity;
     output.material_factors = input.material_factors;
     output.emission_cutoff = input.emission_cutoff;

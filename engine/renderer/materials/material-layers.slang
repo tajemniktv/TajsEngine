@@ -24,8 +24,8 @@ float4 layer_sample(uint binding, float4 uv, bool trace)
 }
 
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,
-    float metallic,
-    float3 normal, float3 coat_normal, float4 uv, bool trace)
+        float metallic,
+        float3 normal, float3 coat_normal, float4 uv, bool trace)
 {
     PbrSurface result;
     result.base_color = base_color;
@@ -41,7 +41,7 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.sheen_color = layers.sheen.rgb * layer_sample(layers.maps1.y, uv, trace).rgb;
     result.sheen_roughness = saturate(layers.sheen.w * layer_sample(layers.maps1.z, uv, trace).a);
     result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, uv,
-            trace).r);
+                    trace).r);
     // Khronos volume thickness is a raster approximation. A traced ray uses the actual
     // path length inside the mesh. The positive factor still identifies a closed boundary.
     // The fourth map word stores the instance's geometric-mean scale for the raster slab.
@@ -51,9 +51,9 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
     result.dispersion = layers.transmission.w;
     result.attenuation_color = layers.attenuation.rgb;
     result.diffuse_transmission = saturate(layers.attenuation.w * layer_sample(layers.maps2.y, uv,
-            trace).a);
+                    trace).a);
     result.diffuse_transmission_color = layers.diffuse_transmission.rgb * layer_sample(
-        layers.maps2.z, uv, trace).rgb;
+            layers.maps2.z, uv, trace).rgb;
     result.unlit = layers.diffuse_transmission.w != 0;
     return result;
 }
