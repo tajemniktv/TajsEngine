@@ -114,11 +114,11 @@ namespace tajs::assets
                 unsigned code_point = read_code_unit();
                 if (code_point >= 0xd800 && code_point <= 0xdbff)
                     {
-                    if (source . size() - index <= 2 || source[++index] != '\\')
+                    if (source . size() - index <= 2 || source[index + 1] != '\\')
                         {
                         throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
                         }
-                    ++index;
+                    index += 2;
                     const auto tail = read_code_unit();
                     if (tail < 0xdc00 || tail > 0xdfff)
                         {

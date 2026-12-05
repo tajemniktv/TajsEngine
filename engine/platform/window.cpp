@@ -31,6 +31,12 @@ namespace tajs::platform
         constexpr wchar_t mesh_asset_filter[]  = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
         constexpr wchar_t texture_filter[]     = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
 
+        bool acquire_pointer_capture(HWND window)
+            {
+            SetCapture(window);
+            return GetCapture() == window;
+            }
+
         POINT raw_mouse_position(const RAWMOUSE & mouse)
             {
             const bool virtual_desktop = (mouse . usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
@@ -155,13 +161,15 @@ namespace tajs::platform
         {
         if (capture == ui_capture_)
             return;
-        ui_capture_ = capture;
-        if (capture)
+        if (capture && GetForegroundWindow() == window_ && !acquire_pointer_capture(window_))
             {
-            if (GetForegroundWindow() == window_)
-                SetCapture(window_);
+            // The UI already began the interaction. Cancel it if Windows cannot route the release.
+            if (ui_input_)
+                ui_input_({ui::InputType::PointerCancel, {}});
+            return;
             }
-        else if (!looking_ && !dragging_ && GetCapture() == window_)
+        ui_capture_ = capture;
+        if (!capture && !looking_ && !dragging_ && GetCapture() == window_)
             {
             ReleaseCapture();
             }
@@ -169,11 +177,19 @@ namespace tajs::platform
 
     void Window::set_shortcuts(std::span <ACCEL> shortcuts)
         {
-        if (shortcuts_)
+        if (!std::in_range <int>(shortcuts . size()))
+            throw std::length_error("Too many window shortcuts.");
+        HACCEL next = nullptr;
+        if (!shortcuts . empty())
             {
-            DestroyAcceleratorTable(shortcuts_);
+            next = CreateAcceleratorTableW(shortcuts . data(), static_cast <int>(shortcuts . size()));
+            if (!next)
+                throw std::runtime_error("Could not create the window shortcut table.");
             }
-        shortcuts_ = CreateAcceleratorTableW(shortcuts . data(), static_cast <int>(shortcuts . size()));
+        if (const auto previous = std::exchange(shortcuts_, next))
+            {
+            DestroyAcceleratorTable(previous);
+            }
         }
 
     bool Window::poll() const
@@ -485,8 +501,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
         const bool           hardware_mouse = GetCurrentInputMessageSource(&source) && source . originId == IMO_HARDWARE;
         if (GetForegroundWindow() == window_)
             SetFocus(window_);
-        SetCapture(window_);
-        if (GetCapture() != window_)
+        if (!acquire_pointer_capture(window_))
             {
             return;
             }
@@ -793,11 +808,11 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                     scene_focused_ = false;
                     return 0;
                     }
+                if (GetForegroundWindow() == window_ && !acquire_pointer_capture(window_))
+                    return 0;
                 focus_scene();
                 dragging_ = true;
                 pointer_events_ . push_back({PointerPhase::Press, point});
-                if (GetForegroundWindow() == window_)
-                    SetCapture(window_);
                 return 0;
             case WM_LBUTTONUP:
                 if (std::exchange(dragging_, false))
