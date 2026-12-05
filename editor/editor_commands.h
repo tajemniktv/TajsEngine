@@ -9,7 +9,7 @@ namespace tajs::editor {
 enum class Action : unsigned {
     AddGroup = 520, ChooseParent, SetParent,
     Open = 100, Save, SaveAs, NewScene, OpenLab, Capture = 106, Close, OpenFile,
-    Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, OpenColor, UseCamera,
+    Undo, Redo, SelectTool, MoveTool, AddBox, AddColumn, DeleteObject, UseCamera = 117,
     Bookmark, RestoreCamera, ResetCamera, Inspector, Settings, EditorSettings, ProjectScenes,
     ShowOutliner, ShowAssets, ImportAsset, PlaceAsset, ReimportAsset,
     ToggleOcclusion = 304, ToggleReflections, ResetSettings = 307,
@@ -20,8 +20,8 @@ enum class Action : unsigned {
     CommitRenderParameter = 407, OpenProjectScene,
     AddMenu = 600, LayoutMenu, ToggleViewportFocus, FrameSelection, SearchOutliner, SaveWorkspaceLayout,
     ToggleObjectVisibility, ShowAllObjects, ViewModeMenu, ToggleOutputLog,
-    EditMaterial, ResetMaterial, MaterialSurface = 613, MaterialTextures, MaterialOptics = 620,
-    CommitMaterialProperty, ToggleTransformSpace = 630
+    ResetMaterial = 611, CommitMaterialProperty = 621, ToggleTransformSpace = 630, ToggleDiagnostics,
+    MinimizeWindow, ToggleMaximizeWindow
 };
 
 struct EditorCommand {

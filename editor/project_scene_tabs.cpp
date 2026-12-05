@@ -14,6 +14,8 @@ namespace {
 
 constexpr wchar_t class_name[] = L"TajsEngineProjectSceneTabs";
 constexpr int overflow_id = 1;
+constexpr int add_id = 2;
+constexpr int add_width = 31;
 constexpr int first_tab_id = 10;
 constexpr int overflow_width = 94;
 constexpr int horizontal_padding = 12;
@@ -32,7 +34,8 @@ void position_button(HWND button, int x, int width, int height) {
 
 ProjectSceneTabs::~ProjectSceneTabs() { close(); }
 
-void ProjectSceneTabs::create(HWND parent, HFONT font, std::function<void(int)> open_scene, std::function<void()> show_more) {
+void ProjectSceneTabs::create(HWND parent, HFONT font, std::function<void(int)> open_scene,
+                              std::function<void()> show_more, std::function<void()> new_scene) {
     const auto instance = GetModuleHandleW(nullptr);
     WNDCLASSW registered{};
     if (!GetClassInfoW(instance, class_name, &registered)) {
@@ -45,12 +48,14 @@ void ProjectSceneTabs::create(HWND parent, HFONT font, std::function<void(int)> 
     font_ = font;
     open_scene_ = std::move(open_scene);
     show_more_ = std::move(show_more);
+    new_scene_ = std::move(new_scene);
     if (!CreateWindowExW(WS_EX_CONTROLPARENT, class_name, L"Project scenes", WS_CHILD | WS_VISIBLE | WS_CLIPCHILDREN,
                          0, 0, 0, 0, parent, nullptr, instance, this)) {
         throw std::runtime_error("Could not create the project scene tabs.");
     }
     overflow_ = make_button(window_, overflow_id, L"More scenes");
-    if (!overflow_) {
+    add_ = make_button(window_, add_id, L"New scene");
+    if (!overflow_ || !add_) {
         close();
         throw std::runtime_error("Could not create the scene tabs overflow button.");
     }
@@ -128,7 +133,7 @@ void ProjectSceneTabs::layout() {
     }
     RECT area{};
     GetClientRect(window_, &area);
-    const int width = static_cast<int>(area.right) - 2 * horizontal_padding;
+    const int width = static_cast<int>(area.right) - 2 * horizontal_padding - add_width - gap;
     const int height = static_cast<int>(area.bottom) - 4;
     if (width <= 0 || height <= 0) {
         return;
@@ -200,13 +205,26 @@ void ProjectSceneTabs::layout() {
     }
     if (overflow || visible_.size() > buttons_.size()) {
         position_button(overflow_, x, std::min(overflow_width, static_cast<int>(area.right) - x), height);
+        x += overflow_width + gap;
     } else {
         ShowWindow(overflow_, SW_HIDE);
     }
+    position_button(add_, x, add_width, height);
     InvalidateRect(window_, nullptr, FALSE);
 }
 
 bool ProjectSceneTabs::draw(const DRAWITEMSTRUCT &item) const {
+    if (item.CtlID == add_id) {
+        const auto area = item.rcItem;
+        theme::fill(item.hDC, area, theme::chrome);
+        const auto style = theme::button_style(item, theme::chrome);
+        if (style.pressed || style.focused) {
+            theme::paint_button(item.hDC, font_, area, L"+", style);
+        } else {
+            theme::label(item.hDC, font_, area, L"+", theme::muted, DT_CENTER);
+        }
+        return true;
+    }
     const auto slot = static_cast<std::size_t>(item.CtlID - first_tab_id);
     const bool overflow = item.CtlID == overflow_id;
     if (!overflow && slot >= visible_.size()) {
@@ -274,7 +292,9 @@ LRESULT CALLBACK ProjectSceneTabs::procedure(HWND window, UINT type, WPARAM wpar
                     break;
                 }
                 const unsigned id = LOWORD(wparam);
-                if (id == overflow_id && self->show_more_) {
+                if (id == add_id && self->new_scene_) {
+                    self->new_scene_();
+                } else if (id == overflow_id && self->show_more_) {
                     self->show_more_();
                 } else if (id >= first_tab_id && id - first_tab_id < self->visible_.size() && self->open_scene_) {
                     const auto &tab = self->tabs_[self->visible_[id - first_tab_id]];

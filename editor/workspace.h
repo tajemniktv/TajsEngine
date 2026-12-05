@@ -13,6 +13,7 @@
 #include "editor/workspace_layout.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/platform/window.h"
+#include "engine/platform/system_utilization.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/document.h"
 
@@ -61,14 +62,16 @@ public:
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, bool move_tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, const EditorPreferences &preferences, const scene::SceneDocument &document);
     void set_status(std::wstring message);
+    void set_system_load(platform::SystemLoad load);
     void set_timings(const renderer::PassTimings &timings, const renderer::FramePlan &plan, unsigned path_samples, float fps);
-    enum class Panel { Inspector, Material, SceneSettings };
+    enum class Panel { Inspector, SceneSettings };
     void show_panel(Panel page);
     void show_project_scenes(const scene::Project &project, const std::filesystem::path &active_scene, bool from_tabs);
     void set_project_scene_tabs(const scene::Project &project, const std::filesystem::path &active_scene);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();
     void toggle_output_log();
+    void toggle_diagnostics();
     void show_add_menu();
     void show_layout_menu();
     void show_view_picker();
@@ -82,7 +85,6 @@ public:
     void show_open_menu();
     void show_parent_menu(const scene::SceneDocument &document, int selection);
     std::optional<scene::MaterialProperty> material_reset_menu();
-    void show_material_page(MaterialPage page);
 
 private:
     enum class SettingsCategory : unsigned { Lighting, Indirect, Display, Geometry, Reference, Camera };
@@ -119,7 +121,7 @@ private:
     HDC paint_buffer(HDC destination, const RECT &client);
     void paint_content(HDC dc, const RECT &client) const;
     void paint_details(HDC dc) const;
-    void paint_material(HDC dc, int side, int end) const;
+    void paint_diagnostics(HDC dc) const;
     void paint_settings(HDC dc, int side) const;
     void paint_control(const DRAWITEMSTRUCT &item) const;
     void set_field(Field field, const std::wstring &value, bool visible);
@@ -141,11 +143,9 @@ private:
     std::array<HWND, static_cast<unsigned>(Field::Count)> fields_{};
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> field_values_{};
     std::array<bool, static_cast<unsigned>(Field::Count)> field_visible_{};
-    std::wstring material_name_;
     std::array<bool, static_cast<unsigned>(scene::MaterialProperty::Count)> material_overrides_{};
     bool material_surface_ = false;
     MaterialInspector material_inspector_;
-    MaterialPage material_page_ = MaterialPage::Surface;
     std::array<HWND, static_cast<unsigned>(RenderParameter::Count)> render_fields_{};
     Outliner outliner_;
     HWND asset_list_ = nullptr;
@@ -174,9 +174,14 @@ private:
     std::wstring project_name_;
     std::wstring object_kind_;
     std::wstring status_;
+    platform::SystemLoad system_load_;
+    HWND utilization_readout_ = nullptr;
+    bool diagnostics_visible_ = false;
+    bool can_undo_ = false, can_redo_ = false;
+    renderer::PassTimings diagnostic_timings_{};
+    std::wstring diagnostic_provider_;
     std::wstring timing_label_;
     std::wstring producer_status_;
-    COLORREF color_ = 0;
     ViewPicker view_picker_;
     OutputLog output_log_;
     ProjectSceneTabs scene_tabs_;

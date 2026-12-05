@@ -55,7 +55,8 @@ int gather_dock_panels(DockColumn &column, const WorkspacePreferences &preferenc
 
 } // namespace
 
-WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &preferences, bool focus_viewport) {
+WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &preferences, bool focus_viewport,
+                                 bool diagnostics) {
     using Layout = WorkspaceLayout;
     Layout result;
     const int available = client.right - 2 * Layout::gap;
@@ -102,21 +103,26 @@ WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &prefer
 
     int view_end = bottom;
     const bool content_drawer = preferences.assets_visible && preferences.content_dock == DockSide::Bottom;
-    if (!focus_viewport && (content_drawer || preferences.output_log_visible)) {
+    if (!focus_viewport && (content_drawer || preferences.output_log_visible || diagnostics)) {
         const bool log = preferences.output_log_visible;
-        const int minimum = log ? Layout::minimum_output_log : Layout::minimum_assets;
+        const int minimum = log || diagnostics ? Layout::minimum_output_log : Layout::minimum_assets;
         const int maximum = std::max(minimum, bottom - top - Layout::viewport_bar_height - Layout::viewport_footer_height -
-                                     Layout::minimum_viewport_height - Layout::gap);
-        const int height = std::clamp(log ? preferences.output_log_height : preferences.assets_height, minimum, maximum);
-        auto &drawer = log ? result.output_log : result.assets;
+                                     Layout::minimum_viewport_height - Layout::gap - Layout::drawer_tab_height);
+        const int height = std::clamp(log || diagnostics ? preferences.output_log_height : preferences.assets_height,
+                                      minimum, maximum);
+        auto &drawer = log ? result.output_log : diagnostics ? result.diagnostics : result.assets;
         const bool under_outliner = !IsRectEmpty(&result.outliner) && result.outliner.right < viewport_left;
         drawer = {under_outliner ? left : viewport_left, bottom - height, viewport_right, bottom};
-        view_end = drawer.top - Layout::gap;
-        result.drawer_splitter = {drawer.left, view_end, viewport_right, drawer.top};
+        result.drawer_tabs = {drawer.left, drawer.top - Layout::drawer_tab_height, viewport_right, drawer.top};
+        view_end = result.drawer_tabs.top - Layout::gap;
+        result.drawer_splitter = {drawer.left, view_end, viewport_right, result.drawer_tabs.top};
         if (under_outliner) {
             result.outliner.bottom = view_end;
             result.left_dock.splitter.bottom = view_end;
         }
+    } else if (!focus_viewport) {
+        result.drawer_tabs = {viewport_left, bottom - Layout::drawer_tab_height, viewport_right, bottom};
+        view_end = result.drawer_tabs.top - Layout::gap;
     }
     result.view_header = {viewport_left, top, viewport_right, top + Layout::viewport_bar_height};
     const int footer_top = view_end - Layout::viewport_footer_height;
@@ -169,6 +175,9 @@ void Workspace::show_layout_menu() {
                 preferences.*info.side = static_cast<DockSide>(placement - 1);
             }
             reveal_dock_panel(preferences, panel);
+            if (panel == DockPanel::Content && preferences.content_dock == DockSide::Bottom) {
+                diagnostics_visible_ = false;
+            }
         }
         focus_viewport_ = false;
         apply_layout(preferences);
@@ -188,6 +197,7 @@ void Workspace::show_layout_menu() {
         case reset: preferences = {}; break;
         default: return;
     }
+    diagnostics_visible_ = false;
     focus_viewport_ = false;
     apply_layout(preferences);
 }
@@ -260,9 +270,10 @@ void Workspace::update_splitter(POINT point) {
     const int dx = point.x - drag_origin_.x;
     if (dragging_ == Splitter::Drawer) {
         const bool log = layout_preferences_.output_log_visible;
-        const auto &drawer = log ? regions_.output_log : regions_.assets;
+        const bool diagnostics = !IsRectEmpty(&regions_.diagnostics);
+        const auto &drawer = diagnostics ? regions_.diagnostics : log ? regions_.output_log : regions_.assets;
         const int height = drawer.bottom - drawer.top + drag_origin_.y - point.y;
-        if (log) {
+        if (log || diagnostics) {
             drag_preferences_.output_log_height = std::clamp(height, WorkspaceLayout::minimum_output_log, 4096);
         } else {
             drag_preferences_.assets_height = std::clamp(height, WorkspaceLayout::minimum_assets, 4096);
@@ -275,7 +286,7 @@ void Workspace::update_splitter(POINT point) {
         auto &preferred_width = left ? drag_preferences_.left_dock_width : drag_preferences_.right_dock_width;
         preferred_width = std::clamp(width, WorkspaceLayout::minimum_outliner, 4096);
     }
-    const auto next = workspace_layout(client, drag_preferences_, false);
+    const auto next = workspace_layout(client, drag_preferences_, false, diagnostics_visible_);
     drag_guide_ = dragging_ == Splitter::Drawer ? next.drawer_splitter :
                   dragging_ == Splitter::LeftDock ? next.left_dock.splitter : next.right_dock.splitter;
     InflateRect(&drag_guide_, dragging_ == Splitter::Drawer ? 0 : -2, dragging_ == Splitter::Drawer ? -2 : 0);
@@ -284,6 +295,9 @@ void Workspace::update_splitter(POINT point) {
 
 void Workspace::show_asset_browser(bool visible) {
     if (visible) {
+        if (layout_preferences_.content_dock == DockSide::Bottom) {
+            diagnostics_visible_ = false;
+        }
         activate_dock_panel(DockPanel::Content);
     } else {
         auto preferences = layout_preferences_;
@@ -298,6 +312,7 @@ void Workspace::toggle_asset_browser() {
 
 void Workspace::toggle_output_log() {
     auto preferences = layout_preferences_;
+    diagnostics_visible_ = false;
     preferences.output_log_visible = focus_viewport_ || !preferences.output_log_visible;
     if (preferences.output_log_visible && preferences.content_dock == DockSide::Bottom) {
         preferences.assets_visible = false;
@@ -310,6 +325,19 @@ void Workspace::toggle_output_log() {
     } else if (log_focused) {
         SetFocus(window_.viewport());
     }
+}
+
+void Workspace::toggle_diagnostics() {
+    auto preferences = layout_preferences_;
+    diagnostics_visible_ = focus_viewport_ || !diagnostics_visible_;
+    if (diagnostics_visible_) {
+        preferences.output_log_visible = false;
+        if (preferences.content_dock == DockSide::Bottom) {
+            preferences.assets_visible = false;
+        }
+    }
+    focus_viewport_ = false;
+    apply_layout(preferences);
 }
 
 } // namespace tajs::editor

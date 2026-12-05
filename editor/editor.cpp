@@ -13,6 +13,7 @@
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
+#include "engine/platform/system_utilization.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/units.h"
 
@@ -181,6 +182,7 @@ public:
     Editor(const std::filesystem::path &assets, const std::filesystem::path &scene, bool warp, bool validation,
            bool ambient_occlusion)
         : assets_(assets), window_(nullptr), workspace_(window_), graphics_(window_.viewport(), warp, validation),
+          utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           renderer_(graphics_, assets_), no_ao_override_(!ambient_occlusion) {
         std::wstring preference_issue;
         try {
@@ -212,11 +214,16 @@ public:
         auto previous_tick = Clock::now();
         Clock::time_point last_frame{};
         Clock::time_point next_frame{};
+        Clock::time_point next_load_update{};
         HANDLE ready_frame_event = nullptr;
         unsigned frame_limit = 0;
         double displayed_frame_seconds = 0;
         while (!closed_ && window_.poll()) {
             const auto tick = Clock::now();
+            if (tick >= next_load_update) {
+                workspace_.set_system_load(utilization_.latest());
+                next_load_update = tick + std::chrono::seconds(1);
+            }
             const float elapsed = std::min(0.05f, std::chrono::duration<float>(tick - previous_tick).count());
             previous_tick = tick;
             for (auto events = workspace_.take_events(); !events.empty() && !closed_; events = workspace_.take_events()) {
@@ -249,7 +256,7 @@ public:
                 last_frame = {};
                 next_frame = {};
                 displayed_frame_seconds = 0;
-                window_.wait_for_events(pending_asset_ ? 32 : INFINITE);
+                window_.wait_for_events(pending_asset_ ? 32 : 1000);
                 continue;
             }
             if (frame_limit != preferences_.frame_limit) {
@@ -1104,6 +1111,7 @@ private:
             case Action::ShowOutliner: workspace_.show_asset_browser(false); break;
             case Action::ShowAssets: workspace_.toggle_asset_browser(); redraw_ = true; break;
             case Action::ToggleOutputLog: workspace_.toggle_output_log(); redraw_ = true; break;
+            case Action::ToggleDiagnostics: workspace_.toggle_diagnostics(); redraw_ = true; break;
             case Action::ImportAsset:
                 if (!pending_asset_) {
                     begin_asset_operation(AssetOperation::Place, window_.select_mesh_asset());
@@ -1171,21 +1179,6 @@ private:
                     }
                 }
                 break;
-            case Action::OpenColor:
-                if (const int index = selection_index(); index >= 0 &&
-                    scene::has_geometry(current_.document.objects[index].shape)) {
-                    auto document = current_.document;
-                    const auto &object = document.objects[index];
-                    if (const auto chosen = pick_linear_color(window_.handle(), object.material.base_color);
-                        chosen && scene::set_material_property(document, object.id, scene::MaterialProperty::BaseColor, *chosen)) {
-                        change(std::move(document), current_.selection);
-                    }
-                }
-                break;
-            case Action::EditMaterial: workspace_.show_panel(Workspace::Panel::Material); break;
-            case Action::MaterialSurface: workspace_.show_material_page(MaterialPage::Surface); break;
-            case Action::MaterialOptics: workspace_.show_material_page(MaterialPage::Optics); break;
-            case Action::MaterialTextures: workspace_.show_material_page(MaterialPage::Textures); break;
             case Action::ResetMaterial: reset_material(); break;
             case Action::CommitMaterialProperty:
                 try {
@@ -1477,6 +1470,7 @@ private:
     platform::Window window_;
     Workspace workspace_;
     graphics::Device graphics_;
+    platform::SystemUtilization utilization_;
     Renderer renderer_;
     Edit current_;
     std::deque<HistoryEntry> undo_, redo_;

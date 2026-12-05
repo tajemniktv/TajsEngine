@@ -46,6 +46,9 @@ constexpr unsigned indirect_effects_id = 457;
 constexpr unsigned indirect_probes_id = 458;
 constexpr unsigned asset_list_id = 459;
 constexpr unsigned asset_grid_id = 464;
+constexpr unsigned utilization_id = 465;
+constexpr int viewport_output_width = 204;
+constexpr int caption_controls_width = 126;
 constexpr int asset_card_width = 134;
 constexpr int asset_card_height = 91;
 constexpr unsigned asset_search_id = 461;
@@ -158,14 +161,13 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
     try {
         toolbar_icons_.open(window_.handle(), body_);
         button(Action::Open, L"File");
-        button(Action::AddMenu, L"Add");
+        button(Action::MinimizeWindow, L"Minimize window");
+        button(Action::ToggleMaximizeWindow, L"Maximize window");
+        button(Action::Close, L"Close window");
         button(Action::LayoutMenu, L"Layout");
         button(Action::ToggleViewportFocus, L"Toggle viewport focus");
         button(Action::FrameSelection, L"Frame selection");
         button(Action::ToggleTransformSpace, L"World");
-        button(Action::Save, L"Save");
-        button(Action::Undo, L"Undo");
-        button(Action::Redo, L"Redo");
         button(Action::SelectTool, L"Select");
         button(Action::MoveTool, L"Move");
         button(Action::ViewModeMenu, L"Final lighting");
@@ -173,20 +175,16 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         button(Action::Inspector, L"Details");
         button(Action::Settings, L"Scene settings");
         button(Action::EditorSettings, L"Settings");
-        button(Action::ProjectScenes, L"Scenes");
         button(Action::ShowAssets, L"Content");
         button(Action::ToggleOutputLog, L"Output Log");
+        button(Action::ToggleDiagnostics, L"Diagnostics");
+        utilization_readout_ = control(L"STATIC", L"GPU \u2014   \u00b7   CPU \u2014", utilization_id, SS_RIGHT | SS_CENTERIMAGE);
         button(Action::ImportAsset, L"Import");
         button(Action::PlaceAsset, L"Place");
         button(Action::ReimportAsset, L"Reimport");
         button(Action::ChooseParent, L"Set parent");
         button(Action::DeleteObject, L"Delete selection");
-        button(Action::OpenColor, L"Base color");
         details_sections_.create(window_.handle(), body_);
-        button(Action::EditMaterial, L"Edit material...");
-        button(Action::MaterialSurface, L"Surface");
-        button(Action::MaterialOptics, L"Optics");
-        button(Action::MaterialTextures, L"Textures");
         button(Action::ResetMaterial, L"Reset overrides...");
         material_inspector_.open(window_.handle(), window_.viewport(), body_, heading_,
                                  [this](scene::EntityId entity, MaterialProperty property, unsigned channel,
@@ -268,7 +266,9 @@ Workspace::Workspace(platform::Window &window) : window_(window) {
         window_.set_shortcuts(shortcuts);
         output_log_.create(window_.handle(), body_, heading_);
         scene_tabs_.create(window_.handle(), body_, [this](int index) { events_.push_back({Action::OpenProjectScene, index}); },
-                           [this] { events_.push_back({Action::ProjectScenes, 1}); });
+                           [this] { events_.push_back({Action::ProjectScenes, 1}); },
+                           [this] { events_.push_back({Action::NewScene}); });
+        window_.use_client_caption(WorkspaceLayout::title_height);
         layout();
         sync_panels();
         sync_asset_browser();
@@ -352,33 +352,47 @@ void Workspace::layout() {
         return;
     }
     WorkspacePositions positions;
-    regions_ = workspace_layout(client, layout_preferences_, focus_viewport_);
+    regions_ = workspace_layout(client, layout_preferences_, focus_viewport_, diagnostics_visible_);
     const auto &view = regions_.viewport;
     positions.place(window_.viewport(), view.left, view.top, view.right - view.left, view.bottom - view.top);
     positions.place(scene_tabs_.handle(), WorkspaceLayout::gap, toolbar_height,
                     client.right - 2 * WorkspaceLayout::gap, WorkspaceLayout::scene_tabs_height);
-    positions.place(button_handle(Action::ToggleOutputLog), 8, client.bottom - status_height + 2, 112, 23);
-    positions.place(button_handle(Action::ShowAssets), 124, client.bottom - status_height + 2, 94, 23);
+    positions.place(utilization_readout_, client.right - 202, client.bottom - status_height,
+                    185, status_height);
+    const auto tabs = regions_.drawer_tabs;
+    for (const auto action : {Action::ShowAssets, Action::ToggleOutputLog, Action::ToggleDiagnostics}) {
+        ShowWindow(button_handle(action), IsRectEmpty(&tabs) ? SW_HIDE : SW_SHOWNA);
+    }
+    positions.place(button_handle(Action::ShowAssets), tabs.left + 10, tabs.top + 4, 105, 27);
+    positions.place(button_handle(Action::ToggleOutputLog), tabs.left + 121, tabs.top + 4, 114, 27);
+    positions.place(button_handle(Action::ToggleDiagnostics), tabs.left + 241, tabs.top + 4, 132, 27);
     const auto top_button = [&](Action action, int x, int width) {
-        positions.place(button_handle(action), x, WorkspaceLayout::title_height + 5, width, 30);
+        positions.place(button_handle(action), x, 7, width, 29);
     };
-    top_button(Action::Open, 14, 63);
-    top_button(Action::Save, 85, 78);
-    top_button(Action::Undo, 175, 32);
-    top_button(Action::Redo, 210, 32);
-    top_button(Action::AddMenu, 254, 74);
-    top_button(Action::ProjectScenes, 336, 91);
-    top_button(Action::LayoutMenu, client.right - 239, 83);
-    top_button(Action::ToggleViewportFocus, client.right - 148, 32);
-    top_button(Action::EditorSettings, client.right - 108, 94);
+    const int right = static_cast<int>(client.right) - caption_controls_width;
+    top_button(Action::Open, 176, 68);
+    top_button(Action::Settings, right - 153, 145);
+    top_button(Action::LayoutMenu, right - 251, 90);
+    top_button(Action::EditorSettings, right - 293, 34);
+    top_button(Action::ToggleViewportFocus, right - 333, 32);
+    top_button(Action::MinimizeWindow, right + 4, 36);
+    top_button(Action::ToggleMaximizeWindow, right + 44, 36);
+    top_button(Action::Close, right + 84, 36);
+    const auto maximize_button = button_handle(Action::ToggleMaximizeWindow);
+    const std::wstring_view maximize_label = IsZoomed(window_.handle()) ? L"Restore window" : L"Maximize window";
+    if (control_text(maximize_button) != maximize_label) {
+        SetWindowTextW(maximize_button, maximize_label.data());
+    }
 
     const int view_y = regions_.view_header.top + 6;
-    positions.place(button_handle(Action::ViewModeMenu), view.left + 8, view_y, 170, 28);
-    positions.place(button_handle(Action::SelectTool), view.left + 186, view_y, 31, 28);
-    positions.place(button_handle(Action::MoveTool), view.left + 221, view_y, 31, 28);
-    positions.place(button_handle(Action::FrameSelection), view.left + 256, view_y, 31, 28);
-    positions.place(button_handle(Action::ToggleTransformSpace), view.left + 295, view_y, 62, 28);
-    positions.place(button_handle(Action::Capture), view.right - 96, regions_.view_footer.top + 4, 88, 23);
+    const int tool_start = view.left + viewport_output_width + 16;
+    positions.place(button_handle(Action::ViewModeMenu), view.left + 8, view_y, viewport_output_width, 28);
+    positions.place(button_handle(Action::SelectTool), tool_start, view_y, 31, 28);
+    positions.place(button_handle(Action::MoveTool), tool_start + 35, view_y, 31, 28);
+    positions.place(button_handle(Action::FrameSelection), tool_start + 70, view_y, 31, 28);
+    positions.place(button_handle(Action::ToggleTransformSpace), tool_start + 109, view_y, 62, 28);
+    positions.place(button_handle(Action::Capture), (view.left + view.right) / 2 - 53,
+                    regions_.view_footer.top + 4, 106, 23);
 
     outliner_.layout(regions_.outliner);
     if (!IsRectEmpty(&regions_.outliner)) {
@@ -435,8 +449,8 @@ void Workspace::layout_assets(WorkspacePositions &positions, RECT pane) {
     const int width = pane.right - pane.left;
     const int actions_y = pane.top + (drawer ? 9 : 66);
     const int list_y = pane.top + (drawer ? 45 : 103);
-    positions.place(asset_search_, pane.left + (drawer ? 104 : 8), pane.top + (drawer ? 9 : 35),
-                    width - (drawer ? 318 : 16), 26);
+    positions.place(asset_search_, pane.left + 8, pane.top + (drawer ? 9 : 35),
+                    width - (drawer ? 222 : 16), 26);
     positions.place(button_handle(Action::ImportAsset), pane.right - 207, actions_y, 58, 26);
     positions.place(button_handle(Action::PlaceAsset), pane.right - 144, actions_y, 50, 26);
     positions.place(button_handle(Action::ReimportAsset), pane.right - 89, actions_y, 79, 26);
@@ -461,28 +475,19 @@ void Workspace::layout_details(WorkspacePositions &positions, RECT pane) {
         positions.place(fields_[static_cast<unsigned>(left)], side, y, pair_width, 29);
         positions.place(fields_[static_cast<unsigned>(right)], side + pair_width + 8, y, pair_width, 29);
     };
-    positions.place(button_handle(Action::Inspector), side, top + 6, pair_width, 28);
-    positions.place(button_handle(Action::Settings), side + pair_width + 8, top + 6, pair_width, 28);
+    positions.place(button_handle(Action::Inspector), side, top + 6, side_content_width, 28);
     const auto rows = details_sections_.rows(top, selection_ == light_selection);
     positions.place(details_sections_.handle(DetailsSection::Transform), side, rows.transform, side_content_width, 28);
     positions.place(details_sections_.handle(DetailsSection::Dimensions), side, rows.dimensions, side_content_width, 28);
-    positions.place(details_sections_.handle(DetailsSection::Material), side, rows.material, side_content_width, 28);
     positions.place(details_sections_.handle(DetailsSection::Light), side, rows.light, side_content_width, 28);
     positions.place(fields_[0], side, top + 51, side_content_width - 98, 29);
     for (int axis = 0; axis < 3; ++axis) {
         positions.place(fields_[1 + axis], side + axis * axis_pitch, rows.transform + 49, axis_width, 27);
         positions.place(fields_[4 + axis], side + axis * axis_pitch, rows.dimensions + 49, axis_width, 27);
     }
-    positions.place(button_handle(Action::OpenColor), side, rows.material + 34, side_content_width, 28);
-    pair(Field::Roughness, Field::Metallic, rows.material + 85);
-    positions.place(button_handle(Action::EditMaterial), side, rows.material + 121, side_content_width, 28);
-    positions.place(button_handle(Action::MaterialSurface), side, top + 101, axis_width, 27);
-    positions.place(button_handle(Action::MaterialOptics), side + axis_pitch, top + 101, axis_width, 27);
-    positions.place(button_handle(Action::MaterialTextures), side + 2 * axis_pitch, top + 101, axis_width, 27);
-    positions.place(button_handle(Action::ResetMaterial), side, pane.bottom - 30, side_content_width, 26);
-    constexpr int material_start = 138;
-    positions.place(material_inspector_.handle(), side, top + material_start, side_content_width,
-                    std::max(0, static_cast<int>(pane.bottom) - top - material_start - 40));
+    positions.place(button_handle(Action::ResetMaterial), side, pane.bottom - 30, side_content_width, 24);
+    positions.place(material_inspector_.handle(), side, rows.material, side_content_width,
+                    std::max(0, static_cast<int>(pane.bottom) - rows.material - 35));
     for (int axis = 0; axis < 3; ++axis) {
         positions.place(fields_[static_cast<unsigned>(light_color_fields[axis])], side + axis * axis_pitch,
                         rows.light + 49, axis_width, 27);
@@ -587,6 +592,12 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
         case WM_CTLCOLORSTATIC:
         case WM_CTLCOLOREDIT: {
             const auto context = reinterpret_cast<HDC>(wparam);
+            if (reinterpret_cast<HWND>(lparam) == utilization_readout_) {
+                SetTextColor(context, muted);
+                SetBkColor(context, theme::canvas);
+                SetDCBrushColor(context, theme::canvas);
+                return reinterpret_cast<LRESULT>(GetStockObject(DC_BRUSH));
+            }
             const bool list = type == WM_CTLCOLORLISTBOX;
             SetTextColor(context, type == WM_CTLCOLORSTATIC ? muted : text);
             SetBkColor(context, list ? panel : control_fill);
@@ -598,6 +609,14 @@ std::optional<LRESULT> Workspace::message(UINT type, WPARAM wparam, LPARAM lpara
         case WM_COMMAND: {
             const unsigned command = LOWORD(wparam);
             const unsigned notice = HIWORD(wparam);
+            if (notice == BN_CLICKED && command == number(Action::MinimizeWindow)) {
+                PostMessageW(window_.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0);
+                return 0;
+            }
+            if (notice == BN_CLICKED && command == number(Action::ToggleMaximizeWindow)) {
+                PostMessageW(window_.handle(), WM_SYSCOMMAND, IsZoomed(window_.handle()) ? SC_RESTORE : SC_MAXIMIZE, 0);
+                return 0;
+            }
             if (outliner_.command(command, notice)) {
                 return 0;
             }
@@ -736,11 +755,11 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     constexpr auto title_height = WorkspaceLayout::title_height;
     fill(dc, {0, 0, client.right, toolbar_height}, frame_color);
     fill(dc, {0, title_height - 1, client.right, title_height}, line);
-    rounded(dc, {14, 6, 36, 28}, accent, 7);
-    label(dc, heading_, {14, 6, 36, 28}, L"T", theme::canvas, DT_CENTER);
-    label(dc, title_, {45, 0, 136, title_height}, L"TajsEngine", text);
-    fill(dc, {140, 9, 141, title_height - 9}, line);
-    label(dc, body_, {152, 0, client.right - 16, title_height}, project_name_, muted);
+    rounded(dc, {14, 10, 38, 34}, theme::selected, 8);
+    label(dc, heading_, {14, 10, 38, 34}, L"T", text, DT_CENTER);
+    label(dc, title_, {48, 0, 167, title_height}, L"TajsEngine", text);
+    const auto project_right = std::max(253L, client.right - caption_controls_width - 343);
+    label(dc, body_, {252, 0, project_right, title_height}, project_name_, text, DT_CENTER);
 
     for (auto pane : {regions_.outliner, regions_.details, regions_.assets}) {
         if (!IsRectEmpty(&pane)) {
@@ -756,12 +775,20 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     if (!IsRectEmpty(&assets)) {
         const bool drawer = layout_preferences_.content_dock == DockSide::Bottom;
         const int separator = assets.top + (drawer ? 41 : 99);
-        label(dc, heading_, {assets.left + 12, assets.top, assets.left + 102, assets.top + (drawer ? 44 : 34)}, L"Content", text);
+        if (!drawer) {
+            label(dc, heading_, {assets.left + 12, assets.top, assets.right - 8, assets.top + 34}, L"Content", text);
+        }
         fill(dc, {assets.left + 8, separator, assets.right - 8, separator + 1}, line);
         if (asset_rows_.empty()) {
             label(dc, body_, {assets.left + 13, separator + 7, assets.right - 12, separator + 41},
                   assets_.empty() ? L"Import a glTF mesh to add it to this project." : L"No matching assets", muted);
         }
+    }
+    if (!IsRectEmpty(&regions_.drawer_tabs)) {
+        theme::framed(dc, regions_.drawer_tabs, frame_color);
+    }
+    if (!IsRectEmpty(&regions_.diagnostics)) {
+        paint_diagnostics(dc);
     }
 
     const auto &view = regions_.viewport;
@@ -769,10 +796,11 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     viewport_shell.bottom = regions_.view_footer.bottom;
     theme::framed(dc, viewport_shell, frame_color);
     fill(dc, {view.left - 1, view.top - 1, view.right + 1, view.bottom + 1}, theme::canvas);
-    const int readout_start = view.left + (move_tool_ ? 367 : 299);
+    const int readout_start = view.left + viewport_output_width + (move_tool_ ? 197 : 129);
     const bool header_has_space = view.right - readout_start >= 172;
     const auto footer = regions_.view_footer;
-    int warning_end = footer.right - 106;
+    const LONG capture_start = (view.left + view.right) / 2 - 60;
+    const LONG capture_end = capture_start + 120;
     if (!timing_label_.empty()) {
         if (header_has_space) {
             const auto previous_font = SelectObject(dc, body_);
@@ -785,15 +813,12 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
             theme::framed(dc, badge, theme::canvas, 8);
             label(dc, body_, {badge.left + 4, badge.top, badge.right - 4, badge.bottom}, timing_label_, theme::live, DT_CENTER);
         } else {
-            const int warning_space = producer_status_.empty() ? 12 : 100;
-            const int timing_start = std::max(static_cast<int>(footer.left) + warning_space, warning_end - 220);
-            label(dc, body_, {timing_start, footer.top, warning_end, footer.bottom},
+            label(dc, body_, {capture_end, footer.top, footer.right - 10, footer.bottom},
                   timing_label_, theme::live, DT_RIGHT);
-            warning_end = timing_start - 10;
         }
     }
     if (!producer_status_.empty()) {
-        label(dc, body_, {footer.left + 12, footer.top, warning_end, footer.bottom}, producer_status_, theme::warning);
+        label(dc, body_, {footer.left + 12, footer.top, capture_start, footer.bottom}, producer_status_, theme::warning);
     }
     if (!IsRectEmpty(&regions_.details)) {
         paint_details(dc);
@@ -813,8 +838,9 @@ void Workspace::paint_content(HDC dc, const RECT &client) const {
     }
     const auto hint = frame_.output == Output::ShadowMap ? L"Select objects in the Outliner." : L"";
     const auto info = status_.empty() ? std::wstring_view(hint) : std::wstring_view(status_);
+    fill(dc, {0, client.bottom - status_height - 1, client.right, client.bottom - status_height}, line);
     if (!info.empty()) {
-        label(dc, body_, {230, client.bottom - status_height, client.right - 14, client.bottom}, info, muted);
+        label(dc, body_, {15, client.bottom - status_height, client.right - 210, client.bottom}, info, muted);
     }
     if (dragging_ != Splitter::None) {
         fill(dc, drag_guide_, theme::accent);
@@ -831,8 +857,6 @@ void Workspace::paint_details(HDC dc) const {
     fill(dc, {side, top + bar, end, top + bar + 1}, line);
     if (panel_ == Panel::SceneSettings) {
         paint_settings(dc, side);
-    } else if (panel_ == Panel::Material) {
-        paint_material(dc, side, end);
     } else if (selection_ == no_selection) {
         label(dc, heading_, {side, top + 52, end, top + 76}, L"No selection", text);
         label(dc, body_, {side, top + 79, end, top + 103}, frame_.output == Output::ShadowMap ?
@@ -870,9 +894,6 @@ void Workspace::paint_details(HDC dc) const {
                         shape == scene::Shape::Mesh ? axes : shape == scene::Shape::Column ? column_dimensions : dimensions,
                         shape == scene::Shape::Column ? 2 : 3);
             }
-            if (details_sections_.open(DetailsSection::Material)) {
-                pair(rows.material + 64, L"Roughness", L"Metallic");
-            }
         } else if (field_visible_[static_cast<unsigned>(Field::LightRed)] && details_sections_.open(DetailsSection::Light)) {
             const bool local = selection_ != light_selection;
             columns(rows.light + 28, {L"Linear R", L"G", L"B"});
@@ -885,10 +906,35 @@ void Workspace::paint_details(HDC dc) const {
     }
 }
 
-void Workspace::paint_material(HDC dc, int side, int end) const {
-    const int top = regions_.details.top;
-    label(dc, heading_, {side, top + 47, end, top + 72}, L"Material", accent);
-    label(dc, body_, {side, top + 73, end, top + 94}, material_name_, muted);
+void Workspace::paint_diagnostics(HDC dc) const {
+    const auto area = regions_.diagnostics;
+    theme::framed(dc, area, panel);
+    const int x = area.left + 14;
+    const int top = area.top + 7;
+    label(dc, heading_, {x, top, area.right - 14, top + 24}, L"GPU pass timings", text);
+    label(dc, body_, {x, top, area.right - 14, top + 24}, diagnostic_provider_, muted, DT_RIGHT);
+    constexpr std::array names{L"Culling", L"Shadows", L"Surfaces", L"Visibility", L"Occlusion", L"Probes",
+                                L"Lighting", L"Reflections", L"Materials", L"Reference", L"Reconstruction", L"Preview"};
+    static_assert(names.size() == static_cast<unsigned>(Stage::Count));
+    constexpr int row_pitch = 21;
+    const int rows = std::max(1, (static_cast<int>(area.bottom) - top - 30) / row_pitch);
+    const int width = std::max(160, (static_cast<int>(area.right) - x - 12) / 2);
+    unsigned slot = 0;
+    for (unsigned index = 0; index < names.size(); ++index) {
+        const auto time = diagnostic_timings_.milliseconds[index];
+        if (time <= 0 || slot >= static_cast<unsigned>(rows * 2)) {
+            continue;
+        }
+        const auto y = top + 26 + static_cast<int>(slot % rows) * row_pitch;
+        const auto column = x + static_cast<int>(slot / rows) * width;
+        label(dc, body_, {column, y, column + width - 75, y + row_pitch}, names[index], muted);
+        label(dc, body_, {column + width - 72, y, column + width - 12, y + row_pitch},
+              std::format(L"{:.2f} ms", time), theme::live, DT_RIGHT);
+        ++slot;
+    }
+    if (slot == 0) {
+        label(dc, body_, {x, top + 26, area.right - 14, top + 48}, L"Waiting for a completed frame", muted);
+    }
 }
 
 void Workspace::paint_settings(HDC dc, int side) const {
@@ -1034,13 +1080,11 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         const bool active = active_dock_tab || action == (move_tool_ ? Action::MoveTool : Action::SelectTool) ||
                             (action == Action::ShowAssets && !IsRectEmpty(&regions_.assets)) ||
                             (action == Action::ToggleOutputLog && layout_preferences_.output_log_visible && !focus_viewport_) ||
+                            (action == Action::ToggleDiagnostics && !IsRectEmpty(&regions_.diagnostics)) ||
                             (action == Action::ToggleViewportFocus && focus_viewport_) ||
                             (action == Action::ToggleTransformSpace && local_transform_space_) ||
                             (action == Action::Inspector && panel_ == Panel::Inspector) ||
                             (action == Action::Settings && panel_ == Panel::SceneSettings) ||
-                            (action == Action::MaterialSurface && material_page_ == MaterialPage::Surface) ||
-                            (action == Action::MaterialOptics && material_page_ == MaterialPage::Optics) ||
-                            (action == Action::MaterialTextures && material_page_ == MaterialPage::Textures) ||
                             item.CtlID == (probe_settings_ ? indirect_probes_id : indirect_effects_id);
         const bool enabled = !(item.itemState & ODS_DISABLED);
         const auto rect = item.rcItem;
@@ -1049,8 +1093,7 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
         const bool on_panel = PtInRect(&regions_.outliner, origin) || PtInRect(&regions_.details, origin) ||
                               PtInRect(&regions_.assets, origin) || PtInRect(&regions_.left_dock.tabs, origin) ||
                               PtInRect(&regions_.right_dock.tabs, origin);
-        const auto surface = action == Action::ToggleOutputLog || action == Action::ShowAssets ? theme::canvas
-                                                                                               : on_panel ? panel : frame_color;
+        const auto surface = on_panel ? panel : frame_color;
         wchar_t caption[256]{};
         const auto length = GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
         const std::wstring_view value(caption, static_cast<std::size_t>(length));
@@ -1061,15 +1104,13 @@ void Workspace::paint_control(const DRAWITEMSTRUCT &item) const {
                 return;
             }
             theme::paint_button(dc, heading_, rect, value, style);
-            if (action == Action::OpenColor) {
-                fill(dc, {rect.left + 9, rect.top + 7, rect.left + 39, rect.bottom - 7}, color_);
-            }
             return;
         }
         fill(dc, rect, surface);
         rounded(dc, rect, item.itemState & ODS_SELECTED ? selected_fill : enabled ? control_fill : surface);
         if (action == Action::ViewModeMenu) {
-            label(dc, heading_, {rect.left + 10, rect.top, rect.right - 24, rect.bottom}, value, accent);
+            label(dc, body_, {rect.left + 9, rect.top, rect.right - 24, rect.bottom},
+                  L"Output: " + std::wstring(value), text);
             const auto pen = SelectObject(dc, GetStockObject(DC_PEN));
             SetDCPenColor(dc, enabled ? accent : muted);
             const int x = rect.right - 13;
@@ -1137,15 +1178,7 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     const bool show_light = local_light || selection == light_selection;
     const bool spotlight = local_light && object->shape == scene::Shape::SpotLight;
     const bool surface = object && scene::has_geometry(object->shape);
-    material_name_ = surface ? wide(object->name) : L"";
     material_surface_ = surface;
-    if (!material_surface_ && panel_ == Panel::Material) {
-        panel_ = Panel::Inspector;
-    }
-    if (!material_surface_) {
-        material_page_ = MaterialPage::Surface;
-        material_inspector_.set_page(material_page_);
-    }
     for (unsigned index = 0; index < material_overrides_.size(); ++index) {
         material_overrides_[index] = surface && scene::material_overridden(*object, static_cast<MaterialProperty>(index));
     }
@@ -1166,7 +1199,6 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     set_field(Field::Depth, size_text(size.z), surface && object->shape != scene::Shape::Column);
     set_field(Field::Roughness, surface ? display_number(object->material.roughness) : L"", surface);
     set_field(Field::Metallic, surface ? display_number(object->material.metallic) : L"", surface);
-    color_ = surface ? color_swatch(object->material.base_color) : 0;
     material_inspector_.set_object(surface ? object : nullptr, always_meters_);
     EnableWindow(button_handle(Action::ResetMaterial), std::ranges::any_of(material_overrides_, std::identity{}));
     const auto light_color = local_light ? object->light.color : document.directional_color;
@@ -1187,7 +1219,6 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
     EnableWindow(button_handle(Action::DeleteObject), object != nullptr);
     EnableWindow(button_handle(Action::ChooseParent), object != nullptr);
     layout();
-    InvalidateRect(button_handle(Action::OpenColor), nullptr, FALSE);
     InvalidateRect(button_handle(Action::ToggleLightShadows), nullptr, FALSE);
 }
 
@@ -1235,8 +1266,8 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     if (title_changed) {
         update_title();
     }
-    EnableWindow(button_handle(Action::Undo), can_undo);
-    EnableWindow(button_handle(Action::Redo), can_redo);
+    can_undo_ = can_undo;
+    can_redo_ = can_redo;
     SetWindowTextW(button_handle(Action::ViewModeMenu), outputs[static_cast<unsigned>(frame_.output)].name);
     SendMessageW(technique_choice_, CB_SETCURSEL, static_cast<unsigned>(frame_.technique), 0);
     refresh_settings();
@@ -1279,7 +1310,24 @@ void Workspace::set_status(std::wstring value) {
     }
 }
 
+void Workspace::set_system_load(platform::SystemLoad load) {
+    if (system_load_ == load) {
+        return;
+    }
+    system_load_ = load;
+    const auto percent = [](int amount) { return amount >= 0 ? std::format(L"{}%", amount) : std::wstring(L"\u2014"); };
+    const auto caption = std::format(L"GPU {}   \u00b7   CPU {}", percent(load.gpu), percent(load.cpu));
+    SetWindowTextW(utilization_readout_, caption.c_str());
+}
+
 void Workspace::set_timings(const PassTimings &timings, const FramePlan &plan, unsigned path_samples, float fps) {
+    if (!IsRectEmpty(&regions_.diagnostics) &&
+        (timings.milliseconds != diagnostic_timings_.milliseconds ||
+         provider_label(plan.output_producer.effective) != diagnostic_provider_)) {
+        diagnostic_timings_ = timings;
+        diagnostic_provider_ = provider_label(plan.output_producer.effective);
+        InvalidateRect(window_.handle(), &regions_.diagnostics, FALSE);
+    }
     std::wstring timing;
     if (plan.available() && plan.requested.output == Output::PathReference) {
         timing = std::format(L"{}/{} spp", path_samples, plan.requested.reference_samples);
@@ -1324,26 +1372,20 @@ void Workspace::show_view_picker() {
 }
 
 void Workspace::show_panel(Panel page) {
-    if (panel_ == page || (page == Panel::Material && !material_surface_)) {
+    if (panel_ == page && !IsRectEmpty(&regions_.details)) {
         return;
     }
     panel_ = page;
     auto preferences = layout_preferences_;
     preferences.scene_settings = page == Panel::SceneSettings;
+    preferences.details_visible = true;
+    if (preferences.details_dock == DockSide::Left) {
+        preferences.left_dock_tab = DockPanel::Details;
+    } else {
+        preferences.right_dock_tab = DockPanel::Details;
+    }
+    focus_viewport_ = false;
     apply_layout(preferences);
-}
-
-void Workspace::show_material_page(MaterialPage page) {
-    if (!material_surface_) {
-        return;
-    }
-    material_page_ = page;
-    material_inspector_.set_page(page);
-    sync_panels();
-    for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures}) {
-        InvalidateRect(button_handle(action), nullptr, FALSE);
-    }
-    InvalidateRect(window_.handle(), &regions_.details, FALSE);
 }
 
 std::optional<MaterialProperty> Workspace::material_reset_menu() {
@@ -1367,14 +1409,13 @@ std::optional<MaterialProperty> Workspace::material_reset_menu() {
 void Workspace::sync_panels() {
     const bool details_visible = !IsRectEmpty(&regions_.details);
     const bool inspect = details_visible && panel_ == Panel::Inspector;
-    const bool material = details_visible && panel_ == Panel::Material;
+    const bool material = inspect && material_surface_;
     const auto details = button_handle(Action::Inspector);
-    const auto details_caption = panel_ == Panel::Material ? L"\u2039 Details" : L"Details";
+    const auto details_caption = panel_ == Panel::SceneSettings ? L"\u2039 Details" : L"Details";
     if (control_text(details) != details_caption) {
         SetWindowTextW(details, details_caption);
     }
     ShowWindow(details, details_visible ? SW_SHOWNA : SW_HIDE);
-    ShowWindow(button_handle(Action::Settings), details_visible ? SW_SHOWNA : SW_HIDE);
     const auto show = [](HWND control, bool visible) {
         ShowWindow(control, visible ? SW_SHOWNOACTIVATE : SW_HIDE);
     };
@@ -1393,20 +1434,15 @@ void Workspace::sync_panels() {
         selection_ != no_selection);
     const bool dimensions_open = disclosure(DetailsSection::Dimensions,
         material_surface_ && object_shapes_[selection_] == scene::Shape::Mesh ? L"Scale" : L"Dimensions", material_surface_);
-    const bool material_open = disclosure(DetailsSection::Material, L"Material", material_surface_);
     const bool light_open = disclosure(DetailsSection::Light, L"Lighting", light);
     for (unsigned index = 0; index < fields_.size(); ++index) {
         const auto field = static_cast<Field>(index);
         const bool expanded = field == Field::Name || (field <= Field::Z ? transform_open :
-                              field <= Field::Depth ? dimensions_open : field <= Field::Metallic ? material_open : light_open);
+                              field <= Field::Depth ? dimensions_open : field > Field::Metallic && light_open);
         show(fields_[index], inspect && field_visible_[index] && expanded);
     }
-    ShowWindow(button_handle(Action::UseCamera), inspect ? SW_SHOWNOACTIVATE : SW_HIDE);
-    show(button_handle(Action::OpenColor), material_surface_ && inspect && material_open);
-    show(button_handle(Action::EditMaterial), material_surface_ && inspect && material_open);
-    for (const auto action : {Action::MaterialSurface, Action::MaterialOptics, Action::MaterialTextures, Action::ResetMaterial}) {
-        ShowWindow(button_handle(action), material ? SW_SHOWNOACTIVATE : SW_HIDE);
-    }
+    show(button_handle(Action::UseCamera), inspect && !material);
+    show(button_handle(Action::ResetMaterial), material);
     ShowWindow(material_inspector_.handle(), material ? SW_SHOWNOACTIVATE : SW_HIDE);
     show(button_handle(Action::ToggleLightShadows), inspect && local_light && light_open);
     const bool scene_visible = details_visible && panel_ == Panel::SceneSettings;
@@ -1549,6 +1585,14 @@ void Workspace::show_open_menu() {
     item(Action::SaveAs);
     item(Action::SaveProject);
     item(Action::OpenLab);
+    AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
+    AppendMenuW(menu, MF_STRING | (can_undo_ ? 0 : MF_GRAYED), number(Action::Undo),
+                command_menu_label(Action::Undo).c_str());
+    AppendMenuW(menu, MF_STRING | (can_redo_ ? 0 : MF_GRAYED), number(Action::Redo),
+                command_menu_label(Action::Redo).c_str());
+    AppendMenuW(menu, MF_STRING, number(Action::AddMenu), L"Add object\u2026");
+    AppendMenuW(menu, MF_STRING, number(Action::ProjectScenes), L"Project scenes\u2026");
+    AppendMenuW(menu, MF_STRING, number(Action::UseCamera), L"Set scene camera from viewport");
 
     RECT source{};
     GetWindowRect(button_handle(Action::Open), &source);
@@ -1571,7 +1615,7 @@ void Workspace::show_add_menu() {
     AppendMenuW(menu, MF_SEPARATOR, 0, nullptr);
     AppendMenuW(menu, MF_STRING | (assets_busy_ ? MF_GRAYED : 0), number(Action::ImportAsset), L"Import glTF mesh...");
     RECT anchor{};
-    GetWindowRect(button_handle(Action::AddMenu), &anchor);
+    GetWindowRect(button_handle(Action::Open), &anchor);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
                                        0, window_.handle(), nullptr);
     DestroyMenu(menu);
@@ -1604,7 +1648,7 @@ void Workspace::show_project_scenes(const scene::Project &project, const std::fi
     }
     RECT anchor{};
     const auto overflow = scene_tabs_.overflow_button();
-    GetWindowRect(from_tabs && IsWindowVisible(overflow) ? overflow : button_handle(Action::ProjectScenes), &anchor);
+    GetWindowRect(from_tabs && IsWindowVisible(overflow) ? overflow : button_handle(Action::Open), &anchor);
     const auto chosen = TrackPopupMenu(menu, TPM_RETURNCMD | TPM_NONOTIFY, anchor.left, anchor.bottom,
                                       0, window_.handle(), nullptr);
     DestroyMenu(menu);

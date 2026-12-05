@@ -23,17 +23,18 @@ cmake --install cmake-build-release --prefix "$env:LOCALAPPDATA\Programs\Tajemni
 | Input | Action |
 | --- | --- |
 | File → Open | Open a `.tajsproject` or `.scene`, or import glTF/GLB |
-| Top scene tabs or Scenes | Switch between scenes in the active project. The active tab marks unsaved changes, and switching prompts before leaving an edited scene |
-| Add / Parent | Create objects, lights, or groups. Reparent from the Outliner while preserving world placement |
+| Scene tabs and + | Switch scenes or start a new scene. The active tab marks unsaved changes |
+| File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement |
 | Content (bottom left) or Ctrl+Space | Open the searchable project asset panel to import, place, or reimport glTF/GLB |
 | Output Log or Ctrl+L | Open live engine messages. Filter by severity, subsystem, or text |
+| Diagnostics | Inspect completed GPU pass timings and the effective rendering provider |
 | Layout / F11 | Place or hide panels, choose a preset, or enter temporary viewport focus. Panels on the same side share tabs. Drag a dock divider to resize it |
 | Outliner or Ctrl+F | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions |
 | Left click, V, or G | Pick and move objects in camera-space views. Use the Outliner when inspecting the Shadow map |
 | Move arrows, World / Local, or L | Drag a labeled axis or switch its coordinate space. Drag the center handle to move on the ground plane |
 | F or Outliner double-click | Frame the selected object with the editor camera |
 | Details | Edit transforms, materials, and lights. Press Enter or leave a field to apply it |
-| Details → Edit material | Edit materials directly in the Surface, Optics, and Textures tabs |
+| Surface, Optics, Textures | Edit the selected object's material in the Details inspector |
 | Ctrl+S, Ctrl+Shift+S | Save or save a copy. Bundled scenes prompt for a destination |
 | Ctrl+Z, Ctrl+Y | Undo or redo changes. A drag counts as one edit |
 | Right mouse drag, WASD, Q/E | Look, fly, and descend or ascend. Hold Shift to move faster |

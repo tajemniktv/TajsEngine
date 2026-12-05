@@ -7,7 +7,7 @@
 
 namespace tajs::editor {
 
-enum class DetailsSection { Transform, Dimensions, Material, Light, Count };
+enum class DetailsSection { Transform, Dimensions, Light, Count };
 
 class DetailsSections {
 public:
@@ -15,7 +15,7 @@ public:
     static constexpr unsigned count = static_cast<unsigned>(DetailsSection::Count);
 
     void create(HWND parent, HFONT body) {
-        constexpr std::array names{L"Transform", L"Dimensions", L"Material", L"Lighting"};
+        constexpr std::array names{L"Transform", L"Dimensions", L"Lighting"};
         for (unsigned index = 0; index < handles_.size(); ++index) {
             auto &handle = handles_[index];
             handle = controls::create(parent, body, L"BUTTON", names[index], first_id + index,
@@ -57,7 +57,7 @@ public:
 
 private:
     std::array<HWND, count> handles_{};
-    std::array<bool, count> expanded_{true, true, true, true};
+    std::array<bool, count> expanded_{false, false, true};
 };
 
 } // namespace tajs::editor

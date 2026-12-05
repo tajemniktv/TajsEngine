@@ -19,7 +19,8 @@ public:
     ProjectSceneTabs(const ProjectSceneTabs &) = delete;
     ProjectSceneTabs &operator=(const ProjectSceneTabs &) = delete;
 
-    void create(HWND parent, HFONT font, std::function<void(int)> open_scene, std::function<void()> show_more);
+    void create(HWND parent, HFONT font, std::function<void(int)> open_scene, std::function<void()> show_more,
+                std::function<void()> new_scene);
     void close();
     [[nodiscard]] HWND handle() const { return window_; }
     [[nodiscard]] HWND overflow_button() const { return overflow_; }
@@ -42,6 +43,7 @@ private:
 
     HWND window_ = nullptr;
     HWND overflow_ = nullptr;
+    HWND add_ = nullptr;
     HFONT font_ = nullptr;
     std::vector<HWND> buttons_;
     std::vector<std::size_t> visible_;
@@ -51,6 +53,7 @@ private:
     std::wstring scene_name_;
     std::function<void(int)> open_scene_;
     std::function<void()> show_more_;
+    std::function<void()> new_scene_;
     bool dirty_ = false;
 };
 

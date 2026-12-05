@@ -17,6 +17,9 @@ struct Tool {
 };
 
 constexpr std::array tools{
+    Tool{Action::MinimizeWindow, L"Minimize window"},
+    Tool{Action::ToggleMaximizeWindow, L"Maximize or restore window"},
+    Tool{Action::Close, L"Close window"},
     Tool{Action::Save, L"Save scene (Ctrl+S)", true, true},
     Tool{Action::Undo, L"Undo (Ctrl+Z)"},
     Tool{Action::Redo, L"Redo (Ctrl+Y)"},
@@ -27,16 +30,19 @@ constexpr std::array tools{
     Tool{Action::ToggleTransformSpace, L"Toggle between world and local move axes", false},
     Tool{Action::ShowAssets, L"Project content (Ctrl+Space)", true, true},
     Tool{Action::ToggleOutputLog, L"Output log (Ctrl+L)", true, true},
+    Tool{Action::ToggleDiagnostics, L"GPU pass timings and render diagnostics", true, true},
     Tool{Action::ProjectScenes, L"Browse project scenes", true, true},
     Tool{Action::LayoutMenu, L"Workspace layout", true, true},
-    Tool{Action::EditorSettings, L"Editor settings (Ctrl+,)", true, true},
+    Tool{Action::EditorSettings, L"Editor settings (Ctrl+,)"},
+    Tool{Action::Settings, L"Scene settings", true, true},
+    Tool{Action::Capture, L"Save viewport PNG (F12)", true, true},
     Tool{Action::AddMenu, L"Add to the scene", true, true},
     Tool{Action::ViewModeMenu, L"Choose viewport output (F7)", false},
     Tool{Action::ChooseParent, L"Set parent"},
     Tool{Action::DeleteObject, L"Delete selection (Delete)"},
 };
 
-void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color) {
+void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color, bool maximized = false) {
     const int x = (bounds.left + bounds.right) / 2;
     const int y = (bounds.top + bounds.bottom) / 2;
     const auto pen = CreatePen(PS_SOLID, 1, color);
@@ -53,6 +59,21 @@ void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color) {
         Polyline(dc, points.data(), static_cast<int>(points.size()));
     };
     switch (action) {
+        case Action::MinimizeWindow:
+            line(std::array{POINT{-6,0}, POINT{7,0}});
+            break;
+        case Action::ToggleMaximizeWindow:
+            if (maximized) {
+                line(std::array{POINT{-2,-3}, POINT{-2,-6}, POINT{6,-6}, POINT{6,2}, POINT{3,2}});
+                Rectangle(dc, x - 5, y - 3, x + 4, y + 6);
+            } else {
+                Rectangle(dc, x - 5, y - 5, x + 6, y + 6);
+            }
+            break;
+        case Action::Close:
+            line(std::array{POINT{-5,-5}, POINT{6,6}});
+            line(std::array{POINT{5,-5}, POINT{-6,6}});
+            break;
         case Action::Save:
             line(std::array{POINT{-6,-7}, POINT{3,-7}, POINT{6,-4}, POINT{6,7}, POINT{-6,7}, POINT{-6,-7}});
             line(std::array{POINT{-3,6}, POINT{-3,1}, POINT{3,1}, POINT{3,6}});
@@ -120,11 +141,20 @@ void draw_icon(HDC dc, RECT bounds, Action action, COLORREF color) {
             line(std::array{POINT{-2,2}, POINT{7,2}});
             break;
         case Action::EditorSettings:
+        case Action::Settings:
             for (int offset : {-5, 0, 5}) {
                 const int thumb = offset == 0 ? 2 : -2;
                 line(std::array{POINT{-7,offset}, POINT{7,offset}});
                 Rectangle(dc, x + thumb - 1, y + offset - 1, x + thumb + 2, y + offset + 2);
             }
+            break;
+        case Action::ToggleDiagnostics:
+            line(std::array{POINT{-7,0}, POINT{-3,0}, POINT{-1,-6}, POINT{2,5}, POINT{4,0}, POINT{7,0}});
+            break;
+        case Action::Capture:
+            Rectangle(dc, x - 8, y - 5, x + 9, y + 7);
+            Ellipse(dc, x - 3, y - 3, x + 4, y + 4);
+            line(std::array{POINT{-5,-5}, POINT{-4,-7}, POINT{2,-7}, POINT{3,-5}});
             break;
         case Action::AddMenu:
             line(std::array{POINT{-6,0}, POINT{6,0}});
@@ -196,7 +226,8 @@ bool ToolbarIcons::paint(const DRAWITEMSTRUCT &item, Action action, theme::Butto
         GetWindowTextW(item.hwndItem, caption, static_cast<int>(std::size(caption)));
         theme::label(item.hDC, font_, {area.left + 29, area.top, area.right - 7, area.bottom}, caption, color);
     } else {
-        draw_icon(item.hDC, item.rcItem, action, color);
+        const bool maximized = action == Action::ToggleMaximizeWindow && IsZoomed(GetParent(item.hwndItem));
+        draw_icon(item.hDC, item.rcItem, action, color, maximized);
     }
     return true;
 }

@@ -17,14 +17,15 @@ struct DockColumn {
 };
 
 struct WorkspaceLayout {
-    static constexpr int title_height = 34;
-    static constexpr int toolbar_height = 76;
-    static constexpr int scene_tabs_height = 34;
+    static constexpr int title_height = 44;
+    static constexpr int toolbar_height = title_height;
+    static constexpr int scene_tabs_height = 42;
     static constexpr int dock_top = toolbar_height + scene_tabs_height;
     static constexpr int viewport_bar_height = 40;
     static constexpr int viewport_footer_height = 32;
     static constexpr int viewport_inset = 7;
     static constexpr int status_height = 27;
+    static constexpr int drawer_tab_height = 35;
     static constexpr int gap = 7;
     static constexpr int minimum_outliner = 182;
     static constexpr int minimum_details = 286;
@@ -42,11 +43,14 @@ struct WorkspaceLayout {
     RECT view_footer{};
     RECT assets{};
     RECT output_log{};
+    RECT diagnostics{};
+    RECT drawer_tabs{};
     DockColumn left_dock{};
     DockColumn right_dock{};
     RECT drawer_splitter{};
 };
 
-WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &preferences, bool focus_viewport);
+WorkspaceLayout workspace_layout(RECT client, const WorkspacePreferences &preferences, bool focus_viewport,
+                                 bool diagnostics = false);
 
 } // namespace tajs::editor

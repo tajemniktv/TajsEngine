@@ -26,7 +26,7 @@ Use `ask_to_save` for an unsaved document or catalog. **Save** completes the req
 
 The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current document. The directional light has its own selection state. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching scenes clears selection, and undo or redo restores the selection stored with the edit.
 
-While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Toolbar Undo and Redo operate on scene history.
+While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on scene history. Undo and Redo are also available under **File**.
 
 The axis marker in the lower left shows the camera's orientation in world space. In **Move**, drag a labeled X, Y, or Z handle to translate along that axis. **World / Local** or **L** switches the gizmo orientation. The center handle moves in the ground plane. Parented entities still show parent-local fields in Details, and the drag readout shows the resulting world position. The marker and gizmo are viewport overlays and stay out of PNG and offscreen captures.
 
@@ -34,9 +34,9 @@ The axis marker in the lower left shows the camera's orientation in world space.
 
 `engine/scene/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the scene authoring functions.
 
-Details groups fields into **Transform**, **Dimensions** or **Scale**, **Material**, and **Lighting** according to the selection. Opening or closing a group is local UI state and leaves scene history intact. The Details and material foldouts share the same keyboard and drawing helpers.
+Details shows **Transform**, **Dimensions** or **Scale**, and **Lighting** according to the selection. A selected surface exposes its material sections below the transform fields. Opening or closing a group is local UI state and leaves scene history intact.
 
-**Surface**, **Optics**, and **Textures** group related material rows into collapsible sections. Each tab retains its scroll position and expanded sections during the editor session. Lavender labels mark overrides. The texture rows show the bound image and give direct access to **Choose**, **Clear**, and **Reset**. Hover **Choose** to see the source path and UV channel for the current binding.
+**Surface**, **Optics**, and **Textures** share a scrollable inspector. Normalized values such as roughness and metallic offer sliders alongside precise numeric input when there is room. Lavender labels mark overrides. Texture rows show the bound image and direct **Choose**, **Clear**, and **Reset** controls. Hover **Choose** to see the source path and UV channel for the current binding.
 
 Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the native picker. For HDR colors, the swatch and picker use the current peak channel as the scale when it exceeds 1, so choosing a new tint retains the HDR range. Use the numeric fields to set absolute channel values. Distance fields follow the editor's units preference.
 
@@ -52,6 +52,8 @@ Both edit flags can appear in the same batch, and edits apply in command-line or
 
 ## Workspace docking
 
-Use the **Layout** menu to place the Outliner and Details in either side dock. Content shows asset cards in the bottom drawer and a list in a side dock. Panels sharing a side have tabs and a shared splitter. The bottom left holds the **Output Log** and **Content** launchers. With Outliner active on the left, the bottom drawer spans both the Outliner and the viewport. Resizing, selecting a dock tab, and changing placement or visibility update the editor's workspace preferences. **Focus** temporarily hides the panels. Resetting the layout puts the Outliner on the left and Details on the right, with Content and Output Log closed.
+Use the **Layout** menu in the title bar to place the Outliner and Details in either side dock. **Scene settings** opens from the same bar. Content shows asset cards in the bottom drawer and a list in a side dock. The drawer strip switches between **Content**, **Output Log**, and **Diagnostics**. With Outliner active on the left, the bottom drawer spans both the Outliner and the viewport. Resizing, selecting a side dock tab, and changing placement or visibility update the workspace preferences. **Focus** temporarily hides the panels.
+
+The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes, and missing counters appear as a dash. Frame timing and path sample progress remain in the viewport. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
 Dock rectangles and splitters belong to `workspace_layout`. The Outliner owns its controls, search, row drawing, and input translation. The workspace coordinates placement and forwards entity actions to the editing session. Workspace layout is saved with editor preferences and is independent of scene save and undo.

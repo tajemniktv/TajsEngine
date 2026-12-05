@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <format>
+#include <span>
 #include <stdexcept>
 #include <utility>
 
@@ -23,38 +24,53 @@ constexpr int first_control = 700;
 constexpr int component_slots = 3;
 constexpr int first_swatch = 900;
 constexpr int first_section = 950;
-constexpr int field_height = theme::control_height - 2;
+constexpr int first_slider = 1000;
+constexpr int field_height = 23;
 constexpr int section_height = field_height + theme::space_small;
 constexpr int row_height = field_height + theme::space_small;
 constexpr int field_gap = theme::space_small;
 constexpr int rail_gap = theme::space;
-constexpr int thumbnail_extent = 48;
+constexpr int thumbnail_extent = 35;
 constexpr int thumbnail_gap = thumbnail_extent + theme::space;
+constexpr int texture_action_width = 28;
+constexpr int texture_actions_width = 3 * texture_action_width + 2 * field_gap;
 
 struct Section {
-    MaterialPage page;
     const wchar_t *label;
-    MaterialProperty first, last;
+    std::span<const MaterialProperty> properties;
+    bool expanded = true;
 };
 
-using enum MaterialPage;
 using enum MaterialProperty;
-constexpr Section sections[]{
-    {Surface, L"Base surface", BaseColor, Emission},
-    {Surface, L"Coverage and maps", Opacity, DoubleSided},
-    {Surface, L"Lighting", Unlit, Unlit},
-    {Optics, L"Reflection", IndexOfRefraction, SpecularColor},
-    {Optics, L"Clear coat", Coat, CoatNormalScale},
-    {Optics, L"Sheen", SheenColor, SheenRoughness},
-    {Optics, L"Transmission", Transmission, Dispersion},
-    {Textures, L"Base surface", BaseColorTexture, EmissiveTexture},
-    {Textures, L"Reflection and clear coat", SpecularTexture, CoatNormalTexture},
-    {Textures, L"Sheen", SheenColorTexture, SheenRoughnessTexture},
-    {Textures, L"Transmission", TransmissionTexture, DiffuseTransmissionColorTexture},
+constexpr std::array surface{
+    BaseColor, Roughness, Metallic, NormalScale, OcclusionStrength, Opacity, AlphaCutoff, DoubleSided, Unlit, Emission
 };
+constexpr std::array optics{
+    IndexOfRefraction, SpecularFactor, SpecularColor, Coat, CoatRoughness, CoatNormalScale, SheenColor, SheenRoughness,
+    Transmission, Thickness, AttenuationColor, AttenuationDistance, DiffuseTransmission, DiffuseTransmissionColor, Dispersion
+};
+constexpr auto textures = [] {
+    std::array<MaterialProperty, scene::material_texture_count> result{};
+    for (unsigned i = 0; i < result.size(); ++i) {
+        result[i] = static_cast<MaterialProperty>(static_cast<unsigned>(BaseColorTexture) + i);
+    }
+    return result;
+}();
+constexpr Section sections[]{
+    {L"Surface", surface},
+    {L"Optics", optics, false},
+    {L"Textures", textures},
+};
+static_assert(surface.size() + optics.size() + textures.size() == scene::material_property_count);
 
 constexpr auto index(MaterialProperty property) {
     return static_cast<unsigned>(property);
+}
+
+bool has_slider(MaterialProperty property) {
+    return property == Roughness || property == Metallic || property == OcclusionStrength || property == SpecularFactor ||
+           property == Coat || property == CoatRoughness || property == SheenRoughness ||
+           property == Transmission || property == DiffuseTransmission;
 }
 
 constexpr bool stacked(MaterialPropertyKind kind) {
@@ -63,7 +79,7 @@ constexpr bool stacked(MaterialPropertyKind kind) {
 
 constexpr int property_height(MaterialPropertyKind kind) {
     if (kind == MaterialPropertyKind::Texture) {
-        return field_height + thumbnail_extent + theme::space;
+        return thumbnail_extent + theme::space;
     }
     return row_height + (stacked(kind) ? field_height : 0);
 }
@@ -148,15 +164,26 @@ void MaterialInspector::open(HWND parent, HWND focus_target, HFONT body, HFONT h
     // The header and its properties share the native tab order.
     for (unsigned i = 0; i < std::size(sections); ++i) {
         const auto &section = sections[i];
-        auto caption = L"Collapse " + std::wstring(section.label);
-        disclosures_.push_back({add_control(false, caption.c_str(), first_section + i)});
-        for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
+        auto caption = (section.expanded ? L"Collapse " : L"Expand ") + std::wstring(section.label);
+        disclosures_.push_back({add_control(false, caption.c_str(), first_section + i), section.expanded});
+        for (const auto property : section.properties) {
+            const auto slot = index(property);
             const auto kind = scene::material_properties[slot].kind;
             auto &row = rows_[slot];
             const bool editable = kind == MaterialPropertyKind::Number || kind == MaterialPropertyKind::Color;
             if (kind == MaterialPropertyKind::Color) {
                 auto name = L"Pick " + std::wstring(scene::material_properties[slot].label);
                 row.swatch = add_control(false, name.c_str(), first_swatch + slot);
+            }
+            if (has_slider(property)) {
+                row.slider = CreateWindowExW(0, TRACKBAR_CLASSW, scene::material_property_metadata(property).label,
+                                            WS_CHILD | WS_TABSTOP | TBS_NOTICKS, 0, 0, 0, 0, window_,
+                                            reinterpret_cast<HMENU>(static_cast<UINT_PTR>(first_slider + slot)), instance, nullptr);
+                if (row.slider) {
+                    SendMessageW(row.slider, TBM_SETRANGE, FALSE, MAKELPARAM(0, 100));
+                    SendMessageW(row.slider, TBM_SETPAGESIZE, 0, 10);
+                    SetWindowSubclass(row.slider, slider_procedure, 1, reinterpret_cast<DWORD_PTR>(this));
+                }
             }
             const bool texture = kind == MaterialPropertyKind::Texture;
             const unsigned count = kind == MaterialPropertyKind::Color || texture ? component_slots : 1;
@@ -243,6 +270,9 @@ void MaterialInspector::set_object(const scene::SceneObject *object, bool always
             if (const auto number = std::get_if<float>(&value)) {
                 values[0] = metadata.unit == scene::MaterialPropertyUnit::Meters
                           ? scene::format_distance_meters(*number, always_meters) : number_text(*number);
+                if (row.slider && GetCapture() != row.slider) {
+                    SendMessageW(row.slider, TBM_SETPOS, TRUE, std::lround(*number * 100));
+                }
             } else if (const auto color = std::get_if<DirectX::XMFLOAT3>(&value)) {
                 values = {number_text(color->x), number_text(color->y), number_text(color->z)};
                 row.color = color_swatch(*color);
@@ -268,19 +298,13 @@ void MaterialInspector::set_object(const scene::SceneObject *object, bool always
         if (row.swatch) {
             EnableWindow(row.swatch, row.enabled);
         }
+        if (row.slider) {
+            EnableWindow(row.slider, row.enabled);
+        }
         row.values = std::move(values);
     }
     refreshing_ = false;
     RedrawWindow(window_, nullptr, nullptr, RDW_INVALIDATE | RDW_ALLCHILDREN);
-}
-
-void MaterialInspector::set_page(MaterialPage page) {
-    if (page_ == page) {
-        return;
-    }
-    page_ = page;
-    wheel_remaining_ = 0;
-    arrange();
 }
 
 void MaterialInspector::arrange() {
@@ -290,20 +314,17 @@ void MaterialInspector::arrange() {
     arranging_ = true;
     content_height_ = 0;
     for (unsigned i = 0; i < disclosures_.size(); ++i) {
-        const auto &section = sections[i];
-        if (section.page == page_) {
-            content_height_ += section_height;
-            if (disclosures_[i].expanded) {
-                for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
-                    content_height_ += property_height(scene::material_properties[slot].kind);
-                }
+        content_height_ += section_height;
+        if (disclosures_[i].expanded) {
+            for (const auto property : sections[i].properties) {
+                content_height_ += property_height(scene::material_property_metadata(property).kind);
             }
         }
     }
     RECT area{};
     GetClientRect(window_, &area);
     const int page_height = std::max(1, static_cast<int>(area.bottom));
-    auto &offset = scroll_positions_[static_cast<unsigned>(page_)];
+    auto &offset = scroll_position_;
     offset = std::clamp(offset, 0, std::max(0, content_height_ - page_height));
     SCROLLINFO range{sizeof(range), SIF_RANGE | SIF_PAGE | SIF_POS, 0, content_height_ - 1,
                      static_cast<UINT>(page_height), offset, 0};
@@ -315,39 +336,44 @@ void MaterialInspector::arrange() {
     for (unsigned section_index = 0; section_index < disclosures_.size(); ++section_index) {
         const auto &section = sections[section_index];
         const auto &disclosure = disclosures_[section_index];
-        const bool on_page = section.page == page_;
-        move_control(disclosure.control, 0, y, end, field_height, on_page);
-        if (on_page) {
-            y += section_height;
-        }
-        for (auto slot = index(section.first); slot <= index(section.last); ++slot) {
+        move_control(disclosure.control, 0, y, end, field_height, true);
+        y += section_height;
+        for (const auto property : section.properties) {
+            const auto slot = index(property);
             auto &row = rows_[slot];
             const auto kind = scene::material_properties[slot].kind;
-            row.visible = on_page && disclosure.expanded;
+            row.visible = disclosure.expanded;
             const bool texture = kind == MaterialPropertyKind::Texture;
             const bool color = kind == MaterialPropertyKind::Color;
+            const bool slider_visible = row.slider && end >= 238;
+            const int slider_left = end / 2;
+            const int field_width = slider_visible ? 54 : value_width;
             if (row.visible) {
-                const int label_end = texture ? end : color ? end - 46 : end - value_width - field_gap;
-                row.label = {0, y, label_end, y + field_height};
+                const int label_end = texture ? end - texture_actions_width - field_gap :
+                                      color ? end - 46 : slider_visible ? slider_left - field_gap : end - value_width - field_gap;
+                row.label = {texture ? thumbnail_gap : 0, y, label_end, y + (texture ? 17 : field_height)};
             }
             if (row.swatch) {
                 move_control(row.swatch, end - 42, y, 42, field_height, row.visible);
             }
+            if (row.slider) {
+                move_control(row.slider, slider_left, y, end - slider_left - field_width - field_gap,
+                             field_height, row.visible && slider_visible);
+            }
             const int channel_width = (end - 2 * field_gap) / component_slots;
-            const int texture_width = (end - thumbnail_gap - 2 * field_gap) / component_slots;
             for (unsigned channel = 0; channel < row.controls.size(); ++channel) {
                 const auto control = row.controls[channel];
                 if (!control) {
                     break;
                 }
                 if (texture) {
-                    const int x = thumbnail_gap + (texture_width + field_gap) * static_cast<int>(channel);
-                    move_control(control, x, y + thumbnail_extent, texture_width, field_height, row.visible);
+                    const int x = end - texture_actions_width + (texture_action_width + field_gap) * static_cast<int>(channel);
+                    move_control(control, x, y + 5, texture_action_width, field_height, row.visible);
                 } else if (color) {
                     const int x = (channel_width + field_gap) * static_cast<int>(channel) + 14;
                     move_control(control, x, y + field_height, channel_width - 14, field_height, row.visible);
                 } else {
-                    move_control(control, end - value_width, y, value_width, field_height, row.visible);
+                    move_control(control, end - field_width, y, field_width, field_height, row.visible);
                 }
             }
             if (row.visible) {
@@ -362,7 +388,7 @@ void MaterialInspector::arrange() {
 void MaterialInspector::scroll(int offset) {
     RECT area{};
     GetClientRect(window_, &area);
-    auto &position = scroll_positions_[static_cast<unsigned>(page_)];
+    auto &position = scroll_position_;
     offset = std::clamp(offset, 0, std::max(0, content_height_ - static_cast<int>(area.bottom)));
     if (offset != position) {
         position = offset;
@@ -376,7 +402,7 @@ void MaterialInspector::reveal(HWND field) {
     GetClientRect(window_, &area);
     GetWindowRect(field, &bounds);
     MapWindowPoints(nullptr, window_, reinterpret_cast<POINT *>(&bounds), 2);
-    const int position = scroll_positions_[static_cast<unsigned>(page_)];
+    const int position = scroll_position_;
     const int id = GetDlgCtrlID(field);
     const auto &rows = rows_;
     const int top = id >= first_section ? bounds.top :
@@ -390,7 +416,7 @@ void MaterialInspector::reveal(HWND field) {
 }
 
 void MaterialInspector::paint_texture(HDC dc, Row &row, const RECT &area) {
-    const int top = row.label.bottom;
+    const int top = area.top;
     const RECT thumbnail{0, top, thumbnail_extent, top + thumbnail_extent};
     theme::rounded(dc, thumbnail, theme::field);
     if (row.image && !row.preview_attempted) {
@@ -427,7 +453,7 @@ void MaterialInspector::paint_texture(HDC dc, Row &row, const RECT &area) {
     } else {
         theme::label(dc, heading_, thumbnail, row.image ? L"?" : L"\u2014", theme::muted, DT_CENTER);
     }
-    theme::label(dc, body_, {thumbnail_gap, top - 3, area.right, top + thumbnail_extent - field_height},
+    theme::label(dc, body_, {thumbnail_gap, area.bottom, area.right, top + thumbnail_extent},
                  row.texture_detail, row.overridden ? theme::text : theme::muted);
 }
 
@@ -447,6 +473,11 @@ void MaterialInspector::paint(HDC dc) {
                            ? std::wstring(metadata.label) + L" (cd/m\u00B2)" : std::wstring(metadata.label);
         theme::label(dc, body_, row.label, caption, row.overridden ? theme::accent : theme::text);
         if (metadata.kind == MaterialPropertyKind::Color) {
+            if (slot == index(BaseColor) && end >= 190) {
+                const auto hex = std::format(L"#{:02X}{:02X}{:02X}", GetRValue(row.color), GetGValue(row.color),
+                                             GetBValue(row.color));
+                theme::label(dc, body_, {end - 116, row.label.top, end - 48, row.label.bottom}, hex, theme::muted, DT_RIGHT);
+            }
             const int channel_pitch = (end - 2 * field_gap) / component_slots + field_gap;
             for (int channel = 0; channel < component_slots; ++channel) {
                 const int x = channel_pitch * channel;
@@ -513,8 +544,10 @@ LRESULT MaterialInspector::message(UINT type, WPARAM wparam, LPARAM lparam) {
             const auto &row = rows_[slot];
             auto style = theme::button_style(item);
             style.selected = scene::material_properties[slot].kind == MaterialPropertyKind::Toggle && row.toggle;
+            constexpr std::array texture_icons{L"\u2026", L"\u00d7", L"\u21ba"};
             const auto caption = scene::material_properties[slot].kind == MaterialPropertyKind::Texture
-                               ? field_text(item.hwndItem) : row.values[0];
+                               ? std::wstring_view(texture_icons[(item.CtlID - first_control) % component_slots])
+                               : std::wstring_view(row.values[0]);
             theme::paint_button(item.hDC, body_, item.rcItem, caption, style);
             return TRUE;
         }
@@ -570,7 +603,7 @@ LRESULT MaterialInspector::message(UINT type, WPARAM wparam, LPARAM lparam) {
             return 0;
         }
         case WM_VSCROLL: {
-            const int offset = scroll_positions_[static_cast<unsigned>(page_)];
+            const int offset = scroll_position_;
             RECT area{};
             GetClientRect(window_, &area);
             switch (LOWORD(wparam)) {
@@ -591,6 +624,18 @@ LRESULT MaterialInspector::message(UINT type, WPARAM wparam, LPARAM lparam) {
             }
             return 0;
         }
+        case WM_HSCROLL: {
+            const auto slider = reinterpret_cast<HWND>(lparam);
+            const auto slot = slider ? GetDlgCtrlID(slider) - first_slider : -1;
+            if (slot >= 0 && static_cast<unsigned>(slot) < rows_.size() && rows_[slot].slider == slider) {
+                InvalidateRect(slider, nullptr, FALSE);
+                if (!refreshing_ && rows_[slot].enabled && LOWORD(wparam) == TB_ENDTRACK) {
+                    const auto position = SendMessageW(slider, TBM_GETPOS, 0, 0);
+                    edit_(entity_, static_cast<MaterialProperty>(slot), 0, number_text(static_cast<float>(position) / 100));
+                }
+            }
+            return 0;
+        }
         case WM_MOUSEWHEEL: {
             wheel_remaining_ += GET_WHEEL_DELTA_WPARAM(wparam);
             const int notches = wheel_remaining_ / WHEEL_DELTA;
@@ -601,12 +646,47 @@ LRESULT MaterialInspector::message(UINT type, WPARAM wparam, LPARAM lparam) {
                 RECT area{};
                 GetClientRect(window_, &area);
                 const int step = lines == WHEEL_PAGESCROLL ? area.bottom : row_height * static_cast<int>(lines);
-                scroll(scroll_positions_[static_cast<unsigned>(page_)] - notches * step);
+                scroll(scroll_position_ - notches * step);
             }
             return 0;
         }
     }
     return DefWindowProcW(window_, type, wparam, lparam);
+}
+
+LRESULT CALLBACK MaterialInspector::slider_procedure(HWND slider, UINT message, WPARAM wparam, LPARAM lparam,
+                                                      UINT_PTR id, DWORD_PTR context) {
+    if (message == WM_PAINT) {
+        PAINTSTRUCT paint{};
+        const auto dc = BeginPaint(slider, &paint);
+        RECT area{}, thumb{};
+        GetClientRect(slider, &area);
+        SendMessageW(slider, TBM_GETTHUMBRECT, 0, reinterpret_cast<LPARAM>(&thumb));
+        theme::fill(dc, area, theme::panel);
+        const int y = (area.bottom + area.top) / 2;
+        const int left = area.left + 7;
+        const int right = area.right - 7;
+        const int position = std::clamp(static_cast<int>((thumb.left + thumb.right) / 2), left, std::max(left, right));
+        const auto foreground = IsWindowEnabled(slider) ? theme::accent : theme::muted;
+        theme::rounded(dc, {left, y - 2, right, y + 2}, theme::field, 4);
+        theme::rounded(dc, {left, y - 2, position, y + 2}, foreground, 4);
+        theme::rounded(dc, {position - 5, y - 5, position + 5, y + 5}, foreground, 10);
+        theme::rounded(dc, {position - 3, y - 3, position + 3, y + 3}, theme::text, 6);
+        if (GetFocus() == slider) {
+            theme::fill(dc, {left, area.bottom - 2, right, area.bottom - 1}, foreground);
+        }
+        EndPaint(slider, &paint);
+        return 0;
+    }
+    if (message == WM_ERASEBKGND) {
+        return 1;
+    }
+    if (message == WM_SETFOCUS) {
+        reinterpret_cast<MaterialInspector *>(context)->reveal(slider);
+    } else if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(slider, slider_procedure, id);
+    }
+    return DefSubclassProc(slider, message, wparam, lparam);
 }
 
 LRESULT CALLBACK MaterialInspector::edit_procedure(HWND edit, UINT type, WPARAM wparam, LPARAM lparam,

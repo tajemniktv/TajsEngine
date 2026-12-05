@@ -31,6 +31,7 @@ public:
     void show() const;
     using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
     void set_handler(Handler handler);
+    void use_client_caption(int height);
     void set_shortcuts(std::span<ACCEL> shortcuts);
     bool poll() const;
     bool take_key(unsigned key);
@@ -64,6 +65,7 @@ private:
 
     HWND window_ = nullptr;
     HWND viewport_ = nullptr;
+    int caption_height_ = 0;
     Handler handler_;
     HACCEL shortcuts_ = nullptr;
     std::array<bool, 256> pressed_{};

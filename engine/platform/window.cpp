@@ -97,6 +97,16 @@ void Window::set_handler(Handler handler) {
     handler_ = std::move(handler);
 }
 
+void Window::use_client_caption(int height) {
+    caption_height_ = height;
+    const auto style = GetWindowLongPtrW(window_, GWL_STYLE);
+    SetWindowLongPtrW(window_, GWL_STYLE, style & ~WS_CAPTION);
+    const DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
+    DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, sizeof(corners));
+    SetWindowPos(window_, nullptr, 0, 0, 0, 0,
+                 SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED);
+}
+
 void Window::set_shortcuts(std::span<ACCEL> shortcuts) {
     if (shortcuts_) {
         DestroyAcceleratorTable(shortcuts_);
@@ -229,6 +239,19 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
 }
 
 LRESULT Window::on_message(UINT message, WPARAM wparam, LPARAM lparam) {
+    if (caption_height_ && message == WM_NCHITTEST) {
+        const auto result = DefWindowProcW(window_, message, wparam, lparam);
+        if (result != HTCLIENT) {
+            return result;
+        }
+        POINT point{GET_X_LPARAM(lparam), GET_Y_LPARAM(lparam)};
+        ScreenToClient(window_, &point);
+        if (point.y >= 0 && point.y < caption_height_ &&
+            ChildWindowFromPointEx(window_, point, CWP_SKIPINVISIBLE) == window_) {
+            return HTCAPTION;
+        }
+        return HTCLIENT;
+    }
     if (handler_) {
         if (const auto result = handler_(message, wparam, lparam)) {
             return *result;

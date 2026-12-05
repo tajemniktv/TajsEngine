@@ -1,6 +1,6 @@
 # Author materials
 
-Select a box, column, or imported mesh and open **Details → Edit material**. **Surface** edits the base factors, **Optics** edits reflection and transmission, and **Textures** edits the image bindings. Edits apply to the viewport, are undoable, and are saved with the scene.
+Select a box, column, or imported mesh to edit its material directly in **Details**. **Surface** edits the base factors, **Optics** edits reflection and transmission, and **Textures** edits the image bindings. Edits apply to the viewport, are undoable, and are saved with the scene.
 
 - **Base color** uses an sRGB picker. Its linear RGB value multiplies the base-color texture.
 - **Roughness** and **Metallic** are factors from 0 to 1. The packed metallic/roughness map supplies roughness from green and metallic from blue.

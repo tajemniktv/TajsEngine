@@ -13,7 +13,6 @@
 
 namespace tajs::editor {
 
-enum class MaterialPage { Surface, Optics, Textures };
 enum class MaterialWidgetCommand : unsigned { PickColor = 3, ChooseTexture, ClearTexture, ResetTexture };
 
 class MaterialInspector {
@@ -25,13 +24,13 @@ public:
     void close();
     HWND handle() const { return window_; }
     void set_object(const scene::SceneObject *object, bool always_meters);
-    void set_page(MaterialPage page);
 
 private:
     struct Row {
         std::array<HWND, 3> controls{};
         std::array<std::wstring, 3> values{};
         HWND swatch = nullptr;
+        HWND slider = nullptr;
         COLORREF color = 0;
         RECT label{};
         std::shared_ptr<const assets::ImageAsset> image;
@@ -48,6 +47,8 @@ private:
     static LRESULT CALLBACK procedure(HWND window, UINT message, WPARAM wparam, LPARAM lparam);
     static LRESULT CALLBACK edit_procedure(HWND edit, UINT message, WPARAM wparam, LPARAM lparam,
                                            UINT_PTR id, DWORD_PTR context);
+    static LRESULT CALLBACK slider_procedure(HWND slider, UINT message, WPARAM wparam, LPARAM lparam,
+                                             UINT_PTR id, DWORD_PTR context);
     LRESULT message(UINT message, WPARAM wparam, LPARAM lparam);
     void arrange();
     void scroll(int offset);
@@ -69,8 +70,7 @@ private:
         bool expanded = true;
     };
     std::vector<Disclosure> disclosures_;
-    MaterialPage page_ = MaterialPage::Surface;
-    std::array<int, 3> scroll_positions_{};
+    int scroll_position_ = 0;
     int content_height_ = 0;
     int wheel_remaining_ = 0;
     bool arranging_ = false;
