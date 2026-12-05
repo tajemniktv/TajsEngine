@@ -8,7 +8,7 @@ Assets have persistent 128-bit IDs. Names and folders organize the library. Movi
 
 An import records its source path, subobject key, importer version and options, import group, and SHA-256 fingerprint of the source file closure. Standalone imports can reimport from the external source. **Import with managed source** copies the glTF/GLB or image into the project's `Sources/Imports/` store. For glTF this includes external buffers and images and preserves their relative layout. Managed source snapshots are separate from native bulk and derived data.
 
-On Windows, deeply nested projects or glTF sidecar paths may hit the path-length limit when the engine writes the managed snapshot. A shorter project directory gives the temporary files room to be created.
+TajsEngine supports paths longer than `MAX_PATH` when Windows has the **Enable Win32 long paths** policy enabled. [Windows long-path requirements](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
 
 Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group. Matching objects keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique glTF names give stable subobject keys. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations.
 
