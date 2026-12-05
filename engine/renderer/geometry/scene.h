@@ -2,7 +2,7 @@
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/renderer/materials/material_layers.h"
-#include "engine/scene/document.h"
+#include "engine/scene/evaluated_world.h"
 
 #include <array>
 
@@ -25,15 +25,7 @@ struct InstanceData {
     GpuMaterialLayers layers;
 };
 
-struct SceneInstance {
-    scene::Shape shape;
-    std::shared_ptr<const assets::MeshAsset> mesh;
-    DirectX::XMFLOAT4X4 transform;
-    assets::SurfaceMaterial material;
-    scene::Bounds bounds;
-    scene::EntityId id;
-    unsigned primitive = 0;
-};
+using SceneInstance = scene::EvaluatedStaticMeshSection;
 
 struct Scene {
     std::vector<SceneInstance> instances;
@@ -42,7 +34,7 @@ struct Scene {
     DirectX::XMFLOAT3 max{};
 };
 
-std::vector<Vertex> primitive_vertices(scene::Shape shape);
+// Compatibility adapters for document-based callers.
 Scene build_scene(const scene::SceneDocument &document);
 Scene build_scene(const scene::SceneDocument &document, const scene::SceneTransforms &transforms);
 

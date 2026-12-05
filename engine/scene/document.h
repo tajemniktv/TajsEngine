@@ -80,10 +80,15 @@ struct MaterialSlotOverride {
     assets::AssetId material;
 };
 
-struct MeshRendererComponent {
+struct StaticMeshComponent {
     assets::AssetId mesh;
     std::vector<MaterialSlotOverride> materials;
+    bool visible = true;
+    bool casts_shadows = true;
+    bool collision_enabled = true;
 };
+
+using MeshRendererComponent = StaticMeshComponent;
 
 enum class LightKind { Point, Spot, Directional };
 struct LightComponent {
@@ -103,7 +108,7 @@ struct ScriptComponent {
 };
 
 struct EntityComponents {
-    std::optional<MeshRendererComponent> mesh_renderer;
+    std::optional<StaticMeshComponent> mesh_renderer;
     std::optional<LightComponent> light;
     std::optional<Camera> camera;
     std::optional<Environment> environment;
@@ -114,6 +119,8 @@ struct EntityComponents {
 struct ResolvedPrimitive {
     std::shared_ptr<const assets::MeshAsset> mesh;
     assets::SurfaceMaterial material;
+    bool authored_outward_normals = false;
+    bool cylindrical_bounds = false;
 };
 
 struct SceneObject {
@@ -191,6 +198,8 @@ constexpr float rec709_luminance(DirectX::XMFLOAT3 color) {
 }
 inline constexpr float default_directional_intensity = rec709_luminance(default_directional_color);
 constexpr float local_light_marker_radius = 0.25f;
+inline constexpr unsigned render_setting_count = 19;
+using RenderSettingMask = std::bitset<render_setting_count>;
 
 struct SceneDocument {
     Camera camera;
@@ -205,6 +214,8 @@ struct SceneDocument {
     EntityId active_camera = 0;
     EntityId active_environment = 0;
     EntityId active_sun = 0;
+    // Native levels track which render settings they own. Legacy files own their full settings record.
+    std::optional<RenderSettingMask> render_overrides;
 };
 
 struct Bounds {
@@ -254,7 +265,7 @@ DirectX::XMMATRIX geometry_transform(const SceneObject &object, DirectX::FXMMATR
 DirectX::XMMATRIX mesh_transform(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object);
 Bounds object_bounds(const SceneObject &object, DirectX::FXMMATRIX node_world);
-Bounds mesh_bounds(const assets::MeshAsset &mesh, DirectX::FXMMATRIX transform);
+Bounds mesh_bounds(const assets::MeshAsset &mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
 void validate_camera_clip(const Camera &camera);
 void validate_directional_light(const SceneDocument &document);
 void validate_local_light(Shape shape, const LocalLight &light);

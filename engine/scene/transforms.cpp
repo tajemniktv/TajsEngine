@@ -218,7 +218,19 @@ Bounds object_bounds(const SceneObject &object) {
     return object_bounds(object, local_transform(object));
 }
 
-Bounds mesh_bounds(const assets::MeshAsset &mesh, FXMMATRIX transform) {
+namespace {
+
+Bounds cylinder_bounds(FXMMATRIX transform) {
+    const auto center = transform.r[3] + transform.r[1] * 0.5f;
+    const auto extents = XMVectorSqrt(transform.r[0] * transform.r[0] + transform.r[2] * transform.r[2]) +
+                         XMVectorAbs(transform.r[1]) * 0.5f;
+    return bounds_from_center(center, extents);
+}
+
+} // namespace
+
+Bounds mesh_bounds(const assets::MeshAsset &mesh, FXMMATRIX transform, bool cylindrical_bounds) {
+    if (cylindrical_bounds) return cylinder_bounds(transform);
     const auto minimum = XMLoadFloat3(&mesh.min);
     const auto maximum = XMLoadFloat3(&mesh.max);
     const auto center = minimum * .5f + maximum * .5f;
@@ -234,17 +246,12 @@ Bounds object_bounds(const SceneObject &object, FXMMATRIX node_world) {
         return bounds_from_center(node_world.r[3], XMVectorReplicate(local_light_marker_radius));
     }
     const auto transform = geometry_transform(object, node_world);
-    if (object.shape == Shape::Column) {
-        const auto center = transform.r[3] + transform.r[1] * 0.5f;
-        const auto extents = XMVectorSqrt(transform.r[0] * transform.r[0] + transform.r[2] * transform.r[2]) +
-                             XMVectorAbs(transform.r[1]) * 0.5f;
-        return bounds_from_center(center, extents);
-    }
+    if (object.shape == Shape::Column) return cylinder_bounds(transform);
     if (object.resolved_primitives && !object.resolved_primitives->empty()) {
         auto primitive = object.resolved_primitives->begin();
-        auto combined = mesh_bounds(*primitive->mesh, transform);
+        auto combined = mesh_bounds(*primitive->mesh, transform, primitive->cylindrical_bounds);
         for (++primitive; primitive != object.resolved_primitives->end(); ++primitive) {
-            const auto bounds = mesh_bounds(*primitive->mesh, transform);
+            const auto bounds = mesh_bounds(*primitive->mesh, transform, primitive->cylindrical_bounds);
             XMStoreFloat3(&combined.min, XMVectorMin(XMLoadFloat3(&combined.min), XMLoadFloat3(&bounds.min)));
             XMStoreFloat3(&combined.max, XMVectorMax(XMLoadFloat3(&combined.max), XMLoadFloat3(&bounds.max)));
         }

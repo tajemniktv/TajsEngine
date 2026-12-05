@@ -108,25 +108,33 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase &database, const std::file
             continue;
         }
         // Retain the old payload while dependent material insertion can grow the registry.
-        const auto old_payload = previous ? previous->payload : nullptr;
+        const auto old_payload = previous ? previous->payload_data() : nullptr;
         const auto *old_mesh = old_payload ? std::get_if<StaticMeshAsset>(old_payload.get()) : nullptr;
         StaticMeshAsset mesh;
+        if (old_mesh) mesh.slots = old_mesh->slots;
         std::unordered_map<std::string_view, unsigned> slots;
         for (const auto index : entry.primitives) {
             const auto &identity = gltf.material_sources.at(index);
             const auto [slot, inserted] = slots.try_emplace(identity.key, static_cast<unsigned>(mesh.slots.size()));
             if (inserted) {
                 auto name = clean_import_name(identity.name);
-                const auto base_name = name;
-                for (unsigned suffix = 2; std::ranges::any_of(mesh.slots, [&](const MaterialSlot &item) { return item.name == name; }); ++suffix) {
-                    name = base_name + " " + std::to_string(suffix);
+                auto old = std::ranges::find(mesh.slots, identity.key, &MaterialSlot::source_key);
+                if (old == mesh.slots.end()) {
+                    old = std::ranges::find_if(mesh.slots, [&](const auto &candidate) {
+                        return candidate.source_key.empty() && candidate.name == name;
+                    });
                 }
-                auto material = default_material(index);
-                if (old_mesh) {
-                    const auto old_slot = std::ranges::find(old_mesh->slots, name, &MaterialSlot::name);
-                    if (old_slot != old_mesh->slots.end()) material = old_slot->material;
+                if (old != mesh.slots.end()) {
+                    slot->second = static_cast<unsigned>(old - mesh.slots.begin());
+                    if (old->id.empty()) old->id = old->name;
+                    old->source_key = identity.key;
+                } else {
+                    const auto base_name = name;
+                    for (unsigned suffix = 2; std::ranges::find(mesh.slots, name, &MaterialSlot::name) != mesh.slots.end(); ++suffix) {
+                        name = base_name + " " + std::to_string(suffix);
+                    }
+                    mesh.slots.push_back({std::move(name), default_material(index), asset_id_string(new_asset_id()), identity.key});
                 }
-                mesh.slots.push_back({std::move(name), material});
             }
             auto geometry = std::make_shared<MeshAsset>(*gltf.meshes.at(index));
             geometry->material = {};

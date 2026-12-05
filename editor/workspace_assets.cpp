@@ -2,6 +2,7 @@
 
 #include "editor/scene_tools.h"
 #include "engine/platform/image.h"
+#include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
@@ -28,8 +29,7 @@ std::wstring_view kind_label(AssetKind kind) {
 }
 
 std::wstring_view kind_label(const AssetRecord &record) {
-    const auto *composition = record.get<assets::PrefabAsset>();
-    return composition && composition->role == assets::CompositionRole::Scene ? L"Scene" : kind_label(record.kind());
+    return record.composition_role() == assets::CompositionRole::Scene ? L"Scene" : kind_label(record.kind());
 }
 
 bool material_kind(AssetKind kind) {
@@ -356,12 +356,10 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
             }
             return original(self, event);
         };
-        std::optional<Color> swatch;
-        if (material_kind(kind)) swatch = display_color(native_assets.resolve_material(id).base_color);
         const auto preview = asset_thumbnail(id);
         const auto icon = material_kind(kind) ? Icon::Material : kind == AssetKind::StaticMesh ? Icon::Box :
                           kind == AssetKind::Prefab ? Icon::Hierarchy : kind == AssetKind::Level ? Icon::Log : Icon::Image;
-        widget.on_paint = [grid, selected_asset, icon, preview, swatch](const Item &item, DrawList &out) {
+        widget.on_paint = [grid, selected_asset, icon, preview](const Item &item, DrawList &out) {
             const auto tile = item.bounds;
             if (grid || selected_asset || item.hovered || item.focused) {
                 out.rectangle(tile, selected_asset || item.hovered ? selected : header, 7,
@@ -369,12 +367,12 @@ void Workspace::State::build_native_assets(Item &root, Box b) {
             }
             if (grid) {
                 const Box thumb{tile.x + tile.width * .5f - 24, tile.y + 5, 48, 44};
-                draw_icon(out, thumb, icon, swatch.value_or(muted), 24);
+                draw_icon(out, thumb, icon, muted, 24);
                 if (preview) out.image(thumb, preview, {0, 0, 1, 1}, {1, 1, 1, 1}, 6);
                 caption(out, {tile.x + 8, tile.y + 47, tile.width - 16, 20}, item.label);
                 caption(out, {tile.x + 8, tile.y + 65, tile.width - 16, 16}, item.value, muted);
             } else {
-                draw_icon(out, {tile.x + 4, tile.y, 24, tile.height}, icon, swatch.value_or(muted), 15);
+                draw_icon(out, {tile.x + 4, tile.y, 24, tile.height}, icon, muted, 15);
                 caption(out, {tile.x + 35, tile.y, tile.width * .65f - 40, tile.height}, item.label);
                 caption(out, {tile.x + tile.width * .65f, tile.y, tile.width * .35f - 7, tile.height}, item.value, muted);
             }
@@ -498,23 +496,42 @@ void Workspace::State::build_mesh_slots(Item &parent, Box area, const scene::Sce
                  Icon::Box, false, false, true);
     for (unsigned i = 0; i < mesh->slots.size(); ++i) {
         const auto &slot = mesh->slots[i];
-        const auto current = std::ranges::find(component.materials, slot.name, &scene::MaterialSlotOverride::slot);
+        const auto current = std::ranges::find(component.materials, slot.identifier(), &scene::MaterialSlotOverride::slot);
         const bool inherited = current == component.materials.end();
         const auto material = inherited ? slot.material : current->material;
         const float y = 29 + i * 28.f;
         const auto field_id = key("details.mesh_component.material", i);
         label(slots, field_id + ".label", {6, y, area.width * .42f - 10, 24}, wide(slot.name));
         auto &choose = button(slots, field_id, {area.width * .42f, y, area.width * .58f - 6, 24},
-            asset_name(native_assets, material, L"Default material"), [this, field_id, i, entity, slot_name = slot.name] {
-                const auto assign = [this, i, entity, slot_name](AssetId reference) {
+            asset_name(native_assets, material, L"Default material"), [this, field_id, i, entity, material, slot_id = slot.identifier()] {
+                const auto assign = [this, i, entity, slot_id](AssetId reference) {
                     send_asset({.action = AssetAction::AssignMaterial, .asset = reference, .reference = reference,
-                                .property = slot_name, .slot = i, .entity = entity});
+                                .property = slot_id, .slot = i, .entity = entity});
                 };
                 open_asset_choices("menu.details.mesh_material", field_id,
                     [](const AssetRecord &candidate) { return material_kind(candidate.kind()); }, assign,
-                    {{"asset.choice.mesh_default", L"Use mesh default", [assign] { assign({}); }}});
+                    {{"asset.choice.inspect_material", L"Open assigned material", [this, material] { inspect_asset(material); },
+                      static_cast<bool>(material)},
+                     {"asset.choice.create_slot_instance", L"Create and assign Material Instance", [this, entity, slot_id, material] {
+                         ask_asset_text(L"Create Material Instance", asset_name(native_assets, material, L"Material") + L" Instance",
+                             [this, entity, slot_id, material](std::wstring name) {
+                                 send_asset({.action = AssetAction::CreateSlotInstance, .asset = material, .property = slot_id,
+                                             .value = std::move(name), .entity = entity});
+                             });
+                     }, static_cast<bool>(material)},
+                     {"asset.choice.mesh_default", L"Use mesh default", [assign] { assign({}); }}});
             }, true, false, Role::Button, inherited ? L"Inherits slot material from the mesh" : L"Entity material override");
         style_button(choose, Icon::None, false, false, false, true);
+    }
+    float y = 29 + static_cast<float>(mesh->slots.size()) * 28;
+    for (const auto &property : scene::static_mesh_properties) {
+        const bool current = component.*property.field;
+        style_button(button(slots, "details." + std::string(property.key), {4, y, area.width - 8, 26},
+            wide(property.label), [this, entity, key = property.key, current] {
+                send_asset({.action = AssetAction::SetEntityProperty, .property = std::string(key),
+                            .value = current ? L"false" : L"true", .entity = entity});
+            }, true, current, Role::Toggle, current ? L"On" : L"Off"), Icon::Check, current, false, true);
+        y += 28;
     }
 }
 
@@ -534,14 +551,24 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
         }), Icon::More, false, true, true);
 
     const auto kind = record->kind();
+    const bool material = material_kind(kind);
+    assets::MaterialAsset authored;
+    try {
+        static_cast<void>(record->payload_data());
+        if (material) authored = native_assets.resolve_authored_material(id);
+    } catch (const std::exception &error) {
+        const auto detail = wide(error.what());
+        label(dock, "asset_inspector.unavailable", {11, 42, b.width - 22, 24}, L"Asset payload unavailable", warning, true);
+        label(dock, "asset_inspector.load_error", {11, 72, b.width - 22, 24}, detail, muted);
+        tooltips["asset_inspector.load_error"] = detail;
+        return;
+    }
     const auto *mesh = record->get<assets::StaticMeshAsset>();
     const auto *instance = record->get<assets::MaterialInstanceAsset>();
     const auto *image = record->get<assets::Texture2DAsset>();
     const auto *environment_asset = record->get<assets::EnvironmentTextureAsset>();
     const auto *prefab = record->get<assets::PrefabAsset>();
     const auto *level = record->get<assets::LevelAsset>();
-    const bool material = material_kind(kind);
-    const auto authored = material ? native_assets.resolve_authored_material(id) : assets::MaterialAsset{};
     const auto record_name = wide(record->name);
     const auto preview = asset_thumbnail(id);
     const auto kind_text = std::wstring(kind_label(*record));
@@ -566,7 +593,7 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
     const bool can_act = placeable_kind(kind) || level || environment_asset;
     float extent = 71 + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
     if (show_asset_references) extent += row * static_cast<float>(std::max<std::size_t>(1, refs.size() + scene_refs.size()));
-    if (mesh) extent += row * (2.f + static_cast<float>(mesh->slots.size()));
+    if (mesh) extent += row * (3.f + static_cast<float>(mesh->slots.size()));
     if (material) {
         extent += row * (4.f + (instance ? 1.f : 0.f));
         for (unsigned i = 0; i < scene::material_property_count; ++i) {
@@ -647,6 +674,21 @@ void Workspace::State::build_asset_inspector(Item &root, Box b) {
         std::size_t triangles = 0;
         for (const auto &primitive : mesh->primitives) if (primitive.mesh) triangles += primitive.mesh->indices.size() / 3;
         readout("asset_inspector.triangles", L"Triangles", std::to_wstring(triangles));
+        static constexpr std::array collision_modes{L"None", L"Mesh bounds", L"Mesh triangles"};
+        label(list, "asset_inspector.collision.label", {4, y, w * .40f - 8, 25}, L"Shared collision");
+        style_button(button(list, "asset_inspector.collision", {w * .40f, y, w * .60f, 25},
+            collision_modes.at(static_cast<unsigned>(mesh->collision)), [this, id] {
+                const auto *anchor = tree.find("asset_inspector.collision");
+                if (!anchor) return;
+                std::vector<MenuItem> choices;
+                for (unsigned mode = 0; mode < collision_modes.size(); ++mode) {
+                    choices.push_back({key("asset.mesh.collision", mode), collision_modes[mode], [this, id, mode] {
+                        send_asset({.action = AssetAction::SetMeshCollision, .asset = id, .slot = mode});
+                    }});
+                }
+                open_menu("menu.asset.mesh_collision", anchor->bounds, std::move(choices));
+            }), Icon::None, false, false, false, true);
+        y += row;
         label(list, "asset_inspector.slots", {4, y, w - 8, 25}, L"Default materials", text, true);
         y += row;
         for (unsigned i = 0; i < mesh->slots.size(); ++i) {

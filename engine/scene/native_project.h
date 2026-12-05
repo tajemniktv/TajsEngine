@@ -3,12 +3,17 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/scene/native_level.h"
 
+#include <map>
+
 namespace tajs::scene {
 
 struct NativeProjectDescriptor {
     assets::AssetId id;
     std::string name;
     assets::AssetId startup_level;
+    RenderSettingsLayer render_defaults;
+    std::map<std::string, RenderSettingsLayer, std::less<>> quality_profiles;
+    std::string quality_profile;
 };
 
 struct NativeLevelEntry {
@@ -38,6 +43,7 @@ public:
 
     std::vector<NativeLevelEntry> levels() const;
     std::filesystem::path startup_level() const;
+    RenderSettings level_render_defaults() const;
     NativeLevelSnapshot read_level(const std::filesystem::path &path) const;
     assets::NativeDocumentWrite level_write(const std::filesystem::path &path, const NativeLevel &level,
                                             const NativeLevelSnapshot *expected = nullptr) const;
@@ -54,6 +60,7 @@ void write_new_native_project(const std::filesystem::path &destination, const Na
                               std::span<const assets::NativeAssetWrite> asset_writes,
                               std::vector<assets::NativeDocumentWrite> documents);
 void migrate_legacy_project(const std::filesystem::path &source, const std::filesystem::path &destination);
+void consolidate_native_project(const std::filesystem::path &source);
 SceneDocument read_native_scene(const std::filesystem::path &path);
 
 } // namespace tajs::scene

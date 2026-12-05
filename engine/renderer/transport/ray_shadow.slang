@@ -21,5 +21,5 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     const float3 world = homogeneous.xyz / homogeneous.w;
     const float bias = world_ray_bias(world);
     const float3 origin = world + (normal + direction) * bias;
-    return ray_occluded(origin, direction, 0.0, 3.402823e38, true) ? 0.0 : 1.0;
+    return ray_shadowed(origin, direction, 0.0, 3.402823e38) ? 0.0 : 1.0;
 }

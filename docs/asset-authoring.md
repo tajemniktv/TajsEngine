@@ -24,7 +24,7 @@ Entities can carry mesh renderer, light, camera, environment, collider, and scri
 
 ## Persistence and derived data
 
-The `.tproject` descriptor identifies the project and its startup Level by ID. The `Content/` tree holds `.tasset` documents and `Levels/` holds `.tlevel` documents. These are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `.tajs-bulk/` directory, addressed by content hash. Back up the descriptor and all three directories together. Asset and Level metadata can be indexed with the bulk directory offline. The file-based authoring tools and capture load the payload closure they need. The editor currently loads a project catalog for its inspectors.
+The `.tproject` descriptor identifies the project and its startup Level by ID. The `Content/` tree holds `.tasset` documents and `Levels/` holds `.tlevel` documents. These are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `.tajs-bulk/` directory, addressed by content hash. Back up the descriptor and all three directories together. Asset and Level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
 
 Asset and entity edits participate in editor undo and redo. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. Deletion checks asset dependencies and saved Levels. Bundled Lab content can be saved to a writable project. **Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Clearing derived products leaves `.tajs-bulk/` intact.
 
@@ -40,3 +40,7 @@ TajsEngine --project Study/Study.tproject --place-asset BLUEPRINT_ID --scene Stu
 ```
 
 Use `--migrate-project Old.tajsproject --project Study/Study.tproject` to convert an experimental project into an empty project directory. The converter preserves existing native asset IDs. A source-backed legacy placement must be imported to native assets before it can be written in a native level.
+
+## Render settings
+
+Project descriptors can define sparse `render_defaults` and named `quality_profiles`. Select a profile with `quality_profile`. An explicit setting in a Level's `settings.render` takes precedence over the selected profile, followed by the project defaults and engine defaults. A Level reset clears its render overrides. Viewport preview choices and capture switches apply for the current host session. Use `TajsEngine --scene Study/Study.tproject --list-render-settings` to inspect effective authored values and their scopes.

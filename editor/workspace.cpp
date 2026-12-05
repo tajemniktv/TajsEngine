@@ -581,7 +581,7 @@ void Workspace::State::build_header(Item &root) {
     style_button(command(title, {controls + 80, 8, compact ? 46.f : 105.f, 28}, L"Focus view", Action::ToggleViewportFocus,
                          true, focus_viewport), Icon::Focus, focus_viewport, compact);
     if (width >= compact_title_width) {
-        style_button(command(title, {controls + 190, 8, 128, 28}, L"Scene settings", Action::Settings,
+        style_button(command(title, {controls + 190, 8, 128, 28}, L"Level settings", Action::Settings,
                              true, page == Panel::SceneSettings), Icon::Settings, page == Panel::SceneSettings);
     }
     style_button(button(title, "title.preferences", {width - 154, 8, 30, 28}, L"Preferences", [this] {
@@ -652,7 +652,7 @@ void Workspace::State::build_header(Item &root) {
                             [this] { send({Action::ProjectScenes, 1}); }), Icon::More, false, true, true);
         x += 36;
     }
-    style_button(command(tabs, {x, 2, 30, 27}, L"New scene", Action::NewScene), Icon::Plus, false, true, true);
+    style_button(command(tabs, {x, 2, 30, 27}, L"New level", Action::NewScene), Icon::Plus, false, true, true);
 }
 
 void Workspace::State::build_viewport(Item &root) {
@@ -1124,6 +1124,10 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.meters = preferences.always_meters;
     s.environment = scene::scene_environment(document);
     s.authored_camera = document.camera;
+    if (document.active_camera) {
+        const auto active = std::ranges::find(document.objects, document.active_camera, &scene::SceneObject::id);
+        if (active != document.objects.end() && active->components.camera) s.authored_camera = *active->components.camera;
+    }
     if (!s.gpu_timings) {
         s.timing.clear();
         s.gpu_timing.clear();
@@ -1276,8 +1280,8 @@ void Workspace::show_open_menu() {
     };
     s.open_menu("menu.file", {171, 8, 72, 28}, {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save),
         entry(Action::SaveAs), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo),
-        entry(Action::OpenLab), entry(Action::AddMenu, L"Add object\u2026"), entry(Action::ProjectScenes, L"Project scenes\u2026"),
-        entry(Action::Settings, L"Scene settings"), entry(Action::UseCamera, L"Set scene camera from viewport")});
+        entry(Action::OpenLab), entry(Action::AddMenu, L"Add entity\u2026"), entry(Action::ProjectScenes, L"Project levels\u2026"),
+        entry(Action::Settings, L"Level settings"), entry(Action::UseCamera, L"Set level camera from viewport")});
 }
 
 void Workspace::show_add_menu() {

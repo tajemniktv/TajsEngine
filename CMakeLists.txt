@@ -97,6 +97,10 @@ set(viewer_assets
     "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/nlohmann-json.LICENSE.txt"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/textured.gltf"
+    "${shader_notices}"
+)
+
+set(legacy_lab_fixtures
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/native-textured.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/lab.tajsassets"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/cornell.scene"
@@ -106,7 +110,6 @@ set(viewer_assets
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/material-studio.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/transmission-lab.scene"
     "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/material-checks.scene"
-    "${shader_notices}"
 )
 
 function(tajs_shader source entry stage)
@@ -164,12 +167,18 @@ tajs_shader("${shader_frame_dir}/viewport_overlay.slang" OverlayPixel fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositeVertex vertex)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/ui/composite.slang" UiCompositePixel fragment)
 
+include(CTest)
+set(staged_assets ${viewer_assets})
+if(BUILD_TESTING)
+    list(APPEND staged_assets ${legacy_lab_fixtures})
+endif()
+
 add_custom_target(TajsEngineAssets
     COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/assets"
-    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${viewer_assets} "$<TARGET_FILE_DIR:TajsEngine>/assets"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different ${staged_assets} "$<TARGET_FILE_DIR:TajsEngine>/assets"
     COMMAND "${CMAKE_COMMAND}" -E copy_directory_if_different
             "${CMAKE_CURRENT_SOURCE_DIR}/editor/scenes/Lab" "$<TARGET_FILE_DIR:TajsEngine>/assets/Lab"
-    DEPENDS ${viewer_assets}
+    DEPENDS ${staged_assets}
     VERBATIM
 )
 add_dependencies(TajsEngine TajsEngineAssets)
@@ -178,7 +187,6 @@ install(TARGETS TajsEngine RUNTIME DESTINATION .)
 install(FILES ${viewer_assets} DESTINATION assets)
 install(DIRECTORY editor/scenes/Lab DESTINATION assets)
 
-include(CTest)
 if(BUILD_TESTING)
     add_subdirectory(tests)
 endif()

@@ -148,6 +148,7 @@ PreparedInstance prepare_instance(const RayInstanceInput &input, std::uint32_t b
     }
     result.record.blas_root = blas_root;
     result.record.orientation_sign = determinant_value > 0 ? 1 : -1;
+    result.record.casts_shadows = input.casts_shadows;
     const auto &root = input.blas->nodes().front();
     for (unsigned corner = 0; corner < 8; ++corner) {
         const auto local = XMVectorSet((corner & 1) ? root.maximum.x : root.minimum.x,
@@ -351,13 +352,24 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<const RayInstance
             PreparedInstance prepared;
         };
         std::vector<Change> changes;
+        std::vector<std::size_t> shadow_changes;
         for (std::size_t index = 0; index < inputs.size(); ++index) {
             if (!same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
                 changes.push_back({index, prepare_instance(inputs[index], instances_[index].blas_root)});
             }
+            if (inputs[index].casts_shadows != sources_[index].casts_shadows) {
+                shadow_changes.push_back(index);
+            }
         }
+        const auto publish_shadow_flags = [&] {
+            for (const auto index : shadow_changes) {
+                sources_[index].casts_shadows = inputs[index].casts_shadows;
+                instances_[index].casts_shadows = inputs[index].casts_shadows;
+            }
+        };
         if (changes.empty()) {
-            return {};
+            publish_shadow_flags();
+            return {.instances_changed = !shadow_changes.empty()};
         }
 
         std::vector<bool> dirty(tlas_nodes_.size());
@@ -384,6 +396,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<const RayInstance
             bounds.extend(right.minimum, right.maximum);
             set_bounds(node, bounds);
         }
+        publish_shadow_flags();
         return {.tlas_refitted = true, .instances_changed = true};
     }
 

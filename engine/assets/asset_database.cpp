@@ -27,7 +27,7 @@ using scene::MaterialPropertyKind;
 constexpr auto first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr std::string_view signature = "TAJSASST";
 constexpr std::uint32_t database_version = 1;
-constexpr std::uint32_t payload_version = 1;
+constexpr std::uint32_t payload_version = 3;
 
 AssetId generate_asset_id() {
     GUID guid{};
@@ -120,17 +120,20 @@ void check_material(const MaterialAsset &material, const MaterialMask &active) {
     }
 }
 
-void check_payload(const AssetRecord &record) {
+void check_payload(const AssetPayload &payload) {
     std::visit([](const auto &asset) {
         using T = std::decay_t<decltype(asset)>;
         if constexpr (std::is_same_v<T, StaticMeshAsset>) {
-            if (asset.primitives.empty() || asset.slots.empty()) {
+            if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles) {
                 throw std::invalid_argument("A static mesh must have primitives and material slots.");
             }
             std::unordered_set<std::string_view> names;
+            std::unordered_set<std::string_view> identities;
             for (const auto &slot : asset.slots) {
                 check_text(slot.name, "A material slot requires a name.");
+                check_text(slot.identifier(), "A material slot requires a valid identity.");
                 if (!names.insert(slot.name).second) throw std::invalid_argument("Material slot names must be distinct.");
+                if (!identities.insert(slot.identifier()).second) throw std::invalid_argument("Material slot identities must be distinct.");
             }
             for (const auto &primitive : asset.primitives) {
                 if (!primitive.mesh || primitive.slot >= asset.slots.size()) {
@@ -158,7 +161,18 @@ void check_payload(const AssetRecord &record) {
         } else if constexpr (std::is_same_v<T, LevelAsset>) {
             if (asset.scene.empty()) throw std::invalid_argument("A level must refer to a scene document.");
         }
-    }, *record.payload);
+    }, payload);
+}
+
+bool normal_texture_slot(std::size_t index) {
+    const auto property = static_cast<MaterialProperty>(first_texture + index);
+    return property == MaterialProperty::NormalTexture || property == MaterialProperty::CoatNormalTexture;
+}
+
+void check_dependency_ids(const AssetDatabase &db, const AssetRecord &record) {
+    for (const auto id : record.dependencies()) {
+        if (!db.find(id)) throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
+    }
 }
 
 void check_dependencies(const AssetDatabase &db, const AssetRecord &record) {
@@ -167,7 +181,7 @@ void check_dependencies(const AssetDatabase &db, const AssetRecord &record) {
         if (!target) throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
         return target->kind();
     };
-    for (const auto id : record.dependencies()) static_cast<void>(require_input(id));
+    check_dependency_ids(db, record);
     if (const auto *mesh = record.get<StaticMeshAsset>()) {
         for (const auto &slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
@@ -175,17 +189,13 @@ void check_dependencies(const AssetDatabase &db, const AssetRecord &record) {
             }
         }
     }
-    const auto normal_slot = [](std::size_t index) {
-        const auto property = static_cast<scene::MaterialProperty>(first_texture + index);
-        return property == scene::MaterialProperty::NormalTexture || property == scene::MaterialProperty::CoatNormalTexture;
-    };
     const auto check_textures = [&](const MaterialAsset &material, const MaterialMask &active) {
         for (std::size_t i = 0; i < material.textures.size(); ++i) {
             const auto target = material.textures[i].texture;
             if (!active.test(first_texture + i) || !target) continue;
             const auto *texture = db.find(target)->get<Texture2DAsset>();
             if (!texture) throw std::invalid_argument("A material binding must reference a 2D texture.");
-            if (texture->compression == TextureCompression::BC5 && !normal_slot(i)) {
+            if (texture->compression == TextureCompression::BC5 && !normal_texture_slot(i)) {
                 throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
             }
         }
@@ -200,12 +210,13 @@ void check_dependencies(const AssetDatabase &db, const AssetRecord &record) {
     if (const auto *texture = record.get<Texture2DAsset>(); texture && texture->compression == TextureCompression::BC5) {
         const auto check_usage = [&](const MaterialAsset &material, const MaterialMask &active) {
             for (std::size_t i = 0; i < material.textures.size(); ++i) {
-                if (active.test(first_texture + i) && material.textures[i].texture == record.id && !normal_slot(i)) {
+                if (active.test(first_texture + i) && material.textures[i].texture == record.id && !normal_texture_slot(i)) {
                     throw std::invalid_argument("A material uses this texture in a slot that needs more than BC5's two channels.");
                 }
             }
         };
         for (const auto &other : db.records()) {
+            if (!std::ranges::binary_search(other.dependencies(), record.id)) continue;
             if (const auto *material = other.get<MaterialAsset>()) check_usage(*material, all_parameters);
             if (const auto *instance = other.get<MaterialInstanceAsset>()) check_usage(instance->overrides, instance->overridden);
         }
@@ -228,7 +239,7 @@ bool dependency_reaches(const AssetDatabase &db, const AssetRecord &record, Asse
 }
 
 void check_metadata(const AssetRecord &record) {
-    if (!record.id || !record.payload || !record.revision) throw std::runtime_error("Invalid asset record identity.");
+    if (!record.id || !record.has_payload() || !record.revision) throw std::runtime_error("Invalid asset record identity.");
     check_text(record.name, "An asset needs a single-line name.");
     if (record.name.find_first_of("/\\") != record.name.npos) {
         throw std::invalid_argument("Use Move to put an asset in a different folder.");
@@ -285,9 +296,55 @@ std::string_view asset_kind_name(AssetKind kind) {
     return names.at(static_cast<std::size_t>(kind));
 }
 
-AssetKind AssetRecord::kind() const { return static_cast<AssetKind>(payload->index()); }
+DeferredAssetPayload::DeferredAssetPayload(AssetKind asset_kind, std::vector<AssetId> asset_dependencies,
+                                           std::optional<CompositionRole> composition_role, Loader loader)
+    : kind(asset_kind), dependencies(std::move(asset_dependencies)), role(composition_role), loader_(std::move(loader)) {}
+
+const std::shared_ptr<const AssetPayload> &DeferredAssetPayload::data() const {
+    std::call_once(load_once_, [this] {
+        try {
+            auto value = loader_();
+            if (!value || static_cast<AssetKind>(value->index()) != kind) {
+                throw std::runtime_error("Asset payload does not match its indexed type.");
+            }
+            check_payload(*value);
+            AssetRecord decoded;
+            decoded.payload = value;
+            if (decoded.dependencies() != dependencies || decoded.composition_role() != role) {
+                throw std::runtime_error("Asset payload does not match its indexed metadata.");
+            }
+            data_ = std::move(value);
+        } catch (...) {
+            load_error_ = std::current_exception();
+        }
+        loader_ = {};
+    });
+    if (load_error_) std::rethrow_exception(load_error_);
+    return data_;
+}
+
+AssetKind AssetRecord::kind() const {
+    if (is_deferred()) return deferred_payload->kind;
+    if (!payload) throw std::logic_error("The asset has no payload.");
+    return static_cast<AssetKind>(payload->index());
+}
+
+const std::shared_ptr<const AssetPayload> &AssetRecord::payload_data() const {
+    return is_deferred() ? deferred_payload->data() : payload;
+}
+
+bool AssetRecord::shares_payload(const AssetRecord &other) const {
+    return payload || other.payload ? payload == other.payload : deferred_payload == other.deferred_payload;
+}
+
+std::optional<CompositionRole> AssetRecord::composition_role() const {
+    if (is_deferred()) return deferred_payload->role;
+    if (const auto *composition = get<PrefabAsset>()) return composition->role;
+    return std::nullopt;
+}
 
 std::vector<AssetId> AssetRecord::dependencies() const {
+    if (is_deferred()) return deferred_payload->dependencies;
     std::vector<AssetId> ids;
     const auto textures = [&](const MaterialAsset &material, const MaterialMask &active) {
         for (std::size_t i = 0; i < material.textures.size(); ++i) {
@@ -331,8 +388,8 @@ const AssetRecord &AssetDatabase::require(AssetId id) const {
 
 void AssetDatabase::check_edit(const AssetRecord &record) const {
     check_metadata(record);
-    if (const auto *original = find(record.id); !original || original->payload != record.payload) {
-        check_payload(record);
+    if (const auto *original = find(record.id); !original || !original->shares_payload(record)) {
+        check_payload(*record.payload_data());
         check_dependencies(*this, record);
         if (dependency_reaches(*this, record, record.id)) throw std::invalid_argument("Asset dependencies cannot contain cycles.");
     }
@@ -376,9 +433,10 @@ AssetId AssetDatabase::create(std::string name, AssetPayload payload, std::files
 
 void AssetDatabase::replace(AssetId id, AssetPayload payload) {
     auto record = require(id);
-    if (record.payload->index() != payload.index()) throw std::invalid_argument("An existing asset cannot change type.");
+    if (record.kind() != static_cast<AssetKind>(payload.index())) throw std::invalid_argument("An existing asset cannot change type.");
     record.revision = next_revision(record.revision);
     record.payload = std::make_shared<AssetPayload>(std::move(payload));
+    record.deferred_payload.reset();
     check_edit(record);
     records_[indices_.at(id)] = std::move(record);
 }
@@ -522,8 +580,11 @@ TextureBinding AssetDatabase::resolve_texture_binding(const AssetTextureBinding 
 SurfaceMaterial AssetDatabase::resolve_material(AssetId id) const {
     auto material = resolve_authored_material(id);
     for (std::size_t i = 0; i < material.textures.size(); ++i) {
-        scene::material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i),
-                                                    resolve_texture_binding(material.textures[i]));
+        auto binding = resolve_texture_binding(material.textures[i]);
+        if (binding.compression == TextureCompression::BC5 && !normal_texture_slot(i)) {
+            throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
+        }
+        scene::material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i), binding);
     }
     return material.surface;
 }
@@ -531,8 +592,12 @@ SurfaceMaterial AssetDatabase::resolve_material(AssetId id) const {
 void AssetDatabase::validate() const {
     for (const auto &record : records_) {
         check_edit(record);
-        check_payload(record);
-        check_dependencies(*this, record);
+        if (record.is_deferred()) {
+            check_dependency_ids(*this, record);
+        } else {
+            check_payload(*record.payload_data());
+            check_dependencies(*this, record);
+        }
         if (dependency_reaches(*this, record, record.id)) throw std::invalid_argument("Asset dependencies cannot contain cycles.");
     }
 }
@@ -757,23 +822,40 @@ void write_mesh(AssetWriter &out, const StaticMeshAsset &asset) {
     for (const auto &slot : asset.slots) {
         out.text(slot.name);
         out.id(slot.material);
+        out.text(slot.id);
+        out.text(slot.source_key);
     }
     out.count(asset.primitives.size());
     for (const auto &primitive : asset.primitives) {
         out.integer<std::uint32_t>(primitive.slot);
         write_mesh_geometry(out, *primitive.mesh);
+        out.boolean(primitive.authored_outward_normals);
+        out.boolean(primitive.cylindrical_bounds);
     }
+    out.enumeration(asset.collision);
 }
 
-StaticMeshAsset read_mesh(AssetReader &in) {
+StaticMeshAsset read_mesh(AssetReader &in, std::uint32_t version) {
     StaticMeshAsset asset;
     asset.slots.resize(in.count(20));
-    for (auto &slot : asset.slots) slot = {in.text(), in.id()};
+    for (auto &slot : asset.slots) {
+        slot.name = in.text();
+        slot.material = in.id();
+        if (version >= 2) {
+            slot.id = in.text();
+            slot.source_key = in.text();
+        }
+    }
     asset.primitives.resize(in.count(47));
     for (auto &primitive : asset.primitives) {
         primitive.slot = in.integer<std::uint32_t>();
         primitive.mesh = read_mesh_geometry(in);
+        if (version >= 3) {
+            primitive.authored_outward_normals = in.boolean();
+            primitive.cylindrical_bounds = in.boolean();
+        }
     }
+    if (version >= 3) asset.collision = in.enumeration(SharedCollision::MeshTriangles);
     return asset;
 }
 
@@ -800,16 +882,17 @@ void write_payload(AssetWriter &out, const AssetPayload &payload, const std::fil
             out.text(asset.scene);
             out.count(asset.references.size());
             for (const auto dependency : asset.references) out.id(dependency);
+            out.enumeration(asset.role);
         } else if constexpr (std::is_same_v<T, LevelAsset>) {
             out.path(relative_source(asset.scene, base));
         }
     }, payload);
 }
 
-AssetPayload read_payload(AssetReader &in, AssetKind kind, const std::filesystem::path &base) {
+AssetPayload read_payload(AssetReader &in, AssetKind kind, std::uint32_t version, const std::filesystem::path &base) {
     switch (kind) {
         case AssetKind::StaticMesh:
-            return read_mesh(in);
+            return read_mesh(in, version);
         case AssetKind::Material:
             return read_material(in, all_parameters);
         case AssetKind::MaterialInstance: {
@@ -832,6 +915,7 @@ AssetPayload read_payload(AssetReader &in, AssetKind kind, const std::filesystem
             prefab.scene = in.text();
             prefab.references.resize(in.count(16));
             for (auto &dependency : prefab.references) dependency = in.id();
+            if (version >= 2) prefab.role = in.enumeration(CompositionRole::Scene);
             return prefab;
         }
         case AssetKind::Level: {
@@ -887,13 +971,14 @@ AssetDatabase load_asset_database(const std::filesystem::path &path) {
         record.id = in.id();
         record.revision = in.integer<std::uint64_t>();
         const auto kind = in.enumeration(AssetKind::Level);
-        if (in.integer<std::uint32_t>() != payload_version) throw std::runtime_error("Unsupported native asset payload version.");
+        const auto version = in.integer<std::uint32_t>();
+        if (!version || version > payload_version) throw std::runtime_error("Unsupported native asset payload version.");
         record.name = in.text();
         record.folder = in.path();
         const auto source = in.path();
         record.source = source.empty() ? source : normalized_source(base / source);
         record.source_key = in.text();
-        record.payload = std::make_shared<AssetPayload>(read_payload(in, kind, base));
+        record.payload = std::make_shared<AssetPayload>(read_payload(in, kind, version, base));
         database.insert(std::move(record));
     }
     if (!in.at_end()) throw std::runtime_error("Unexpected trailing data in the native asset database.");
@@ -904,6 +989,9 @@ AssetDatabase load_asset_database(const std::filesystem::path &path) {
 void save_asset_database(const std::filesystem::path &path, const AssetDatabase &database) {
     if (path.empty()) throw std::invalid_argument("Select where to save the native asset database.");
     database.validate();
+    for (const auto &record : database.records()) {
+        if (record.is_deferred()) check_dependencies(database, record);
+    }
     const auto base = std::filesystem::absolute(path).parent_path();
     platform::write_atomic_file(path, [&](std::ostream &stream) {
         AssetWriter out(stream);
@@ -919,7 +1007,7 @@ void save_asset_database(const std::filesystem::path &path, const AssetDatabase 
             out.path(record.folder);
             out.path(relative_source(record.source, base));
             out.text(record.source_key);
-            write_payload(out, *record.payload, base);
+            write_payload(out, *record.payload_data(), base);
         }
     });
 }

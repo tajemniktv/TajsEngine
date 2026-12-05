@@ -1,128 +1,34 @@
 #include "engine/graphics/memory/texture_upload.h"
 
 #include "engine/graphics/d3d12/device.h"
-#include "engine/graphics/memory/block_compression.h"
 #include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
 #include <array>
 #include <bit>
-#include <cmath>
 #include <cstring>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::graphics {
 namespace {
-using platform::RgbaImage;
-
-constexpr unsigned rgba_components = 4;
-
-const auto srgb_to_linear = [] {
-    std::array<double, 256> table{};
-    for (std::size_t i = 0; i < table.size(); ++i) {
-        const double value = static_cast<double>(i) / 255.0;
-        table[i] = value <= 0.04045 ? value / 12.92 : std::pow((value + 0.055) / 1.055, 2.4);
-    }
-    return table;
-}();
-
-double encode_srgb(double linear) {
-    return 255.0 * (linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055);
-}
-
-RgbaImage downsample(const RgbaImage &source, TextureColorSpace color_space) {
-    const unsigned width = std::max(1u, source.width / 2);
-    const unsigned height = std::max(1u, source.height / 2);
-    RgbaImage destination{width, height, std::vector<std::uint8_t>(static_cast<std::size_t>(width) * height * rgba_components)};
-    const bool srgb = color_space == TextureColorSpace::Srgb;
-    const double area = static_cast<double>(source.width) * source.height;
-    for (unsigned y = 0; y < height; ++y) {
-        const unsigned top = y * source.height;
-        const unsigned bottom = top + source.height;
-        for (unsigned x = 0; x < width; ++x) {
-            const unsigned left = x * source.width;
-            const unsigned right = left + source.width;
-            std::array<double, rgba_components> sum{};
-            // Measure source coverage in scaled integer coordinates, including odd-size edge texels.
-            for (unsigned sy = top / height; sy * height < bottom; ++sy) {
-                const unsigned covered_y = std::min(bottom, (sy + 1) * height) - std::max(top, sy * height);
-                for (unsigned sx = left / width; sx * width < right; ++sx) {
-                    const unsigned covered_x = std::min(right, (sx + 1) * width) - std::max(left, sx * width);
-                    const unsigned weight = covered_x * covered_y;
-                    const auto offset = (static_cast<std::size_t>(sy) * source.width + sx) * rgba_components;
-                    for (unsigned component = 0; component < rgba_components; ++component) {
-                        const auto value = source.pixels[offset + component];
-                        sum[component] += weight * (srgb && component < 3 ? srgb_to_linear[value] : value);
-                    }
-                }
-            }
-            const auto offset = (static_cast<std::size_t>(y) * width + x) * rgba_components;
-            for (unsigned component = 0; component < rgba_components; ++component) {
-                const double average = sum[component] / area;
-                const double encoded = srgb && component < 3 ? encode_srgb(average) : average;
-                destination.pixels[offset + component] = static_cast<std::uint8_t>(std::clamp(std::lround(encoded), 0L, 255L));
-            }
-        }
-    }
-    return destination;
-}
 
 struct StagedTexture {
     std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, D3D12_REQ_MIP_LEVELS> layouts{};
-    std::uint64_t end = 0;
 };
 
-void validate(const RgbaImage &image) {
-    const auto max_extent = static_cast<unsigned>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
-    if (image.width == 0 || image.height == 0 || image.width > max_extent || image.height > max_extent) {
-        throw std::invalid_argument("Invalid dimensions for a sampled texture.");
-    }
-    if (image.pixels.size() != static_cast<std::size_t>(image.width) * image.height * rgba_components) {
-        throw std::invalid_argument("Texture dimensions do not match the number of RGBA8 bytes.");
-    }
+assets::TextureProductSettings product_settings(const SampledTextureUpload &request) {
+    const auto space = request.color_space == TextureColorSpace::Srgb ? assets::TextureColorSpace::SRgb : assets::TextureColorSpace::Linear;
+    return {space, request.compression, request.generate_mips};
 }
 
-void stage_mips(ID3D12Resource &upload, const StagedTexture &staged, unsigned levels,
-                const SampledTextureUpload &request) {
-    std::vector<RgbaImage> mips;
-    mips.reserve(levels - 1);
-    for (unsigned i = 1; i < levels; ++i) {
-        const auto &parent = mips.empty() ? request.image : mips.back();
-        mips.push_back(downsample(parent, request.color_space));
-    }
-
-    const D3D12_RANGE no_read{0, 0};
-    void *mapped = nullptr;
-    check(upload.Map(0, &no_read, &mapped), "Map texture upload arena");
-    for (unsigned i = 0; i < levels; ++i) {
-        const auto &image = i ? mips[i - 1] : request.image;
-        const auto &layout = staged.layouts[i];
-        auto *target = static_cast<std::uint8_t *>(mapped) + layout.Offset;
-        if (request.compression != assets::TextureCompression::None) {
-            block_compression::encode(image, request.compression, target, layout.Footprint.RowPitch);
-            continue;
-        }
-        const auto source_pitch = static_cast<std::size_t>(image.width) * rgba_components;
-        for (unsigned row = 0; row < image.height; ++row) {
-            std::memcpy(target + static_cast<std::size_t>(row) * layout.Footprint.RowPitch,
-                        image.pixels.data() + row * source_pitch, source_pitch);
-        }
-    }
-    const D3D12_RANGE written{staged.layouts.front().Offset, staged.end};
-    upload.Unmap(0, &written);
-}
-
-} // namespace
-
-DXGI_FORMAT sampled_texture_format(const SampledTextureUpload &request) {
+DXGI_FORMAT shader_format(assets::TextureProductSettings settings) {
     using enum assets::TextureCompression;
-    validate(request.image);
-    if (request.compression != None && ((request.image.width % 4) || (request.image.height % 4))) {
-        throw std::invalid_argument("Block compression requires texture width and height divisible by four.");
+    if (settings.color_space != assets::TextureColorSpace::Linear && settings.color_space != assets::TextureColorSpace::SRgb) {
+        throw std::invalid_argument("Texture products require an effective linear or sRGB color space.");
     }
-    const bool srgb = request.color_space == TextureColorSpace::Srgb;
-    switch (request.compression) {
+    const bool srgb = settings.color_space == assets::TextureColorSpace::SRgb;
+    switch (settings.compression) {
         case None: return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
         case BC1: return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
         case BC3: return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
@@ -132,6 +38,55 @@ DXGI_FORMAT sampled_texture_format(const SampledTextureUpload &request) {
         case BC7: return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
     }
     throw std::invalid_argument("Unknown texture compression format.");
+}
+
+void validate_product(const assets::TextureProduct &product) {
+    if (product.mips.empty() || product.mips.size() > D3D12_REQ_MIP_LEVELS) {
+        throw std::invalid_argument("Invalid mip count in a sampled texture product.");
+    }
+    auto width = product.mips.front().width;
+    auto height = product.mips.front().height;
+    const auto levels = product.settings.generate_mips ? static_cast<unsigned>(std::bit_width(std::max(width, height))) : 1u;
+    if (!width || !height || width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION ||
+        product.mips.size() != levels) {
+        throw std::invalid_argument("Invalid extent or mip policy in a sampled texture product.");
+    }
+    if (product.settings.compression != assets::TextureCompression::None && (width % 4 || height % 4)) {
+        throw std::invalid_argument("Block compression requires texture width and height divisible by four.");
+    }
+    std::size_t end = 0;
+    for (const auto &mip : product.mips) {
+        const auto bytes = static_cast<std::size_t>(mip.row_bytes) * mip.row_count;
+        if (mip.width != width || mip.height != height || !mip.row_bytes || !mip.row_count ||
+            mip.offset != end || bytes > product.bytes.size() - end) {
+            throw std::invalid_argument("Invalid mip layout in a sampled texture product.");
+        }
+        end += bytes;
+        width = std::max(1u, width / 2);
+        height = std::max(1u, height / 2);
+    }
+    if (end != product.bytes.size()) throw std::invalid_argument("Unexpected data after the sampled texture mip chain.");
+}
+
+void stage_product(std::uint8_t *target, const StagedTexture &staged, const assets::TextureProduct &product) {
+    for (std::size_t i = 0; i < product.mips.size(); ++i) {
+        const auto &mip = product.mips[i];
+        const auto &layout = staged.layouts[i];
+        auto *destination = target + layout.Offset;
+        auto *source = product.bytes.data() + mip.offset;
+        for (unsigned row = 0; row < mip.row_count; ++row) {
+            std::memcpy(destination + static_cast<std::size_t>(row) * layout.Footprint.RowPitch,
+                        source + static_cast<std::size_t>(row) * mip.row_bytes, mip.row_bytes);
+        }
+    }
+}
+
+} // namespace
+
+DXGI_FORMAT sampled_texture_format(const SampledTextureUpload &request) {
+    const auto settings = product_settings(request);
+    assets::validate_texture_product_input(request.image, settings);
+    return shader_format(settings);
 }
 
 void SampledTexture::write_srv(ID3D12Device &device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const {
@@ -144,10 +99,8 @@ void SampledTexture::write_srv(ID3D12Device &device, D3D12_CPU_DESCRIPTOR_HANDLE
     device.CreateShaderResourceView(resource.Get(), &view, destination);
 }
 
-std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<const SampledTextureUpload> requests) {
-    if (requests.empty()) {
-        return {};
-    }
+std::vector<SampledTexture> upload_sampled_texture_products(Device &device, std::span<const SampledTextureProductUpload> requests) {
+    if (requests.empty()) return {};
     std::vector<SampledTexture> textures;
     std::vector<StagedTexture> staged;
     std::vector<ID3D12Resource *> keep_alive;
@@ -157,15 +110,19 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
     std::uint64_t total_bytes = 0;
     constexpr std::uint64_t placement_mask = D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT - 1;
     for (const auto &request : requests) {
-        const auto format = sampled_texture_format(request);
-        const auto &image = request.image;
-        const auto levels = request.generate_mips ? static_cast<unsigned>(std::bit_width(std::max(image.width, image.height))) : 1u;
-        auto resource = create_texture_2d(device.native(), image.width, image.height, format, D3D12_RESOURCE_FLAG_NONE,
+        const auto &product = request.product;
+        validate_product(product);
+        const auto format = shader_format(product.settings);
+        const auto &base = product.mips.front();
+        const auto levels = static_cast<unsigned>(product.mips.size());
+        auto resource = create_texture_2d(device.native(), base.width, base.height, format, D3D12_RESOURCE_FLAG_NONE,
                                           D3D12_RESOURCE_STATE_COPY_DEST, nullptr, request.name, levels);
         auto &layout = staged.emplace_back();
         const auto desc = resource->GetDesc();
+        std::array<UINT, D3D12_REQ_MIP_LEVELS> rows{};
+        std::array<UINT64, D3D12_REQ_MIP_LEVELS> row_bytes{};
         UINT64 bytes = 0;
-        device.native().GetCopyableFootprints(&desc, 0, levels, 0, layout.layouts.data(), nullptr, nullptr, &bytes);
+        device.native().GetCopyableFootprints(&desc, 0, levels, 0, layout.layouts.data(), rows.data(), row_bytes.data(), &bytes);
         if (total_bytes > UINT64_MAX - placement_mask) {
             throw std::length_error("The sampled texture batch exceeds the upload address range.");
         }
@@ -174,17 +131,26 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
             throw std::length_error("The sampled texture batch exceeds the upload address range.");
         }
         for (unsigned mip = 0; mip < levels; ++mip) {
+            if (product.mips[mip].row_count != rows[mip] || product.mips[mip].row_bytes != row_bytes[mip]) {
+                throw std::invalid_argument("Sampled texture product rows do not match the device texture layout.");
+            }
             layout.layouts[mip].Offset += offset;
         }
-        total_bytes = layout.end = offset + bytes;
+        total_bytes = offset + bytes;
         keep_alive.push_back(resource.Get());
         textures.push_back({std::move(resource), format, levels});
     }
 
     auto upload = device.stage_upload(total_bytes);
-    for (std::size_t i = 0; i < textures.size(); ++i) {
-        stage_mips(*upload.Get(), staged[i], textures[i].mip_levels, requests[i]);
+    const D3D12_RANGE no_read{0, 0};
+    void *mapped = nullptr;
+    check(upload->Map(0, &no_read, &mapped), "Map texture upload arena");
+    for (std::size_t i = 0; i < requests.size(); ++i) {
+        stage_product(static_cast<std::uint8_t *>(mapped), staged[i], requests[i].product);
     }
+    const D3D12_RANGE written{0, total_bytes};
+    upload->Unmap(0, &written);
+
     keep_alive.push_back(upload.Get());
     device.retain_upload_targets(keep_alive);
     auto &list = device.begin();
@@ -201,6 +167,20 @@ std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<co
     }
     device.submit(false, false);
     return textures;
+}
+
+std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<const SampledTextureUpload> requests) {
+    if (requests.empty()) return {};
+    const auto cache = assets::derived_data_options();
+    std::vector<assets::TextureProduct> products;
+    std::vector<SampledTextureProductUpload> uploads;
+    products.reserve(requests.size());
+    uploads.reserve(requests.size());
+    for (const auto &request : requests) {
+        products.push_back(assets::build_texture_product(request.image, product_settings(request), cache));
+        uploads.push_back({products.back(), request.name});
+    }
+    return upload_sampled_texture_products(device, uploads);
 }
 
 } // namespace tajs::graphics

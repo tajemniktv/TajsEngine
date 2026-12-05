@@ -2,6 +2,7 @@
 #include "engine/scene/components.h"
 #include "engine/scene/native_project.h"
 
+#include <algorithm>
 #include <array>
 #include <fstream>
 #include <iostream>
@@ -50,7 +51,7 @@ void run(const fs::path &base) {
     auto &store = project.asset_store();
     assets::AssetDatabase draft;
     const auto material = draft.create("Surface", assets::MaterialAsset{});
-    const auto mesh = draft.create("Triangle", assets::StaticMeshAsset{{{triangle(), 0}}, {{"Main", material}}});
+    const auto mesh = draft.create("Triangle", assets::StaticMeshAsset{{{triangle(), 0}}, {{"Main", material, "surface", {}}}});
     const auto level = project.read_level(project.startup_level());
     auto edited = level.level;
     ++edited.revision;
@@ -87,9 +88,37 @@ void run(const fs::path &base) {
             reopened.asset_store().load(mesh).revision == 2,
             "Reopening did not recover an interrupted multi-file save.");
     const auto renderable = scene::read_native_scene(descriptor);
-    require(renderable.objects.size() == 1 && renderable.objects.front().mesh &&
-            renderable.objects.front().mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
+    const auto placement = std::ranges::find(renderable.objects, "Placed triangle", &scene::SceneObject::name);
+    require(placement != renderable.objects.end() && placement->mesh &&
+            placement->mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
             "The closed level lost the geometry of an independently moved asset.");
+
+    auto &reopened_store = reopened.asset_store();
+    auto updated = reopened_store.load(mesh);
+    auto renamed_slots = *updated.get<assets::StaticMeshAsset>();
+    renamed_slots.slots.front().name = "Renamed surface";
+    updated.payload = std::make_shared<const assets::AssetPayload>(std::move(renamed_slots));
+    ++updated.revision;
+    auto authored = reopened.read_level(level.path);
+    auto revised_level = authored.level;
+    ++revised_level.revision;
+    scene::set_material_slot(revised_level.document, placement->id, "surface", material);
+    const auto revised_write = reopened.level_write(authored.path, revised_level, &authored);
+    const auto revised_mesh = assets::NativeAssetWrite{updated, 2, {}};
+    reopened_store.write(std::span(&revised_mesh, 1), std::span(&revised_write, 1));
+    const auto final = scene::read_native_scene(descriptor);
+    const auto entity = std::ranges::find(final.objects, placement->id, &scene::SceneObject::id);
+    require(entity != final.objects.end() && entity->components.mesh_renderer->materials.front().slot == "surface" &&
+            entity->resolved_primitives->size() == 1,
+            "Renaming a material slot label invalidated its placement assignment.");
+
+    fs::rename(root / L".tajs-bulk", root / L"offline-bulk");
+    const auto index_only = reopened_store.load_catalog();
+    const auto *metadata = index_only.find(mesh);
+    require(metadata && metadata->kind() == assets::AssetKind::StaticMesh && metadata->dependencies() == std::vector{material},
+            "The native catalog opened unrelated authored bulk during metadata discovery.");
+    expect_failure([&] { static_cast<void>(metadata->get<assets::StaticMeshAsset>()); }, "bulk");
+    fs::rename(root / L"offline-bulk", root / L".tajs-bulk");
 }
 
 } // namespace

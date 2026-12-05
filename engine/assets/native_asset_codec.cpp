@@ -27,7 +27,7 @@ using MaterialMask = std::bitset<scene::material_property_count>;
 using scene::MaterialProperty;
 using scene::MaterialPropertyKind;
 
-constexpr std::uint64_t schema_version = 1;
+constexpr std::uint64_t schema_version = 2;
 constexpr std::uint64_t mesh_bulk_version = 1;
 constexpr std::size_t first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 const auto all_material_properties = ~MaterialMask{};
@@ -38,6 +38,7 @@ constexpr std::array<std::string_view, 2> composition_roles{"blueprint", "scene"
 constexpr std::array<std::string_view, 3> color_spaces{"automatic", "srgb", "linear"};
 constexpr std::array<std::string_view, 5> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3> addresses{"repeat", "clamp", "mirror"};
+constexpr std::array<std::string_view, 3> collisions{"none", "bounds", "mesh_triangles"};
 constexpr std::string_view hex_digits = "0123456789abcdef";
 
 template<class Enum, std::size_t Count>
@@ -91,7 +92,7 @@ std::string path_string(const std::filesystem::path &path) {
 }
 
 NativeAssetMetadata read_metadata(const Json &document) {
-    if (read_unsigned(document.at("schema_version")) != schema_version) {
+    if (!read_unsigned(document.at("schema_version"), schema_version)) {
         throw std::runtime_error("Unsupported native asset schema version.");
     }
     NativeAssetMetadata metadata{
@@ -314,13 +315,23 @@ std::vector<AssetId> inspect_dependencies(AssetKind kind, const Json &payload) {
 
 Json write_mesh(const StaticMeshAsset &asset, const std::filesystem::path &project_root) {
     auto slots = Json::array();
-    for (const auto &slot : asset.slots) slots.push_back({{"name", slot.name}, {"material", write_optional_id(slot.material)}});
-    auto primitive_slots = Json::array();
-    for (const auto &primitive : asset.primitives) primitive_slots.push_back(primitive.slot);
+    for (const auto &slot : asset.slots) {
+        Json authored{{"id", slot.identifier()}, {"name", slot.name}, {"material", write_optional_id(slot.material)}};
+        if (!slot.source_key.empty()) authored["source_key"] = slot.source_key;
+        slots.push_back(std::move(authored));
+    }
+    auto sections = Json::array();
+    for (const auto &primitive : asset.primitives) {
+        Json section{{"slot", asset.slots.at(primitive.slot).identifier()}};
+        if (primitive.authored_outward_normals) section["outward_normals"] = true;
+        if (primitive.cylindrical_bounds) section["unit_cylinder_bounds"] = true;
+        sections.push_back(std::move(section));
+    }
     std::ostringstream output(std::ios::binary);
     write_static_mesh_bulk(output, asset);
     const auto geometry = output.view();
-    return {{"material_slots", std::move(slots)}, {"primitive_slots", std::move(primitive_slots)},
+    return {{"material_slots", std::move(slots)}, {"sections", std::move(sections)},
+            {"collision", collisions.at(static_cast<unsigned>(asset.collision))},
             {"geometry_version", mesh_bulk_version},
             {"geometry", publish_bulk(project_root, {reinterpret_cast<const std::uint8_t *>(geometry.data()), geometry.size()})}};
 }
@@ -330,24 +341,43 @@ StaticMeshAsset read_mesh(const Json &payload, const std::filesystem::path &proj
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
     StaticMeshAsset asset;
+    if (const auto entry = payload.find("collision"); entry != payload.end()) {
+        asset.collision = read_enum<SharedCollision>(*entry, collisions);
+    }
     std::unordered_set<std::string> slot_names;
+    std::unordered_set<std::string> slot_ids;
     for (const auto &slot : read_array(payload.at("material_slots"))) {
         const auto name = slot.at("name").get<std::string>();
         if (name.find_first_not_of(" \t") == name.npos || name.find_first_of("\r\n") != name.npos ||
             name.find('\0') != name.npos || !slot_names.insert(name).second) {
             throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
         }
-        asset.slots.push_back({name, read_optional_id(slot.at("material"))});
+        asset.slots.push_back({name, read_optional_id(slot.at("material")), slot.value("id", name),
+                               slot.value("source_key", std::string{})});
+        const auto &id = asset.slots.back().identifier();
+        if (!slot_ids.insert(id).second || id.find_first_not_of(" \t\r\n") == id.npos || id.find('\0') != id.npos) {
+            throw std::runtime_error("A native mesh needs distinct material slot IDs.");
+        }
     }
-    const auto &primitive_slots = read_array(payload.at("primitive_slots"));
-    if (asset.slots.empty() || primitive_slots.empty()) throw std::runtime_error("A native mesh needs geometry and material slots.");
+    const auto sections = payload.find("sections");
+    const auto &section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
+    if (asset.slots.empty() || section_data.empty()) throw std::runtime_error("A native mesh needs geometry and material slots.");
     auto bytes = load_bulk(project_root, payload.at("geometry"));
     std::ispanstream input(std::span(reinterpret_cast<char *>(bytes.data()), bytes.size()), std::ios::binary);
     auto geometry = read_static_mesh_bulk(input, bytes.size());
-    if (geometry.size() != primitive_slots.size()) throw std::runtime_error("Native mesh geometry and primitive counts disagree.");
+    if (geometry.size() != section_data.size()) throw std::runtime_error("Native mesh geometry and section counts disagree.");
     for (std::size_t index = 0; index < geometry.size(); ++index) {
-        const auto slot = static_cast<unsigned>(read_unsigned(primitive_slots[index], asset.slots.size() - 1));
-        asset.primitives.push_back({std::move(geometry[index]), slot});
+        const auto &section = section_data[index];
+        if (sections == payload.end()) {
+            const auto slot = static_cast<unsigned>(read_unsigned(section, asset.slots.size() - 1));
+            asset.primitives.push_back({std::move(geometry[index]), slot});
+        } else {
+            const auto id = section.at("slot").get<std::string>();
+            const auto slot = std::ranges::find(asset.slots, id, &MaterialSlot::identifier);
+            if (slot == asset.slots.end()) throw std::runtime_error("The mesh section references an unknown slot.");
+            asset.primitives.push_back({std::move(geometry[index]), static_cast<unsigned>(slot - asset.slots.begin()),
+                                        section.value("outward_normals", false), section.value("unit_cylinder_bounds", false)});
+        }
     }
     return asset;
 }
@@ -443,7 +473,7 @@ AssetRecord decode_native_asset(std::string_view json, const std::filesystem::pa
 }
 
 std::string encode_native_asset(const AssetRecord &record, const std::filesystem::path &project_root) {
-    if (!record.id || !record.payload || !record.revision) throw std::invalid_argument("Invalid native asset record identity.");
+    if (!record.id || !record.has_payload() || !record.revision) throw std::invalid_argument("Invalid native asset record identity.");
     if (record.kind() == AssetKind::Level) throw std::invalid_argument("A level is an independent .tlevel document.");
     Json document{
         {"schema_version", schema_version}, {"id", asset_id_string(record.id)},
@@ -459,7 +489,7 @@ std::string encode_native_asset(const AssetRecord &record, const std::filesystem
         document["role"] = composition_roles.at(static_cast<std::size_t>(composition->role));
     }
     static_cast<void>(read_metadata(document));
-    document["payload"] = write_payload(*record.payload, project_root);
+    document["payload"] = write_payload(*record.payload_data(), project_root);
     return document.dump(2) + '\n';
 }
 

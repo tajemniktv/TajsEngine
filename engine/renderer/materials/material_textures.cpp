@@ -1,6 +1,6 @@
 #include "engine/renderer/materials/material_textures.h"
 
-#include "engine/assets/derived_data.h"
+#include "engine/assets/texture_product.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 
@@ -118,7 +118,6 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
         }
     }
 
-    std::vector<platform::RgbaImage> decoded;
     std::vector<unsigned> new_slots;
     unsigned free_slot = 1;
     for (const auto &needed : requests) {
@@ -130,23 +129,28 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<const SceneIns
             ++free_slot;
         }
         publication.entries[free_slot] = {needed.image, needed.key, {}};
-        decoded.push_back(assets::decoded_texture(needed.image->encoded));
         slot = free_slot;
         new_slots.push_back(free_slot++);
     }
+    if (new_slots.empty()) return publication;
 
-    std::vector<graphics::SampledTextureUpload> uploads;
+    const auto cache = assets::derived_data_options();
+    std::vector<assets::TextureProduct> products;
+    std::vector<graphics::SampledTextureProductUpload> uploads;
+    products.reserve(new_slots.size());
     uploads.reserve(new_slots.size());
-    for (std::size_t index = 0; index < new_slots.size(); ++index) {
-        const auto &key = publication.entries[new_slots[index]].key;
-        uploads.push_back({.image = decoded[index], .color_space = key.color_space, .name = L"Scene material texture",
-                           .compression = key.compression, .generate_mips = key.mipmaps});
+    for (const auto slot : new_slots) {
+        const auto &entry = publication.entries[slot];
+        const auto &key = entry.key;
+        const auto color_space = key.color_space == TextureColorSpace::Srgb
+            ? assets::TextureColorSpace::SRgb : assets::TextureColorSpace::Linear;
+        products.push_back(assets::build_texture_product(assets::decoded_texture(entry.image->encoded, 0, cache),
+                                                        {color_space, key.compression, key.mipmaps}, cache));
+        uploads.push_back({products.back(), L"Scene material texture"});
     }
-    if (!uploads.empty()) {
-        auto textures = graphics::upload_sampled_textures(device_, uploads);
-        for (std::size_t index = 0; index < new_slots.size(); ++index) {
-            publication.entries[new_slots[index]].texture = std::move(textures[index]);
-        }
+    auto textures = graphics::upload_sampled_texture_products(device_, uploads);
+    for (std::size_t index = 0; index < new_slots.size(); ++index) {
+        publication.entries[new_slots[index]].texture = std::move(textures[index]);
     }
     publication.uploads = static_cast<unsigned>(new_slots.size());
     return publication;

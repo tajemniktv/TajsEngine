@@ -50,8 +50,8 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
     float directional_visibility = visibility;
     if (material.pbr.diffuse_transmission > 0.0 && dot(geometric_normal, direction_to_light.xyz) < 0.0) {
         directional_visibility = trace_local_shadows == 0u ||
-            !ray_occluded(input.world + (direction_to_light.xyz - geometric_normal) * bias,
-                          direction_to_light.xyz, 0.0, 3.402823e38, true) ? 1.0 : 0.0;
+            !ray_shadowed(input.world + (direction_to_light.xyz - geometric_normal) * bias,
+                          direction_to_light.xyz, 0.0, 3.402823e38) ? 1.0 : 0.0;
     }
     const float3 sun_filter = dot(material.normal, direction_to_light.xyz) < 0.0 ?
                               material_slab_attenuation(material.pbr, direction_to_light.xyz) : float3(1.0);
@@ -70,8 +70,8 @@ float4 Shade(Surface input, bool front_face : SV_IsFrontFace) : SV_Target {
                 continue;
             }
             const bool occluded = trace_local_shadows != 0u && light.shadows != 0u &&
-                ray_occluded(input.world + (side * geometric_normal + direction) * bias,
-                             direction, 0.0, max(0.0, distance - 2.0 * bias), true);
+                ray_shadowed(input.world + (side * geometric_normal + direction) * bias,
+                             direction, 0.0, max(0.0, distance - 2.0 * bias));
             if (!occluded) {
                 const float local_visibility = raster_local_shadows != 0u ?
                     raster_local_visibility(light, input.world, side * geometric_normal, filter_local_shadows) : 1.0;

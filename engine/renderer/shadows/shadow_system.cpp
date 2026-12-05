@@ -64,7 +64,7 @@ void ShadowSystem::record_directional(ID3D12GraphicsCommandList &list, const Ren
     list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
     list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
     list.SetPipelineState(&pipeline);
-    scene.draw(list, false);
+    scene.draw_shadows(list);
     Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE,
                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
 }
@@ -79,7 +79,7 @@ void ShadowSystem::record_local(ID3D12GraphicsCommandList &list, const RenderSce
         list.OMSetRenderTargets(0, nullptr, FALSE, &depth);
         list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
         list.SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrices[index], 0);
-        scene.draw(list, false);
+        scene.draw_shadows(list);
     }
     local_shadows_.end_depth(list);
 }

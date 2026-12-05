@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/surface_material.h"
+#include "engine/assets/texture_product.h"
 #include "engine/platform/image.h"
 
 #include <d3d12.h>
@@ -23,6 +24,11 @@ struct SampledTextureUpload {
     bool generate_mips = true;
 };
 
+struct SampledTextureProductUpload {
+    const assets::TextureProduct &product;
+    const wchar_t *name = nullptr;
+};
+
 struct SampledTexture {
     static constexpr D3D12_RESOURCE_STATES read_state =
         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
@@ -39,6 +45,7 @@ struct SampledTexture {
 DXGI_FORMAT sampled_texture_format(const SampledTextureUpload &request);
 
 // Enqueues copies of resident textures in request order on the direct queue.
+std::vector<SampledTexture> upload_sampled_texture_products(Device &device, std::span<const SampledTextureProductUpload> requests);
 std::vector<SampledTexture> upload_sampled_textures(Device &device, std::span<const SampledTextureUpload> requests);
 
 } // namespace tajs::graphics

@@ -1,3 +1,4 @@
+#include "engine/assets/primitive_mesh.h"
 #include "engine/renderer/frame/renderer.h"
 
 #include <algorithm>
@@ -255,7 +256,7 @@ void verify_diffuse_volume(renderer::Renderer &viewer, const std::filesystem::pa
     document.environment.strength = 0.5f;
 
     auto mesh = std::make_shared<assets::MeshAsset>();
-    mesh->vertices = renderer::primitive_vertices(scene::Shape::Box);
+    mesh->vertices = assets::primitive_vertices(assets::PrimitiveKind::Box);
     mesh->min = {-0.5f, -0.5f, -0.5f};
     mesh->max = {0.5f, 0.5f, 0.5f};
     for (std::uint32_t vertex = 0; vertex < mesh->vertices.size(); vertex += 3) {

@@ -1,6 +1,7 @@
 #include "engine/scene/native_project.h"
 
 #include "engine/scene/components.h"
+#include "engine/scene/level_migration.h"
 
 #include <nlohmann/json.hpp>
 
@@ -71,17 +72,38 @@ NativeProjectDescriptor decode_project(std::string_view text) {
     if (!descriptor.id || !descriptor.startup_level || descriptor.name.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::runtime_error("A project requires an identity, name, and startup level.");
     }
+    if (const auto defaults = json.find("render_defaults"); defaults != json.end()) {
+        descriptor.render_defaults = decode_render_settings(defaults->dump());
+    }
+    if (const auto profiles = json.find("quality_profiles"); profiles != json.end()) {
+        if (!profiles->is_object()) throw std::runtime_error("Project quality profiles must be an object.");
+        for (const auto &[name, settings] : profiles->items()) {
+            if (name.empty()) throw std::runtime_error("A quality profile needs a name.");
+            descriptor.quality_profiles.emplace(name, decode_render_settings(settings.dump()));
+        }
+    }
+    descriptor.quality_profile = json.value("quality_profile", "");
+    if (!descriptor.quality_profile.empty() && !descriptor.quality_profiles.contains(descriptor.quality_profile)) {
+        throw std::runtime_error("The project's selected quality profile does not exist.");
+    }
     return descriptor;
 }
 
 std::string encode_project(const NativeProjectDescriptor &descriptor) {
-    const Json json{
+    Json json{
         {"schema_version", 1},
         {"kind", "project"},
         {"id", assets::asset_id_string(descriptor.id)},
         {"name", descriptor.name},
         {"startup_level", assets::asset_id_string(descriptor.startup_level)},
     };
+    if (descriptor.render_defaults.fields.any()) {
+        json["render_defaults"] = Json::parse(encode_render_settings(descriptor.render_defaults));
+    }
+    for (const auto &[name, settings] : descriptor.quality_profiles) {
+        json["quality_profiles"][name] = Json::parse(encode_render_settings(settings));
+    }
+    if (!descriptor.quality_profile.empty()) json["quality_profile"] = descriptor.quality_profile;
     const auto text = json.dump(2) + '\n';
     static_cast<void>(decode_project(text));
     return text;
@@ -159,11 +181,22 @@ fs::path NativeProject::startup_level() const {
     return entry->path;
 }
 
+RenderSettings NativeProject::level_render_defaults() const {
+    auto settings = apply_render_settings_layer({}, descriptor_.render_defaults);
+    if (!descriptor_.quality_profile.empty()) {
+        settings = apply_render_settings_layer(settings, descriptor_.quality_profiles.at(descriptor_.quality_profile));
+    }
+    return settings;
+}
+
 NativeLevelSnapshot NativeProject::read_level(const fs::path &source) const {
     auto path = checked_level_path(source, levels_directory());
     std::string text;
     assets_.with_read_lock([&] { text = read_document(path); });
     auto level = decode_native_level(text);
+    level.document.render_settings = apply_render_settings_layer(level_render_defaults(),
+        {level.document.render_settings, level.document.render_overrides.value_or(~RenderSettingMask{})});
+    validate_scene_metadata(level.document);
     return {std::move(level), std::move(path), std::move(text)};
 }
 
@@ -187,7 +220,10 @@ void NativeProject::check_level_references(assets::AssetId asset) const {
 }
 
 void create_native_project(const fs::path &destination, std::string name) {
-    const NativeLevel level{assets::new_asset_id(), "Main", 1, {}};
+    NativeLevel level{assets::new_asset_id(), "Main", 1, {}};
+    level.document.render_overrides = RenderSettingMask{};
+    assets::AssetDatabase database;
+    migrate_level_entities(level.document, database);
     publish_new_project(destination, {assets::new_asset_id(), std::move(name), level.id}, {},
                         {{L"Levels/Main.tlevel", std::nullopt, encode_native_level(level)}});
 }
@@ -198,18 +234,40 @@ void write_new_native_project(const fs::path &destination, const NativeProjectDe
     publish_new_project(destination, descriptor, asset_writes, std::move(documents));
 }
 
+namespace {
+
+void migrate_project_compositions(assets::AssetDatabase &database) {
+    std::vector<assets::AssetId> ids;
+    for (const auto &record : database.records()) {
+        if (record.get<assets::PrefabAsset>()) ids.push_back(record.id);
+    }
+    for (const auto id : ids) {
+        auto composition = *database.find(id)->get<assets::PrefabAsset>();
+        const auto first = composition.scene.find_first_not_of(" \t\r\n");
+        const bool native = first != std::string::npos && composition.scene[first] == '{';
+        auto document = native ? decode_native_graph(composition.scene) : decode_legacy_composition(composition.scene);
+        const auto before = native ? encode_native_graph(document) : std::string{};
+        migrate_composition_entities(document, database);
+        auto graph = encode_native_graph(document);
+        if (graph != before) {
+            composition.scene = std::move(graph);
+            composition.references = scene_asset_references(document);
+            database.replace(id, std::move(composition));
+        }
+    }
+}
+
+} // namespace
+
 void migrate_legacy_project(const fs::path &source, const fs::path &destination) {
     const auto legacy = read_project(source);
-    std::vector<assets::NativeAssetWrite> asset_writes;
-    if (!legacy.native_database.empty()) {
-        const auto database = assets::load_asset_database(legacy.native_database);
-        for (const auto &record : database.records()) asset_writes.push_back({record, std::nullopt, {}});
-    }
+    auto database = legacy.native_database.empty() ? assets::AssetDatabase{} : assets::load_asset_database(legacy.native_database);
+    migrate_project_compositions(database);
     NativeProjectDescriptor descriptor{assets::new_asset_id(), legacy.name, {}};
     std::vector<assets::NativeDocumentWrite> levels;
     for (const auto &path : legacy.scenes) {
-        auto document = read_scene(path);
-        document.asset_database.clear();
+        auto document = legacy.native_database.empty() ? read_scene(path) : read_scene(path, database);
+        migrate_level_entities(document, database);
         NativeLevel level{assets::new_asset_id(), utf8_stem(path), 1, std::move(document)};
         if (path == legacy.startup_scene) descriptor.startup_level = level.id;
         auto filename = path.filename();
@@ -217,7 +275,40 @@ void migrate_legacy_project(const fs::path &source, const fs::path &destination)
         levels.push_back({fs::path(L"Levels") / filename, std::nullopt,
                           encode_native_level(level), scene_asset_references(level.document)});
     }
+    std::vector<assets::NativeAssetWrite> asset_writes;
+    for (const auto &record : database.records()) asset_writes.push_back({record, std::nullopt, {}});
     publish_new_project(destination, descriptor, asset_writes, std::move(levels));
+}
+
+void consolidate_native_project(const fs::path &source) {
+    NativeProject project(source);
+    auto &store = project.asset_store();
+    std::vector<assets::AssetRecord> records;
+    std::vector<NativeLevelSnapshot> snapshots;
+    store.with_read_lock([&] {
+        for (const auto &entry : store.entries()) records.push_back(store.load(entry.metadata.id));
+        for (const auto &entry : project.levels()) snapshots.push_back(project.read_level(entry.path));
+    });
+    const auto saved = assets::AssetDatabase::from_records(records);
+    auto database = saved;
+    migrate_project_compositions(database);
+    std::vector<assets::NativeDocumentWrite> level_writes;
+    for (const auto &snapshot : snapshots) {
+        auto level = snapshot.level;
+        const auto before = encode_native_level(level);
+        migrate_level_entities(level.document, database);
+        if (encode_native_level(level) == before) continue;
+        if (level.revision == std::numeric_limits<std::uint64_t>::max()) throw std::overflow_error("Native level revision exhausted.");
+        ++level.revision;
+        level_writes.push_back(project.level_write(snapshot.path, level, &snapshot));
+    }
+    std::vector<assets::NativeAssetWrite> asset_writes;
+    for (const auto &record : database.records()) {
+        const auto *original = saved.find(record.id);
+        if (original && original->revision == record.revision) continue;
+        asset_writes.push_back({record, original ? std::optional(original->revision) : std::nullopt, {}});
+    }
+    store.write(asset_writes, level_writes);
 }
 
 SceneDocument read_native_scene(const fs::path &source) {

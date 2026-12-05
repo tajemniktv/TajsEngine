@@ -10,7 +10,7 @@
 #include <limits>
 #include <utility>
 
-namespace tajs::graphics::block_compression {
+namespace tajs::assets::block_compression {
 
 using Pixel = std::array<int, 4>;
 using Block = std::array<Pixel, 16>;
@@ -212,4 +212,4 @@ inline void encode(const platform::RgbaImage &image, assets::TextureCompression 
     }
 }
 
-} // namespace tajs::graphics::block_compression
+} // namespace tajs::assets::block_compression

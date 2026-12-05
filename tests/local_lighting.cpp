@@ -133,6 +133,67 @@ void check_submission_ring(renderer::Renderer &viewer, scene::SceneDocument docu
             "Scene publication and resize must safely retire queued work and capture the new frame.");
 }
 
+void check_placement_shadows(renderer::Renderer &viewer, const scene::SceneDocument &document) {
+    const auto casting = scene::evaluate_world(document);
+    auto noncasting = casting;
+    for (auto &section : noncasting.sections) section.casts_shadows = false;
+
+    auto frame = renderer::frame_options(document.render_settings);
+    frame.ambient_occlusion = false;
+    for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
+        frame.technique = technique;
+        viewer.set_world(casting, true);
+        viewer.draw(casting.camera, frame);
+        const auto shadowed = linear_sum(viewer.capture_linear());
+        const auto update = viewer.set_world(noncasting, true);
+        require(!update.mesh_uploads && !update.ray_blas_uploaded && !update.ray_tlas_rebuilt &&
+                !update.ray_tlas_refitted && !update.instance_bytes,
+                "Changing caster flags should not republish mesh geometry or refit the TLAS.");
+        viewer.draw(noncasting.camera, frame);
+        require(linear_sum(viewer.capture_linear()) > shadowed * 1.005,
+                "Noncasting placements should allow local light through raster and ray shadow queries.");
+    }
+
+    frame.technique = renderer::Technique::Hard;
+    frame.output = renderer::Output::ShadowMap;
+    viewer.set_world(casting, false);
+    viewer.draw(casting.camera, frame);
+    const auto shadow_map = viewer.capture();
+    viewer.set_world(noncasting, false);
+    viewer.draw(noncasting.camera, frame);
+    require(viewer.capture() != shadow_map, "A flag-only edit should invalidate the directional shadow map.");
+
+    frame.output = renderer::Output::SurfaceId;
+    viewer.draw(noncasting.camera, frame);
+    const auto noncasting_ids = viewer.capture_surface_ids().pixels;
+    viewer.set_world(casting, true);
+    viewer.draw(casting.camera, frame);
+    require(std::ranges::any_of(noncasting_ids, [](scene::EntityId id) { return id != 0; }) &&
+            viewer.capture_surface_ids().pixels == noncasting_ids,
+            "Noncasting placements should still appear in camera surface passes.");
+
+    frame.output = renderer::Output::Occlusion;
+    frame.ambient_occlusion = true;
+    frame.ray_ambient_occlusion = true;
+    viewer.draw(casting.camera, frame);
+    const auto occlusion = viewer.capture();
+    viewer.set_world(noncasting, true);
+    viewer.draw(noncasting.camera, frame);
+    require(std::ranges::any_of(occlusion, [](std::uint8_t value) { return value < 220; }) && viewer.capture() == occlusion,
+            "Ray ambient occlusion should still intersect noncasting placements.");
+
+    frame.output = renderer::Output::PathReference;
+    frame.reference_samples = 1;
+    viewer.set_world(casting, true);
+    viewer.draw(casting.camera, frame);
+    const auto reference = linear_sum(viewer.capture_linear(renderer::Output::PathReference));
+    viewer.set_world(noncasting, true);
+    require(viewer.path_samples() == 0, "A caster flag edit should reset Path Reference accumulation.");
+    viewer.draw(noncasting.camera, frame);
+    require(linear_sum(viewer.capture_linear(renderer::Output::PathReference)) > reference,
+            "Path Reference direct lighting should skip noncasting placements for shadow queries.");
+}
+
 void run(const std::filesystem::path &assets, bool warp, bool validate) {
     auto doc = scene::read_scene(assets / "cornell.scene");
     const auto luminaires = static_cast<unsigned>(std::ranges::count_if(doc.objects,
@@ -187,6 +248,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(std::ranges::count_if(contact, [](std::uint8_t value) { return value < 220; }) > 200,
             "Ray AO should detect near-field blockers in the Cornell room.");
 
+    check_placement_shadows(renderer, doc);
     check_submission_ring(renderer, doc);
 }
 } // namespace

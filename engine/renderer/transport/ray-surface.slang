@@ -131,7 +131,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         }
         if (light.shadows != 0u) {
             const float3 shadow_origin = hit.position + (side * material.geometric_normal + direction) * bias;
-            if (ray_occluded(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias), true)) {
+            if (ray_shadowed(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias))) {
                 continue;
             }
         }

@@ -154,7 +154,7 @@ std::optional<platform::RgbaImage> preview_native(const assets::AssetDatabase &d
             return square_thumbnail(assets::decoded_texture(texture->image->encoded, extent));
         }
         if (record->get<assets::MaterialAsset>() || record->get<assets::MaterialInstanceAsset>()) {
-            return preview_material(database.resolve_material(id));
+            return preview_material(database.resolve_authored_material(id).surface);
         }
         if (const auto *mesh = record->get<assets::StaticMeshAsset>()) {
             std::vector<PreviewMesh> inputs;
@@ -162,7 +162,7 @@ std::optional<platform::RgbaImage> preview_native(const assets::AssetDatabase &d
             XMStoreFloat4x4(&identity, XMMatrixIdentity());
             for (const auto &primitive : mesh->primitives) {
                 const auto material = mesh->slots.at(primitive.slot).material;
-                const auto surface = material ? database.resolve_material(material) : assets::SurfaceMaterial{};
+                const auto surface = material ? database.resolve_authored_material(material).surface : assets::SurfaceMaterial{};
                 inputs.push_back({primitive.mesh, identity, surface.base_color});
             }
             return preview_meshes(inputs);

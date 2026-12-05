@@ -3,7 +3,7 @@
   "schema_version": 1,
   "id": "decd987a-57eb-4147-9a97-381702b90d75",
   "name": "fixture",
-  "revision": 1,
+  "revision": 2,
   "settings": {
     "render": {
       "shadow_technique": 0,
@@ -26,35 +26,12 @@
       "probe_radius_m": 12.0,
       "probe_strength": 1.0
     },
-    "legacy_camera": {
-      "position": [
-        5.800000190734863,
-        4.0,
-        -7.199999809265137
-      ],
-      "yaw_radians": -0.6518691182136536,
-      "pitch_radians": -0.34168699383735657,
-      "near_m": 0.05000000074505806,
-      "far_m": 250.0,
-      "vertical_fov_degrees": 56.25
-    },
-    "legacy_sun": {
-      "direction_to_light": [
-        -0.75,
-        0.8199999928474426,
-        -0.5
-      ],
-      "color": [
-        2.7300000190734863,
-        2.359999895095825,
-        1.8200000524520874
-      ],
-      "illuminance_lux": 2.3996739387512207
-    }
+    "active_camera": 6,
+    "active_sun": 7
   },
   "graph": {
     "schema_version": 1,
-    "next_entity_id": 6,
+    "next_entity_id": 8,
     "entities": [
       {
         "id": 1,
@@ -64,19 +41,17 @@
           -0.11999999731779099,
           0.0
         ],
-        "legacy_primitive": {
-          "kind": "box",
-          "size_m": [
-            12.0,
-            0.23999999463558197,
-            11.0
-          ],
-          "material": {
-            "color": [
-              0.47999998927116394,
-              0.49000000953674316,
-              0.5199999809265137
-            ]
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "scale": [
+              12.0,
+              0.23999999463558197,
+              11.0
+            ],
+            "materials": {
+              "surface": "f3cf744c-2a3c-4510-aa93-ac3265f7188c"
+            }
           }
         }
       },
@@ -88,19 +63,17 @@
           0.75,
           0.20000000298023224
         ],
-        "legacy_primitive": {
-          "kind": "box",
-          "size_m": [
-            1.399999976158142,
-            1.5,
-            1.399999976158142
-          ],
-          "material": {
-            "color": [
-              0.6600000262260437,
-              0.27000001072883606,
-              0.17000000178813934
-            ]
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "scale": [
+              1.399999976158142,
+              1.5,
+              1.399999976158142
+            ],
+            "materials": {
+              "surface": "063d1dde-bd58-4660-bcce-20e5bfaa923f"
+            }
           }
         }
       },
@@ -112,21 +85,17 @@
           0.3499999940395355,
           -0.44999998807907104
         ],
-        "legacy_primitive": {
-          "kind": "box",
-          "size_m": [
-            1.0,
-            0.699999988079071,
-            1.0
-          ],
-          "material": {
-            "color": [
-              0.15000000596046448,
-              0.3700000047683716,
-              0.4699999988079071
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "scale": [
+              1.0,
+              0.699999988079071,
+              1.0
             ],
-            "roughness": 0.3499999940395355,
-            "metallic": 0.44999998807907104
+            "materials": {
+              "surface": "8a3e8c7e-318f-4bfe-8e16-d51cd75a51b7"
+            }
           }
         }
       },
@@ -138,19 +107,17 @@
           0.15000000596046448,
           2.5
         ],
-        "legacy_primitive": {
-          "kind": "box",
-          "size_m": [
-            3.700000047683716,
-            0.30000001192092896,
-            0.6000000238418579
-          ],
-          "material": {
-            "color": [
-              0.3100000023841858,
-              0.4000000059604645,
-              0.28999999165534973
-            ]
+        "components": {
+          "static_mesh": {
+            "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
+            "scale": [
+              3.700000047683716,
+              0.30000001192092896,
+              0.6000000238418579
+            ],
+            "materials": {
+              "surface": "99ec4fb4-bd1d-4738-a8d7-7f72184c844b"
+            }
           }
         }
       },
@@ -162,19 +129,69 @@
           0.0,
           1.25
         ],
-        "legacy_primitive": {
-          "kind": "column",
-          "size_m": [
-            0.23999999463558197,
-            2.1500000953674316,
-            0.23999999463558197
-          ],
-          "material": {
+        "components": {
+          "static_mesh": {
+            "mesh": "63eb071f-0243-44d0-84e2-a2703848759f",
+            "scale": [
+              0.23999999463558197,
+              2.1500000953674316,
+              0.23999999463558197
+            ],
+            "materials": {
+              "surface": "6ebb8fda-83c4-4f13-a58c-2160667dc2f7"
+            }
+          }
+        }
+      },
+      {
+        "id": 6,
+        "name": "Camera",
+        "position": [
+          5.800000190734863,
+          4.0,
+          -7.199999809265137
+        ],
+        "components": {
+          "camera": {
+            "position": [
+              0.0,
+              0.0,
+              0.0
+            ],
+            "yaw_radians": -0.6518691182136536,
+            "pitch_radians": -0.34168699383735657,
+            "near_m": 0.05000000074505806,
+            "far_m": 250.0,
+            "vertical_fov_degrees": 56.25
+          }
+        }
+      },
+      {
+        "id": 7,
+        "name": "Directional Light",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "components": {
+          "light": {
+            "kind": "directional",
             "color": [
-              0.6700000166893005,
-              0.5199999809265137,
-              0.25
-            ]
+              2.7300000190734863,
+              2.359999895095825,
+              1.8200000524520874
+            ],
+            "intensity": 2.3996739387512207,
+            "range_m": 12.0,
+            "direction": [
+              0.75,
+              -0.8199999928474426,
+              0.5
+            ],
+            "inner_degrees": 18.0,
+            "outer_degrees": 32.0,
+            "shadows": true
           }
         }
       }

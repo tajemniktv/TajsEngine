@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/scene/document.h"
+#include "engine/scene/evaluated_world.h"
 
 namespace tajs::renderer {
 
@@ -17,6 +17,8 @@ struct AnalyticLight {
     std::uint32_t padding = 0;
 };
 
+std::vector<AnalyticLight> build_lights(const scene::EvaluatedWorld &world);
+// Compatibility adapters for document-based callers.
 std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document);
 std::vector<AnalyticLight> build_lights(const scene::SceneDocument &document, const scene::SceneTransforms &transforms);
 

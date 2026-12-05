@@ -194,3 +194,8 @@ target_link_libraries(tajs_native_store_test PRIVATE Tajs::Engine)
 add_test(NAME assets.native_transactions
     COMMAND tajs_native_store_test "${CMAKE_CURRENT_BINARY_DIR}/native-transactions"
 )
+add_executable(tajs_texture_product_test texture_product.cpp)
+target_link_libraries(tajs_texture_product_test PRIVATE Tajs::Engine)
+add_test(NAME assets.texture_products
+    COMMAND tajs_texture_product_test "${CMAKE_CURRENT_BINARY_DIR}/texture-products"
+)

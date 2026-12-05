@@ -1,0 +1,29 @@
+{
+  "id": "63eb071f-0243-44d0-84e2-a2703848759f",
+  "kind": "static_mesh",
+  "name": "Column",
+  "payload": {
+    "collision": "none",
+    "geometry": {
+      "bytes": 6911,
+      "sha256": "7d1a2c79db2f5f0871f45130fda65200ffe63c33571a4ba642de3377e4e9b0cc"
+    },
+    "geometry_version": 1,
+    "material_slots": [
+      {
+        "id": "surface",
+        "material": "2bc8bc4d-1e60-4316-a582-1ee197062846",
+        "name": "Surface"
+      }
+    ],
+    "sections": [
+      {
+        "outward_normals": true,
+        "slot": "surface",
+        "unit_cylinder_bounds": true
+      }
+    ]
+  },
+  "revision": 1,
+  "schema_version": 2
+}

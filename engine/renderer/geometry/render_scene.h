@@ -22,13 +22,14 @@ class RenderScene {
 public:
     RenderScene(graphics::Device &graphics, const std::filesystem::path &assets,
                 const graphics::DescriptorHeap &srvs, unsigned material_capacity);
-    ScenePublication publish(const scene::SceneDocument &document, bool ray_queries, ShadowSystem &shadows);
+    ScenePublication publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem &shadows);
     void cull(ID3D12GraphicsCommandList &list, const DirectX::XMFLOAT4X4 &view_projection);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();
     void reset_surface_history();
     void draw(ID3D12GraphicsCommandList &list, bool use_culling) const;
+    void draw_shadows(ID3D12GraphicsCommandList &list) const;
     bool has_instances() const { return instance_buffer_ != nullptr; }
     bool has_ray_geometry() const { return rays_.has_geometry(); }
     bool ray_ready() const { return rays_.ready(); }
@@ -51,26 +52,23 @@ private:
     RayScene rays_;
     Microsoft::WRL::ComPtr<ID3D12Resource> light_buffer_, local_shadow_matrices_;
 
-    void make_primitive_meshes();
     struct ResidentMesh {
         std::shared_ptr<const RayBlas> blas;
-        std::vector<Vertex> corners;
         Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
         D3D12_VERTEX_BUFFER_VIEW vertex_view{};
         D3D12_INDEX_BUFFER_VIEW index_view{};
     };
 
-    ResidentMesh upload_mesh(std::span<const Vertex> vertices, std::span<const std::uint32_t> indices);
     static ResidentMesh resident_mesh(Microsoft::WRL::ComPtr<ID3D12Resource> vertices,
                                       Microsoft::WRL::ComPtr<ID3D12Resource> indices);
-    std::array<ResidentMesh, 2> meshes_;
-    std::unordered_map<const assets::MeshAsset *, ResidentMesh> imported_meshes_;
+    void draw_batches(ID3D12GraphicsCommandList &list, std::span<const CullingBatch> batches, bool use_culling) const;
+    std::unordered_map<const assets::MeshAsset *, ResidentMesh> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource> instance_buffer_;
     std::vector<SceneInstance> instances_;
     std::vector<InstanceData> instance_data_;
     std::vector<CullingBatch> batches_;
+    std::vector<CullingBatch> shadow_batches_;
     struct PreviousSurface {
-        scene::Shape shape;
         std::shared_ptr<const assets::MeshAsset> mesh;
         DirectX::XMFLOAT4X4 transform;
     };

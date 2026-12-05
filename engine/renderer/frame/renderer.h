@@ -29,6 +29,7 @@ public:
     ~Renderer();
 
     SceneUploadStats set_scene(const scene::SceneDocument &document, bool ray_queries);
+    SceneUploadStats set_world(scene::EvaluatedWorld world, bool ray_queries);
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.

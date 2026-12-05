@@ -6,6 +6,8 @@ add_library(tajs_engine STATIC
     assets/native_import.cpp
     assets/native_asset_codec.cpp
     assets/native_asset_store.cpp
+    assets/primitive_mesh.cpp
+    assets/texture_product.cpp
     core/log.cpp
     graphics/commands/command_queue.cpp
     graphics/d3d12/device.cpp
@@ -46,6 +48,8 @@ add_library(tajs_engine STATIC
     scene/component_edit.cpp
     scene/components.cpp
     scene/document.cpp
+    scene/evaluated_world.cpp
+    scene/level_migration.cpp
     scene/material_edit.cpp
     scene/native_level.cpp
     scene/native_project.cpp

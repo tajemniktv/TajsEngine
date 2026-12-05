@@ -71,10 +71,10 @@ Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON repor
 
 Use `--scene FILE` to open or capture a project, native Level, or glTF/GLB. Import through the Content Browser to create native assets that work even after moving the original source. The Lab's native textured level shows two placements of one mesh. [Asset and level authoring](docs/asset-authoring.md)
 
-Use `--list-properties` to discover keys for file-based authoring. The entity ID is the number after `id` in a saved scene. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
+Use `--list-properties` to discover keys for file-based authoring. Find entity IDs in the Level's `graph.entities` array. Repeat `--set-property` and `--reset-property` to apply a batch before writing the result.
 
 ```powershell
-.\cmake-build-release\TajsEngine.exe --scene .\scene.scene --set-property 42 material.roughness 0.35 --set-property 42 transform.position.x "125 cm" --save-scene .\study.scene
+.\cmake-build-release\TajsEngine.exe --scene .\Study\Levels\Main.tlevel --set-property 42 transform.position.x "125 cm" --save-scene .\Study\Levels\Main.tlevel
 ```
 
 See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.

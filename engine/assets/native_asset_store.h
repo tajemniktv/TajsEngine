@@ -46,6 +46,7 @@ public:
     void with_read_lock(const std::function<void()> &read) const;
     std::span<const NativeAssetEntry> entries() const { return entries_; }
     const NativeAssetEntry *find(AssetId id) const;
+    AssetDatabase load_catalog() const;
     AssetRecord load(AssetId id) const;
     std::vector<AssetRecord> load_closure(std::span<const AssetId> roots) const;
     std::vector<AssetId> references_to(AssetId id) const;

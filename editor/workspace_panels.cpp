@@ -1,6 +1,7 @@
 #include "editor/workspace_internal.h"
 
 #include "editor/scene_tools.h"
+#include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
@@ -46,6 +47,29 @@ std::uint64_t read_budget(std::wstring_view value, std::uint64_t original) {
 
 constexpr auto first_texture_property = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
 constexpr std::array shape_names{L"Box", L"Column", L"Mesh", L"Point light", L"Spotlight", L"Group"};
+
+const scene::LocalLight *light_properties(const scene::SceneObject &object) {
+    if (object.components.light) return &object.components.light->properties;
+    return scene::is_local_light(object.shape) ? &object.light : nullptr;
+}
+
+std::optional<scene::LightKind> light_kind(const scene::SceneObject &object) {
+    if (object.components.light) return object.components.light->kind;
+    if (object.shape == scene::Shape::PointLight) return scene::LightKind::Point;
+    if (object.shape == scene::Shape::SpotLight) return scene::LightKind::Spot;
+    return std::nullopt;
+}
+
+const wchar_t *entity_kind_name(const scene::SceneObject &object) {
+    if (object.components.mesh_renderer) return L"Static mesh";
+    if (const auto kind = light_kind(object)) {
+        if (*kind == scene::LightKind::Directional) return L"Directional light";
+        return *kind == scene::LightKind::Spot ? L"Spotlight" : L"Point light";
+    }
+    if (object.components.camera) return L"Camera";
+    if (object.components.environment) return L"Environment";
+    return shape_names[static_cast<unsigned>(object.shape)];
+}
 constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Reference", L"Camera"};
 constexpr std::array field_names{
     L"Name", L"X", L"Y", L"Z", L"Width", L"Height", L"Depth", L"Roughness", L"Metallic",
@@ -107,12 +131,11 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
         for (const auto id : scene::entity_asset_references(object)) s.asset_references.emplace_back(id, object.id);
     }
     s.outliner.reserve(document.objects.size() + 1);
-    s.outliner.push_back({0, light_selection, 0, L"Directional light", std::nullopt, {}, sun_hidden});
+    if (!document.active_sun) s.outliner.push_back({0, light_selection, 0, L"Directional light", std::nullopt, {}, sun_hidden});
     for (const auto &entry : scene_outliner(document)) {
         const auto &object = document.objects[entry.object];
-        const auto shape = static_cast<unsigned>(object.shape);
-        auto title = object.name.empty() ? std::wstring(shape_names[shape]) + L" " + std::to_wstring(entry.object + 1) : wide(object.name);
-        if (scene::has_geometry(object.shape)) {
+        auto title = object.name.empty() ? std::wstring(entity_kind_name(object)) + L" " + std::to_wstring(entry.object + 1) : wide(object.name);
+        if (scene::has_geometry(object.shape) && !object.components.mesh_renderer) {
             for (unsigned i = first_texture_property; i < scene::material_property_count; ++i) {
                 const auto property = static_cast<MaterialProperty>(i);
                 if (!scene::material_texture(object, property).image) continue;
@@ -122,7 +145,14 @@ void Workspace::set_scene(const scene::SceneDocument &document, std::span<const 
                     std::format(L"{} \u00b7 {}", title, scene::material_properties[i].label)});
             }
         }
-        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), object.shape, object.material.base_color,
+        auto icon_shape = std::optional(object.shape);
+        if (!scene::has_geometry(object.shape)) {
+            if (const auto kind = light_kind(object)) {
+                if (*kind == scene::LightKind::Directional) icon_shape.reset();
+                else icon_shape = *kind == scene::LightKind::Spot ? scene::Shape::SpotLight : scene::Shape::PointLight;
+            }
+        }
+        s.outliner.push_back({object.id, static_cast<int>(entry.object), entry.depth, std::move(title), icon_shape, object.material.base_color,
                               entry.object < hidden.size() && hidden[entry.object] != 0});
     }
     s.refresh_outliner();
@@ -293,19 +323,19 @@ void Workspace::set_inspector(const scene::SceneDocument &document, int selectio
         put(Field::Height, mesh ? n(object->size.y) : distance(object->size.y));
         put(Field::Depth, mesh ? n(object->size.z) : distance(object->size.z));
     }
-    const bool local_light = object && scene::is_local_light(object->shape);
-    const auto color = local_light ? object->light.color : document.directional_color;
+    const auto *light = object ? light_properties(*object) : nullptr;
+    const auto color = light ? light->color : document.directional_color;
     put(Field::LightRed, n(color.x));
     put(Field::LightGreen, n(color.y));
     put(Field::LightBlue, n(color.z));
-    put(Field::LightIntensity, n(local_light ? object->light.intensity : document.directional_intensity));
-    if (local_light) {
-        put(Field::LightRange, distance(object->light.range));
-        put(Field::LightDirectionX, n(object->light.direction.x));
-        put(Field::LightDirectionY, n(object->light.direction.y));
-        put(Field::LightDirectionZ, n(object->light.direction.z));
-        put(Field::SpotInner, n(object->light.inner_degrees));
-        put(Field::SpotOuter, n(object->light.outer_degrees));
+    put(Field::LightIntensity, n(light ? light->intensity : document.directional_intensity));
+    if (light) {
+        put(Field::LightRange, distance(light->range));
+        put(Field::LightDirectionX, n(light->direction.x));
+        put(Field::LightDirectionY, n(light->direction.y));
+        put(Field::LightDirectionZ, n(light->direction.z));
+        put(Field::SpotInner, n(light->inner_degrees));
+        put(Field::SpotOuter, n(light->outer_degrees));
     }
     s.request();
 }
@@ -340,9 +370,12 @@ void Workspace::State::build_details(Item &root, Box b) {
     }
     const auto entity = object ? object->id : 0;
     const bool mesh = object && object->shape == scene::Shape::Mesh;
-    const bool directional = selection == light_selection;
-    const bool lit = object && scene::is_local_light(object->shape);
-    const bool spot = object && object->shape == scene::Shape::SpotLight;
+    const auto kind = object ? light_kind(*object) : std::nullopt;
+    const auto *light = object ? light_properties(*object) : nullptr;
+    const bool legacy_sun = selection == light_selection;
+    const bool directional = kind == scene::LightKind::Directional;
+    const bool local_light = kind && !directional;
+    const bool spot = kind == scene::LightKind::Spot;
     const bool geometry = object && scene::has_geometry(object->shape);
     const auto section_id = [this](MaterialProperty property) {
         const auto index = static_cast<unsigned>(property);
@@ -360,7 +393,8 @@ void Workspace::State::build_details(Item &root, Box b) {
     constexpr float disclosure = 33;
     constexpr float material_banner = 47;
     constexpr float identity = 32;
-    std::array<float, 6> body{row, row, row * (spot ? 7.0f : lit ? 4.0f : 2.0f)};
+    const auto light_rows = 2 + int(local_light) + int(light != nullptr) + int(directional || spot) + 2 * int(spot);
+    std::array<float, 6> body{row, row, row * light_rows};
     for (unsigned i = 0; i < scene::material_property_count; ++i) {
         const auto &property = scene::material_properties[i];
         body[section_id(static_cast<MaterialProperty>(i))] += property.kind == MaterialPropertyKind::Texture ? texture_row : row;
@@ -369,11 +403,13 @@ void Workspace::State::build_details(Item &root, Box b) {
     const auto *mesh_record = object && object->components.mesh_renderer
         ? native_assets.find(object->components.mesh_renderer->mesh) : nullptr;
     const auto *asset_mesh = mesh_record ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
-    const float slots_height = asset_mesh ? row * static_cast<float>(asset_mesh->slots.size() + 1) + 6 : 0;
+    const float slots_height = asset_mesh
+        ? row * static_cast<float>(asset_mesh->slots.size() + 1 + scene::static_mesh_properties.size()) + 6 : 0;
     const float components_height = object ? entity_components_height(*object) : 0;
     float extent = identity + section_height(0) + components_height + slots_height;
-    if (geometry) extent += section_height(1) + material_banner + section_height(3) + section_height(4) + section_height(5);
-    if (directional || lit) extent += section_height(2);
+    if (geometry) extent += section_height(1);
+    if (geometry && !asset_mesh) extent += material_banner + section_height(3) + section_height(4) + section_height(5);
+    if (legacy_sun || light) extent += section_height(2);
     const Box view{10, 42, b.width - 22, std::max(0.0f, b.height - (geometry ? 79 : 48))};
     if (geometry && reveal_texture && reveal_texture->first == entity) {
         const auto textures_y = identity + components_height + slots_height + section_height(0) + section_height(1) +
@@ -385,7 +421,7 @@ void Workspace::State::build_details(Item &root, Box b) {
     auto &list = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
     const float w = view.width - 8;
     float y = -details_y;
-    const auto tag = directional ? L"Directional light" : shape_names[static_cast<unsigned>(object->shape)];
+    const auto tag = legacy_sun ? L"Directional light" : entity_kind_name(*object);
     const auto property_field = [&](Field id, Box b, std::wstring title = {}) {
         const auto index = static_cast<unsigned>(id);
         if (title.empty()) title = field_names[index];
@@ -395,8 +431,8 @@ void Workspace::State::build_details(Item &root, Box b) {
     if (object) {
         const float tag_width = std::clamp(TextLine(tag, 24).width() + 14.0f, 48.0f, w * .50f);
         property_field(Field::Name, {1, y, w - tag_width - 7, 25});
-        auto &kind = label(list, "details.kind", {w - tag_width, y, tag_width, 25}, tag, muted);
-        kind.on_paint = [](const Item &self, DrawList &out) {
+        auto &type_label = label(list, "details.kind", {w - tag_width, y, tag_width, 25}, tag, muted);
+        type_label.on_paint = [](const Item &self, DrawList &out) {
             const auto b = self.bounds;
             surface(out, b, header, true);
             caption(out, {b.x + 7, b.y, b.width - 13, b.height}, self.label, muted);
@@ -448,32 +484,32 @@ void Workspace::State::build_details(Item &root, Box b) {
         }
         y += row;
     };
-    if (section(0, directional ? L"Direction" : object && object->parent != 0 ? L"Local position" : L"Transform")) {
-        three_fields({Field::X, Field::Y, Field::Z}, directional ? L"Direction" : L"Position");
+    if (section(0, legacy_sun ? L"Direction" : object && object->parent != 0 ? L"Local position" : L"Transform")) {
+        three_fields({Field::X, Field::Y, Field::Z}, legacy_sun ? L"Direction" : L"Position");
     }
     if (geometry && section(1, mesh ? L"Scale" : L"Dimensions")) {
         three_fields({Field::Width, Field::Height, Field::Depth}, mesh ? L"Scale" : L"Size", object->shape != scene::Shape::Column);
     }
-    if ((directional || lit) && section(2, L"Lighting")) {
+    if ((legacy_sun || light) && section(2, L"Lighting")) {
         const auto light_row = [&](Field id, std::wstring title) {
             label(list, key("light.label", static_cast<unsigned>(id)), {3, y, w * .56f, 25}, title);
             property_field(id, {w * .57f, y, w * .42f, 25}, title);
             y += row;
         };
         three_fields({Field::LightRed, Field::LightGreen, Field::LightBlue}, L"Color");
-        light_row(Field::LightIntensity, directional ? L"Intensity (lx)" : L"Intensity (cd)");
-        if (lit) {
-            light_row(Field::LightRange, L"Range");
-            command(list, {0, y, w, 25}, object->light.shadows ? L"Cast shadows  On" : L"Cast shadows  Off", Action::ToggleLightShadows);
+        light_row(Field::LightIntensity, legacy_sun || directional ? L"Intensity (lx)" : L"Intensity (cd)");
+        if (local_light) light_row(Field::LightRange, L"Range");
+        if (light) {
+            command(list, {0, y, w, 25}, light->shadows ? L"Cast shadows  On" : L"Cast shadows  Off", Action::ToggleLightShadows);
             y += row;
         }
+        if (directional || spot) three_fields({Field::LightDirectionX, Field::LightDirectionY, Field::LightDirectionZ}, L"Direction");
         if (spot) {
-            three_fields({Field::LightDirectionX, Field::LightDirectionY, Field::LightDirectionZ}, L"Direction");
             light_row(Field::SpotInner, L"Inner cone (\u00b0)");
             light_row(Field::SpotOuter, L"Outer cone (\u00b0)");
         }
     }
-    if (geometry) {
+    if (geometry && !asset_mesh) {
         auto &material = label(list, "details.material.title", {1, y + 2, w - 2, 36}, L"Material", text, true);
         material.on_paint = [fill = display_swatch(color_code(object->material.base_color))](const Item &self, DrawList &out) {
             const auto b = self.bounds;
@@ -872,9 +908,9 @@ void Workspace::State::build_diagnostics(Item &root, Box b) {
 
 void Workspace::State::build_settings(Item &root, Box b) {
     using enum RenderParameter;
-    auto &dock = region(root, "dock.settings", Role::Panel, b, L"Scene settings");
+    auto &dock = region(root, "dock.settings", Role::Panel, b, L"Level settings");
     command(dock, {10, 7, 103, 26}, L"\u2039 Details", Action::Inspector);
-    label(dock, "scene.settings.title", {121, 7, b.width - 130, 26}, L"Scene settings", text, true);
+    label(dock, "scene.settings.title", {121, 7, b.width - 130, 26}, L"Level settings", text, true);
     button(dock, "scene.settings.category", {10, 42, b.width - 20, 27}, category_names[static_cast<unsigned>(category)], [this, b] {
         std::vector<MenuItem> items;
         for (unsigned i = 0; i < category_names.size(); ++i) {
@@ -980,7 +1016,7 @@ void Workspace::State::build_settings(Item &root, Box b) {
         case Category::Camera:
             param(CameraNear, L"Near clip", authored_camera.near_distance_m, true);
             param(CameraFar, L"Far clip", authored_camera.far_distance_m, true);
-            command(list, {0, y, w, 28}, L"Set scene camera from viewport", Action::UseCamera);
+            command(list, {0, y, w, 28}, L"Set level camera from viewport", Action::UseCamera);
             break;
     }
     scrollbar(dock, "scene.settings.scroll", {b.width - 12, bounds.y, 10, bounds.height}, details_y, extent);

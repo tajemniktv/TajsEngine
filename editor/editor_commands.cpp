@@ -8,9 +8,9 @@ using enum Action;
 
 constexpr std::array commands{
     EditorCommand{OpenFile, L"Open..."},
-    EditorCommand{NewScene, L"New scene"},
-    EditorCommand{Save, L"Save scene"},
-    EditorCommand{SaveAs, L"Save scene as..."},
+    EditorCommand{NewScene, L"New level"},
+    EditorCommand{Save, L"Save level"},
+    EditorCommand{SaveAs, L"Save level as..."},
     EditorCommand{SaveProject, L"Save project..."},
     EditorCommand{OpenLab, L"Open Lab project"},
     EditorCommand{Undo, L"Undo"},

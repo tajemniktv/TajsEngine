@@ -115,7 +115,9 @@ float object_hit(const Ray &ray, const scene::SceneObject &object, const XMMATRI
             nearest = std::max(distance, 0.0f);
         }
     }
-    if (!scene::has_geometry(object.shape)) return nearest;
+    if (!scene::has_geometry(object.shape) || (object.components.mesh_renderer && !object.components.mesh_renderer->visible)) {
+        return nearest;
+    }
     const auto transform = object.shape == scene::Shape::Mesh ? scene::geometry_transform(object, world) : world;
     const auto inverse = XMMatrixInverse(nullptr, transform);
     const auto direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);

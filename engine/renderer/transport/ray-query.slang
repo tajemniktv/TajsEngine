@@ -26,7 +26,8 @@ public struct RayGpuInstance {
     public row_major float4x4 world_to_local;
     public uint blas_root;
     public int orientation_sign;
-    public uint2 padding;
+    public uint casts_shadows;
+    public uint padding;
 };
 
 public struct RayGpuMaterial {
@@ -260,7 +261,7 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, ou
 }
 
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
-public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, bool reverse_sidedness = false) {
+bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query) {
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
     if (count == 0u || !(minimum <= maximum)) {
@@ -294,7 +295,7 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
                     float distance;
                     float2 barycentrics;
                     bool front_face;
-                    blocked = ray_intersects_triangle(local, ray_triangles[index], material, maximum, reverse_sidedness, false,
+                    blocked = ray_intersects_triangle(local, ray_triangles[index], material, maximum, shadow_query, false,
                                                       distance, barycentrics, front_face);
                 }
             }
@@ -310,6 +311,9 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
             } else {
                 const uint instance_slot = node.left_or_first;
                 const RayGpuInstance instance = ray_instances[instance_slot];
+                if (shadow_query && instance.casts_shadows == 0u) {
+                    continue;
+                }
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
                                     mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum);
                 material = ray_materials[instance_slot];
@@ -318,6 +322,14 @@ public bool ray_occluded(float3 origin, float3 direction, float minimum, float m
         }
     }
     return blocked;
+}
+
+public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum) {
+    return ray_any_hit(origin, direction, minimum, maximum, false);
+}
+
+public bool ray_shadowed(float3 origin, float3 direction, float minimum, float maximum) {
+    return ray_any_hit(origin, direction, minimum, maximum, true);
 }
 
 public float3 ray_unpack_normal(uint code, float3 fallback) {

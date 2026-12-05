@@ -245,6 +245,9 @@ void read_inline_material(const Json &values, SceneObject &entity) {
 Json write_mesh(const SceneObject &entity) {
     const auto &component = *entity.components.mesh_renderer;
     Json value = {{"mesh", assets::asset_id_string(component.mesh)}};
+    if (!component.visible) value["visible"] = false;
+    if (!component.casts_shadows) value["casts_shadows"] = false;
+    if (!component.collision_enabled) value["collision_enabled"] = false;
     write_basis(value, "basis", entity.mesh_basis);
     value["scale"] = write_point(entity.size);
     if (!component.materials.empty()) {
@@ -262,6 +265,9 @@ void read_mesh(const Json &value, SceneObject &entity) {
     entity.shape = Shape::Mesh;
     auto &component = entity.components.mesh_renderer.emplace();
     component.mesh = read_id(value.at("mesh"));
+    read_field(value, "visible", component.visible);
+    read_field(value, "casts_shadows", component.casts_shadows);
+    read_field(value, "collision_enabled", component.collision_enabled);
     read_basis(value, "basis", entity.mesh_basis);
     read_point_field(value, "scale", entity.size);
     if (const auto materials = value.find("materials"); materials != value.end()) {
@@ -369,20 +375,30 @@ constexpr std::pair<std::string_view, RenderField> render_fields[] = {
     {"probe_radius_m", &RenderSettings::probe_radius},
     {"probe_strength", &RenderSettings::probe_strength},
 };
+static_assert(std::size(render_fields) == render_setting_count);
 
-Json write_render_settings(const RenderSettings &settings) {
+Json write_render_settings(const RenderSettingsLayer &settings) {
     Json value = Json::object();
-    for (const auto &[key, field] : render_fields) {
-        std::visit([&](auto member) { value[key] = settings.*member; }, field);
+    for (std::size_t index = 0; index < std::size(render_fields); ++index) {
+        if (!settings.fields.test(index)) continue;
+        const auto &[key, field] = render_fields[index];
+        std::visit([&](auto member) { value[key] = settings.values.*member; }, field);
     }
     return value;
 }
 
-void read_render_settings(const Json &value, RenderSettings &settings) {
+RenderSettingsLayer read_render_settings(const Json &value) {
     require_object(value);
-    for (const auto &[key, field] : render_fields) {
-        std::visit([&](auto member) { read_field(value, key, settings.*member); }, field);
+    RenderSettingsLayer settings;
+    for (auto entry = value.begin(); entry != value.end(); ++entry) {
+        const auto &key = entry.key();
+        const auto field = std::ranges::find_if(render_fields, [&](const auto &entry) { return entry.first == key; });
+        if (field == std::end(render_fields)) throw std::invalid_argument("Unknown render setting '" + key + "'.");
+        const auto index = static_cast<std::size_t>(field - std::begin(render_fields));
+        std::visit([&](auto member) { read_field(value, key, settings.values.*member); }, field->second);
+        settings.fields.set(index);
     }
+    return settings;
 }
 
 void validate_native_document(const SceneDocument &document) {
@@ -427,12 +443,15 @@ SceneDocument read_graph(const Json &graph) {
 }
 
 Json write_level_settings(const SceneDocument &document) {
-    Json value = {{"render", write_render_settings(document.render_settings)},
-                  {"legacy_camera", write_camera(document.camera)},
-                  {"legacy_sun", {{"direction_to_light", write_point(document.direction_to_light)},
-                                  {"color", write_point(document.directional_color)},
-                                  {"illuminance_lux", document.directional_intensity}}}};
-    if (document.environment != Environment{}) value["legacy_environment"] = write_environment(document.environment);
+    Json value = {{"render", write_render_settings({document.render_settings,
+        document.render_overrides.value_or(~RenderSettingMask{})})}};
+    if (!document.active_camera) value["legacy_camera"] = write_camera(document.camera);
+    if (!document.active_sun) value["legacy_sun"] = {{"direction_to_light", write_point(document.direction_to_light)},
+                                                     {"color", write_point(document.directional_color)},
+                                                     {"illuminance_lux", document.directional_intensity}};
+    if (!document.active_environment && document.environment != Environment{}) {
+        value["legacy_environment"] = write_environment(document.environment);
+    }
     if (document.active_camera) value["active_camera"] = document.active_camera;
     if (document.active_sun) value["active_sun"] = document.active_sun;
     if (document.active_environment) value["active_environment"] = document.active_environment;
@@ -441,7 +460,13 @@ Json write_level_settings(const SceneDocument &document) {
 
 void read_level_settings(const Json &value, SceneDocument &document) {
     require_object(value);
-    if (const auto render = value.find("render"); render != value.end()) read_render_settings(*render, document.render_settings);
+    if (const auto render = value.find("render"); render != value.end()) {
+        auto layer = read_render_settings(*render);
+        document.render_settings = layer.values;
+        document.render_overrides = layer.fields;
+    } else {
+        document.render_overrides = RenderSettingMask{};
+    }
     if (const auto camera = value.find("legacy_camera"); camera != value.end()) document.camera = read_camera(*camera);
     if (const auto sun = value.find("legacy_sun"); sun != value.end()) {
         require_object(*sun);
@@ -518,6 +543,51 @@ Json parse_json(std::string_view source) {
 }
 
 } // namespace
+
+std::string encode_render_settings(const RenderSettingsLayer &layer) {
+    SceneDocument validated;
+    validated.render_settings = apply_render_settings_layer({}, layer);
+    validate_scene_metadata(validated);
+    return write_render_settings(layer).dump();
+}
+
+RenderSettingsLayer decode_render_settings(std::string_view source) {
+    auto layer = read_render_settings(parse_json(source));
+    SceneDocument validated;
+    validated.render_settings = layer.values;
+    validate_scene_metadata(validated);
+    return layer;
+}
+
+RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer &layer) {
+    for (std::size_t index = 0; index < std::size(render_fields); ++index) {
+        if (layer.fields.test(index)) {
+            std::visit([&](auto field) { base.*field = layer.values.*field; }, render_fields[index].second);
+        }
+    }
+    return base;
+}
+
+void set_level_render_settings(SceneDocument &document, const RenderSettings &values) {
+    if (document.render_overrides) {
+        for (std::size_t index = 0; index < std::size(render_fields); ++index) {
+            const bool changed = std::visit([&](auto field) {
+                return document.render_settings.*field != values.*field;
+            }, render_fields[index].second);
+            if (changed) document.render_overrides->set(index);
+        }
+    }
+    document.render_settings = values;
+}
+
+std::array<RenderSettingValue, render_setting_count> list_render_settings(const RenderSettings &values) {
+    std::array<RenderSettingValue, render_setting_count> result{};
+    for (std::size_t index = 0; index < result.size(); ++index) {
+        const auto &[key, field] = render_fields[index];
+        result[index] = std::visit([&](auto member) { return RenderSettingValue{key, values.*member}; }, field);
+    }
+    return result;
+}
 
 std::string encode_native_level(const NativeLevel &level) {
     if (!level.id || !level.revision) throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");

@@ -39,7 +39,8 @@ struct RayGpuInstance {
     DirectX::XMFLOAT4X4 world_to_local;
     std::uint32_t blas_root;
     std::int32_t orientation_sign;
-    std::array<std::uint32_t, 2> padding{};
+    std::uint32_t casts_shadows = 1;
+    std::uint32_t padding = 0;
 };
 
 static_assert(sizeof(RayGeometryTriangle) == 100);
@@ -48,6 +49,7 @@ static_assert(offsetof(RayGeometryTriangle, uv1_a) == 72);
 static_assert(offsetof(RayGeometryTriangle, normal_c) == 96);
 static_assert(sizeof(RayGpuInstance) == 80);
 static_assert(offsetof(RayGpuInstance, blas_root) == 64);
+static_assert(offsetof(RayGpuInstance, casts_shadows) == 72);
 
 class RayBlas {
 public:
@@ -68,6 +70,7 @@ struct RayInstanceInput {
     std::shared_ptr<const RayBlas> blas;
     DirectX::XMFLOAT4X4 local_to_world;
     std::uint64_t key = 0; // Optional stable entity identity for detecting order changes.
+    bool casts_shadows = true;
 };
 
 struct RayAccelerationUpdate {

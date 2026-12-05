@@ -3,6 +3,7 @@
 #include "engine/scene/document.h"
 
 #include <string_view>
+#include <variant>
 
 namespace tajs::scene {
 
@@ -19,6 +20,22 @@ struct NativeLevelMetadata {
     std::uint64_t revision;
     std::vector<assets::AssetId> dependencies;
 };
+
+struct RenderSettingsLayer {
+    RenderSettings values;
+    RenderSettingMask fields;
+};
+
+struct RenderSettingValue {
+    std::string_view key;
+    std::variant<bool, unsigned, float> value;
+};
+
+std::string encode_render_settings(const RenderSettingsLayer &layer);
+RenderSettingsLayer decode_render_settings(std::string_view source);
+RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer &layer);
+void set_level_render_settings(SceneDocument &document, const RenderSettings &values);
+std::array<RenderSettingValue, render_setting_count> list_render_settings(const RenderSettings &values);
 
 std::string encode_native_level(const NativeLevel &level);
 NativeLevel decode_native_level(std::string_view source);

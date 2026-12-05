@@ -75,7 +75,7 @@ void resolve_environment(Environment &environment, const assets::AssetDatabase &
     if (environment.texture) {
         const auto &texture = require_asset<assets::EnvironmentTextureAsset>(database, environment.texture);
         // Alias bytes through their record so a queued renderer snapshot owns its data.
-        environment.encoded = {database.find(environment.texture)->payload, &texture.encoded};
+        environment.encoded = {database.find(environment.texture)->payload_data(), &texture.encoded};
     }
 }
 
@@ -88,7 +88,7 @@ std::shared_ptr<const std::vector<ResolvedPrimitive>> resolve_mesh(const SceneOb
     assignments.reserve(mesh.slots.size());
     for (const auto &slot : mesh.slots) assignments.push_back(slot.material);
     for (const auto &override : renderer.materials) {
-        const auto slot = std::ranges::find(mesh.slots, override.slot, &assets::MaterialSlot::name);
+        const auto slot = std::ranges::find(mesh.slots, override.slot, &assets::MaterialSlot::identifier);
         if (slot == mesh.slots.end()) {
             throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity.id, override.slot));
         }
@@ -102,9 +102,9 @@ std::shared_ptr<const std::vector<ResolvedPrimitive>> resolve_mesh(const SceneOb
         if (id) {
             auto material = materials.find(id);
             if (material == materials.end()) material = materials.emplace(id, database.resolve_material(id)).first;
-            result->push_back({primitive.mesh, material->second});
+            result->push_back({primitive.mesh, material->second, primitive.authored_outward_normals, primitive.cylindrical_bounds});
         } else {
-            result->push_back({primitive.mesh, {}});
+            result->push_back({primitive.mesh, {}, primitive.authored_outward_normals, primitive.cylindrical_bounds});
         }
         if (!entity.material_overrides.any()) validate_native_material_geometry(entity, result->back());
     }

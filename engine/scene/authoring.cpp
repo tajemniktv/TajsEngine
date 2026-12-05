@@ -131,6 +131,19 @@ bool set_material_component(SceneDocument &document, EntityId entity, MaterialPr
 }
 
 bool apply_property_edit(SceneDocument &document, const PropertyEdit &edit) {
+    const auto mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
+    if (mesh_property != static_mesh_properties.end()) {
+        auto &mesh = find_entity(document, edit.entity).components.mesh_renderer;
+        if (!mesh) throw std::invalid_argument("Select an entity with a Static Mesh Component.");
+        if (edit.value && *edit.value != "true" && *edit.value != "false") {
+            throw std::invalid_argument("Enter true or false for this property.");
+        }
+        const bool requested = edit.value ? *edit.value == "true" : mesh_property->default_value;
+        auto &current = (*mesh).*mesh_property->field;
+        if (current == requested) return false;
+        current = requested;
+        return true;
+    }
     constexpr std::string_view material_prefix = "material.";
     if (edit.property.starts_with(material_prefix)) {
         const auto key = std::string_view(edit.property).substr(material_prefix.size());

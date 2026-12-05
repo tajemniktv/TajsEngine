@@ -74,7 +74,7 @@ float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundar
             continue;
         }
         const float3 origin = hit.position + (material.geometric_normal * side + outgoing) * bias;
-        if (light.shadows != 0u && ray_occluded(origin, outgoing, 0.0, max(0.0, distance - 2.0 * bias), true)) {
+        if (light.shadows != 0u && ray_shadowed(origin, outgoing, 0.0, max(0.0, distance - 2.0 * bias))) {
             continue;
         }
         result += response * incident * path_beer_filter(medium.attenuation_color, medium.attenuation_distance, distance);

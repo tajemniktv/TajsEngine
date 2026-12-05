@@ -41,7 +41,7 @@ enum class AssetAction {
     Import, Create, Duplicate, Rename, Move, Delete, Reimport, Save, Place, AssignMaterial,
     SetMaterialParent, SetMaterialParameter, SetMaterialTexture, SetMeshSlotMaterial,
     SetTextureColorSpace, SetTextureCompression, SetTextureMipmaps, OpenLevel, SetEnvironment,
-    AddComponent, RemoveComponent, MakeActive, UpdatePrefab
+    AddComponent, RemoveComponent, MakeActive, UpdatePrefab, SetEntityProperty, CreateSlotInstance, SetMeshCollision
 };
 
 struct AssetEvent {

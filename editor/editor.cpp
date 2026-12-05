@@ -20,6 +20,7 @@
 #include "engine/scene/authoring.h"
 #include "engine/scene/component_edit.h"
 #include "engine/scene/components.h"
+#include "engine/scene/level_migration.h"
 #include "engine/scene/material_edit.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/native_project.h"
@@ -157,32 +158,37 @@ float &axis(XMFLOAT3 &vector, unsigned component) {
     }
 }
 
+scene::LocalLight *authored_light(SceneObject &object) {
+    if (object.components.light) return &object.components.light->properties;
+    return scene::is_local_light(object.shape) ? &object.light : nullptr;
+}
+
 float *light_value(SceneDocument &document, SceneObject *object, unsigned field) {
+    auto *light = object ? authored_light(*object) : nullptr;
+    if (object && !light) return nullptr;
     const unsigned color_start = static_cast<unsigned>(Field::LightRed);
     const unsigned color_end = static_cast<unsigned>(Field::LightBlue);
     if (field >= color_start && field <= color_end) {
-        return &axis(object ? object->light.color : document.directional_color, field - color_start);
+        return &axis(light ? light->color : document.directional_color, field - color_start);
     }
     if (static_cast<Field>(field) == Field::LightIntensity) {
-        return object ? &object->light.intensity : &document.directional_intensity;
+        return light ? &light->intensity : &document.directional_intensity;
     }
-    if (!object) {
-        return nullptr;
-    }
+    if (!light) return nullptr;
+    const auto kind = object->components.light ? object->components.light->kind
+                     : object->shape == Shape::SpotLight ? scene::LightKind::Spot : scene::LightKind::Point;
     if (static_cast<Field>(field) == Field::LightRange) {
-        return &object->light.range;
-    }
-    if (object->shape != Shape::SpotLight) {
-        return nullptr;
+        return kind == scene::LightKind::Directional ? nullptr : &light->range;
     }
     const unsigned direction_start = static_cast<unsigned>(Field::LightDirectionX);
     const unsigned direction_end = static_cast<unsigned>(Field::LightDirectionZ);
-    if (field >= direction_start && field <= direction_end) {
-        return &axis(object->light.direction, field - direction_start);
+    if (kind != scene::LightKind::Point && field >= direction_start && field <= direction_end) {
+        return &axis(light->direction, field - direction_start);
     }
+    if (kind != scene::LightKind::Spot) return nullptr;
     switch (static_cast<Field>(field)) {
-        case Field::SpotInner: return &object->light.inner_degrees;
-        case Field::SpotOuter: return &object->light.outer_degrees;
+        case Field::SpotInner: return &light->inner_degrees;
+        case Field::SpotOuter: return &light->outer_degrees;
         default: return nullptr;
     }
 }
@@ -534,10 +540,7 @@ private:
     }
 
     static std::shared_ptr<const assets::AssetDatabase> load_asset_catalog(const assets::NativeAssetStore &store) {
-        std::vector<assets::AssetRecord> records;
-        records.reserve(store.entries().size());
-        for (const auto &entry : store.entries()) records.push_back(store.load(entry.metadata.id));
-        return std::make_shared<const assets::AssetDatabase>(assets::AssetDatabase::from_records(records));
+        return std::make_shared<const assets::AssetDatabase>(store.load_catalog());
     }
 
     void set_asset_catalog(assets::AssetId selected = {}, bool reset_selection = false) {
@@ -698,7 +701,7 @@ private:
 
     static bool same_asset(const assets::AssetRecord &left, const assets::AssetRecord &right) {
         return left.name == right.name && left.folder == right.folder && left.source == right.source &&
-               left.source_key == right.source_key && left.payload == right.payload;
+               left.source_key == right.source_key && left.shares_payload(right);
     }
 
     void write_native_changes(const assets::NativeDocumentWrite *level = nullptr) {
@@ -794,7 +797,10 @@ private:
         const auto relative_active = std::filesystem::path(L"Levels") / active;
         documents.push_back({relative_active, std::nullopt, scene::encode_native_level(level),
                              scene::scene_asset_references(level.document)});
-        const scene::NativeProjectDescriptor descriptor{assets::new_asset_id(), utf8(destination.stem().wstring()), id};
+        auto descriptor = native_project_->descriptor();
+        descriptor.id = assets::new_asset_id();
+        descriptor.name = utf8(destination.stem().wstring());
+        descriptor.startup_level = id;
         scene::write_new_native_project(destination, descriptor, writes, std::move(documents));
         native_project_ = std::make_unique<scene::NativeProject>(destination);
         project_path_ = native_project_->path();
@@ -982,7 +988,8 @@ private:
     }
 
     void change_native_assets(assets::AssetDatabase database, assets::AssetId selected, bool affects_scene,
-                              std::optional<SceneDocument> authored = std::nullopt) {
+                              std::optional<SceneDocument> authored = std::nullopt,
+                              std::optional<Selection> authored_selection = std::nullopt) {
         finish_move(false);
         auto next = std::make_shared<const assets::AssetDatabase>(std::move(database));
         auto document = authored ? std::move(*authored) : current_.document;
@@ -990,7 +997,7 @@ private:
             scene::resolve_scene_assets(document, *next);
             publish_scene(document, renderer::frame_needs_ray_scene(frame_));
         }
-        const auto selection = current_.selection;
+        const auto selection = authored_selection.value_or(current_.selection);
         const auto previous_revision = current_.revision;
         const auto revision = record_edit(std::move(current_), selection);
         current_ = {std::move(document), selection, authored ? revision : previous_revision, std::move(next)};
@@ -1050,6 +1057,24 @@ private:
     void dispatch_native_asset(const AssetEvent &event) {
         using enum AssetAction;
         if (transition_prompt_ || (event.scene_session && event.scene_session != scene_session_)) return;
+        if (event.action == SetEntityProperty) {
+            if (event.scene_session != scene_session_) return;
+            auto document = current_.document;
+            const auto text = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
+            if (scene::apply_property_edit(document, {event.entity, event.property, text})) {
+                change(std::move(document), current_.selection);
+            }
+            return;
+        }
+        if (event.action == CreateSlotInstance) {
+            if (!event.value) return;
+            auto database = *current_.database;
+            const auto instance = database.create(utf8(*event.value), assets::MaterialInstanceAsset{.parent = event.asset}, L"Materials");
+            auto document = current_.document;
+            scene::set_material_slot(document, event.entity, event.property, instance);
+            change_native_assets(std::move(database), instance, true, std::move(document));
+            return;
+        }
         if (event.action == AddComponent || event.action == RemoveComponent || event.action == MakeActive) {
             using enum scene::ComponentOperation;
             const auto operation = event.action == AddComponent ? Attach : event.action == RemoveComponent ? Remove : Activate;
@@ -1107,12 +1132,12 @@ private:
             if (event.action == AssignMaterial) {
                 const auto object = std::ranges::find(document.objects, event.entity, &SceneObject::id);
                 if (object == document.objects.end() || !object->components.mesh_renderer) {
-                    throw std::runtime_error("Select an entity with a native mesh renderer.");
+                    throw std::runtime_error("Select an entity with a Static Mesh Component.");
                 }
                 const auto *mesh = current_.database->find(object->components.mesh_renderer->mesh);
                 if (!mesh || !mesh->get<assets::StaticMeshAsset>()) throw std::runtime_error("The mesh asset is missing.");
                 const auto &slots = mesh->get<assets::StaticMeshAsset>()->slots;
-                const auto &slot = event.property.empty() ? slots.at(event.slot).name : event.property;
+                const auto &slot = event.property.empty() ? slots.at(event.slot).identifier() : event.property;
                 scene::set_material_slot(document, event.entity, slot, event.asset);
             } else {
                 const auto entity = event.entity ? event.entity : document.active_environment;
@@ -1192,6 +1217,18 @@ private:
             mesh.slots.at(event.slot).material = event.reference;
             database.replace(event.asset, std::move(mesh));
             propagate = true;
+            break;
+        }
+        case SetMeshCollision: {
+            const auto *asset = record->get<assets::StaticMeshAsset>();
+            if (!asset || event.slot > static_cast<unsigned>(assets::SharedCollision::MeshTriangles)) {
+                throw std::runtime_error("Select a mesh and a collision mode.");
+            }
+            const auto mode = static_cast<assets::SharedCollision>(event.slot);
+            if (asset->collision == mode) return;
+            auto mesh = *asset;
+            mesh.collision = mode;
+            database.replace(event.asset, std::move(mesh));
             break;
         }
         case SetTextureColorSpace:
@@ -1463,7 +1500,7 @@ private:
             return;
         }
         auto document = current_.document;
-        document.render_settings = settings;
+        scene::set_level_render_settings(document, settings);
         try {
             change(std::move(document), current_.selection, false);
         } catch (...) {
@@ -1492,14 +1529,16 @@ private:
         change_render_settings(settings);
     }
 
+    static Camera &authored_camera(SceneDocument &document) {
+        if (!document.active_camera) return document.camera;
+        const auto entity = std::ranges::find(document.objects, document.active_camera, &SceneObject::id);
+        return *entity->components.camera;
+    }
+
     void change_camera_clip(RenderParameter field, const std::wstring &value) {
         auto document = current_.document;
-        auto *camera = &document.camera;
-        if (document.active_camera) {
-            auto entity = std::ranges::find(document.objects, document.active_camera, &SceneObject::id);
-            camera = &*entity->components.camera;
-        }
-        auto &distance = field == RenderParameter::CameraNear ? camera->near_distance_m : camera->far_distance_m;
+        auto &camera = authored_camera(document);
+        auto &distance = field == RenderParameter::CameraNear ? camera.near_distance_m : camera.far_distance_m;
         if (displayed_value(distance, true) == value) {
             return;
         }
@@ -1510,12 +1549,32 @@ private:
                 return;
             }
             distance = meters;
-            scene::validate_camera_clip(*camera);
-            change(std::move(document), current_.selection, false);
+            scene::validate_camera_clip(camera);
+            change(std::move(document), current_.selection);
         } catch (...) {
             sync_view();
             throw;
         }
+    }
+
+    void use_viewport_camera() {
+        auto document = current_.document;
+        if (document.active_camera) {
+            const scene::SceneTransforms transforms(document);
+            const auto world_to_entity = XMMatrixInverse(nullptr, transforms.world(*transforms.index(document.active_camera)));
+            auto &camera = authored_camera(document);
+            camera = camera_;
+            XMStoreFloat3(&camera.position, XMVector3TransformCoord(XMLoadFloat3(&camera_.position), world_to_entity));
+            const auto forward = XMVector3Normalize(XMVector3TransformNormal(camera_.forward(), world_to_entity));
+            camera.yaw = camera.pitch = 0;
+            camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)),
+                        std::asin(std::clamp(XMVectorGetY(forward), -1.f, 1.f)));
+        } else {
+            document.camera = camera_;
+            if (native_project_) scene::promote_level_defaults(document);
+        }
+        change(std::move(document), current_.selection);
+        workspace_.set_status(L"Set the level camera from the viewport.");
     }
 
     static scene::Environment &authored_environment(SceneDocument &document) {
@@ -1611,17 +1670,14 @@ private:
             }
             return;
         }
-        const bool local_light = object && scene::is_local_light(object->shape);
         const bool light_field = field >= first_light_value;
         const bool dimension = field >= first_size && field < roughness;
         const bool distance = object && (field == static_cast<unsigned>(Field::LightRange) ||
                                           (dimension && object->shape != Shape::Mesh));
         float *component = nullptr;
         if (light_field) {
-            if (local_light || selection == light_selection) {
-                component = light_value(document, object, field);
-            }
-        } else if (dimension && object && !local_light) {
+            component = light_value(document, object, field);
+        } else if (dimension && object && scene::has_geometry(object->shape)) {
             component = &axis(object->size, field - first_size);
         } else if (field < first_size) {
             component = &axis(document.direction_to_light, field - first_axis);
@@ -1641,7 +1697,7 @@ private:
         *component = updated;
         if (selection == light_selection) {
             scene::validate_directional_light(document);
-        } else if (local_light) {
+        } else if (object && !object->components.light && scene::is_local_light(object->shape)) {
             scene::validate_local_light(object->shape, object->light);
         }
         change(std::move(document), current_.selection);
@@ -1760,8 +1816,37 @@ private:
             object.position.y = std::max(shape == Shape::Box ? 0.5f : 0.0f, object.position.y);
         }
         const Selection selection{object.id};
+        if (native_project_ && (shape == Shape::Box || shape == Shape::Column)) {
+            auto database = *current_.database;
+            const auto kind = shape == Shape::Box ? assets::PrimitiveKind::Box : assets::PrimitiveKind::Column;
+            const auto mesh = scene::ensure_primitive_asset(database, kind);
+            object.shape = Shape::Mesh;
+            object.name = shape == Shape::Box ? "Box" : "Column";
+            object.components.mesh_renderer = scene::MeshRendererComponent{mesh, {}};
+            document.objects.push_back(std::move(object));
+            if (current_.database->find(mesh)) change(std::move(document), selection);
+            else change_native_assets(std::move(database), {}, true, std::move(document), selection);
+            return;
+        }
+        if (native_project_ && scene::is_local_light(shape)) {
+            const auto kind = shape == Shape::SpotLight ? scene::LightKind::Spot : scene::LightKind::Point;
+            object.shape = Shape::Group;
+            object.components.light = scene::LightComponent{kind, {}};
+        }
         document.objects.push_back(std::move(object));
         change(std::move(document), selection);
+    }
+
+    void new_level() {
+        SceneDocument document;
+        document.camera = scene::evaluate_scene_camera(current_.document);
+        if (native_project_) {
+            document.render_settings = native_project_->level_render_defaults();
+            document.render_overrides = scene::RenderSettingMask{};
+            scene::promote_level_defaults(document);
+        }
+        establish(std::move(document), L"Untitled", {}, {});
+        set_asset_catalog();
     }
 
     void remove_selection() {
@@ -1842,12 +1927,7 @@ private:
                 }
                 break;
             case Action::NewScene:
-                finish_before_leaving([this] {
-                    auto document = SceneDocument{};
-                    document.camera = current_.document.camera;
-                    establish(std::move(document), L"Untitled", {}, {});
-                    set_asset_catalog();
-                });
+                finish_before_leaving([this] { new_level(); });
                 break;
             case Action::OpenLab:
                 finish_before_project_change([this] { open(lab_path()); });
@@ -1867,10 +1947,7 @@ private:
                     if (index >= 0 && static_cast<std::size_t>(index) < project_.scenes.size()) {
                         open(project_.scenes[index]);
                     } else {
-                        auto document = SceneDocument{};
-                        document.camera = current_.document.camera;
-                        establish(std::move(document), L"Untitled", {}, {});
-                        set_asset_catalog();
+                        new_level();
                     }
                     workspace_.hide_project_scene_tab(closing);
                 });
@@ -1936,22 +2013,15 @@ private:
                 }
                 break;
             case Action::ToggleLightShadows:
-                if (const int index = selection_index(); index >= 0 &&
-                    scene::is_local_light(current_.document.objects[index].shape)) {
+                if (const int index = selection_index(); index >= 0) {
                     auto document = current_.document;
-                    auto &light = document.objects[index].light;
-                    light.shadows = !light.shadows;
-                    change(std::move(document), current_.selection);
+                    if (auto *light = authored_light(document.objects[index])) {
+                        light->shadows = !light->shadows;
+                        change(std::move(document), current_.selection);
+                    }
                 }
                 break;
-            case Action::UseCamera: {
-                auto document = current_.document;
-                document.active_camera = 0;
-                document.camera = camera_;
-                change(std::move(document), current_.selection);
-                workspace_.set_status(L"Set the scene's default camera.");
-                break;
-            }
+            case Action::UseCamera: use_viewport_camera(); break;
             case Action::Capture: capture(); break;
             case Action::Inspector: workspace_.show_panel(Workspace::Panel::Inspector); break;
             case Action::Settings: workspace_.show_panel(Workspace::Panel::SceneSettings); break;
@@ -2049,21 +2119,30 @@ private:
             case Action::ClearEnvironment:
                 change_environment({});
                 break;
-            case Action::ResetSettings:
+            case Action::ResetSettings: {
                 no_ao_override_ = false;
-                if (current_.document.environment == scene::Environment{} &&
-                    current_.document.camera.near_distance_m == Camera::near_clip &&
-                    current_.document.camera.far_distance_m == Camera::far_clip) {
+                auto document = current_.document;
+                auto &environment = authored_environment(document);
+                auto &camera = authored_camera(document);
+                if (native_project_) {
+                    document.render_settings = native_project_->level_render_defaults();
+                    document.render_overrides = scene::RenderSettingMask{};
+                    environment = {};
+                    camera.near_distance_m = Camera::near_clip;
+                    camera.far_distance_m = Camera::far_clip;
+                    change(std::move(document), current_.selection);
+                } else if (environment == scene::Environment{} && camera.near_distance_m == Camera::near_clip &&
+                    camera.far_distance_m == Camera::far_clip) {
                     change_render_settings({});
                 } else {
-                    auto document = current_.document;
                     document.render_settings = {};
-                    document.environment = {};
-                    document.camera.near_distance_m = Camera::near_clip;
-                    document.camera.far_distance_m = Camera::far_clip;
-                    change(std::move(document), current_.selection, false);
+                    environment = {};
+                    camera.near_distance_m = Camera::near_clip;
+                    camera.far_distance_m = Camera::far_clip;
+                    change(std::move(document), current_.selection);
                 }
                 break;
+            }
             case Action::CommitExposure:
                 change_render_number(exposure, event.value);
                 break;
@@ -2084,7 +2163,7 @@ private:
             case Action::Bookmark: bookmark_ = camera_; workspace_.set_status(L"Camera bookmarked."); break;
             case Action::RestoreCamera:
             case Action::ResetCamera:
-                camera_ = event.action == Action::RestoreCamera ? bookmark_ : current_.document.camera;
+                camera_ = event.action == Action::RestoreCamera ? bookmark_ : scene::evaluate_scene_camera(current_.document);
                 renderer_.reset_surface_history();
                 scene_dirty_ = scene_dirty_ | ui::Dirty::View;
                 break;

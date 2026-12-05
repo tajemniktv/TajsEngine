@@ -69,7 +69,7 @@ float RayAmbientOcclusion(float4 position : SV_Position, float2 uv : TEXCOORD0) 
     [loop] for (uint i = 0; i < ray_sample_count; ++i) {
         const float3 sample = hemisphere_samples[i];
         const float3 direction = sample.x * rotated_tangent + sample.y * rotated_bitangent + sample.z * normal;
-        blocked += ray_occluded(origin, direction, minimum, maximum, false) ? 1u : 0u;
+        blocked += ray_occluded(origin, direction, minimum, maximum) ? 1u : 0u;
     }
     return saturate(1.0 - strength * (float(blocked) / float(ray_sample_count)));
 }

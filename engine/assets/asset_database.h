@@ -6,11 +6,16 @@
 
 #include <array>
 #include <bitset>
+#include <exception>
 #include <filesystem>
+#include <functional>
 #include <iosfwd>
+#include <memory>
+#include <mutex>
 #include <optional>
 #include <span>
 #include <string_view>
+#include <type_traits>
 #include <unordered_map>
 #include <variant>
 
@@ -22,16 +27,25 @@ std::string_view asset_kind_name(AssetKind kind);
 struct MaterialSlot {
     std::string name;
     AssetId material;
+    std::string id;
+    std::string source_key;
+
+    const std::string &identifier() const { return id.empty() ? name : id; }
 };
 
 struct StaticMeshPrimitive {
     std::shared_ptr<const MeshAsset> mesh;
     unsigned slot = 0;
+    bool authored_outward_normals = false;
+    bool cylindrical_bounds = false;
 };
+
+enum class SharedCollision { None, Bounds, MeshTriangles };
 
 struct StaticMeshAsset {
     std::vector<StaticMeshPrimitive> primitives;
     std::vector<MaterialSlot> slots;
+    SharedCollision collision = SharedCollision::None;
 };
 
 struct AssetTextureBinding {
@@ -81,6 +95,25 @@ struct LevelAsset {
 using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset,
                                   EnvironmentTextureAsset, PrefabAsset, LevelAsset>;
 
+class DeferredAssetPayload {
+public:
+    using Loader = std::function<std::shared_ptr<const AssetPayload>()>;
+
+    DeferredAssetPayload(AssetKind kind, std::vector<AssetId> dependencies,
+                         std::optional<CompositionRole> role, Loader loader);
+    const std::shared_ptr<const AssetPayload> &data() const;
+
+    const AssetKind kind;
+    const std::vector<AssetId> dependencies;
+    const std::optional<CompositionRole> role;
+
+private:
+    mutable std::once_flag load_once_;
+    mutable Loader loader_;
+    mutable std::shared_ptr<const AssetPayload> data_;
+    mutable std::exception_ptr load_error_;
+};
+
 struct AssetRecord {
     AssetId id;
     std::string name;
@@ -89,11 +122,29 @@ struct AssetRecord {
     std::string source_key;
     std::uint64_t revision = 1;
     std::shared_ptr<const AssetPayload> payload;
+    std::shared_ptr<const DeferredAssetPayload> deferred_payload{};
 
+    bool is_deferred() const { return !payload && deferred_payload; }
+    bool has_payload() const { return payload || deferred_payload; }
     AssetKind kind() const;
     std::vector<AssetId> dependencies() const;
+    std::optional<CompositionRole> composition_role() const;
+    const std::shared_ptr<const AssetPayload> &payload_data() const;
+    bool shares_payload(const AssetRecord &other) const;
 
-    template<class T> const T *get() const { return std::get_if<T>(payload.get()); }
+    template<class T> const T *get() const {
+        if (is_deferred() && deferred_payload->kind != kind_of<T>()) return nullptr;
+        return std::get_if<T>(payload_data().get());
+    }
+
+private:
+    template<class T, std::size_t Index = 0> static consteval AssetKind kind_of() {
+        if constexpr (std::is_same_v<T, std::variant_alternative_t<Index, AssetPayload>>) {
+            return static_cast<AssetKind>(Index);
+        } else {
+            return kind_of<T, Index + 1>();
+        }
+    }
 };
 
 class AssetDatabase {
