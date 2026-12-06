@@ -24,6 +24,9 @@ namespace {
 using namespace DirectX;
 constexpr unsigned    extent = 96U;
 constexpr unsigned    pitch = 512U;
+constexpr std::size_t pixel_count = std::size_t{extent} * extent;
+constexpr std::size_t row_bytes = std::size_t{extent} * 4U;
+constexpr std::size_t thumbnail_bytes = row_bytes * extent;
 constexpr std::size_t cache_capacity = 160;
 constexpr auto        native_begin = 1ULL << 61;
 constexpr auto        native_end = 1ULL << 62;
@@ -43,6 +46,49 @@ std::uint8_t display(float value) {
     value = std::clamp(value, 0.0F, 1.0F);
     float const srgb = value <= 0.0031308F ? 12.92F * value : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
     return static_cast<std::uint8_t>(std::lround(255.0F * srgb));
+}
+
+void rasterize_preview_triangle(std::array<XMFLOAT3, 3> const& screen, std::array<XMVECTOR, 3> const& points, XMFLOAT3 base,
+                                std::span<float> depth, std::span<std::uint8_t> pixels) {
+    auto const [a, b, c] = screen;
+    float const area = edge(a.x, a.y, b, c);
+    if (!std::isfinite(area) || std::abs(area) < 0.00001F) {
+        return;
+    }
+    auto const     min_x = std::floor(std::min({a.x, b.x, c.x}));
+    auto const     max_x = std::ceil(std::max({a.x, b.x, c.x}));
+    auto const     min_y = std::floor(std::min({a.y, b.y, c.y}));
+    auto const     max_y = std::ceil(std::max({a.y, b.y, c.y}));
+    constexpr auto last_pixel = static_cast<float>(extent - 1U);
+    if (max_x < 0.0F || min_x > last_pixel || max_y < 0.0F || min_y > last_pixel) {
+        return;
+    }
+    auto const       left = static_cast<std::size_t>(std::max(0.0F, min_x));
+    auto const       right = static_cast<std::size_t>(std::min(last_pixel, max_x));
+    auto const       top = static_cast<std::size_t>(std::max(0.0F, min_y));
+    auto const       bottom = static_cast<std::size_t>(std::min(last_pixel, max_y));
+    auto const       normal = XMVector3Normalize(XMVector3Cross(points[1ULL] - points[0ULL], points[2ULL] - points[0ULL]));
+    float const      light = 0.26F + 0.74F * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27F, 0.69F, -0.67F, 0.0F))));
+    std::array const color{display(base.x * light), display(base.y * light), display(base.z * light), std::uint8_t{255}};
+    for (auto y = top; y <= bottom; ++y) {
+        for (auto x = left; x <= right; ++x) {
+            auto const  sample_x = static_cast<float>(x) + .5F;
+            auto const  sample_y = static_cast<float>(y) + .5F;
+            float const u = edge(sample_x, sample_y, b, c) / area;
+            float const v = edge(sample_x, sample_y, c, a) / area;
+            float const w = 1.0F - u - v;
+            if (!(u >= 0.0F && v >= 0.0F && w >= 0.0F)) {
+                continue;
+            }
+            float const z = u * a.z + v * b.z + w * c.z;
+            auto const  pixel = y * static_cast<std::size_t>(extent) + x;
+            if (!std::isfinite(z) || z >= depth[pixel]) {
+                continue;
+            }
+            depth[pixel] = z;
+            std::ranges::copy(color, pixels.data() + pixel * 4U);
+        }
+    }
 }
 
 std::optional<platform::RgbaImage> preview_meshes(std::span<PreviewMesh const> meshes) {
@@ -67,8 +113,8 @@ std::optional<platform::RgbaImage> preview_meshes(std::span<PreviewMesh const> m
     auto const          center = (maximum + minimum) * 0.5F;
     auto const          scale = static_cast<float>(extent - 12U) / span;
     constexpr auto      center_pixel = static_cast<float>(extent) * 0.5F;
-    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(extent * extent * 4U)};
-    std::vector<float>  depth(extent * extent, INFINITY);
+    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(thumbnail_bytes)};
+    std::vector<float>  depth(pixel_count, INFINITY);
     std::size_t         triangles = 0ULL;
     for (auto const& instance : meshes) {
         triangles += instance.geometry->indices.size() / 3ULL;
@@ -93,76 +139,37 @@ std::optional<platform::RgbaImage> preview_meshes(std::span<PreviewMesh const> m
                 screen[i].x += center_pixel;
                 screen[i].y = center_pixel - screen[i].y;
             }
-            auto const [a, b, c] = screen;
-            float const area = edge(a.x, a.y, b, c);
-            if (!std::isfinite(area) || std::abs(area) < 0.00001F) {
-                continue;
-            }
-            auto const     min_x = std::floor(std::min({a.x, b.x, c.x}));
-            auto const     max_x = std::ceil(std::max({a.x, b.x, c.x}));
-            auto const     min_y = std::floor(std::min({a.y, b.y, c.y}));
-            auto const     max_y = std::ceil(std::max({a.y, b.y, c.y}));
-            constexpr auto last_pixel = static_cast<float>(extent - 1U);
-            if (max_x < 0.0F || min_x > last_pixel || max_y < 0.0F || min_y > last_pixel) {
-                continue;
-            }
-            auto const       left = static_cast<std::size_t>(std::max(0.0F, min_x));
-            auto const       right = static_cast<std::size_t>(std::min(last_pixel, max_x));
-            auto const       top = static_cast<std::size_t>(std::max(0.0F, min_y));
-            auto const       bottom = static_cast<std::size_t>(std::min(last_pixel, max_y));
-            auto const       normal = XMVector3Normalize(XMVector3Cross(points[1ULL] - points[0ULL], points[2ULL] - points[0ULL]));
-            float const      light = 0.26F + 0.74F * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27F, 0.69F, -0.67F, 0.0F))));
-            auto const       base = instance.color;
-            std::array const color{display(base.x * light), display(base.y * light), display(base.z * light), std::uint8_t{255}};
-            for (auto y = top; y <= bottom; ++y) {
-                for (auto x = left; x <= right; ++x) {
-                    auto const  sample_x = static_cast<float>(x) + .5F;
-                    auto const  sample_y = static_cast<float>(y) + .5F;
-                    float const u = edge(sample_x, sample_y, b, c) / area;
-                    float const v = edge(sample_x, sample_y, c, a) / area;
-                    float const w = 1.0F - u - v;
-                    if (!(u >= 0.0F && v >= 0.0F && w >= 0.0F)) {
-                        continue;
-                    }
-                    float const z = u * a.z + v * b.z + w * c.z;
-                    auto const  pixel = y * static_cast<std::size_t>(extent) + x;
-                    if (!std::isfinite(z) || z >= depth[pixel]) {
-                        continue;
-                    }
-                    depth[pixel] = z;
-                    std::ranges::copy(color, result.pixels.data() + pixel * 4ULL);
-                }
-            }
+            rasterize_preview_triangle(screen, points, instance.color, depth, result.pixels);
         }
     }
     return result;
 }
 
 platform::RgbaImage square_thumbnail(platform::RgbaImage const& image) {
-    auto const row_bytes = static_cast<std::size_t>(image.width) * 4ULL;
-    if (image.width > extent || image.height > extent || image.pixels.size() != row_bytes * image.height) {
+    auto const source_row_bytes = std::size_t{image.width} * 4U;
+    if (image.width > extent || image.height > extent || image.pixels.size() != source_row_bytes * image.height) {
         throw std::invalid_argument("Invalid asset thumbnail image dimensions.");
     }
-    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(extent * extent * 4U)};
+    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(thumbnail_bytes)};
     auto const          source = std::span(image.pixels);
     auto const          x = (extent - image.width) / 2U;
     auto const          y = (extent - image.height) / 2U;
-    for (unsigned row = 0U; row < image.height; ++row) {
+    for (std::size_t row = 0U; row < image.height; ++row) {
         auto* destination = result.pixels.data() + ((y + row) * extent + x) * 4U;
-        static_cast<void>(std::ranges::copy(source.subspan(row * row_bytes, row_bytes), destination));
+        static_cast<void>(std::ranges::copy(source.subspan(row * source_row_bytes, source_row_bytes), destination));
     }
     return result;
 }
 
 platform::RgbaImage preview_material(assets::SurfaceMaterial const& material) {
-    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(extent * extent * 4U)};
+    platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector<std::uint8_t>(thumbnail_bytes)};
     auto const          light = XMVector3Normalize(XMVectorSet(-.55F, .65F, .75F, 0.0F));
     auto const          half = XMVector3Normalize(light + XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F));
     auto const          base = XMLoadFloat3(&material.base_color);
     auto const          f0 = XMVectorLerp(XMVectorReplicate(.04F * material.specular_factor), base, material.metallic);
     auto const          spread = std::max(.13F, material.roughness);
-    for (unsigned y = 0U; y < extent; ++y) {
-        for (unsigned x = 0U; x < extent; ++x) {
+    for (std::size_t y = 0U; y < extent; ++y) {
+        for (std::size_t x = 0U; x < extent; ++x) {
             constexpr float center = static_cast<float>(extent) * .5F;
             constexpr float radius = static_cast<float>(extent) * .43F;
             auto const      nx = (static_cast<float>(x) + .5F - center) / radius;
@@ -201,7 +208,8 @@ std::optional<platform::RgbaImage> preview_native(assets::AssetDatabase const& d
         }
         if (auto const* mesh = record->get<assets::StaticMeshAsset>()) {
             std::vector<PreviewMesh> inputs;
-            XMFLOAT4X4               identity{};
+            inputs.reserve(mesh->primitives.size());
+            XMFLOAT4X4 identity{};
             XMStoreFloat4x4(&identity, XMMatrixIdentity());
             for (auto const& primitive : mesh->primitives) {
                 auto const material = mesh->slots.at(primitive.slot).material;
@@ -215,6 +223,7 @@ std::optional<platform::RgbaImage> preview_native(assets::AssetDatabase const& d
             scene::instantiate_composition(document, *composition, database);
             auto const               world = scene::evaluate_world(document, database);
             std::vector<PreviewMesh> meshes;
+            meshes.reserve(world.sections.size());
             for (auto const& section : world.sections) {
                 meshes.push_back({.geometry = section.mesh, .transform = section.transform, .color = section.material.base_color});
             }
@@ -224,11 +233,11 @@ std::optional<platform::RgbaImage> preview_native(assets::AssetDatabase const& d
             auto const          hdr = platform::decode_radiance_hdr(environment->encoded);
             double const        aspect = static_cast<double>(hdr.height) / static_cast<double>(hdr.width);
             auto const          height = std::max(1U, static_cast<unsigned>((std::min)(1.0, aspect) * static_cast<double>(extent)));
-            platform::RgbaImage image{.width = extent, .height = height, .pixels = std::vector<std::uint8_t>(extent * height * 4U)};
-            for (unsigned y = 0U; y < height; ++y) {
-                for (unsigned x = 0U; x < extent; ++x) {
-                    auto const row = static_cast<std::size_t>(y) * hdr.height / height;
-                    auto const column = static_cast<std::size_t>(x) * hdr.width / static_cast<std::size_t>(extent);
+            platform::RgbaImage image{.width = extent, .height = height, .pixels = std::vector<std::uint8_t>(row_bytes * height)};
+            for (std::size_t y = 0U; y < height; ++y) {
+                for (std::size_t x = 0U; x < extent; ++x) {
+                    auto const row = y * hdr.height / height;
+                    auto const column = x * hdr.width / extent;
                     auto const sample = (row * hdr.width + column) * 4ULL;
                     auto const pixel = (y * extent + x) * 4U;
                     for (unsigned channel = 0U; channel < 3U; ++channel) {
@@ -247,10 +256,9 @@ std::optional<platform::RgbaImage> preview_native(assets::AssetDatabase const& d
 }
 
 Microsoft::WRL::ComPtr<ID3D12Resource> upload(graphics::Device& device, ID3D12GraphicsCommandList& list, platform::RgbaImage const& image) {
-    constexpr std::size_t  row_bytes = extent * 4U;
-    auto const             pixels = std::as_bytes(std::span(image.pixels));
-    std::vector<std::byte> padded(extent * pitch);
-    for (unsigned y = 0U; y < extent; ++y) {
+    auto const pixels = std::as_bytes(std::span(image.pixels));
+    std::vector<std::byte> padded(std::size_t{extent} * pitch);
+    for (std::size_t y = 0U; y < extent; ++y) {
         static_cast<void>(std::ranges::copy(pixels.subspan(y * row_bytes, row_bytes), padded.data() + y * pitch));
     }
     auto const staging = device.upload(padded);
