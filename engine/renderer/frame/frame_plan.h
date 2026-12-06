@@ -19,6 +19,11 @@ struct FrameAvailability {
     bool           probe_grid_valid = true;
 };
 
+#if __has_cpp_attribute(clang::flag_enum)
+// A pass may read or write a combination of products.
+enum class [[clang::flag_enum]] FrameProduct : std::uint32_t;
+#endif
+
 enum class FrameProduct : std::uint32_t {
     None = 0,
     RasterScene = 1U << 0,

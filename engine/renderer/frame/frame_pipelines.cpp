@@ -220,6 +220,71 @@ constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
 D3D12_SHADER_BYTECODE bytecode(std::vector<std::byte> const& shader) {
     return {.pShaderBytecode = shader.data(), .BytecodeLength = shader.size()};
 }
+
+constexpr D3D12_RENDER_TARGET_BLEND_DESC opaque_target{
+    .BlendEnable = FALSE,
+    .LogicOpEnable = FALSE,
+    .SrcBlend = D3D12_BLEND_ONE,
+    .DestBlend = D3D12_BLEND_ZERO,
+    .BlendOp = D3D12_BLEND_OP_ADD,
+    .SrcBlendAlpha = D3D12_BLEND_ONE,
+    .DestBlendAlpha = D3D12_BLEND_ZERO,
+    .BlendOpAlpha = D3D12_BLEND_OP_ADD,
+    .LogicOp = D3D12_LOGIC_OP_NOOP,
+    .RenderTargetWriteMask = D3D12_COLOR_WRITE_ENABLE_ALL,
+};
+
+constexpr D3D12_DEPTH_STENCILOP_DESC keep_stencil{
+    .StencilFailOp = D3D12_STENCIL_OP_KEEP,
+    .StencilDepthFailOp = D3D12_STENCIL_OP_KEEP,
+    .StencilPassOp = D3D12_STENCIL_OP_KEEP,
+    .StencilFunc = D3D12_COMPARISON_FUNC_ALWAYS,
+};
+
+constexpr D3D12_GRAPHICS_PIPELINE_STATE_DESC geometry_pipeline{
+    .pRootSignature = nullptr,
+    .VS = {},
+    .PS = {},
+    .DS = {},
+    .HS = {},
+    .GS = {},
+    .StreamOutput = {},
+    // All slots get valid descriptors, even though independent blending is disabled.
+    .BlendState = {.AlphaToCoverageEnable = FALSE,
+                   .IndependentBlendEnable = FALSE,
+                   .RenderTarget = {opaque_target, opaque_target, opaque_target, opaque_target, opaque_target, opaque_target, opaque_target,
+                                    opaque_target}},
+    .SampleMask = std::numeric_limits<UINT>::max(),
+    .RasterizerState = {.FillMode = D3D12_FILL_MODE_SOLID,
+                        .CullMode = D3D12_CULL_MODE_NONE,
+                        .FrontCounterClockwise = FALSE,
+                        .DepthBias = 0,
+                        .DepthBiasClamp = 0.0F,
+                        .SlopeScaledDepthBias = 0.0F,
+                        .DepthClipEnable = TRUE,
+                        .MultisampleEnable = FALSE,
+                        .AntialiasedLineEnable = FALSE,
+                        .ForcedSampleCount = 0U,
+                        .ConservativeRaster = D3D12_CONSERVATIVE_RASTERIZATION_MODE_OFF},
+    .DepthStencilState = {.DepthEnable = TRUE,
+                          .DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL,
+                          .DepthFunc = D3D12_COMPARISON_FUNC_LESS,
+                          .StencilEnable = FALSE,
+                          .StencilReadMask = 0U,
+                          .StencilWriteMask = 0U,
+                          .FrontFace = keep_stencil,
+                          .BackFace = keep_stencil},
+    .InputLayout = {.pInputElementDescs = vertex_layout, .NumElements = d3d_uint<std::size(vertex_layout)>()},
+    .IBStripCutValue = D3D12_INDEX_BUFFER_STRIP_CUT_VALUE_DISABLED,
+    .PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE,
+    .NumRenderTargets = 0U,
+    .RTVFormats = {},
+    .DSVFormat = depth_format,
+    .SampleDesc = {.Count = 1U, .Quality = 0U},
+    .NodeMask = 0U,
+    .CachedPSO = {},
+    .Flags = D3D12_PIPELINE_STATE_FLAG_NONE,
+};
 } // namespace
 
 FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
@@ -350,29 +415,8 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const sky_ps = load_shader(assets / "SkyPreview.dxil");
     auto const path_ps = load_material_shader("TraceReference.dxil");
 
-    D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
+    auto desc = geometry_pipeline;
     desc.pRootSignature = root_.Get();
-    desc.SampleMask = std::numeric_limits<UINT>::max();
-    desc.RasterizerState.FillMode = D3D12_FILL_MODE_SOLID;
-    desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
-    desc.RasterizerState.DepthClipEnable = TRUE;
-    auto& blend = desc.BlendState.RenderTarget[0];
-    blend.SrcBlend = D3D12_BLEND_ONE;
-    blend.SrcBlendAlpha = D3D12_BLEND_ONE;
-    blend.DestBlend = D3D12_BLEND_ZERO;
-    blend.DestBlendAlpha = D3D12_BLEND_ZERO;
-    blend.BlendOp = D3D12_BLEND_OP_ADD;
-    blend.BlendOpAlpha = D3D12_BLEND_OP_ADD;
-    blend.LogicOp = D3D12_LOGIC_OP_NOOP;
-    static_assert(static_cast<unsigned>(D3D12_COLOR_WRITE_ENABLE_ALL) <= static_cast<unsigned>(std::numeric_limits<UINT8>::max()));
-    blend.RenderTargetWriteMask = static_cast<UINT8>(D3D12_COLOR_WRITE_ENABLE_ALL);
-    desc.DepthStencilState.DepthEnable = TRUE;
-    desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS;
-    desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-    desc.InputLayout = {.pInputElementDescs = vertex_layout, .NumElements = static_cast<UINT>(std::size(vertex_layout))};
-    desc.DSVFormat = depth_format;
-    desc.SampleDesc = {.Count = 1U, .Quality = 0U};
 
     desc.VS = bytecode(shadow_vs);
     desc.PS = bytecode(shadow_ps);

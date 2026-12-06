@@ -8,9 +8,13 @@ class Device;
 }
 
 namespace tajs::renderer {
-struct FramePipelines {
+class FramePipelines {
+public:
     FramePipelines(graphics::Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
                    graphics::DescriptorHeap const& material_samplers);
+
+private:
+    friend class Renderer;
 
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,

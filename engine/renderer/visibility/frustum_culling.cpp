@@ -150,7 +150,7 @@ FrustumCulling::Publication FrustumCulling::prepare(std::span<CullingBounds cons
             constexpr auto allow_compute_write = D3D12_RESOURCE_FLAG_ALLOW_UNORDERED_ACCESS;
             next_instances = graphics::create_buffer(native, stream_bytes, D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
                                                      L"Camera visible instances", allow_compute_write);
-            next_arguments = graphics::create_buffer(native, batch_count * argument_stride, D3D12_HEAP_TYPE_DEFAULT,
+            next_arguments = graphics::create_buffer(native, std::uint64_t{batch_count} * argument_stride, D3D12_HEAP_TYPE_DEFAULT,
                                                      D3D12_RESOURCE_STATE_COMMON, L"Camera indexed indirect draws", allow_compute_write);
         }
     }
@@ -219,6 +219,6 @@ void FrustumCulling::draw(ID3D12GraphicsCommandList& list, unsigned const batch_
     if (!recorded_ || batch_index >= batch_count_) {
         throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
     }
-    list.ExecuteIndirect(signature_.Get(), 1U, draw_arguments_.Get(), batch_index * argument_stride, nullptr, 0U);
+    list.ExecuteIndirect(signature_.Get(), 1U, draw_arguments_.Get(), std::uint64_t{batch_index} * argument_stride, nullptr, 0U);
 }
 } // namespace tajs::renderer
