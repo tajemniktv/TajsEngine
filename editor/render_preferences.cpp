@@ -312,10 +312,10 @@ namespace tajs::editor
     void edit_editor_setting(
             EditorPreferences &              preferences,
             EditorSetting const &            setting,
-            std::optional <std::string_view> text
+            std::optional <std::string_view> value
             )
         {
-        setting . set(preferences, text ? core::parse_setting_value(setting, *text) : setting . default_value);
+        setting . set(preferences, value ? core::parse_setting_value(setting, *value) : setting . default_value);
         }
 
     std::filesystem::path editor_preferences_path()

@@ -107,7 +107,7 @@ namespace tajs::editor
                             stroke({x - 3.0F, y + 4.0F}, {x + 3.0F, y + 4.0F}, radius, color);
                             break;
                         default:
-                            return;
+                            break;
                         }
                     }
 
