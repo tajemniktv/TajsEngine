@@ -7,6 +7,9 @@
 
 namespace tajs::graphics
     {
+    inline constexpr unsigned max_texture_2d_extent = static_cast <unsigned>(D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION);
+    inline constexpr unsigned max_texture_mip_levels = static_cast <unsigned>(D3D12_REQ_MIP_LEVELS);
+
     Microsoft::WRL::ComPtr <ID3D12Resource> create_buffer(
             ID3D12Device &        device,
             std::uint64_t         size,
@@ -24,6 +27,6 @@ namespace tajs::graphics
             D3D12_RESOURCE_STATES     state,
             const D3D12_CLEAR_VALUE * clear      = nullptr,
             const wchar_t *           name       = nullptr,
-            unsigned                  mip_levels = 1
+            unsigned                  mip_levels = 1U
             );
     } // namespace tajs::graphics

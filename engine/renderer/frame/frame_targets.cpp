@@ -11,12 +11,12 @@ namespace tajs::renderer
 
     bool FrameTargets::resize(unsigned width, unsigned height)
         {
-        if (width == 0 || height == 0 || (width == width_ && height == height_))
+        if (width == 0U || height == 0U || (width == width_ && height == height_))
             {
             return false;
             }
         auto &            device = graphics_ . native();
-        const D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {1, 0}};
+        const D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
         const auto visibility_clear = color_clear(visibility_format, visibility_background);
         const auto lighting_clear   = color_clear(lighting_format, light_background);
         const auto radiance_clear   = color_clear(lighting_format, empty_background);
@@ -135,7 +135,7 @@ namespace tajs::renderer
                                             &id_clear,
                                             L"Raster surface entity IDs"
                                            );
-        if (preview_)
+        if (preview_ != nullptr)
             {
             // CPU-only RTVs/DSVs are copied during recording. Earlier command lists keep their
             // own shader-visible descriptor versions, plus these backing resources until the fence.
@@ -166,18 +166,18 @@ namespace tajs::renderer
         motion_            = std::move(motion);
         surface_id_        = std::move(surface_id);
         D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
-                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0}};
-        device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(1));
+                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
+        device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(1U));
         depth_view . Flags = D3D12_DSV_FLAG_READ_ONLY_DEPTH;
-        device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(2));
-        device . CreateRenderTargetView(visibility_ . Get(), nullptr, rtvs_ . cpu(0));
-        device . CreateRenderTargetView(lighting_ . Get(), nullptr, rtvs_ . cpu(1));
-        device . CreateRenderTargetView(preview_ . Get(), nullptr, rtvs_ . cpu(2));
-        device . CreateRenderTargetView(occlusion_ . Get(), nullptr, rtvs_ . cpu(3));
-        device . CreateRenderTargetView(normals_ . Get(), nullptr, rtvs_ . cpu(4));
-        device . CreateRenderTargetView(reflections_ . Get(), nullptr, rtvs_ . cpu(5));
-        device . CreateRenderTargetView(material_preview_ . Get(), nullptr, rtvs_ . cpu(6));
-        device . CreateRenderTargetView(geometric_normals_ . Get(), nullptr, rtvs_ . cpu(7));
+        device . CreateDepthStencilView(view_depth_ . Get(), &depth_view, dsvs_ . cpu(2U));
+        device . CreateRenderTargetView(visibility_ . Get(), nullptr, rtvs_ . cpu(0U));
+        device . CreateRenderTargetView(lighting_ . Get(), nullptr, rtvs_ . cpu(1U));
+        device . CreateRenderTargetView(preview_ . Get(), nullptr, rtvs_ . cpu(2U));
+        device . CreateRenderTargetView(occlusion_ . Get(), nullptr, rtvs_ . cpu(3U));
+        device . CreateRenderTargetView(normals_ . Get(), nullptr, rtvs_ . cpu(4U));
+        device . CreateRenderTargetView(reflections_ . Get(), nullptr, rtvs_ . cpu(5U));
+        device . CreateRenderTargetView(material_preview_ . Get(), nullptr, rtvs_ . cpu(6U));
+        device . CreateRenderTargetView(geometric_normals_ . Get(), nullptr, rtvs_ . cpu(7U));
         device . CreateRenderTargetView(motion_ . Get(), nullptr, rtvs_ . cpu(motion_rtv));
         device . CreateRenderTargetView(surface_id_ . Get(), nullptr, rtvs_ . cpu(surface_id_rtv));
         shader_view(device, *motion_ . Get(), motion_format, srvs_ . cpu(motion_srv));

@@ -26,10 +26,10 @@ namespace tajs::renderer
 
         float radical_inverse(unsigned value, unsigned base)
             {
-            const auto inverse  = 1.0f / static_cast <float>(base);
+            const auto inverse  = 1.0F / static_cast <float>(base);
             float      position = inverse;
-            float      result   = 0;
-            while (value != 0)
+            float      result   = 0.0F;
+            while (value != 0U)
                 {
                 result   += static_cast <float>(value % base) * position;
                 value    /= base;
@@ -41,15 +41,15 @@ namespace tajs::renderer
 
     void ViewHistory::resize(unsigned width, unsigned height)
         {
-        if (path_history_[0] || temporal_history_[0] . color)
+        if (path_history_[0U] != nullptr || temporal_history_[0U] . color != nullptr)
             {
             ID3D12Resource * retired[] = {
-                    path_history_[0] . Get(),
-                    path_history_[1] . Get(),
-                    temporal_history_[0] . color . Get(),
-                    temporal_history_[0] . surface . Get(),
-                    temporal_history_[1] . color . Get(),
-                    temporal_history_[1] . surface . Get()
+                    path_history_[0U] . Get(),
+                    path_history_[1U] . Get(),
+                    temporal_history_[0U] . color . Get(),
+                    temporal_history_[0U] . surface . Get(),
+                    temporal_history_[1U] . color . Get(),
+                    temporal_history_[1U] . surface . Get()
                     };
             graphics_ . defer_release(retired);
             }
@@ -68,8 +68,8 @@ namespace tajs::renderer
             }
         else
             {
-            path_samples_ = 0;
-            if (temporal_frames_ != 0)
+            path_samples_ = 0U;
+            if (temporal_frames_ != 0U)
                 {
                 temporal_settle_ = temporal_phases;
                 }
@@ -78,9 +78,9 @@ namespace tajs::renderer
 
     void ViewHistory::invalidate_scene()
         {
-        path_samples_      = 0;
-        temporal_frames_   = 0;
-        temporal_settle_   = 0;
+        path_samples_      = 0U;
+        temporal_frames_   = 0U;
+        temporal_settle_   = 0U;
         temporal_resolved_ = false;
         }
 
@@ -97,20 +97,20 @@ namespace tajs::renderer
         if (!same_temporal_lighting_inputs(options, temporal_inputs_) ||
             camera . near_distance_m != temporal_near_ || camera . far_distance_m != temporal_far_)
             {
-            temporal_frames_ = 0;
+            temporal_frames_ = 0U;
             }
         temporal_near_ = camera . near_distance_m;
         temporal_far_  = camera . far_distance_m;
-        if (temporal_frames_ == 0 || !same_view(stable_view, temporal_camera_))
+        if (temporal_frames_ == 0U || !same_view(stable_view, temporal_camera_))
             {
             temporal_settle_ = temporal_phases;
             temporal_camera_ = stable_view;
             }
-        const auto phase = temporal_frames_ % temporal_phases + 1;
+        const auto phase = temporal_frames_ % temporal_phases + 1U;
         XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, projection);
-        matrix . _31 += 2.0f * (radical_inverse(phase, 2) - 0.5f) / static_cast <float>(width_);
-        matrix . _32 += 2.0f * (radical_inverse(phase, 3) - 0.5f) / static_cast <float>(height_);
+        matrix . _31 += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast <float>(width_);
+        matrix . _32 += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast <float>(height_);
         return XMLoadFloat4x4(&matrix);
         }
 
@@ -124,7 +124,7 @@ namespace tajs::renderer
             path_bounces_ = bounces;
             path_near_    = camera . near_distance_m;
             path_far_     = camera . far_distance_m;
-            path_samples_ = 0;
+            path_samples_ = 0U;
             }
         }
 
@@ -135,22 +135,22 @@ namespace tajs::renderer
             bool                 temporal
             )
         {
-        path_samples_      += accumulated ? 1 : 0;
+        path_samples_      += accumulated ? 1U : 0U;
         temporal_resolved_ = temporal;
         if (temporal)
             {
             temporal_previous_view_ = view_projection;
             temporal_inputs_        = options;
             ++temporal_frames_;
-            if (temporal_settle_ != 0)
+            if (temporal_settle_ != 0U)
                 {
                 --temporal_settle_;
                 }
             }
         else
             {
-            temporal_frames_ = 0;
-            temporal_settle_ = 0;
+            temporal_frames_ = 0U;
+            temporal_settle_ = 0U;
             }
         }
 
@@ -158,32 +158,32 @@ namespace tajs::renderer
         {
         if (path)
             {
-            const auto sample = accumulate || path_samples_ == 0 ? path_samples_ : path_samples_ - 1;
-            return path_color_srv + sample % 2;
+            const auto sample = accumulate || path_samples_ == 0U ? path_samples_ : path_samples_ - 1U;
+            return path_color_srv + sample % 2U;
             }
-        return temporal_color_srv + temporal_frames_ % 2;
+        return temporal_color_srv + temporal_frames_ % 2U;
         }
 
     ID3D12Resource * ViewHistory::resolved_path() const
         {
-        return path_samples_ != 0 ? path_history_[(path_samples_ - 1) % 2] . Get() : nullptr;
+        return path_samples_ != 0U ? path_history_[(path_samples_ - 1U) % 2U] . Get() : nullptr;
         }
 
     ID3D12Resource * ViewHistory::resolved_temporal() const
         {
-        return temporal_resolved_ ? temporal_history_[(temporal_frames_ - 1) % 2] . color . Get() : nullptr;
+        return temporal_resolved_ ? temporal_history_[(temporal_frames_ - 1U) % 2U] . color . Get() : nullptr;
         }
 
     void ViewHistory::ensure_path_history()
         {
-        if (path_history_ . front())
+        if (path_history_ . front() != nullptr)
             {
             return;
             }
         auto &                                  device = graphics_ . native();
         const auto                              clear  = color_clear(reference_format, empty_background);
-        std::array <ComPtr <ID3D12Resource>, 2> histories;
-        for (unsigned index = 0; index < histories . size(); ++index)
+        std::array <ComPtr <ID3D12Resource>, 2U> histories;
+        for (unsigned index = 0U; index < histories . size(); ++index)
             {
             histories[index] = create_texture_2d(
                                                  device,
@@ -203,34 +203,34 @@ namespace tajs::renderer
 
     void ViewHistory::record_path(ID3D12GraphicsCommandList & list, const XMMATRIX & inverse_view, ID3D12PipelineState & pipeline) const
         {
-        const unsigned next   = path_samples_ % 2;
+        const unsigned next   = path_samples_ % 2U;
         auto &         target = *path_history_[next] . Get();
-        list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(path_color_srv + 1 - next));
-        list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
-        list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
+        list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(path_color_srv + 1U - next));
+        list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
+        list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));
         XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, inverse_view);
-        list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
+        list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
         Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
         const auto rtv = rtvs_ . cpu(path_target_rtv + next);
-        list . OMSetRenderTargets(1, &rtv, FALSE, nullptr);
+        list . OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
         viewport(list, width_, height_);
         list . SetPipelineState(&pipeline);
-        list . DrawInstanced(3, 1, 0, 0);
+        list . DrawInstanced(3U, 1U, 0U, 0U);
         Device::transition(list, target, D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
         }
 
     void ViewHistory::ensure_temporal_history()
         {
-        if (temporal_history_ . front() . color)
+        if (temporal_history_ . front() . color != nullptr)
             {
             return;
             }
         auto &                          device        = graphics_ . native();
         constexpr auto                  render_target = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
         constexpr auto                  sampled       = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
-        std::array <TemporalHistory, 2> histories;
-        for (unsigned index = 0; index < histories . size(); ++index)
+        std::array <TemporalHistory, 2U> histories;
+        for (unsigned index = 0U; index < histories . size(); ++index)
             {
             auto & history  = histories[index];
             history . color = create_texture_2d(
@@ -253,8 +253,8 @@ namespace tajs::renderer
                                                   nullptr,
                                                   L"Temporal depth and entity history"
                                                  );
-            device . CreateRenderTargetView(history . color . Get(), nullptr, rtvs_ . cpu(temporal_target_rtv + index * 2));
-            device . CreateRenderTargetView(history . surface . Get(), nullptr, rtvs_ . cpu(temporal_target_rtv + index * 2 + 1));
+            device . CreateRenderTargetView(history . color . Get(), nullptr, rtvs_ . cpu(temporal_target_rtv + index * 2U));
+            device . CreateRenderTargetView(history . surface . Get(), nullptr, rtvs_ . cpu(temporal_target_rtv + index * 2U + 1U));
             shader_view(device, *history . color . Get(), lighting_format, srvs_ . cpu(temporal_color_srv + index));
             shader_view(device, *history . surface . Get(), DXGI_FORMAT_R32G32B32A32_UINT, srvs_ . cpu(temporal_depth_srv + index));
             }
@@ -263,24 +263,24 @@ namespace tajs::renderer
 
     void ViewHistory::record_temporal(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const
         {
-        const unsigned next   = temporal_frames_ % 2;
+        const unsigned next   = temporal_frames_ % 2U;
         const auto &   target = temporal_history_[next];
-        list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Lighting)));
-        list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
-        list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(temporal_color_srv + 1 - next));
-        list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(temporal_depth_srv + 1 - next));
+        list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Lighting)));
+        list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
+        list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(temporal_color_srv + 1U - next));
+        list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(temporal_depth_srv + 1U - next));
         constexpr auto render_target = D3D12_RESOURCE_STATE_RENDER_TARGET;
         constexpr auto sampled       = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         Device::transition(list, *target . color . Get(), sampled, render_target);
         Device::transition(list, *target . surface . Get(), sampled, render_target);
         const D3D12_CPU_DESCRIPTOR_HANDLE views[] = {
-                rtvs_ . cpu(temporal_target_rtv + next * 2),
-                rtvs_ . cpu(temporal_target_rtv + next * 2 + 1)
+                rtvs_ . cpu(temporal_target_rtv + next * 2U),
+                rtvs_ . cpu(temporal_target_rtv + next * 2U + 1U)
                 };
         list . OMSetRenderTargets(static_cast <UINT>(std::size(views)), views, FALSE, nullptr);
         viewport(list, width_, height_);
         list . SetPipelineState(&pipeline);
-        list . DrawInstanced(3, 1, 0, 0);
+        list . DrawInstanced(3U, 1U, 0U, 0U);
         Device::transition(list, *target . color . Get(), render_target, sampled);
         Device::transition(list, *target . surface . Get(), render_target, sampled);
         }

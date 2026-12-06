@@ -12,14 +12,14 @@ namespace tajs::renderer
         using graphics::Device;
 
         constexpr std::size_t material_offset = offsetof(InstanceData, color_opacity);
-        constexpr unsigned    material_stride = sizeof(InstanceData) - material_offset;
-        static_assert(material_stride == 72 + sizeof(GpuMaterialLayers));
+        constexpr unsigned    material_stride{sizeof(InstanceData) - material_offset};
+        static_assert(material_stride == 72U + sizeof(GpuMaterialLayers));
         constexpr unsigned slots[]   = {ray_nodes_srv, ray_triangles_srv, ray_blas_srv, ray_instances_srv, ray_materials_srv};
         constexpr unsigned strides[] = {
-                sizeof(RayBvhNode),
-                sizeof(RayGeometryTriangle),
-                sizeof(RayBvhNode),
-                sizeof(RayGpuInstance),
+                unsigned{sizeof(RayBvhNode)},
+                unsigned{sizeof(RayGeometryTriangle)},
+                unsigned{sizeof(RayBvhNode)},
+                unsigned{sizeof(RayGpuInstance)},
                 material_stride
                 };
         constexpr const wchar_t * names[] = {
@@ -34,9 +34,9 @@ namespace tajs::renderer
     RayScene::RayScene(Device & graphics, const graphics::DescriptorHeap & srvs) : graphics_(graphics),
                                                                                    srvs_(srvs)
         {
-        for (unsigned index = 0; index < resources_ . size(); ++index)
+        for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
-            structured_view(graphics_ . native(), nullptr, 1, strides[index], srvs_ . cpu(slots[index]));
+            structured_view(graphics_ . native(), nullptr, 1U, strides[index], srvs_ . cpu(slots[index]));
             }
         }
 
@@ -51,7 +51,7 @@ namespace tajs::renderer
         publication . materials . reserve(instances . size() * material_stride);
         for (const auto & instance : instances)
             {
-            const auto bytes = std::as_bytes(std::span(&instance, 1)) . subspan(material_offset);
+            const auto bytes = std::as_bytes(std::span(&instance, 1U)) . subspan(material_offset);
             publication . materials . insert(publication . materials . end(), bytes . begin(), bytes . end());
             }
 
@@ -75,7 +75,7 @@ namespace tajs::renderer
                 std::as_bytes(acceleration_ . instances()),
                 publication . materials
                 };
-        for (unsigned index = 0; index < resources_ . size(); ++index)
+        for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
             if (changed[index])
                 {
@@ -91,9 +91,9 @@ namespace tajs::renderer
 
     void RayScene::retiring_resources(const Publication & publication, std::vector <ID3D12Resource *> & resources) const
         {
-        for (unsigned index = 0; index < resources_ . size(); ++index)
+        for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
-            if (publication . counts[index] && resources_[index])
+            if (publication . counts[index] != 0U && resources_[index] != nullptr)
                 {
                 resources . push_back(resources_[index] . Get());
                 }
@@ -102,12 +102,12 @@ namespace tajs::renderer
 
     void RayScene::publish(Publication publication, std::span <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers)
         {
-        unsigned buffer = 0;
-        for (unsigned index = 0; index < resources_ . size(); ++index)
+        unsigned buffer = 0U;
+        for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
             if (const auto count = publication . counts[index])
                 {
-                if (*count != 0)
+                if (*count != 0U)
                     {
                     resources_[index] = std::move(buffers[buffer++]);
                     }

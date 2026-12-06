@@ -30,33 +30,35 @@ namespace tajs::renderer
             XMFLOAT4                      direction_to_light;
             XMFLOAT4                      camera_position;
             float                         reflection_distance;
-            std::array <float, 3>         padding{};
+            std::array <float, 3U>         padding{};
             XMFLOAT4                      environment_controls;
-            std::array <std::uint32_t, 4> path_options{};
+            std::array <std::uint32_t, 4U> path_options{};
             XMFLOAT4                      ambient_controls;
             XMFLOAT4X4                    previous_view_projection;
             XMFLOAT4                      temporal_controls;
             XMFLOAT4                      probe_origin_spacing;
-            std::array <std::uint32_t, 4> probe_dimensions{};
+            std::array <std::uint32_t, 4U> probe_dimensions{};
             XMFLOAT4                      probe_controls;
             XMFLOAT4                      camera_clip_distances;
             XMFLOAT4X4                    previous_surface_view_projection;
             XMFLOAT4                      surface_controls;
             };
 
-        static_assert(offsetof(FrameConstants, environment_controls) == 176);
-        static_assert(offsetof(FrameConstants, path_options) == 192);
-        static_assert(offsetof(FrameConstants, ambient_controls) == 208);
-        static_assert(offsetof(FrameConstants, previous_view_projection) == 224);
-        static_assert(offsetof(FrameConstants, temporal_controls) == 288);
-        static_assert(offsetof(FrameConstants, probe_origin_spacing) == 304);
-        static_assert(offsetof(FrameConstants, probe_dimensions) == 320);
-        static_assert(offsetof(FrameConstants, probe_controls) == 336);
-        static_assert(offsetof(FrameConstants, camera_clip_distances) == 352);
-        static_assert(offsetof(FrameConstants, previous_surface_view_projection) == 368);
-        static_assert(offsetof(FrameConstants, surface_controls) == 432);
-        constexpr unsigned frame_buffer_bytes = (sizeof(FrameConstants) + D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1) &
-                                                ~(D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT - 1);
+        static_assert(offsetof(FrameConstants, environment_controls) == 176U);
+        static_assert(offsetof(FrameConstants, path_options) == 192U);
+        static_assert(offsetof(FrameConstants, ambient_controls) == 208U);
+        static_assert(offsetof(FrameConstants, previous_view_projection) == 224U);
+        static_assert(offsetof(FrameConstants, temporal_controls) == 288U);
+        static_assert(offsetof(FrameConstants, probe_origin_spacing) == 304U);
+        static_assert(offsetof(FrameConstants, probe_dimensions) == 320U);
+        static_assert(offsetof(FrameConstants, probe_controls) == 336U);
+        static_assert(offsetof(FrameConstants, camera_clip_distances) == 352U);
+        static_assert(offsetof(FrameConstants, previous_surface_view_projection) == 368U);
+        static_assert(offsetof(FrameConstants, surface_controls) == 432U);
+        constexpr std::size_t frame_alignment{D3D12_CONSTANT_BUFFER_DATA_PLACEMENT_ALIGNMENT};
+        static_assert(std::has_single_bit(frame_alignment));
+        constexpr auto        frame_alignment_mask = frame_alignment - 1U;
+        constexpr auto        frame_buffer_bytes   = (sizeof(FrameConstants) + frame_alignment_mask) & ~frame_alignment_mask;
 
         struct PreviewConstants
             {
@@ -66,19 +68,19 @@ namespace tajs::renderer
             float                          camera_near = 0.0f;
             float                          camera_far = 0.0f;
             float                          reflection_strength = 0.0f;
-            std::array <std::uint32_t, 10> padding{};
+            std::array <std::uint32_t, 10U> padding{};
             };
 
         static_assert(sizeof(PreviewConstants) == pass_constant_count * sizeof(std::uint32_t));
 
         void write_constants(ID3D12Resource & buffer, std::span <const std::byte> bytes)
             {
-            const D3D12_RANGE no_read{0, 0};
+            const D3D12_RANGE no_read{0U, 0U};
             void *            mapped{};
-            check(buffer . Map(0, &no_read, &mapped), "Map frame constants");
+            check(buffer . Map(0U, &no_read, &mapped), "Map frame constants");
             static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
-            const D3D12_RANGE written{0, bytes . size()};
-            buffer . Unmap(0, &written);
+            const D3D12_RANGE written{0U, bytes . size()};
+            buffer . Unmap(0U, &written);
             }
 
         void draw_viewport_overlay(
@@ -92,13 +94,13 @@ namespace tajs::renderer
                 return;
                 }
             constexpr unsigned constant_count = sizeof(OverlayTriangle) / sizeof(std::uint32_t);
-            static_assert(constant_count == 7 && constant_count <= pass_constant_count);
+            static_assert(constant_count == 7U && constant_count <= pass_constant_count);
             list . SetPipelineState(pipeline);
             list . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
             for (const auto & triangle : overlay)
                 {
-                list . SetGraphicsRoot32BitConstants(2, constant_count, &triangle, 0);
-                list . DrawInstanced(3, 1, 0, 0);
+                list . SetGraphicsRoot32BitConstants(2U, constant_count, &triangle, 0U);
+                list . DrawInstanced(3U, 1U, 0U, 0U);
                 }
             }
         } // namespace
@@ -106,8 +108,8 @@ namespace tajs::renderer
     Renderer::Renderer(Device & graphics, const std::filesystem::path & assets)
         : graphics_(graphics),
           material_capacity_(MaterialTextures::capacity_for(graphics)),
-          rtvs_(graphics . native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, surface_id_rtv + 1),
-          dsvs_(graphics . native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3),
+          rtvs_(graphics . native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, surface_id_rtv + 1U),
+          dsvs_(graphics . native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3U),
           srvs_(
                 graphics . native(),
                 D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
@@ -131,7 +133,7 @@ namespace tajs::renderer
         {
         auto & device = graphics . native();
         frame_slots_ . reserve(graphics::CommandQueue::slot_count);
-        for (unsigned index = 0; index < graphics::CommandQueue::slot_count; ++index)
+        for (unsigned index = 0U; index < graphics::CommandQueue::slot_count; ++index)
             {
             frame_slots_ . emplace_back(graphics);
             }
@@ -139,7 +141,7 @@ namespace tajs::renderer
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {0, 1, 0, 0}
+                .Texture2D               = {0U, 1U, 0U, 0.0F}
                 };
         device . CreateShaderResourceView(nullptr, &unused, srvs_ . cpu(probe_atlas_srv));
         }
@@ -171,11 +173,11 @@ namespace tajs::renderer
     void Renderer::FrameSlot::read_timings(PassTimings & timings) const
         {
         timestamps . read(timings . milliseconds, timings . available);
-        for (unsigned index = 0; index < stages . size(); ++index)
+        for (unsigned index = 0U; index < stages . size(); ++index)
             {
             if (!stages[index])
                 {
-                timings . milliseconds[index] = 0;
+                timings . milliseconds[index] = 0.0;
                 timings . available[index]    = false;
                 }
             }
@@ -238,7 +240,7 @@ namespace tajs::renderer
             std::span <const OverlayTriangle> overlay
             )
         {
-        if (!targets_ . preview_)
+        if (targets_ . preview_ == nullptr)
             {
             throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
             }
@@ -269,7 +271,7 @@ namespace tajs::renderer
             )
         {
         auto & list = graphics_ . recording_list();
-        if (!targets_ . preview_)
+        if (targets_ . preview_ == nullptr)
             {
             throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
             }
@@ -287,7 +289,7 @@ namespace tajs::renderer
                 };
         auto plan = make_frame_plan(requested, availability);
         if (plan . uses_probes &&
-            (!std::isfinite(requested . probe_strength) || requested . probe_strength < 0.0f ||
+            (!std::isfinite(requested . probe_strength) || requested . probe_strength < 0.0F ||
              !probes_ . prepare(scene_ . bounds(), requested . probe_spacing, requested . probe_radius)))
             {
             availability . probe_grid_valid = false;
@@ -309,9 +311,9 @@ namespace tajs::renderer
         XMStoreFloat4x4(&frame . view_projection, view_projection);
         frame . light_view_projection = shadows_ . light_view_projection();
         frame . direction_to_light = shadows_ . direction_to_light();
-        frame . camera_position = {camera . position . x, camera . position . y, camera . position . z, 1};
+        frame . camera_position = {camera . position . x, camera . position . y, camera . position . z, 1.0F};
         frame . reflection_distance = options . reflection_range;
-        frame . camera_clip_distances = {camera . near_distance_m, camera . far_distance_m, 0, 0};
+        frame . camera_clip_distances = {camera . near_distance_m, camera . far_distance_m, 0.0F, 0.0F};
         frame . previous_surface_view_projection = previous_surface_view_;
         frame . surface_controls = {1.0f / width, 1.0f / height, previous_surface_valid_ ? 1.0f : 0.0f, 0.0f};
         const float yaw = XMConvertToRadians(scene_ . environment() . yaw_degrees);
@@ -319,7 +321,7 @@ namespace tajs::renderer
                 std::cos(yaw),
                 std::sin(yaw),
                 scene_ . environment() . strength,
-                scene_ . has_environment() ? 1.0f : 0.0f
+                scene_ . has_environment() ? 1.0F : 0.0F
                 };
         if (plan . pass(Stage::Reference) . required)
             {
@@ -327,16 +329,16 @@ namespace tajs::renderer
             plan . set_reference_saturated(history_ . path_samples() >= std::max(1U, options . reference_samples));
             }
         frame . path_options = {history_ . path_samples(), options . reference_bounces, scene_ . has_ray_geometry() ? 1U : 0U, 0U};
-        frame . ambient_controls = {options . ao_radius, options . ao_intensity, 0, 0};
+        frame . ambient_controls = {options . ao_radius, options . ao_intensity, 0.0F, 0.0F};
         const bool accumulate = plan . executes(Stage::Reference);
         frame . previous_view_projection = history_ . previous_view();
-        frame . temporal_controls . x = temporal && history_ . temporal_valid() ? 1.0f : 0.0f;
+        frame . temporal_controls . x = temporal && history_ . temporal_valid() ? 1.0F : 0.0F;
         if (plan . uses_probes)
             {
             frame . probe_origin_spacing = probes_ . origin_spacing();
             const auto & dimensions      = probes_ . dimensions();
-            frame . probe_dimensions     = {dimensions[0], dimensions[1], dimensions[2], 1U};
-            frame . probe_controls       = {probes_ . radius(), options . probe_strength, 0, 0};
+            frame . probe_dimensions     = {dimensions[0U], dimensions[1U], dimensions[2U], 1U};
+            frame . probe_controls       = {probes_ . radius(), options . probe_strength, 0.0F, 0.0F};
             }
         plan . set_probes_cached(!probes_ . needs_update());
 
@@ -346,7 +348,7 @@ namespace tajs::renderer
             {
             slot . read_timings(timings_);
             }
-        write_constants(*slot . constants . Get(), std::as_bytes(std::span(&frame, 1)));
+        write_constants(*slot . constants . Get(), std::as_bytes(std::span(&frame, 1U)));
         camera_culling_ = plan . executes(Stage::Culling);
         slot . timestamps . stamp(list, static_cast <unsigned>(Stage::Culling));
         if (camera_culling_)
@@ -357,10 +359,10 @@ namespace tajs::renderer
         ID3D12DescriptorHeap * heaps[] = {srvs_ . native(), material_samplers_ . native()};
         list . SetDescriptorHeaps(static_cast <UINT>(std::size(heaps)), heaps);
         list . SetGraphicsRootSignature(pipelines_ . root_ . Get());
-        list . SetGraphicsRootConstantBufferView(0, slot . constants -> GetGPUVirtualAddress());
-        list . SetGraphicsRootDescriptorTable(6, srvs_ . gpu(material_texture_srv));
-        list . SetGraphicsRootDescriptorTable(7, material_samplers_ . gpu(0));
-        list . SetGraphicsRootDescriptorTable(8, srvs_ . gpu(lights_srv));
+        list . SetGraphicsRootConstantBufferView(0U, slot . constants -> GetGPUVirtualAddress());
+        list . SetGraphicsRootDescriptorTable(6U, srvs_ . gpu(material_texture_srv));
+        list . SetGraphicsRootDescriptorTable(7U, material_samplers_ . gpu(0U));
+        list . SetGraphicsRootDescriptorTable(8U, srvs_ . gpu(lights_srv));
         list . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         slot . timestamps . stamp(list, static_cast <unsigned>(Stage::Shadow));
         if (plan . update_directional_shadow)
@@ -411,7 +413,7 @@ namespace tajs::renderer
         if (accumulate)
             {
             auto centered_view           = camera_view;
-            centered_view . r[3]         = XMVectorSet(0, 0, 0, 1);
+            centered_view . r[3]         = XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F);
             const auto reference_inverse = XMMatrixInverse(nullptr, centered_view * projection);
             history_ . record_path(list, reference_inverse, *pipelines_ . path_pipeline_ . Get());
             }
@@ -434,7 +436,7 @@ namespace tajs::renderer
             Device::transition(list, *targets_ . view_depth_ . Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
             }
         slot . timestamps . resolve(list);
-        for (unsigned index = 0; index < slot . stages . size(); ++index)
+        for (unsigned index = 0U; index < slot . stages . size(); ++index)
             {
             slot . stages[index] = plan . passes[index] . execute;
             }
@@ -463,13 +465,13 @@ namespace tajs::renderer
         const auto slot = graphics_ . command_slot();
         srvs_ . begin_frame(slot);
         auto & constants = *frame_slots_[slot] . constants . Get();
-        write_constants(constants, std::as_bytes(std::span(&last_preview_inputs_ . view_projection, 1)));
+        write_constants(constants, std::as_bytes(std::span(&last_preview_inputs_ . view_projection, 1U)));
 
         ID3D12DescriptorHeap * heaps[] = {srvs_ . native()};
         list . SetDescriptorHeaps(static_cast <UINT>(std::size(heaps)), heaps);
         list . SetGraphicsRootSignature(pipelines_ . root_ . Get());
-        list . SetGraphicsRootConstantBufferView(0, constants . GetGPUVirtualAddress());
-        list . SetGraphicsRootDescriptorTable(8, srvs_ . gpu(lights_srv));
+        list . SetGraphicsRootConstantBufferView(0U, constants . GetGPUVirtualAddress());
+        list . SetGraphicsRootDescriptorTable(8U, srvs_ . gpu(lights_srv));
         list . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         viewport(list, targets_ . width_, targets_ . height_);
         const bool depth = last_plan_ . available() && last_plan_ . effective . output == Output::Depth;
@@ -523,18 +525,18 @@ namespace tajs::renderer
             }
         viewport(list, targets_ . width_, targets_ . height_);
         const D3D12_CPU_DESCRIPTOR_HANDLE targets[] = {
-                rtvs_ . cpu(4),
-                rtvs_ . cpu(7),
+                rtvs_ . cpu(4U),
+                rtvs_ . cpu(7U),
                 rtvs_ . cpu(motion_rtv),
                 rtvs_ . cpu(surface_id_rtv)
                 };
-        const auto depth = dsvs_ . cpu(1);
+        const auto depth = dsvs_ . cpu(1U);
         list . OMSetRenderTargets(static_cast <UINT>(std::size(targets)), targets, FALSE, &depth);
         for (const auto target : targets)
             {
-            list . ClearRenderTargetView(target, empty_background, 0, nullptr);
+            list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
             }
-        list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
         list . SetPipelineState(pipelines_ . surface_pipeline_ . Get());
         list . SetGraphicsRootShaderResourceView(surface_instances_root, scene_ . surface_instances(graphics_ . command_slot()));
         scene_ . draw(list, camera_culling_);
@@ -555,29 +557,29 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_RENDER_TARGET
                           );
         viewport(list, targets_ . width_, targets_ . height_);
-        const auto target     = rtvs_ . cpu(0);
-        const auto depth      = dsvs_ . cpu(2);
+        const auto target     = rtvs_ . cpu(0U);
+        const auto depth      = dsvs_ . cpu(2U);
         const bool ray_traced = technique == Technique::RayTraced;
-        list . OMSetRenderTargets(1, &target, FALSE, ray_traced ? nullptr : &depth);
-        list . ClearRenderTargetView(target, visibility_background, 0, nullptr);
+        list . OMSetRenderTargets(1U, &target, FALSE, ray_traced ? nullptr : &depth);
+        list . ClearRenderTargetView(target, visibility_background, 0U, nullptr);
         list . SetPipelineState(pipelines_ . visibility_pipelines_[static_cast <unsigned>(technique)] . Get());
         if (ray_traced)
             {
             XMFLOAT4X4 inverse{};
             XMStoreFloat4x4(&inverse, XMMatrixInverse(nullptr, view_projection));
-            list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &inverse, 0);
-            list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
-            list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
-            list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
-            list . DrawInstanced(3, 1, 0, 0);
+            list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse, 0U);
+            list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
+            list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
+            list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));
+            list . DrawInstanced(3U, 1U, 0U, 0U);
             }
         else
             {
-            list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::ShadowMap)));
+            list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::ShadowMap)));
             if (technique == Technique::Filtered || technique == Technique::Soft)
                 {
                 const float parameters[pass_constant_count] = {options . shadow_filter_scale};
-                list . SetGraphicsRoot32BitConstants(2, pass_constant_count, parameters, 0);
+                list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters, 0U);
                 }
             scene_ . draw(list, camera_culling_);
             }
@@ -602,22 +604,22 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET
                           );
-        const auto target = rtvs_ . cpu(3);
-        list . OMSetRenderTargets(1, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, occlusion_background, 0, nullptr);
-        list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
+        const auto target = rtvs_ . cpu(3U);
+        list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        list . ClearRenderTargetView(target, occlusion_background, 0U, nullptr);
+        list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
         if (options . ray_ambient_occlusion)
             {
             XMFLOAT4X4 matrix{};
             XMStoreFloat4x4(&matrix, inverse_view);
-            list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
-            list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
-            list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
+            list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
+            list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
+            list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));
             list . SetPipelineState(pipelines_ . ray_ao_pipeline_ . Get());
             }
         else
             {
-            list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
+            list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
             XMFLOAT4X4 matrix{};
             XMStoreFloat4x4(&matrix, projection);
             const float parameters[pass_constant_count] = {
@@ -628,10 +630,10 @@ namespace tajs::renderer
                     options . ao_radius,
                     options . ao_intensity
                     };
-            list . SetGraphicsRoot32BitConstants(2, static_cast <UINT>(std::size(parameters)), parameters, 0);
+            list . SetGraphicsRoot32BitConstants(2U, static_cast <UINT>(std::size(parameters)), parameters, 0U);
             list . SetPipelineState(pipelines_ . occlusion_pipeline_ . Get());
             }
-        list . DrawInstanced(3, 1, 0, 0);
+        list . DrawInstanced(3U, 1U, 0U, 0U);
         Device::transition(
                            list,
                            *targets_ . occlusion_ . Get(),
@@ -650,20 +652,20 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET
                           );
-        const auto target = rtvs_ . cpu(show_probes ? 6 : 1);
-        const auto depth  = dsvs_ . cpu(2);
-        list . OMSetRenderTargets(1, &target, FALSE, &depth);
-        list . ClearRenderTargetView(target, frame . output == Output::ProbeDiffuse ? empty_background : light_background, 0, nullptr);
+        const auto target = rtvs_ . cpu(show_probes ? 6U : 1U);
+        const auto depth  = dsvs_ . cpu(2U);
+        list . OMSetRenderTargets(1U, &target, FALSE, &depth);
+        list . ClearRenderTargetView(target, frame . output == Output::ProbeDiffuse ? empty_background : light_background, 0U, nullptr);
         if (scene_ . has_environment() && frame . output != Output::ProbeDiffuse)
             {
-            list . OMSetRenderTargets(1, &target, FALSE, nullptr);
+            list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
             draw_sky(list, inverse_view);
-            list . OMSetRenderTargets(1, &target, FALSE, &depth);
+            list . OMSetRenderTargets(1U, &target, FALSE, &depth);
             }
-        list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Visibility)));
-        list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Occlusion)));
-        list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(ray_nodes_srv));
-        list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
+        list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Visibility)));
+        list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Occlusion)));
+        list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
+        list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));
         const std::uint32_t options[pass_constant_count] = {
                 frame . ambient_occlusion ? 1U : 0U,
                 frame . technique == Technique::RayTraced && scene_ . has_ray_geometry() ? 1U : 0U,
@@ -671,7 +673,7 @@ namespace tajs::renderer
                 frame . technique == Technique::RayTraced ? 0U : 1U,
                 frame . output == Output::ProbeDiffuse ? 1U : 0U
                 };
-        list . SetGraphicsRoot32BitConstants(2, static_cast <UINT>(std::size(options)), options, 0);
+        list . SetGraphicsRoot32BitConstants(2U, static_cast <UINT>(std::size(options)), options, 0U);
         list . SetPipelineState(pipelines_ . lighting_pipeline_ . Get());
         scene_ . draw(list, camera_culling_);
         Device::transition(
@@ -686,9 +688,9 @@ namespace tajs::renderer
         {
         XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, inverse_view);
-        list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrix, 0);
+        list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
         list . SetPipelineState(pipelines_ . sky_pipeline_ . Get());
-        list . DrawInstanced(3, 1, 0, 0);
+        list . DrawInstanced(3U, 1U, 0U, 0U);
         }
 
     void Renderer::draw_reflections(ID3D12GraphicsCommandList & list, const XMMATRIX & view_projection, bool hybrid)
@@ -699,21 +701,21 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET
                           );
-        const auto target = rtvs_ . cpu(5);
-        list . OMSetRenderTargets(1, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, empty_background, 0, nullptr);
-        list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
-        list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
-        list . SetGraphicsRootDescriptorTable(4, srvs_ . gpu(hybrid ? ray_nodes_srv : static_cast <unsigned>(Output::Lighting)));
+        const auto target = rtvs_ . cpu(5U);
+        list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
+        list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
+        list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
+        list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(hybrid ? ray_nodes_srv : static_cast <unsigned>(Output::Lighting)));
         if (hybrid)
             {
-            list . SetGraphicsRootDescriptorTable(5, srvs_ . gpu(ray_triangles_srv));
+            list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));
             }
         XMFLOAT4X4 inverse_view_projection{};
         XMStoreFloat4x4(&inverse_view_projection, XMMatrixInverse(nullptr, view_projection));
-        list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &inverse_view_projection, 0);
+        list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &inverse_view_projection, 0U);
         list . SetPipelineState(hybrid ? pipelines_ . hybrid_reflections_pipeline_ . Get() : pipelines_ . reflections_pipeline_ . Get());
-        list . DrawInstanced(3, 1, 0, 0);
+        list . DrawInstanced(3U, 1U, 0U, 0U);
         Device::transition(
                            list,
                            *targets_ . reflections_ . Get(),
@@ -730,14 +732,14 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
                            D3D12_RESOURCE_STATE_RENDER_TARGET
                           );
-        const auto target = rtvs_ . cpu(6);
-        const auto depth  = dsvs_ . cpu(2);
-        list . OMSetRenderTargets(1, &target, FALSE, &depth);
-        list . ClearRenderTargetView(target, empty_background, 0, nullptr);
+        const auto target = rtvs_ . cpu(6U);
+        const auto depth  = dsvs_ . cpu(2U);
+        list . OMSetRenderTargets(1U, &target, FALSE, &depth);
+        list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
         const std::uint32_t parameters[pass_constant_count] = {
                 static_cast <unsigned>(output) - static_cast <unsigned>(Output::BaseColor)
                 };
-        list . SetGraphicsRoot32BitConstants(2, pass_constant_count, parameters, 0);
+        list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, parameters, 0U);
         list . SetPipelineState(pipelines_ . material_pipeline_ . Get());
         scene_ . draw(list, camera_culling_);
         Device::transition(
@@ -760,20 +762,20 @@ namespace tajs::renderer
         const bool   available = plan . available();
         const auto   output    = options . output;
         Device::transition(list, *targets_ . preview_ . Get(), PreviewTexture::state, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        const auto target = rtvs_ . cpu(2);
-        list . OMSetRenderTargets(1, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, preview_background, 0, nullptr);
+        const auto target = rtvs_ . cpu(2U);
+        list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
+        list . ClearRenderTargetView(target, preview_background, 0U, nullptr);
         if (available && output == Output::ShadowMap)
             {
             const unsigned side = std::min(targets_ . width_, targets_ . height_);
-            viewport(list, side, side, (targets_ . width_ - side) / 2, (targets_ . height_ - side) / 2);
+            viewport(list, side, side, (targets_ . width_ - side) / 2U, (targets_ . height_ - side) / 2U);
             }
         if (available)
             {
             const auto index = static_cast <unsigned>(output);
             list . SetPipelineState(pipelines_ . preview_pipeline_ . Get());
-            list . SetGraphicsRootDescriptorTable(1, srvs_ . gpu(inputs . source));
-            list . SetGraphicsRootDescriptorTable(3, srvs_ . gpu(static_cast <unsigned>(Output::Reflections)));
+            list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(inputs . source));
+            list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Reflections)));
             const PreviewConstants constants{
                     outputs[index] . preview_mode,
                     options . exposure_ev,
@@ -782,25 +784,25 @@ namespace tajs::renderer
                     inputs . far_distance_m,
                     options . reflection_strength
                     };
-            list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &constants, 0);
-            list . DrawInstanced(3, 1, 0, 0);
+            list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &constants, 0U);
+            list . DrawInstanced(3U, 1U, 0U, 0U);
             }
-        if (available && selection && output != Output::ShadowMap)
+        if (available && selection != nullptr && output != Output::ShadowMap)
             {
             const float bounds[] = {
                     selection -> min . x,
                     selection -> min . y,
                     selection -> min . z,
-                    0,
+                    0.0F,
                     selection -> max . x,
                     selection -> max . y,
                     selection -> max . z,
-                    0
+                    0.0F
                     };
             list . SetPipelineState(pipelines_ . outline_pipeline_ . Get());
-            list . SetGraphicsRoot32BitConstants(2, static_cast <UINT>(std::size(bounds)), bounds, 0);
+            list . SetGraphicsRoot32BitConstants(2U, static_cast <UINT>(std::size(bounds)), bounds, 0U);
             list . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_LINELIST);
-            list . DrawInstanced(24, 1, 0, 0);
+            list . DrawInstanced(24U, 1U, 0U, 0U);
             }
         if (output != Output::ShadowMap)
             {
@@ -863,7 +865,7 @@ namespace tajs::renderer
         if (output == Output::Lighting && lighting . execute && includes(lighting . writes, FrameProduct::Lighting))
             {
             auto * image = history_ . resolved_temporal();
-            return graphics::read_hdr_texture(graphics_, image ? *image : *targets_ . lighting_ . Get(), sampled);
+            return graphics::read_hdr_texture(graphics_, image != nullptr ? *image : *targets_ . lighting_ . Get(), sampled);
             }
         throw std::invalid_argument("No scene-linear capture is available for this output.");
         }

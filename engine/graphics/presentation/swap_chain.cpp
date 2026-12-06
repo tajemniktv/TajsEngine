@@ -16,17 +16,18 @@ namespace tajs::graphics
         Microsoft::WRL::ComPtr <IDXGIFactory5> presentation;
         BOOL                                   tearing = FALSE;
         if (SUCCEEDED(factory . QueryInterface(IID_PPV_ARGS(&presentation))) &&
-            SUCCEEDED(presentation -> CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, sizeof(tearing))) && tearing)
+            SUCCEEDED(presentation -> CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, UINT{sizeof(tearing)})) &&
+            tearing != FALSE)
             {
             flags_ = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
             }
         constexpr UINT        waitable = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
         DXGI_SWAP_CHAIN_DESC1 desc{
-                .Width       = 0,
-                .Height      = 0,
+                .Width       = 0U,
+                .Height      = 0U,
                 .Format      = format_,
                 .Stereo      = FALSE,
-                .SampleDesc  = {1, 0},
+                .SampleDesc  = {1U, 0U},
                 .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 .BufferCount = static_cast <UINT>(buffers_ . size()),
                 .Scaling     = DXGI_SCALING_STRETCH,
@@ -55,11 +56,11 @@ namespace tajs::graphics
         flags_ = desc . Flags;
         check(factory . MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Set window association");
         check(swap_chain . As(&swap_chain_), "Get the swap chain interface");
-        if (flags_ & waitable)
+        if ((flags_ & waitable) != 0U)
             {
-            check(swap_chain_ -> SetMaximumFrameLatency(1), "Limit the presentation queue");
+            check(swap_chain_ -> SetMaximumFrameLatency(1U), "Limit the presentation queue");
             frame_ready_event_ . reset(swap_chain_ -> GetFrameLatencyWaitableObject());
-            if (!frame_ready_event_)
+            if (frame_ready_event_ == nullptr)
                 {
                 check(HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE), "Get the swap chain frame-ready event");
                 }
@@ -76,26 +77,26 @@ namespace tajs::graphics
             }
         // The Device only permits resize after command and present retirement.
         buffers_ = {};
-        width_   = height_ = 0;
+        width_   = height_ = 0U;
         check(swap_chain_ -> ResizeBuffers(static_cast <UINT>(buffers_ . size()), width, height, format_, flags_), "Resize swap chain");
         acquire_buffers(width, height);
         }
 
     bool SwapChain::needs_resize(unsigned width, unsigned height) const
         {
-        return width != 0 && height != 0 && (width != width_ || height != height_);
+        return width != 0U && height != 0U && (width != width_ || height != height_);
         }
 
     HRESULT SwapChain::present(bool vsync) const
         {
-        const UINT flags = !vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) ? DXGI_PRESENT_ALLOW_TEARING : 0;
+        const UINT flags = !vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
         return swap_chain_ -> Present(vsync ? 1U : 0U, flags);
         }
 
     ID3D12Resource & SwapChain::back_buffer() const
         {
         const auto & buffer = buffers_[swap_chain_ -> GetCurrentBackBufferIndex()];
-        if (!buffer)
+        if (buffer == nullptr)
             {
             throw std::logic_error("The swap chain has no acquired back buffer.");
             }
@@ -110,7 +111,7 @@ namespace tajs::graphics
     void SwapChain::acquire_buffers(unsigned width, unsigned height)
         {
         decltype(buffers_) acquired;
-        for (unsigned index = 0; index < acquired . size(); ++index)
+        for (unsigned index = 0U; index < acquired . size(); ++index)
             {
             check(swap_chain_ -> GetBuffer(index, IID_PPV_ARGS(&acquired[index])), "Get swap chain buffer");
             device_ . CreateRenderTargetView(acquired[index] . Get(), nullptr, rtvs_ . cpu(index));

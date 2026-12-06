@@ -45,10 +45,10 @@ namespace tajs::renderer::frame_layout
     constexpr unsigned    pass_constant_count    = 16;
     constexpr auto        sampled_depth          = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-    constexpr float light_background[]      = {0.13f, 0.26f, 0.47f, 1};
-    constexpr float visibility_background[] = {0.12f, 0, 0, 1};
+    constexpr float light_background[]      = {0.13F, 0.26F, 0.47F, 1};
+    constexpr float visibility_background[] = {0.12F, 0, 0, 1};
     constexpr float occlusion_background[]  = {1, 0, 0, 1};
-    constexpr float preview_background[]    = {0.06f, 0.07f, 0.08f, 1};
+    constexpr float preview_background[]    = {0.06F, 0.07F, 0.08F, 1};
     constexpr float empty_background[]      = {0, 0, 0, 0};
 
     inline D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, const float (& color)[4])

@@ -9,14 +9,14 @@ namespace tajs::graphics
     CommandQueue::CommandQueue(ID3D12Device & device) : fence_(device)
         {
         constexpr auto                 type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        const D3D12_COMMAND_QUEUE_DESC queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0};
+        const D3D12_COMMAND_QUEUE_DESC queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0U};
         check(device . CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
         check(queue_ -> SetName(L"Direct graphics queue"), "Name graphics queue");
         for (auto & slot : slots_)
             {
             check(device . CreateCommandAllocator(type, IID_PPV_ARGS(&slot . allocator)), "Create command allocator");
             check(
-                  device . CreateCommandList(0, type, slot . allocator . Get(), nullptr, IID_PPV_ARGS(&slot . list)),
+                  device . CreateCommandList(0U, type, slot . allocator . Get(), nullptr, IID_PPV_ARGS(&slot . list)),
                   "Create command list"
                  );
             check(slot . list -> SetName(L"Direct graphics command list"), "Name graphics command list");
@@ -26,7 +26,7 @@ namespace tajs::graphics
 
     std::uint64_t CommandQueue::timestamp_frequency() const
         {
-        UINT64 frequency = 0;
+        UINT64 frequency = 0U;
         check(queue_ -> GetTimestampFrequency(&frequency), "Get graphics timestamp frequency");
         return frequency;
         }
@@ -43,7 +43,7 @@ namespace tajs::graphics
             }
         auto & slot = slots_[slot_];
         fence_ . wait(slot . fence);
-        slot . fence = 0;
+        slot . fence = 0U;
         slot . resources . clear();
         collect_retired();
         prepared_ = true;
@@ -59,7 +59,7 @@ namespace tajs::graphics
         kept . reserve(kept . size() + resources . size());
         for (auto * resource : resources)
             {
-            if (resource)
+            if (resource != nullptr)
                 {
                 kept . emplace_back(resource);
                 }
@@ -92,7 +92,7 @@ namespace tajs::graphics
         kept . reserve(kept . size() + resources . size());
         for (auto * resource : resources)
             {
-            if (resource)
+            if (resource != nullptr)
                 {
                 kept . emplace_back(resource);
                 }
@@ -101,7 +101,7 @@ namespace tajs::graphics
 
     std::size_t CommandQueue::retired_resource_count() const
         {
-        std::size_t count = 0;
+        std::size_t count = 0U;
         for (const auto & batch : retired_)
             {
             count += batch . resources . size();
@@ -157,7 +157,7 @@ namespace tajs::graphics
         state_      = State::Failed;
         check(list . Close(), "Close command list");
         ID3D12CommandList * lists[] = {&list};
-        queue_ -> ExecuteCommandLists(1, lists);
+        queue_ -> ExecuteCommandLists(1U, lists);
         state_ = State::Submitted;
         }
 
@@ -169,7 +169,7 @@ namespace tajs::graphics
             }
         state_                = State::Failed;
         slots_[slot_] . fence = fence_ . signal(*queue_ . Get());
-        slot_                 = (slot_ + 1) % slot_count;
+        slot_                 = (slot_ + 1U) % slot_count;
         prepared_             = false;
         state_                = State::Idle;
         if (wait)
@@ -192,10 +192,10 @@ namespace tajs::graphics
         fence_ . wait(fence_ . latest());
         for (auto & slot : slots_)
             {
-            if (slot . fence)
+            if (slot . fence != 0U)
                 {
                 slot . resources . clear();
-                slot . fence = 0;
+                slot . fence = 0U;
                 }
             }
         collect_retired();

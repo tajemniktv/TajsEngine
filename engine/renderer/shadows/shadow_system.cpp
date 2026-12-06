@@ -22,7 +22,7 @@ namespace tajs::renderer
           layer_budget_(LocalShadowMaps::layer_budget(graphics))
         {
         auto &            device = graphics . native();
-        const D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {1, 0}};
+        const D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
         shadow_              = create_texture_2d(
                                     device,
                                     shadow_size,
@@ -34,8 +34,8 @@ namespace tajs::renderer
                                     L"Shadow depth / Shadow map"
                                    );
         const D3D12_DEPTH_STENCIL_VIEW_DESC view{.Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D,
-                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0}};
-        device . CreateDepthStencilView(shadow_ . Get(), &view, dsvs_ . cpu(0));
+                                                .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
+        device . CreateDepthStencilView(shadow_ . Get(), &view, dsvs_ . cpu(0U));
         shader_view(device, *shadow_ . Get(), DXGI_FORMAT_R32_FLOAT, srvs . cpu(static_cast <unsigned>(Output::ShadowMap)));
         local_shadows_ . write_srv(srvs . cpu(local_depth_srv));
         }
@@ -50,12 +50,12 @@ namespace tajs::renderer
         {
         const auto  minimum    = XMLoadFloat3(&bounds . min);
         const auto  maximum    = XMLoadFloat3(&bounds . max);
-        const auto  center     = (minimum + maximum) * 0.5f;
+        const auto  center     = (minimum + maximum) * 0.5F;
         const auto  light      = XMLoadFloat3(&direction);
-        const float radius     = XMVectorGetX(XMVector3Length(maximum - minimum)) * 0.5f + 6.0f * clip_near;
-        const auto  up         = std::abs(direction . y) > 0.98f ? XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
-        const auto  view       = XMMatrixLookAtLH(center + light * (2 * radius), center, up);
-        const auto  projection = XMMatrixOrthographicLH(2 * radius, 2 * radius, radius * 0.9f, radius * 3.1f);
+        const float radius     = XMVectorGetX(XMVector3Length(maximum - minimum)) * 0.5F + 6.0F * clip_near;
+        const auto  up         = std::abs(direction . y) > 0.98F ? XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
+        const auto  view       = XMMatrixLookAtLH(center + light * (2.0F * radius), center, up);
+        const auto  projection = XMMatrixOrthographicLH(2.0F * radius, 2.0F * radius, radius * 0.9F, radius * 3.1F);
         XMFLOAT4X4  light_view_projection{};
         XMStoreFloat4x4(&light_view_projection, view * projection);
         static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
@@ -89,9 +89,9 @@ namespace tajs::renderer
                            D3D12_RESOURCE_STATE_DEPTH_WRITE
                           );
         viewport(list, shadow_size, shadow_size);
-        const auto depth = dsvs_ . cpu(0);
-        list . OMSetRenderTargets(0, nullptr, FALSE, &depth);
-        list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1, 0, 0, nullptr);
+        const auto depth = dsvs_ . cpu(0U);
+        list . OMSetRenderTargets(0U, nullptr, FALSE, &depth);
+        list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
         list . SetPipelineState(&pipeline);
         scene . draw_shadows(list);
         Device::transition(
@@ -108,12 +108,12 @@ namespace tajs::renderer
         viewport(list, LocalShadowMaps::extent, LocalShadowMaps::extent);
         list . SetPipelineState(&pipeline);
         const auto matrices = local_shadows_ . matrices();
-        for (unsigned index = 0; index < matrices . size(); ++index)
+        for (unsigned index = 0U; index < matrices . size(); ++index)
             {
             const auto depth = local_shadows_ . dsv(index);
-            list . OMSetRenderTargets(0, nullptr, FALSE, &depth);
-            list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
-            list . SetGraphicsRoot32BitConstants(2, pass_constant_count, &matrices[index], 0);
+            list . OMSetRenderTargets(0U, nullptr, FALSE, &depth);
+            list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
+            list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrices[index], 0U);
             scene . draw_shadows(list);
             }
         local_shadows_ . end_depth(list);

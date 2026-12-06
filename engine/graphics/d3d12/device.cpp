@@ -59,7 +59,7 @@ namespace tajs::graphics
             }
 
         ComPtr <IDXGIFactory6> factory;
-        check(CreateDXGIFactory2(0, IID_PPV_ARGS(&factory)), "Create DXGI factory");
+        check(CreateDXGIFactory2(0U, IID_PPV_ARGS(&factory)), "Create DXGI factory");
         ComPtr <IDXGIAdapter> warp_adapter;
         if (warp)
             {
@@ -83,7 +83,7 @@ namespace tajs::graphics
             }
 
         commands_ . emplace(*device_ . Get());
-        if (window)
+        if (window != nullptr)
             {
             swap_chain_ . emplace(native(), *factory . Get(), commands_ -> native(), window, color_format);
             }
@@ -92,14 +92,14 @@ namespace tajs::graphics
                          "d3d12",
                          "{} device ready | {} | debug layer {} | GPU validation {}",
                          warp ? "WARP" : "Hardware",
-                         window ? "windowed" : "offscreen",
+                         window != nullptr ? "windowed" : "offscreen",
                          debug_layer ? "on" : "off",
                          validation ? "on" : "off"
                         );
         DXGI_ADAPTER_DESC description{};
-        if (adapter_ && SUCCEEDED(adapter_ -> GetDesc(&description)))
+        if (adapter_ != nullptr && SUCCEEDED(adapter_ -> GetDesc(&description)))
             {
-            constexpr unsigned mib = 1024 * 1024;
+            constexpr unsigned mib = 1024U * 1024U;
             core::log_format(
                              core::LogLevel::Info,
                              "d3d12",
@@ -134,7 +134,7 @@ namespace tajs::graphics
     std::optional <VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment) const
         {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
-        if (!adapter_ || FAILED(adapter_ -> QueryVideoMemoryInfo(0, segment, &info)))
+        if (adapter_ == nullptr || FAILED(adapter_ -> QueryVideoMemoryInfo(0U, segment, &info)))
             {
             return std::nullopt;
             }
@@ -199,14 +199,14 @@ namespace tajs::graphics
 
     void Device::validate(bool clear)
         {
-        if (!info_)
+        if (info_ == nullptr)
             {
             return;
             }
         const UINT64 count = info_ -> GetNumStoredMessages();
         for (UINT64 index = validation_cursor_; index < count; ++index)
             {
-            SIZE_T size = 0;
+            SIZE_T size = 0U;
             check(info_ -> GetMessage(index, nullptr, &size), "Read D3D12 message size");
             std::vector <std::byte> storage(size);
             auto *                  message = reinterpret_cast <D3D12_MESSAGE *>(storage . data());
@@ -223,7 +223,7 @@ namespace tajs::graphics
         if (clear)
             {
             info_ -> ClearStoredMessages();
-            validation_cursor_ = 0;
+            validation_cursor_ = 0U;
             }
         }
 
@@ -246,7 +246,7 @@ namespace tajs::graphics
 
     bool Device::try_resize_swap_chain(unsigned width, unsigned height) try
         {
-        if (!swap_chain_ || !swap_chain_ -> needs_resize(width, height))
+        if (!swap_chain_ . has_value() || !swap_chain_ -> needs_resize(width, height))
             {
             return true;
             }
@@ -270,7 +270,7 @@ namespace tajs::graphics
 
     D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer()
         {
-        if (!swap_chain_ || back_buffer_recording_)
+        if (!swap_chain_ . has_value() || back_buffer_recording_)
             {
             throw std::logic_error("A window back buffer is unavailable for composition.");
             }
@@ -301,7 +301,7 @@ namespace tajs::graphics
 
     void Device::copy_to_back_buffer(ID3D12Resource & image)
         {
-        if (!swap_chain_)
+        if (!swap_chain_ . has_value())
             {
             return;
             }
@@ -331,23 +331,23 @@ namespace tajs::graphics
                                       D3D12_RESOURCE_STATE_GENERIC_READ,
                                       L"CPU staging"
                                      );
-        const D3D12_RANGE no_read{0, 0};
+        const D3D12_RANGE no_read{0U, 0U};
         void *            mapped = nullptr;
-        check(resource -> Map(0, &no_read, &mapped), "Map upload buffer");
+        check(resource -> Map(0U, &no_read, &mapped), "Map upload buffer");
         static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
-        const D3D12_RANGE written{0, bytes . size()};
-        resource -> Unmap(0, &written);
+        const D3D12_RANGE written{0U, bytes . size()};
+        resource -> Unmap(0U, &written);
         return resource;
         }
 
     ComPtr <ID3D12Resource> Device::stage_upload(std::uint64_t bytes)
         {
-        if (!bytes)
+        if (bytes == 0U)
             {
             throw std::invalid_argument("An upload submission requires a nonempty staging arena.");
             }
         commands_ -> prepare_slot();
-        constexpr std::uint64_t max_pooled_bytes = 16 * 1024 * 1024;
+        constexpr std::uint64_t max_pooled_bytes = 16U * 1024U * 1024U;
         auto &                  pooled           = staging_[command_slot()];
         ComPtr <ID3D12Resource> resource;
         if (bytes > max_pooled_bytes)
@@ -363,10 +363,10 @@ namespace tajs::graphics
             }
         else
             {
-            const auto old_capacity = pooled ? pooled -> GetDesc() . Width : 0;
+            const auto old_capacity = pooled != nullptr ? pooled -> GetDesc() . Width : 0U;
             if (bytes > old_capacity)
                 {
-                const auto capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64 * 1024));
+                const auto capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64U * 1024U));
                 pooled              = create_buffer(
                                                     native(),
                                                     capacity,
@@ -416,16 +416,16 @@ namespace tajs::graphics
     std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
         {
         const auto desc = image . GetDesc();
-        if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc . DepthOrArraySize != 1 ||
-            desc . SampleDesc . Count != 1)
+        if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc . DepthOrArraySize != UINT16{1U} ||
+            desc . SampleDesc . Count != 1U)
             {
             throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");
             }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-        UINT64                             bytes = 0, row_size = 0;
-        unsigned                           rows  = 0;
-        device_ -> GetCopyableFootprints(&desc, 0, 1, 0, &footprint, &rows, &row_size, &bytes);
-        if (rows != desc . Height || row_size == 0 || bytes == UINT64_MAX)
+        UINT64                             bytes = 0U, row_size = 0U;
+        unsigned                           rows  = 0U;
+        device_ -> GetCopyableFootprints(&desc, 0U, 1U, 0U, &footprint, &rows, &row_size, &bytes);
+        if (rows != desc . Height || row_size == 0U || bytes == UINT64_MAX)
             {
             throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
             }
@@ -445,14 +445,14 @@ namespace tajs::graphics
         const D3D12_TEXTURE_COPY_LOCATION source{
                 .pResource = &image,
                 .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                .SubresourceIndex = 0
+                .SubresourceIndex = 0U
                 };
         const D3D12_TEXTURE_COPY_LOCATION target{
                 .pResource = readback . Get(),
                 .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 .PlacedFootprint = footprint
                 };
-        list . CopyTextureRegion(&target, 0, 0, 0, &source, nullptr);
+        list . CopyTextureRegion(&target, 0U, 0U, 0U, &source, nullptr);
         if (transition_needed)
             {
             transition(list, image, D3D12_RESOURCE_STATE_COPY_SOURCE, current_state);
@@ -462,16 +462,16 @@ namespace tajs::graphics
         const auto                 row_bytes = static_cast <std::size_t>(row_size);
         std::vector <std::uint8_t> pixels(row_bytes * desc . Height);
         void *                     mapped = nullptr;
-        const D3D12_RANGE          range{0, static_cast <SIZE_T>(bytes)};
-        check(readback -> Map(0, &range, &mapped), "Map frame readback");
+        const D3D12_RANGE          range{0U, static_cast <SIZE_T>(bytes)};
+        check(readback -> Map(0U, &range, &mapped), "Map frame readback");
         const auto * source_bytes = static_cast <const std::uint8_t *>(mapped) + footprint . Offset;
-        for (unsigned row = 0; row < desc . Height; ++row)
+        for (unsigned row = 0U; row < desc . Height; ++row)
             {
             const auto * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
             static_cast <void>(std::ranges::copy(std::span(source_row, row_bytes), pixels . data() + row_bytes * row));
             }
-        const D3D12_RANGE no_write{0, 0};
-        readback -> Unmap(0, &no_write);
+        const D3D12_RANGE no_write{0U, 0U};
+        readback -> Unmap(0U, &no_write);
         return pixels;
         }
 
@@ -487,6 +487,6 @@ namespace tajs::graphics
                 .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
                 .Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after}
                 };
-        list . ResourceBarrier(1, &barrier);
+        list . ResourceBarrier(1U, &barrier);
         }
     } // namespace tajs::graphics

@@ -9,9 +9,9 @@ namespace tajs::graphics
     {
     Fence::Fence(ID3D12Device & device) : device_(device)
         {
-        check(device_ . CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "Create graphics fence");
+        check(device_ . CreateFence(0U, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&fence_)), "Create graphics fence");
         event_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
-        if (!event_)
+        if (event_ == nullptr)
             {
             check(HRESULT_FROM_WIN32(GetLastError()), "Create fence event");
             }
@@ -24,7 +24,7 @@ namespace tajs::graphics
 
     std::uint64_t Fence::signal(ID3D12CommandQueue & queue)
         {
-        const auto    next_value = value_ + 1;
+        const auto    next_value = value_ + 1U;
         const HRESULT signal     = queue . Signal(fence_ . Get(), next_value);
         if (FAILED(signal))
             {
@@ -58,7 +58,7 @@ namespace tajs::graphics
             check(set_event, "Set fence completion event");
             }
 
-        const auto deadline = GetTickCount64() + 30'000;
+        const auto deadline = GetTickCount64() + 30'000U;
         for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64())
             {
             const DWORD wait_result = WaitForSingleObject(event_, static_cast <DWORD>(deadline - now));

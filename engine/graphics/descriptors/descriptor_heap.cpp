@@ -19,7 +19,7 @@ namespace tajs::graphics
           count_(count),
           shader_visible_((flags & D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE) != 0)
         {
-        if (!count)
+        if (count == 0U)
             {
             throw std::invalid_argument("A descriptor heap must contain at least one slot.");
             }
@@ -28,7 +28,7 @@ namespace tajs::graphics
         {
             throw std::invalid_argument("Only resource and sampler descriptor heaps can be shader-visible.");
         }
-        if (frame_versions && !shader_visible_)
+        if (frame_versions != 0U && !shader_visible_)
             {
             throw std::invalid_argument("Descriptor heap versions require shader visibility.");
             }
@@ -36,17 +36,17 @@ namespace tajs::graphics
         const D3D12_DESCRIPTOR_HEAP_DESC desc{
                 .Type           = type,
                 .NumDescriptors = count,
-                .Flags          = frame_versions ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags,
-                .NodeMask       = 0
+                .Flags          = frame_versions != 0U ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags,
+                .NodeMask       = 0U
                 };
         check(device . CreateDescriptorHeap(&desc, IID_PPV_ARGS(&heap_)), "Create descriptor heap");
-        if (name)
+        if (name != nullptr)
             {
             check(heap_ -> SetName(name), "Name descriptor heap");
             }
         increment_ = device . GetDescriptorHandleIncrementSize(type);
         cpu_start_ = heap_ -> GetCPUDescriptorHandleForHeapStart();
-        if (frame_versions)
+        if (frame_versions != 0U)
             {
             versions_ . resize(frame_versions);
             slot_revisions_ . resize(count);
@@ -55,7 +55,7 @@ namespace tajs::graphics
             for (auto & version : versions_)
                 {
                 check(device . CreateDescriptorHeap(&visible_desc, IID_PPV_ARGS(&version . heap)), "Create frame descriptor heap");
-                if (name)
+                if (name != nullptr)
                     {
                     check(version . heap -> SetName(name), "Name frame descriptor heap");
                     }
@@ -83,7 +83,7 @@ namespace tajs::graphics
             }
         // Copy only populated runs changed since this slot last recorded a frame.
         const auto destination = version . heap -> GetCPUDescriptorHandleForHeapStart();
-        unsigned   index       = 0;
+        unsigned   index       = 0U;
         while (index < count_)
             {
             if (slot_revisions_[index] <= version . revision)
@@ -104,7 +104,7 @@ namespace tajs::graphics
 
     void DescriptorHeap::check_slot(unsigned slot) const
         {
-        if (!heap_ || slot >= count_)
+        if (heap_ == nullptr || slot >= count_)
             {
             throw std::out_of_range("Descriptor slot is outside its heap.");
             }

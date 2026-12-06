@@ -14,53 +14,53 @@ namespace tajs::graphics
     namespace
         {
         using Microsoft::WRL::ComPtr;
-        constexpr unsigned breadcrumb_history_capacity = 65'536;
+        constexpr unsigned breadcrumb_history_capacity = 65'536U;
 
         std::string label(const wchar_t * wide, const char * narrow = nullptr)
             {
-            if (wide && *wide)
+            if (wide != nullptr && *wide != L'\0')
                 {
-                const int bytes = WideCharToMultiByte(CP_UTF8, 0, wide, -1, nullptr, 0, nullptr, nullptr);
+                const int bytes = WideCharToMultiByte(CP_UTF8, 0U, wide, -1, nullptr, 0, nullptr, nullptr);
                 if (bytes > 0)
                     {
                     std::string result(static_cast <std::size_t>(bytes), '\0');
-                    if (WideCharToMultiByte(CP_UTF8, 0, wide, -1, result . data(), bytes, nullptr, nullptr))
+                    if (WideCharToMultiByte(CP_UTF8, 0U, wide, -1, result . data(), bytes, nullptr, nullptr) > 0)
                         {
                         result . pop_back();
                         return result;
                         }
                     }
                 }
-            return narrow && *narrow ? narrow : "unnamed";
+            return narrow != nullptr && *narrow != '\0' ? narrow : "unnamed";
             }
 
         template <typename Node> void append_breadcrumbs(std::string & report, const Node * head)
             {
-            if (!head)
+            if (head == nullptr)
                 {
                 report += "\nDRED reported no command lists.";
                 }
-            for (unsigned i = 0; head && i < 8; ++i, head = head -> pNext)
+            for (unsigned i = 0U; head != nullptr && i < 8U; ++i, head = head -> pNext)
                 {
                 report += std::format(
                                       "\nDRED command list {} on {}:",
                                       label(head -> pCommandListDebugNameW, head -> pCommandListDebugNameA),
                                       label(head -> pCommandQueueDebugNameW, head -> pCommandQueueDebugNameA)
                                      );
-                if (!head -> pLastBreadcrumbValue)
+                if (head -> pLastBreadcrumbValue == nullptr)
                     {
                     report += std::format(" {} recorded operations.", head -> BreadcrumbCount);
                     continue;
                     }
                 const auto completed = std::min(*head -> pLastBreadcrumbValue, head -> BreadcrumbCount);
                 report               += std::format(" {}/{} operations completed.", completed, head -> BreadcrumbCount);
-                if (head -> pCommandHistory)
+                if (head -> pCommandHistory != nullptr)
                     {
                     // DRED only retains the most recent operations when the history ring wraps.
                     const auto first = head -> BreadcrumbCount - std::min(head -> BreadcrumbCount, breadcrumb_history_capacity);
                     if (completed > first)
                         {
-                        const auto operation = head -> pCommandHistory[(completed - 1) % breadcrumb_history_capacity];
+                        const auto operation = head -> pCommandHistory[(completed - 1U) % breadcrumb_history_capacity];
                         report               += std::format(" Last completed operation ID: {}.", static_cast <unsigned>(operation));
                         }
                     if (completed >= first && completed < head -> BreadcrumbCount)
@@ -72,19 +72,19 @@ namespace tajs::graphics
                 if constexpr (requires { head -> pBreadcrumbContexts; })
                     {
                     const D3D12_DRED_BREADCRUMB_CONTEXT * latest = nullptr;
-                    if (head -> pBreadcrumbContexts)
+                if (head -> pBreadcrumbContexts != nullptr)
                         {
-                        for (unsigned context = 0; context < std::min(head -> BreadcrumbContextsCount, breadcrumb_history_capacity); ++
+                        for (unsigned context = 0U; context < std::min(head -> BreadcrumbContextsCount, breadcrumb_history_capacity); ++
                              context)
                             {
                             const auto & entry = head -> pBreadcrumbContexts[context];
-                            if (entry . BreadcrumbIndex <= completed && (!latest || latest -> BreadcrumbIndex <= entry . BreadcrumbIndex))
+                        if (entry . BreadcrumbIndex <= completed && (latest == nullptr || latest -> BreadcrumbIndex <= entry . BreadcrumbIndex))
                                 {
                                 latest = &entry;
                                 }
                             }
                         }
-                    if (latest)
+                    if (latest != nullptr)
                         {
                         report += std::format(" Last context: {}.", label(latest -> pContextString));
                         }
@@ -94,7 +94,7 @@ namespace tajs::graphics
 
         template <typename Node> void append_allocations(std::string & report, const Node * head, const char * lifetime)
             {
-            for (unsigned i = 0; head && i < 8; ++i, head = head -> pNext)
+            for (unsigned i = 0U; head != nullptr && i < 8U; ++i, head = head -> pNext)
                 {
                 report += std::format(
                                       "\n  {} allocation {} (type {}).",
@@ -121,7 +121,7 @@ namespace tajs::graphics
                 {
                 report += std::format("\nDRED breadcrumb data unavailable (HRESULT 0x{:08X}).", static_cast <unsigned>(breadcrumb_status));
                 }
-            if (SUCCEEDED(fault_status) && fault . PageFaultVA)
+            if (SUCCEEDED(fault_status) && fault . PageFaultVA != 0U)
                 {
                 report += std::format("\nDRED GPU page fault at virtual address 0x{:X}.", fault . PageFaultVA);
                 append_allocations(report, fault . pHeadExistingAllocationNode, "Live");

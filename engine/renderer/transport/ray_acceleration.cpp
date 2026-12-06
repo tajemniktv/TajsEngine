@@ -11,36 +11,36 @@ namespace tajs::renderer
         {
         using namespace DirectX;
 
-        constexpr unsigned max_tree_depth = 31;
-        constexpr unsigned blas_leaf_size = 4;
+        constexpr unsigned max_tree_depth = 31U;
+        constexpr unsigned blas_leaf_size = 4U;
         constexpr auto     no_node        = std::numeric_limits <std::uint32_t>::max();
         constexpr auto     infinity       = std::numeric_limits <float>::infinity();
 
         std::uint32_t pack_normal(XMFLOAT3 normal)
             {
             const float scale = std::abs(normal . x) + std::abs(normal . y) + std::abs(normal . z);
-            if (!(scale > 0) || !std::isfinite(scale))
+            if (!(scale > 0.0F) || !std::isfinite(scale))
                 {
-                return 0x80008000u; // Reserved value outside the signed normalized range.
+                return 0x80008000U; // Reserved value outside the signed normalized range.
                 }
             float x = normal . x / scale;
             float y = normal . y / scale;
-            if (normal . z < 0)
+            if (normal . z < 0.0F)
                 {
-                const auto folded_x = std::copysign(1.0f - std::abs(y), x < 0 ? -1.0f : 1.0f);
-                y                   = std::copysign(1.0f - std::abs(x), y < 0 ? -1.0f : 1.0f);
+                const auto folded_x = std::copysign(1.0F - std::abs(y), x < 0.0F ? -1.0F : 1.0F);
+                y                   = std::copysign(1.0F - std::abs(x), y < 0.0F ? -1.0F : 1.0F);
                 x                   = folded_x;
                 }
             const auto encode = [](float value)
                 {
-                return static_cast <std::uint16_t>(std::lround(value * 32'767.0f));
+                return static_cast <std::uint16_t>(std::lround(value * 32'767.0F));
                 };
             return static_cast <std::uint32_t>(encode(x)) | (static_cast <std::uint32_t>(encode(y)) << 16);
             }
 
         constexpr bool leaf(const RayBvhNode & node)
             {
-            return (node . right_or_count & ray_bvh_leaf_flag) != 0;
+            return (node . right_or_count & ray_bvh_leaf_flag) != 0U;
             }
 
         struct Bounds
@@ -57,7 +57,7 @@ namespace tajs::renderer
             XMFLOAT3 center() const
                 {
                 XMFLOAT3 result{};
-                XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5f + XMLoadFloat3(&high) * 0.5f);
+                XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5F + XMLoadFloat3(&high) * 0.5F);
                 return result;
                 }
             };
@@ -84,7 +84,7 @@ namespace tajs::renderer
                 centers . extend(item . center, item . center);
                 }
             const auto node_index = static_cast <std::uint32_t>(tree . nodes . size());
-            tree . nodes . push_back({bounds . low, 0, bounds . high, 0});
+            tree . nodes . push_back({bounds . low, 0U, bounds . high, 0U});
             if (items . size() <= leaf_size)
                 {
                 std::ranges::sort(items, {}, &BuildItem::index);
@@ -127,9 +127,9 @@ namespace tajs::renderer
             Tree tree;
             if (!items . empty())
                 {
-                tree . nodes . reserve(leaf_size == 1 ? items . size() * 2 - 1 : items . size() / 2 + 1);
+                tree . nodes . reserve(leaf_size == 1U ? items . size() * 2U - 1U : items . size() / 2U + 1U);
                 tree . leaf_order . reserve(items . size());
-                build_node(tree, items, 0, leaf_size);
+                build_node(tree, items, 0U, leaf_size);
                 }
             return tree;
             }
@@ -171,7 +171,7 @@ namespace tajs::renderer
         PreparedInstance prepare_instance(const RayInstanceInput & input, std::uint32_t blas_root)
             {
             const auto & matrix = input . local_to_world;
-            if (!finite(matrix) || matrix . _14 != 0 || matrix . _24 != 0 || matrix . _34 != 0 || matrix . _44 != 1)
+            if (!finite(matrix) || matrix . _14 != 0.0F || matrix . _24 != 0.0F || matrix . _34 != 0.0F || matrix . _44 != 1.0F)
                 {
                 throw std::invalid_argument("A ray instance requires a finite affine transform.");
                 }
@@ -182,21 +182,21 @@ namespace tajs::renderer
 
             PreparedInstance result{};
             XMStoreFloat4x4(&result . record . world_to_local, inverse);
-            if (!std::isfinite(determinant_value) || determinant_value == 0 || !finite(result . record . world_to_local))
+            if (!std::isfinite(determinant_value) || determinant_value == 0.0F || !finite(result . record . world_to_local))
                 {
                 throw std::invalid_argument("A ray instance requires an invertible transform.");
                 }
             result . record . blas_root        = blas_root;
-            result . record . orientation_sign = determinant_value > 0 ? 1 : -1;
+            result . record . orientation_sign = determinant_value > 0.0F ? 1 : -1;
             result . record . casts_shadows    = input . casts_shadows ? 1U : 0U;
             const auto & root                  = input . blas -> nodes() . front();
-            for (unsigned corner = 0; corner < 8; ++corner)
+            for (unsigned corner = 0U; corner < 8U; ++corner)
                 {
                 const auto local = XMVectorSet(
-                                               (corner & 1) ? root . maximum . x : root . minimum . x,
-                                               (corner & 2) ? root . maximum . y : root . minimum . y,
-                                               (corner & 4) ? root . maximum . z : root . minimum . z,
-                                               1
+                                               (corner & 1U) != 0U ? root . maximum . x : root . minimum . x,
+                                               (corner & 2U) != 0U ? root . maximum . y : root . minimum . y,
+                                               (corner & 4U) != 0U ? root . maximum . z : root . minimum . z,
+                                               1.0F
                                               );
                 XMFLOAT3 world{};
                 XMStoreFloat3(&world, XMVector3Transform(local, transform));
@@ -268,9 +268,9 @@ namespace tajs::renderer
             const std::array minima{node . minimum . x, node . minimum . y, node . minimum . z};
             const std::array maxima{node . maximum . x, node . maximum . y, node . maximum . z};
             entry = ray . minimum;
-            for (unsigned axis = 0; axis < 3; ++axis)
+            for (unsigned axis = 0U; axis < 3U; ++axis)
                 {
-                if (directions[axis] == 0)
+                if (directions[axis] == 0.0F)
                     {
                     if (origins[axis] < minima[axis] || origins[axis] > maxima[axis])
                         {
@@ -304,7 +304,7 @@ namespace tajs::renderer
             const auto  direction     = XMLoadFloat3(&ray . direction);
             const auto  perpendicular = XMVector3Cross(direction, edge_ac);
             const float determinant   = XMVectorGetX(XMVector3Dot(edge_ab, perpendicular));
-            if (determinant == 0 || !std::isfinite(determinant))
+            if (determinant == 0.0F || !std::isfinite(determinant))
                 {
                 return false;
                 }
@@ -313,7 +313,7 @@ namespace tajs::renderer
             const float u            = XMVectorGetX(XMVector3Dot(origin, perpendicular)) / determinant;
             const float v            = XMVectorGetX(XMVector3Dot(direction, origin_cross)) / determinant;
             const float t            = XMVectorGetX(XMVector3Dot(edge_ac, origin_cross)) / determinant;
-            if (!(u >= 0 && v >= 0 && u + v <= 1 && t >= ray . minimum && t <= maximum) || !std::isfinite(t))
+            if (!(u >= 0.0F && v >= 0.0F && u + v <= 1.0F && t >= ray . minimum && t <= maximum) || !std::isfinite(t))
                 {
                 return false;
                 }
@@ -340,10 +340,10 @@ namespace tajs::renderer
                 {
                 return false;
                 }
-            std::array <Work, max_tree_depth + 1> stack{};
-            std::size_t                           pending = 1;
-            stack[0]                                      = {root, entry};
-            while (pending != 0)
+            std::array <Work, max_tree_depth + 1U> stack{};
+            std::size_t                           pending = 1U;
+            stack[0U]                                      = {root, entry};
+            while (pending != 0U)
                 {
                 const auto work = stack[--pending];
                 if (work . entry > maximum)
@@ -389,23 +389,23 @@ namespace tajs::renderer
             std::span <const std::uint32_t>      indices
             )
         {
-        if (indices . empty() || indices . size() % 3)
+        if (indices . empty() || indices . size() % 3U != 0U)
             {
             throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
             }
-        const auto triangle_count = indices . size() / 3;
-        if (triangle_count >= ray_bvh_leaf_flag / 2)
+        const auto triangle_count = indices . size() / 3U;
+        if (triangle_count >= ray_bvh_leaf_flag / 2U)
             {
             throw std::length_error("The triangle stream exceeds the ray acceleration index range.");
             }
         std::vector <BuildItem> items;
         items . reserve(triangle_count);
-        for (std::size_t index = 0; index < triangle_count; ++index)
+        for (std::size_t index = 0U; index < triangle_count; ++index)
             {
             Bounds bounds;
-            for (std::size_t corner = 0; corner < 3; ++corner)
+            for (std::size_t corner = 0U; corner < 3U; ++corner)
                 {
-                const auto vertex = indices[index * 3 + corner];
+                const auto vertex = indices[index * 3U + corner];
                 if (vertex >= vertices . size() || !finite(vertices[vertex] . position))
                     {
                     throw std::invalid_argument("A ray mesh references an invalid vertex.");
@@ -422,9 +422,9 @@ namespace tajs::renderer
         result -> triangles_ . reserve(triangle_count);
         for (const auto index : tree . leaf_order)
             {
-            const auto & a = vertices[indices[index * 3]];
-            const auto & b = vertices[indices[index * 3 + 1]];
-            const auto & c = vertices[indices[index * 3 + 2]];
+            const auto & a = vertices[indices[index * 3U]];
+            const auto & b = vertices[indices[index * 3U + 1U]];
+            const auto & c = vertices[indices[index * 3U + 2U]];
             result -> triangles_ . push_back(
                                              {
                                              a . position,
@@ -448,7 +448,7 @@ namespace tajs::renderer
 
     RayAccelerationUpdate RayAcceleration::set_instances(std::span <const RayInstanceInput> inputs)
         {
-        if (inputs . size() >= ray_bvh_leaf_flag / 2)
+        if (inputs . size() >= ray_bvh_leaf_flag / 2U)
             {
             throw std::length_error("The instance stream exceeds the ray acceleration index range.");
             }
@@ -469,7 +469,7 @@ namespace tajs::renderer
                 };
             std::vector <Change>      changes;
             std::vector <std::size_t> shadow_changes;
-            for (std::size_t index = 0; index < inputs . size(); ++index)
+            for (std::size_t index = 0U; index < inputs . size(); ++index)
                 {
                 if (!same_transform(inputs[index] . local_to_world, sources_[index] . local_to_world))
                     {
@@ -529,7 +529,7 @@ namespace tajs::renderer
         std::unordered_set <const RayBlas *> referenced;
         for (const auto & input : inputs)
             {
-            if (!input . blas || input . blas -> nodes() . empty())
+            if (input . blas == nullptr || input . blas -> nodes() . empty())
                 {
                 throw std::invalid_argument("A ray instance requires a mesh BLAS.");
                 }
@@ -557,16 +557,16 @@ namespace tajs::renderer
         std::vector <BuildItem>      items;
         next_instances . reserve(inputs . size());
         items . reserve(inputs . size());
-        for (std::size_t index = 0; index < inputs . size(); ++index)
+        for (std::size_t index = 0U; index < inputs . size(); ++index)
             {
             const auto prepared = prepare_instance(inputs[index], roots . at(inputs[index] . blas . get()));
             next_instances . push_back(prepared . record);
             items . push_back({prepared . bounds, prepared . bounds . center(), static_cast <std::uint32_t>(index)});
             }
-        auto                        tree = build_tree(items, 1);
+        auto                        tree = build_tree(items, 1U);
         std::vector <std::uint32_t> next_parents(tree . nodes . size(), no_node);
         std::vector <std::uint32_t> next_leaves(inputs . size());
-        for (std::uint32_t index = 0; index < tree . nodes . size(); ++index)
+        for (std::uint32_t index = 0U; index < tree . nodes . size(); ++index)
             {
             auto & node = tree . nodes[index];
             if (leaf(node))
@@ -598,7 +598,7 @@ namespace tajs::renderer
     std::optional <RayHit> RayAcceleration::trace(const RayQuery & ray, bool first_hit) const
         {
         if (tlas_nodes_ . empty() || !finite(ray . origin) || !finite(ray . direction) ||
-            (ray . direction . x == 0 && ray . direction . y == 0 && ray . direction . z == 0) ||
+            (ray . direction . x == 0.0F && ray . direction . y == 0.0F && ray . direction . z == 0.0F) ||
             !std::isfinite(ray . minimum) || std::isnan(ray . maximum) || ray . minimum > ray . maximum)
             {
             return std::nullopt;
@@ -607,7 +607,7 @@ namespace tajs::renderer
         std::optional <RayHit> hit;
         walk(
              tlas_nodes_,
-             0,
+             0U,
              ray,
              maximum,
              [&](std::uint32_t instance_index, std::uint32_t)

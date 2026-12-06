@@ -22,8 +22,8 @@ namespace tajs::graphics
                     .Type = heap,
                     .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                     .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
-                    .CreationNodeMask = 1,
-                    .VisibleNodeMask = 1
+                    .CreationNodeMask = 1U,
+                    .VisibleNodeMask = 1U
                     };
             Microsoft::WRL::ComPtr <ID3D12Resource> resource;
             check(
@@ -37,7 +37,7 @@ namespace tajs::graphics
                                                   ),
                   operation
                  );
-            if (name)
+            if (name != nullptr)
                 {
                 check(resource -> SetName(name), "Name GPU resource");
                 }
@@ -54,7 +54,7 @@ namespace tajs::graphics
             D3D12_RESOURCE_FLAGS  flags
             )
         {
-        if (!size)
+        if (size == 0U)
             {
             throw std::invalid_argument("A GPU buffer must contain at least one byte.");
             }
@@ -72,13 +72,13 @@ namespace tajs::graphics
             }
         const D3D12_RESOURCE_DESC desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER,
-                .Alignment        = 0,
+                .Alignment        = 0U,
                 .Width            = size,
-                .Height           = 1,
-                .DepthOrArraySize = 1,
-                .MipLevels        = 1,
+                .Height           = 1U,
+                .DepthOrArraySize = 1U,
+                .MipLevels        = 1U,
                 .Format           = DXGI_FORMAT_UNKNOWN,
-                .SampleDesc       = {1, 0},
+                .SampleDesc       = {1U, 0U},
                 .Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 .Flags            = flags
                 };
@@ -97,19 +97,19 @@ namespace tajs::graphics
             unsigned                  mip_levels
             )
         {
-        if (!width || !height || !mip_levels || mip_levels > D3D12_REQ_MIP_LEVELS)
+        if (width == 0U || height == 0U || mip_levels == 0U || mip_levels > max_texture_mip_levels)
             {
             throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
             }
         const D3D12_RESOURCE_DESC desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
-                .Alignment        = 0,
+                .Alignment        = 0U,
                 .Width            = width,
                 .Height           = height,
-                .DepthOrArraySize = 1,
+                .DepthOrArraySize = 1U,
                 .MipLevels        = static_cast <UINT16>(mip_levels),
                 .Format           = format,
-                .SampleDesc       = {1, 0},
+                .SampleDesc       = {1U, 0U},
                 .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 .Flags            = flags
                 };

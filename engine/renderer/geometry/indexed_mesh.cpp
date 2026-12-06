@@ -10,7 +10,7 @@ namespace tajs::renderer
     {
     namespace
         {
-        using VertexKey = std::array <std::uint32_t, 14>;
+        using VertexKey = std::array <std::uint32_t, 14U>;
 
         VertexKey vertex_key(const Vertex & vertex)
             {
@@ -37,7 +37,7 @@ namespace tajs::renderer
             {
             std::size_t operator()(const VertexKey & key) const
                 {
-                std::uint64_t hash = 0;
+                std::uint64_t hash = 0U;
                 for (const auto component : key)
                     {
                     hash = (std::rotl(hash, 7) ^ component) * 0x9e3779b185ebca87ULL;

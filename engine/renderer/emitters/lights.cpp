@@ -13,7 +13,7 @@ namespace tajs::renderer
             // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
             // authored lux or candela does not change when the emitter is tinted.
             const float maximum = std::max({color . x, color . y, color . z});
-            if (maximum <= 0 || magnitude == 0)
+            if (maximum <= 0.0F || magnitude == 0.0F)
                 {
                 return {};
                 }
@@ -27,7 +27,7 @@ namespace tajs::renderer
     std::vector <AnalyticLight> build_lights(const scene::EvaluatedWorld & world)
         {
         std::vector <AnalyticLight> lights;
-        lights . reserve(1 + world . local_lights . size());
+        lights . reserve(1U + world . local_lights . size());
         auto &       sun         = lights . emplace_back();
         const auto & directional = world . sun;
         sun . direction          = directional . direction_to_light;
@@ -53,5 +53,5 @@ namespace tajs::renderer
         return lights;
         }
 
-    static_assert(sizeof(AnalyticLight) == 64);
+    static_assert(sizeof(AnalyticLight) == 64U);
     } // namespace tajs::renderer

@@ -43,18 +43,18 @@ namespace tajs::renderer
             TextureColorSpace              color_space
             ) const
         {
-        if (!binding . image)
+        if (binding . image == nullptr)
             {
-            return 0;
+            return 0U;
             }
         const auto slot  = slots . find(texture_key(binding, color_space));
-        const auto index = slot == slots . end() ? 0 : slot -> second;
-        if (!index)
+        const auto index = slot == slots . end() ? 0U : slot -> second;
+        if (index == 0U)
             {
             throw std::logic_error("A material references a texture outside the publication.");
             }
         const auto sampler   = 3U * static_cast <unsigned>(binding . address_u) + static_cast <unsigned>(binding . address_v);
-        const auto normal_xy = binding . compression == assets::TextureCompression::BC5 ? 1U << 21U : 0;
+        const auto normal_xy = binding . compression == assets::TextureCompression::BC5 ? 1U << 21U : 0U;
         return index | (binding . texcoord << 16U) | (sampler << 17U) | normal_xy;
         }
 
@@ -62,7 +62,7 @@ namespace tajs::renderer
         {
         D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
         graphics::check(
-                        device . native() . CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, sizeof(options)),
+                        device . native() . CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, UINT{sizeof(options)}),
                         "Read D3D12 resource binding tier"
                        );
         return options . ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
@@ -72,7 +72,7 @@ namespace tajs::renderer
         {
         for (const auto & entry : current_ . entries)
             {
-            if (entry . image . get() == &image && entry . texture . resource)
+            if (entry . image . get() == &image && entry . texture . resource != nullptr)
                 return &entry . texture;
             }
         return nullptr;
@@ -89,8 +89,8 @@ namespace tajs::renderer
           first_slot_(first_slot),
           capacity_(capacity)
         {
-        const unsigned initial_bindings = capacity == tier1_capacity ? capacity : 1;
-        for (unsigned index = 0; index < initial_bindings; ++index)
+        const unsigned initial_bindings = capacity == tier1_capacity ? capacity : 1U;
+        for (unsigned index = 0U; index < initial_bindings; ++index)
             {
             write_descriptor(index, {});
             }
@@ -102,7 +102,7 @@ namespace tajs::renderer
         Publication           publication;
         const auto            add = [&](const assets::TextureBinding & binding, TextureColorSpace color_space, bool normal = false)
             {
-            if (!binding . image)
+            if (binding . image == nullptr)
                 {
                 return;
                 }
@@ -112,11 +112,11 @@ namespace tajs::renderer
                 throw std::invalid_argument("BC5 requires a linear normal-map binding.");
                 }
             auto & requested_slot = publication . slots[key];
-            if (requested_slot == 0)
+            if (requested_slot == 0U)
                 {
-                if (requests . size() == capacity_ - 1)
+                if (requests . size() == capacity_ - 1U)
                     {
-                    throw std::length_error(std::format("This adapter supports {} material texture views per scene.", capacity_ - 1));
+                    throw std::length_error(std::format("This adapter supports {} material texture views per scene.", capacity_ - 1U));
                     }
                 requested_slot = capacity_;
                 requests . push_back({binding . image, key});
@@ -143,8 +143,8 @@ namespace tajs::renderer
             add(m . diffuse_transmission_color_texture, TextureColorSpace::Srgb);
             }
 
-        publication . entries . resize(std::max(current_ . entries . size(), requests . size() + 1));
-        for (unsigned index = 1; index < current_ . entries . size(); ++index)
+        publication . entries . resize(std::max(current_ . entries . size(), requests . size() + 1U));
+        for (unsigned index = 1U; index < current_ . entries . size(); ++index)
             {
             const auto & old   = current_ . entries[index];
             const auto   match = publication . slots . find(old . key);
@@ -156,7 +156,7 @@ namespace tajs::renderer
             }
 
         std::vector <unsigned> new_slots;
-        unsigned               free_slot = 1;
+        unsigned               free_slot = 1U;
         for (const auto & needed : requests)
             {
             auto & slot = publication . slots . at(needed . key);
@@ -189,7 +189,7 @@ namespace tajs::renderer
                                          assets::TextureColorSpace::Linear;
             products . push_back(
                                  assets::build_texture_product(
-                                                               assets::decoded_texture(entry . image -> encoded, 0, cache),
+                                                               assets::decoded_texture(entry . image -> encoded, 0U, cache),
                                                                {color_space, key . compression, key . mipmaps},
                                                                cache
                                                               )
@@ -197,7 +197,7 @@ namespace tajs::renderer
             uploads . push_back({products . back(), L"Scene material texture"});
             }
         auto textures = graphics::upload_sampled_texture_products(device_, uploads);
-        for (std::size_t index = 0; index < new_slots . size(); ++index)
+        for (std::size_t index = 0U; index < new_slots . size(); ++index)
             {
             publication . entries[new_slots[index]] . texture = std::move(textures[index]);
             }
@@ -208,7 +208,7 @@ namespace tajs::renderer
     void MaterialTextures::write_descriptor(unsigned index, const Entry & entry) const
         {
         const auto slot = heap_ . cpu(first_slot_ + index);
-        if (entry . texture . resource)
+        if (entry . texture . resource != nullptr)
             {
             entry . texture . write_srv(device_ . native(), slot);
             return;
@@ -217,17 +217,17 @@ namespace tajs::renderer
                 .Format                  = DXGI_FORMAT_R8G8B8A8_UNORM,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {0, 1, 0, 0}
+                .Texture2D               = {0U, 1U, 0U, 0.0F}
                 };
         device_ . native() . CreateShaderResourceView(nullptr, &view, slot);
         }
 
     void MaterialTextures::retiring_resources(const Publication & publication, std::vector <ID3D12Resource *> & resources) const
         {
-        for (unsigned index = 1; index < current_ . entries . size(); ++index)
+        for (unsigned index = 1U; index < current_ . entries . size(); ++index)
             {
             const auto previous = current_ . entries[index] . texture . resource . Get();
-            if (previous && previous != publication . entries[index] . texture . resource . Get())
+            if (previous != nullptr && previous != publication . entries[index] . texture . resource . Get())
                 {
                 resources . push_back(previous);
                 }
@@ -236,7 +236,7 @@ namespace tajs::renderer
 
     void MaterialTextures::publish(Publication publication)
         {
-        for (unsigned index = 1; index < publication . entries . size(); ++index)
+        for (unsigned index = 1U; index < publication . entries . size(); ++index)
             {
             const auto & entry    = publication . entries[index];
             const auto   previous = index < current_ . entries . size() ? current_ . entries[index] . texture . resource . Get() : nullptr;
@@ -245,7 +245,7 @@ namespace tajs::renderer
                 write_descriptor(index, entry);
                 }
             }
-        while (publication . entries . size() > 1 && !publication . entries . back() . image)
+        while (publication . entries . size() > 1U && publication . entries . back() . image == nullptr)
             {
             publication . entries . pop_back();
             }

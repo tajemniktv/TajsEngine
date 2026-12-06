@@ -31,18 +31,18 @@ namespace tajs::renderer
         bool      hybrid_reflections    = false;
         bool      temporal_antialiasing = false;
         float     exposure_ev           = 0;
-        float     ao_radius             = 1.15f;
-        float     ao_intensity          = 2.4f;
+        float     ao_radius             = 1.15F;
+        float     ao_intensity          = 2.4F;
         float     reflection_range      = 28;
-        float     reflection_strength   = 0.35f;
+        float     reflection_strength   = 0.35F;
         float     shadow_filter_scale   = 1;
         bool      gpu_frustum_culling   = true;
         unsigned  reference_samples     = 32;
         unsigned  reference_bounces     = 3;
         bool      diffuse_probes        = false;
-        float     probe_spacing         = 1.25f;
-        float     probe_radius          = 12.0f;
-        float     probe_strength        = 1.0f;
+        float     probe_spacing         = 1.25F;
+        float     probe_radius          = 12.0F;
+        float     probe_strength        = 1.0F;
         };
 
     FrameOptions frame_options(const scene::RenderSettings & settings);

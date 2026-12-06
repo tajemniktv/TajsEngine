@@ -21,24 +21,24 @@ namespace tajs::renderer
         using DirectX::XMFLOAT4X4;
         using Microsoft::WRL::ComPtr;
 
-        constexpr unsigned argument_stride      = sizeof(D3D12_DRAW_INDEXED_ARGUMENTS);
+        constexpr unsigned argument_stride{sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)};
         constexpr auto     original_state       = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
         constexpr auto     compute_input_state  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto     compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
         constexpr auto     indirect_state       = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
 
-        static_assert(sizeof(CullingBounds) == 24);
-        static_assert(sizeof(CullingBatch) == 12);
-        static_assert(argument_stride == 20);
+        static_assert(sizeof(CullingBounds) == 24U);
+        static_assert(sizeof(CullingBatch) == 12U);
+        static_assert(argument_stride == 20U);
 
         struct CullConstants
             {
-            std::array <XMFLOAT4, 6> planes;
+            std::array <XMFLOAT4, 6U> planes;
             unsigned                 stride;
             };
 
         constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
-        static_assert(constant_count == 25);
+        static_assert(constant_count == 25U);
 
         CullConstants constants(const XMFLOAT4X4 & m, unsigned stride)
             {
@@ -68,29 +68,30 @@ namespace tajs::renderer
         : device_(device),
           instance_stride_(instance_stride)
         {
-        if (!instance_stride_ || instance_stride_ % 4 != 0 || instance_stride_ > D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES)
+        constexpr unsigned max_element_stride{D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES};
+        if (instance_stride_ == 0U || instance_stride_ % 4U != 0U || instance_stride_ > max_element_stride)
             {
             throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
             }
         constexpr D3D12_ROOT_PARAMETER parameters[]{
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {0, 0, constant_count}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {0, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {1, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {2, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {0, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
-                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {1, 0}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS, .Constants = {0U, 0U, constant_count}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {0U, 0U}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {1U, 0U}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV, .Descriptor = {2U, 0U}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {0U, 0U}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+                {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV, .Descriptor = {1U, 0U}, .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
                 };
         const D3D12_ROOT_SIGNATURE_DESC root_desc{
                 .NumParameters = static_cast <unsigned>(std::size(parameters)),
                 .pParameters   = parameters,
-                .NumStaticSamplers = 0,
+                .NumStaticSamplers = 0U,
                 .pStaticSamplers = nullptr,
                 .Flags = D3D12_ROOT_SIGNATURE_FLAG_NONE
                 };
         ComPtr <ID3DBlob> serialized;
         ComPtr <ID3DBlob> errors;
         const auto        serialize = D3D12SerializeRootSignature(&root_desc, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
-        if (FAILED(serialize) && errors)
+        if (FAILED(serialize) && errors != nullptr)
             {
             throw std::runtime_error(
                                      "The frustum culling root signature is invalid: " +
@@ -100,7 +101,7 @@ namespace tajs::renderer
         check(serialize, "Serialize frustum culling root signature");
         auto & native = device_ . native();
         check(
-              native . CreateRootSignature(0, serialized -> GetBufferPointer(), serialized -> GetBufferSize(), IID_PPV_ARGS(&root_)),
+              native . CreateRootSignature(0U, serialized -> GetBufferPointer(), serialized -> GetBufferSize(), IID_PPV_ARGS(&root_)),
               "Create frustum culling root signature"
              );
         const auto                              shader = graphics::load_shader(assets / "CullInstances.dxil");
@@ -111,21 +112,21 @@ namespace tajs::renderer
 
         D3D12_INDIRECT_ARGUMENT_DESC command{};
         command . Type = D3D12_INDIRECT_ARGUMENT_TYPE_DRAW_INDEXED;
-        const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1, .pArgumentDescs = &command, .NodeMask = 0};
+        const D3D12_COMMAND_SIGNATURE_DESC signature{.ByteStride = argument_stride, .NumArgumentDescs = 1U, .pArgumentDescs = &command, .NodeMask = 0U};
         check(native . CreateCommandSignature(&signature, nullptr, IID_PPV_ARGS(&signature_)), "Create indexed indirect draw signature");
         }
 
     FrustumCulling::Publication FrustumCulling::prepare(std::span <const CullingBounds> bounds, std::span <const CullingBatch> batches)
         {
         if (bounds . size() > std::numeric_limits <unsigned>::max() / instance_stride_ ||
-            batches . size() > D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION)
+            batches . size() > unsigned{D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION})
             {
             throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
             }
-        std::size_t published = 0;
+        std::size_t published = 0U;
         for (const auto & batch : batches)
             {
-            if (batch . first != published || !batch . count || !batch . index_count || batch . count > bounds . size() - published)
+            if (batch . first != published || batch . count == 0U || batch . index_count == 0U || batch . count > bounds . size() - published)
                 {
                 throw std::invalid_argument("Culling batches must cover contiguous nonempty ranges of the instance stream.");
                 }
@@ -193,7 +194,7 @@ namespace tajs::renderer
                 };
         }
 
-    std::array <ID3D12Resource *, 4> FrustumCulling::retired_resources(const Publication & publication) const
+    std::array <ID3D12Resource *, 4U> FrustumCulling::retired_resources(const Publication & publication) const
         {
         return {
                 bounds_ . Get(),
@@ -219,7 +220,7 @@ namespace tajs::renderer
 
     void FrustumCulling::record(ID3D12GraphicsCommandList & list, const XMFLOAT4X4 & view_projection, ID3D12Resource & instances)
         {
-        if (!batch_count_)
+        if (batch_count_ == 0U)
             {
             return;
             }
@@ -240,13 +241,13 @@ namespace tajs::renderer
         const auto frame = constants(view_projection, instance_stride_);
         list . SetComputeRootSignature(root_ . Get());
         list . SetPipelineState(pipeline_ . Get());
-        list . SetComputeRoot32BitConstants(0, constant_count, &frame, 0);
-        list . SetComputeRootShaderResourceView(1, instances . GetGPUVirtualAddress());
-        list . SetComputeRootShaderResourceView(2, bounds_ -> GetGPUVirtualAddress());
-        list . SetComputeRootShaderResourceView(3, batches_ -> GetGPUVirtualAddress());
-        list . SetComputeRootUnorderedAccessView(4, visible_instances_ -> GetGPUVirtualAddress());
-        list . SetComputeRootUnorderedAccessView(5, draw_arguments_ -> GetGPUVirtualAddress());
-        list . Dispatch(batch_count_, 1, 1);
+        list . SetComputeRoot32BitConstants(0U, constant_count, &frame, 0U);
+        list . SetComputeRootShaderResourceView(1U, instances . GetGPUVirtualAddress());
+        list . SetComputeRootShaderResourceView(2U, bounds_ -> GetGPUVirtualAddress());
+        list . SetComputeRootShaderResourceView(3U, batches_ -> GetGPUVirtualAddress());
+        list . SetComputeRootUnorderedAccessView(4U, visible_instances_ -> GetGPUVirtualAddress());
+        list . SetComputeRootUnorderedAccessView(5U, draw_arguments_ -> GetGPUVirtualAddress());
+        list . Dispatch(batch_count_, 1U, 1U);
 
         Device::transition(list, instances, compute_input_state, original_state);
         Device::transition(list, *visible_instances_ . Get(), compute_output_state, original_state);
@@ -256,7 +257,7 @@ namespace tajs::renderer
 
     D3D12_VERTEX_BUFFER_VIEW FrustumCulling::vertex_view() const
         {
-        if (!visible_instances_)
+        if (visible_instances_ == nullptr)
             {
             return {};
             }
@@ -269,6 +270,6 @@ namespace tajs::renderer
             {
             throw std::out_of_range("There is no recorded indirect draw for this culling batch.");
             }
-        list . ExecuteIndirect(signature_ . Get(), 1, draw_arguments_ . Get(), batch_index * argument_stride, nullptr, 0);
+        list . ExecuteIndirect(signature_ . Get(), 1U, draw_arguments_ . Get(), batch_index * argument_stride, nullptr, 0U);
         }
     } // namespace tajs::renderer
