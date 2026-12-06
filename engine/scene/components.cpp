@@ -164,8 +164,8 @@ namespace tajs::scene
             if (parts . collider)
                 {
                 auto const & collider = *parts . collider;
-                auto const   size     = collider . dimensions_m;
-                if (!valid_point(size) || size . x <= 0.0F || size . y <= 0.0F || size . z <= 0.0F ||
+                if (auto const size = collider . dimensions_m;
+                    !valid_point(size) || size . x <= 0.0F || size . y <= 0.0F || size . z <= 0.0F ||
                     collider . kind > ColliderComponent::Kind::Mesh || (
                         collider . kind == ColliderComponent::Kind::Mesh && !collider . mesh))
                     {
@@ -350,8 +350,7 @@ namespace tajs::scene
                 {
                 continue;
                 }
-            auto & entry = composition . objects . emplace_back(entity);
-            if (entry . id == root)
+            if (auto & entry = composition . objects . emplace_back(entity); entry . id == root)
                 {
                 entry . parent   = 0U;
                 entry . position = {};

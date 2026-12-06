@@ -165,8 +165,8 @@ namespace tajs::assets
                 throw std::runtime_error("Texture source must be readable and within the 256 MiB import limit.");
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(length));
-            if (!file . seekg(0) ||
-                !file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) ||
+            if (file . seekg(0) . fail() ||
+                file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) . fail() ||
                 file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Could not read the entire texture source.");
@@ -436,8 +436,8 @@ namespace tajs::assets
                 throw std::runtime_error("Managed source file is missing or exceeds the importer limit: " + path_text(path));
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(length));
-            if (!file . seekg(0) ||
-                !file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) ||
+            if (file . seekg(0) . fail() ||
+                file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) . fail() ||
                 file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Managed source changed while copying: " + path_text(path));
@@ -585,9 +585,8 @@ namespace tajs::assets
         std::map <fs::path, std::string> files;
         auto const                       observe = [&](fs::path const & path, std::span <std::uint8_t const> bytes)
             {
-            auto const fingerprint    = hash_asset_bytes(bytes);
-            auto const [entry, added] = files . emplace(path, fingerprint);
-            if (!added && entry -> second != fingerprint)
+            auto const fingerprint = hash_asset_bytes(bytes);
+            if (auto const [entry, added] = files . emplace(path, fingerprint); !added && entry -> second != fingerprint)
                 {
                 throw std::runtime_error("A source file changed during import: " + path_text(path));
                 }
@@ -664,9 +663,9 @@ namespace tajs::assets
         auto const old           = selected != nullptr ? selected -> import_provenance : std::nullopt;
         auto const group         = old ? old -> group : new_asset_id();
         auto const mode          = options . mode . value_or(old ? old -> mode : ImportSourceMode::Standalone);
-        auto const original      = selected && old && !options . relink ? old -> original_source : source . path;
+        auto const original      = selected != nullptr && old . has_value() && !options . relink ? old -> original_source : source . path;
         auto const managed       = mode == ImportSourceMode::Managed;
-        bool const reuse_managed = managed && selected && old && old -> mode == ImportSourceMode::Managed &&
+        bool const reuse_managed = managed && selected != nullptr && old . has_value() && old -> mode == ImportSourceMode::Managed &&
                                    old -> fingerprint == source . fingerprint && same_path(selected -> source, source . path) && !options .
                                    relink;
         auto const managed_root = managed && !reuse_managed ? managed_import_root(source, options . project_root, group) : fs::path{};
@@ -678,7 +677,7 @@ namespace tajs::assets
                 {
                 return record . import_provenance -> group == group;
                 }
-            return selected && same_path(record . source, selected -> source);
+            return selected != nullptr && same_path(record . source, selected -> source);
             };
         if (selected != nullptr)
             {

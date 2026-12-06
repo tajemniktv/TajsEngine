@@ -57,7 +57,7 @@ namespace tajs::scene
         auto const index = [&]
             {
             auto const * store = project != nullptr ? &project -> asset_store() : nullptr;
-            if (draft_assets)
+            if (draft_assets != nullptr)
                 {
                 for (auto const owner : draft_assets -> references_to(target))
                     {
@@ -73,7 +73,7 @@ namespace tajs::scene
                                       );
                     }
                 }
-            else if (store)
+            else if (store != nullptr)
                 {
                 for (auto const owner : store -> references_to(target))
                     {
@@ -82,11 +82,11 @@ namespace tajs::scene
                     }
                 }
             assets::AssetId draft_level_id{};
-            if (project)
+            if (project != nullptr)
                 {
                 for (auto const & level : project -> levels())
                     {
-                    if (draft_level && same_path(draft_level_path, level . path))
+                    if (draft_level != nullptr && same_path(draft_level_path, level . path))
                         {
                         draft_level_id = level . metadata . id;
                         continue;
@@ -113,7 +113,7 @@ namespace tajs::scene
                     result . push_back({.kind = ProjectReferenceKind::Level, .owner = draft . id, .name = draft . name, .path = draft . path});
                     }
                 }
-            if (draft_level)
+            if (draft_level != nullptr)
                 {
                 for (auto const & entity : draft_level -> objects)
                     {
@@ -130,7 +130,7 @@ namespace tajs::scene
                     }
                 }
             };
-        if (project)
+        if (project != nullptr)
             {
             project -> asset_store() . with_read_lock(index);
             }
@@ -219,7 +219,7 @@ namespace tajs::scene
             for (auto const & asset : draft . records())
                 {
                 auto const * saved = before . find(asset . id);
-                if (saved && same_asset(asset, *saved))
+                if (saved != nullptr && same_asset(asset, *saved))
                     {
                     continue;
                     }
@@ -231,7 +231,7 @@ namespace tajs::scene
                     record . revision = std::max(record . revision, next_revision(prior -> second));
                     }
                 std::filesystem::path path;
-                if (saved && (saved -> name != record . name || saved -> folder != record . folder))
+                if (saved != nullptr && (saved -> name != record . name || saved -> folder != record . folder))
                     {
                     path = store . edited_path(record . id, record . name, record . folder);
                     }
@@ -258,7 +258,7 @@ namespace tajs::scene
         std::optional <std::vector <NativeLevelEntry>> saved_levels;
         auto const                                     levels_outside_batch = [&]() -> std::vector <NativeLevelEntry> const &
             {
-            if (!saved_levels)
+            if (!saved_levels . has_value())
                 {
                 std::vector <std::filesystem::path> staged_paths;
                 for (auto const & document : documents)
@@ -266,7 +266,7 @@ namespace tajs::scene
                     staged_paths . push_back(std::filesystem::weakly_canonical(project . path() . parent_path() / document . path));
                     }
                 saved_levels = project . levels();
-                std::erase_if(
+                static_cast <void>(std::erase_if(
                               *saved_levels,
                               [&](NativeLevelEntry const & entry)
                                   {
@@ -278,7 +278,7 @@ namespace tajs::scene
                                                                  }
                                                             );
                                   }
-                             );
+                             ));
                 }
             return *saved_levels;
             };

@@ -82,7 +82,7 @@ namespace tajs::assets
     void set_derived_data_setting(
             DerivedDataPreferences &           preferences,
             DerivedDataSetting const &         setting,
-            std::optional <core::SettingValue> value
+            std::optional <core::SettingValue> const & value
             )
         {
         auto const & candidate = value ? *value : setting . default_value;
@@ -117,7 +117,7 @@ namespace tajs::assets
                 return {};
                 }
             std::ifstream input(source, std::ios::binary);
-            if (!input)
+            if (input . fail())
                 {
                 throw std::runtime_error("The engine preferences file could not be opened.");
                 }

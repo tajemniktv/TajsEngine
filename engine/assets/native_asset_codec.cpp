@@ -259,7 +259,7 @@ namespace tajs::assets
                 return result;
                 }
             auto const error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            if (error == static_cast <DWORD>(ERROR_FILE_NOT_FOUND) || error == static_cast <DWORD>(ERROR_PATH_NOT_FOUND))
                 {
                 return std::nullopt;
                 }
@@ -295,18 +295,17 @@ namespace tajs::assets
             auto const hash = reference . at("sha256") . get <std::string>();
             auto const size = read_unsigned(reference . at("bytes"), (std::numeric_limits <ULONG>::max)());
             auto const path = bulk_path(project_root, hash, false);
-            auto const type = attributes(path);
-            if (!type . has_value() || (*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || size == 0U)
+            if (auto const type = attributes(path); !type . has_value() || (*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || size == 0U)
                 {
                 throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
                 }
             std::ifstream input(path, std::ios::binary | std::ios::ate);
-            if (!input || input . tellg() != static_cast <std::streamoff>(size) || !input . seekg(0))
+            if (input . fail() || input . tellg() != static_cast <std::streamoff>(size) || input . seekg(0) . fail())
                 {
                 throw std::runtime_error("Native asset bulk has the wrong size '" + hash + "'.");
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(size));
-            if (!input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(size)) ||
+            if (input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(size)) . fail() ||
                 input . peek() != std::char_traits <char>::eof() || input . bad() || digest(bytes) != hash)
                 {
                 throw std::runtime_error("Native asset bulk is damaged '" + hash + "'.");
@@ -317,7 +316,7 @@ namespace tajs::assets
         bool matching_bulk(std::filesystem::path const & path, std::span <std::uint8_t const> bytes)
             {
             std::ifstream source(path, std::ios::binary | std::ios::ate);
-            if (!source || source . tellg() != static_cast <std::streamoff>(bytes . size()) || !source . seekg(0))
+            if (source . fail() || source . tellg() != static_cast <std::streamoff>(bytes . size()) || source . seekg(0) . fail())
                 {
                 return false;
                 }
@@ -325,7 +324,7 @@ namespace tajs::assets
             while (!bytes . empty())
                 {
                 auto const count = (std::min)(bytes . size(), buffer . size());
-                if (!source . read(reinterpret_cast <char *>(buffer . data()), static_cast <std::streamsize>(count)) ||
+                if (source . read(reinterpret_cast <char *>(buffer . data()), static_cast <std::streamsize>(count)) . fail() ||
                     !std::ranges::equal(std::span(buffer) . first(count), bytes . first(count)))
                     {
                     return false;
@@ -450,20 +449,15 @@ namespace tajs::assets
                         static_cast <void>(scene::material_detail::set_value(result . surface, property, read_number(value)));
                         break;
                     case MaterialPropertyKind::Color:
+                        {
                         if (read_array(value) . size() != 3U)
                             {
                             throw std::runtime_error("A native material color needs three values.");
                             }
-                        scene::material_detail::set_value(
-                                                          result . surface,
-                                                          property,
-                                                          DirectX::XMFLOAT3{
-                                                          read_number(value[0U]),
-                                                          read_number(value[1U]),
-                                                          read_number(value[2U])
-                                                          }
-                                                         );
+                        DirectX::XMFLOAT3 const color{read_number(value[0U]), read_number(value[1U]), read_number(value[2U])};
+                        static_cast <void>(scene::material_detail::set_value(result . surface, property, color));
                         break;
+                        }
                     case MaterialPropertyKind::Toggle:
                         static_cast <void>(scene::material_detail::set_value(result . surface, property, value . get <bool>()));
                         break;
@@ -511,8 +505,7 @@ namespace tajs::assets
             auto const include_textures = [&](Json const & parameters)
                 {
                 MaterialMask present;
-                auto const   material = read_material(parameters, present);
-                for (auto const & binding : material . textures)
+                for (auto const material = read_material(parameters, present); auto const & binding : material . textures)
                     {
                     dependencies . push_back(binding . texture);
                     }

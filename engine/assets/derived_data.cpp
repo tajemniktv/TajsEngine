@@ -100,7 +100,7 @@ namespace tajs::assets
                             }
                         };
                     static Algorithm const algorithm;
-                    valid_ = algorithm . handle && BCryptCreateHash(algorithm . handle, &handle_, nullptr, 0U, nullptr, 0U, 0U) >= 0;
+                    valid_ = algorithm . handle != nullptr && BCryptCreateHash(algorithm . handle, &handle_, nullptr, 0U, nullptr, 0U, 0U) >= 0;
                     if (!valid_)
                         {
                         handle_ = nullptr;
@@ -224,7 +224,7 @@ namespace tajs::assets
                 }
             name . remove_prefix(legacy_prefix . size());
             name . remove_suffix(legacy_suffix . size());
-            return name . size() > 65U && name[64U] == L'-' &&
+            return name . size() > 65U && name . substr(64U) . starts_with(L'-') &&
                    name . substr(0U, 64U) . find_first_not_of(hex) == std::wstring_view::npos && name . substr(65U) . find_first_not_of(digits) == std::wstring_view::npos;
             }
 
@@ -269,7 +269,8 @@ namespace tajs::assets
                 {
                 if (auto const flags = GetFileAttributesW(ancestor . c_str()); flags == INVALID_FILE_ATTRIBUTES)
                     {
-                    if (auto const reason = GetLastError(); reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)
+                    if (auto const reason = GetLastError();
+                        reason != static_cast <DWORD>(ERROR_FILE_NOT_FOUND) && reason != static_cast <DWORD>(ERROR_PATH_NOT_FOUND))
                         {
                         return {};
                         }
@@ -319,11 +320,11 @@ namespace tajs::assets
                     auto const path = directory / L"tajs-ddc.lock";
                     handle_         = CreateFileW(
                                                   path . c_str(),
-                                                  GENERIC_READ | GENERIC_WRITE,
+                                                  static_cast <DWORD>(GENERIC_READ) | static_cast <DWORD>(GENERIC_WRITE),
                                                   0U,
                                                   nullptr,
-                                                  OPEN_ALWAYS,
-                                                  FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
+                                                  static_cast <DWORD>(OPEN_ALWAYS),
+                                                  static_cast <DWORD>(FILE_ATTRIBUTE_NORMAL) | static_cast <DWORD>(FILE_FLAG_OPEN_REPARSE_POINT),
                                                   nullptr
                                                  );
                     if (handle_ == INVALID_HANDLE_VALUE)
@@ -340,7 +341,7 @@ namespace tajs::assets
 
                 ~DirectoryLock()
                     {
-                    if (*this)
+                    if (acquired())
                         {
                         static_cast <void>(CloseHandle(handle_));
                         }
@@ -348,7 +349,7 @@ namespace tajs::assets
 
                 DirectoryLock(DirectoryLock const &)             = delete;
                 DirectoryLock & operator=(DirectoryLock const &) = delete;
-                explicit        operator bool() const { return handle_ != INVALID_HANDLE_VALUE; }
+                [[nodiscard]] bool acquired() const { return handle_ != INVALID_HANDLE_VALUE; }
 
             private:
                 HANDLE handle_ = INVALID_HANDLE_VALUE;
@@ -370,7 +371,7 @@ namespace tajs::assets
             std::error_code          error;
             std::vector <CacheEntry> entries;
             for (auto item = std::filesystem::directory_iterator(directory, error);
-                 !error && item != std::filesystem::directory_iterator{}; item . increment(error))
+                 error . value() == 0 && item != std::filesystem::directory_iterator{}; item . increment(error))
                 {
                 auto const & path = item -> path();
                 if (!managed_product(path . filename() . native()) || !regular_cache_file(path))
@@ -541,8 +542,7 @@ namespace tajs::assets
             {
             std::error_code error;
             auto const      last_access = std::filesystem::last_write_time(path, error);
-            auto const      now         = std::filesystem::file_time_type::clock::now();
-            if (!error && now - last_access >= touch_interval)
+            if (auto const now = std::filesystem::file_time_type::clock::now(); error . value() == 0 && now - last_access >= touch_interval)
                 {
                 std::filesystem::last_write_time(path, now, error);
                 }
@@ -562,9 +562,9 @@ namespace tajs::assets
             std::ifstream input(path, std::ios::binary | std::ios::ate);
             auto const    bytes   = input . tellg();
             auto const    minimum = header_size + product_header . size();
-            auto const    maximum = std::min(location . budget, stream_limit);
-            if (bytes < 0 || static_cast <std::uint64_t>(bytes) < minimum ||
-                static_cast <std::uint64_t>(bytes) > maximum || !input . seekg(0))
+            if (auto const maximum = std::min(location . budget, stream_limit);
+                bytes < 0 || static_cast <std::uint64_t>(bytes) < minimum ||
+                static_cast <std::uint64_t>(bytes) > maximum || input . seekg(0) . fail())
                 {
                 return std::nullopt;
                 }
@@ -576,10 +576,10 @@ namespace tajs::assets
                 }
             std::array < char, magic . size() > signature{};
             Digest expected{};
-            if (!input . read(signature . data(), static_cast <std::streamsize>(signature . size())) || signature != magic ||
-                !input . read(reinterpret_cast <char *>(expected . data()), static_cast <std::streamsize>(expected . size())) ||
-                (!product_header . empty() && !input . read(
-                    reinterpret_cast <char *>(product_header . data()), static_cast <std::streamsize>(product_header . size()))))
+            if (input . read(signature . data(), static_cast <std::streamsize>(signature . size())) . fail() || signature != magic ||
+                input . read(reinterpret_cast <char *>(expected . data()), static_cast <std::streamsize>(expected . size())) . fail() ||
+                (!product_header . empty() && input . read(
+                    reinterpret_cast <char *>(product_header . data()), static_cast <std::streamsize>(product_header . size())) . fail()))
                 {
                 return std::nullopt;
                 }
@@ -591,7 +591,7 @@ namespace tajs::assets
                 {
                 return std::nullopt;
                 }
-            if ((!data . empty() && !input . read(reinterpret_cast <char *>(data . data()), static_cast <std::streamsize>(size))) ||
+            if ((!data . empty() && input . read(reinterpret_cast <char *>(data . data()), static_cast <std::streamsize>(size)) . fail()) ||
                 input . peek() != std::char_traits <char>::eof() || input . bad() ||
                 hash_product(location . key, product_header, data) != expected)
                 {
@@ -633,7 +633,7 @@ namespace tajs::assets
                     return;
                     }
                 DirectoryLock const lock(location . directory);
-                if (!lock || !make_space(location . directory, path, location . budget - bytes))
+                if (!lock . acquired() || !make_space(location . directory, path, location . budget - bytes))
                     {
                     return;
                     }
@@ -692,7 +692,7 @@ namespace tajs::assets
                 {
                 return;
                 }
-            if (DirectoryLock const lock(directory); lock)
+            if (DirectoryLock const lock(directory); lock . acquired())
                 {
                 static_cast <void>(make_space(directory, {}, options . budget_bytes));
                 }
@@ -795,7 +795,7 @@ namespace tajs::assets
             return 0U;
             }
         DirectoryLock const lock(directory);
-        if (!lock)
+        if (!lock . acquired())
             {
             return 0U;
             }

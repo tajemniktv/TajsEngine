@@ -139,7 +139,7 @@ namespace tajs::scene
             mesh_property != static_mesh_properties . end())
             {
             auto & mesh = find_entity(document, edit . entity) . components . static_mesh;
-            if (!mesh)
+            if (!mesh . has_value())
                 {
                 throw std::invalid_argument("Select an entity with a Static Mesh Component.");
                 }
@@ -721,8 +721,8 @@ namespace tajs::scene
                         }
                     if (texture . compression != None)
                         {
-                        auto const [width, height] = platform::texture_image_dimensions(texture . image -> encoded);
-                        if (width % 4U != 0U || height % 4U != 0U)
+                        if (auto const [width, height] = platform::texture_image_dimensions(texture . image -> encoded);
+                            width % 4U != 0U || height % 4U != 0U)
                             {
                             throw std::invalid_argument("Block compression needs width and height divisible by four.");
                             }

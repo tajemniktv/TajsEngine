@@ -176,7 +176,8 @@ namespace tajs::assets
                     }
                 else if (active . test(i))
                     {
-                    scene::material_detail::set_value(validated, property, scene::material_property_value(material . surface, property));
+                    auto const value = scene::material_property_value(material . surface, property);
+                    static_cast <void>(scene::material_detail::set_value(validated, property, value));
                     }
                 }
             }
@@ -868,7 +869,7 @@ namespace tajs::assets
     bool AssetDatabase::set_material_parameter(
             AssetId const                    id,
             std::string_view const           property_name,
-            std::optional <std::string_view> value
+            std::optional <std::string_view> const & value
             )
         {
         auto const property = find_property(property_name);
@@ -895,9 +896,9 @@ namespace tajs::assets
             auto replacement = *instance;
             if (value)
                 {
-                auto const next    = scene::parse_material_parameter(property, *value);
-                bool const changed = scene::material_detail::set_value(replacement . overrides . surface, property, next);
-                if (!changed && replacement . overridden . test(slot))
+                auto const next = scene::parse_material_parameter(property, *value);
+                if (bool const changed = scene::material_detail::set_value(replacement . overrides . surface, property, next);
+                    !changed && replacement . overridden . test(slot))
                     {
                     return false;
                     }
@@ -923,7 +924,7 @@ namespace tajs::assets
     void AssetDatabase::set_material_texture(
             AssetId const                       id,
             std::string_view const              property_name,
-            std::optional <AssetTextureBinding> binding
+            std::optional <AssetTextureBinding> const & binding
             )
         {
         auto const slot = static_cast <std::size_t>(find_property(property_name));
@@ -946,7 +947,7 @@ namespace tajs::assets
         else if (auto const * instance = record . get <MaterialInstanceAsset>())
             {
             if (instance -> overridden . test(slot) == binding . has_value() &&
-                (!binding || instance -> overrides . textures[slot - first_texture] == assignment))
+                (!binding . has_value() || instance -> overrides . textures[slot - first_texture] == assignment))
                 {
                 return;
                 }
@@ -1000,11 +1001,8 @@ namespace tajs::assets
                 else
                     {
                     auto const property = static_cast <MaterialProperty>(i);
-                    scene::material_detail::set_value(
-                                                      effective . surface,
-                                                      property,
-                                                      scene::material_property_value(instance . overrides . surface, property)
-                                                     );
+                    auto const value = scene::material_property_value(instance . overrides . surface, property);
+                    static_cast <void>(scene::material_detail::set_value(effective . surface, property, value));
                     }
                 }
             }
@@ -1080,7 +1078,7 @@ namespace tajs::assets
 
                 void raw(void const * data, std::size_t const size)
                     {
-                    if (size != 0U && !stream_ . write(static_cast <char const *>(data), static_cast <std::streamsize>(size)))
+                    if (size != 0U && stream_ . write(static_cast <char const *>(data), static_cast <std::streamsize>(size)) . fail())
                         {
                         throw std::runtime_error("Could not write the static mesh bulk data.");
                         }
@@ -1142,7 +1140,7 @@ namespace tajs::assets
 
                 void raw(void * data, std::size_t const size)
                     {
-                    if (size > remaining_ || (size != 0U && !stream_ . read(static_cast <char *>(data), static_cast <std::streamsize>(size))))
+                    if (size > remaining_ || (size != 0U && stream_ . read(static_cast <char *>(data), static_cast <std::streamsize>(size)) . fail()))
                         {
                         throw std::runtime_error("The static mesh bulk data is truncated.");
                         }

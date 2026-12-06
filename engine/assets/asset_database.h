@@ -227,8 +227,8 @@ namespace tajs::assets
             [[nodiscard]] std::vector <AssetId> references_to(AssetId id) const;
 
             // Missing values reset the instance override, or restore the engine default on a material.
-            bool                 set_material_parameter(AssetId id, std::string_view property, std::optional <std::string_view> value);
-            void                 set_material_texture(AssetId id, std::string_view property, std::optional <AssetTextureBinding> binding);
+            bool                 set_material_parameter(AssetId id, std::string_view property_name, std::optional <std::string_view> const & value);
+            void                 set_material_texture(AssetId id, std::string_view property_name, std::optional <AssetTextureBinding> const & binding);
             [[nodiscard]] TextureBinding       resolve_texture_binding(AssetTextureBinding const & binding) const;
             [[nodiscard]] SurfaceMaterial      resolve_material(AssetId id) const;
             [[nodiscard]] MaterialAsset        resolve_authored_material(AssetId id) const;

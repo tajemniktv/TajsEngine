@@ -31,7 +31,7 @@ namespace tajs::scene
                 throw std::runtime_error("Cannot read native document: " + path . string());
                 }
             std::string text(static_cast <std::size_t>(end), '\0');
-            if (!input . seekg(0) || !input . read(text . data(), static_cast <std::streamsize>(text . size())) ||
+            if (input . seekg(0) . fail() || input . read(text . data(), static_cast <std::streamsize>(text . size())) . fail() ||
                 input . peek() != std::char_traits <char>::eof() || input . bad())
                 {
                 throw std::runtime_error("Native document changed while reading: " + path . string());

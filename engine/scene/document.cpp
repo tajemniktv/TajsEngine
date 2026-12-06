@@ -159,8 +159,7 @@ namespace tajs::scene
             {
             throw std::invalid_argument("Unknown light component type.");
             }
-        auto const & [red, green, blue] = light . color;
-        for (auto const channel : {red, green, blue})
+        for (auto const & [red, green, blue] = light . color; auto const channel : {red, green, blue})
             {
             if (!std::isfinite(channel) || channel < 0.0F || channel > 1.0F)
                 {

@@ -36,7 +36,7 @@ namespace tajs::assets
     void set_derived_data_setting(
             DerivedDataPreferences &           preferences,
             DerivedDataSetting const &         setting,
-            std::optional <core::SettingValue> value
+            std::optional <core::SettingValue> const & value
             );
     LoadedDerivedDataPreferences load_derived_data_preferences(std::filesystem::path const & path = {});
     void save_derived_data_preferences(DerivedDataPreferences const & preferences, std::filesystem::path const & path = {});

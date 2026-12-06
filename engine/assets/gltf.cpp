@@ -40,7 +40,7 @@ namespace tajs::assets
         Bytes read_bytes(std::filesystem::path const & path, std::size_t const limit)
             {
             std::ifstream input(path, std::ios::binary | std::ios::ate);
-            if (!input)
+            if (input . fail())
                 {
                 throw std::runtime_error("Could not open glTF source or a referenced local file: " + utf8_path(path));
                 }
@@ -50,8 +50,8 @@ namespace tajs::assets
                 throw std::runtime_error("A glTF file exceeds the importer payload limit.");
                 }
             Bytes bytes(static_cast <std::size_t>(size));
-            if (!input . seekg(0) ||
-                !input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) ||
+            if (input . seekg(0) . fail() ||
+                input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) . fail() ||
                 input . peek() != std::char_traits <char>::eof() || input . bad())
                 {
                 throw std::runtime_error("Could not read glTF source or a referenced local file.");
@@ -404,7 +404,7 @@ namespace tajs::assets
             result . buffer_view    = view;
             result . type           = type;
             result . component_type = component;
-            result . normalized     = normalized;
+            result . normalized     = normalized ? 1 : 0;
             result . offset         = offset;
             result . count          = count;
             result . stride         = cgltf_calc_size(type, component);
@@ -415,7 +415,7 @@ namespace tajs::assets
             {
             std::vector <std::uint32_t> indices(accessor . count);
             auto                        base = accessor;
-            base . is_sparse                 = false;
+            base . is_sparse                 = 0;
             if (base . buffer_view != nullptr && cgltf_accessor_unpack_indices(&base, indices . data(), sizeof(std::uint32_t), indices . size()) !=
                 indices . size())
                 {
@@ -463,7 +463,7 @@ namespace tajs::assets
             auto const          components = cgltf_num_components(type);
             std::vector <float> values(count * components);
             auto                base = accessor;
-            base . is_sparse         = false;
+            base . is_sparse         = 0;
             if (cgltf_accessor_unpack_floats(&base, values . data(), values . size()) != values . size())
                 {
                 throw std::runtime_error("Could not decode a glTF vertex attribute.");
@@ -495,7 +495,11 @@ namespace tajs::assets
                         {
                         throw std::runtime_error("Invalid glTF sparse accessor offsets.");
                         }
-                    std::copy_n(replacements . data() + index * components, components, values . data() + offsets[index] * components);
+                    static_cast <void>(std::copy_n(
+                        replacements . data() + index * components,
+                        components,
+                        values . data() + offsets[index] * components
+                    ));
                     }
                 }
             if (!std::ranges::all_of(values, [](float const value) { return std::isfinite(value); }))
@@ -581,8 +585,8 @@ namespace tajs::assets
                             material . metallic,
                             material . occlusion_strength
                             };
-                    std::array const emission{material . emission . x, material . emission . y, material . emission . z};
-                    if (!std::ranges::all_of(unit_values, [](float const x) { return x >= 0.0F && x <= 1.0F; }) ||
+                    if (std::array const emission{material . emission . x, material . emission . y, material . emission . z};
+                        !std::ranges::all_of(unit_values, [](float const x) { return x >= 0.0F && x <= 1.0F; }) ||
                         !std::ranges::all_of(emission, [](float const x) { return std::isfinite(x) && x >= 0.0F; }) ||
                         !std::isfinite(material . normal_scale) || !std::isfinite(material . alpha_cutoff) || material . alpha_cutoff < 0.0F)
                         {
@@ -689,8 +693,8 @@ namespace tajs::assets
                             material . thickness_m,
                             material . dispersion
                             };
-                    float const ior = material . index_of_refraction;
-                    if (!std::ranges::all_of(normalized, [](float const x) { return x >= 0.0F && x <= 1.0F; }) ||
+                    if (float const ior = material . index_of_refraction;
+                        !std::ranges::all_of(normalized, [](float const x) { return x >= 0.0F && x <= 1.0F; }) ||
                         !std::ranges::all_of(positive, [](float const x) { return std::isfinite(x) && x >= 0.0F; }) ||
                         !std::isfinite(ior) || (ior != 0.0F && ior < 1.0F) || !std::isfinite(material . coat_normal_scale))
                         {
@@ -701,7 +705,7 @@ namespace tajs::assets
                 std::shared_ptr <ImageAsset const> image(cgltf_image const & source)
                     {
                     auto & entry = images_[cgltf_image_index(&data_, &source)];
-                    if (!entry)
+                    if (entry == nullptr)
                         {
                         auto value = std::make_shared <ImageAsset>();
                         if (source . uri != nullptr && source . buffer_view == nullptr)
@@ -726,8 +730,8 @@ namespace tajs::assets
                                                   jpeg,
                                                   value -> encoded | std::views::take(jpeg . size())
                                                  );
-                        std::string_view const mime = source . mime_type != nullptr ? source . mime_type : "";
-                        if ((!is_png && !is_jpeg) || (!mime . empty() && !((is_png && mime == "image/png") ||
+                        if (std::string_view const mime = source . mime_type != nullptr ? source . mime_type : "";
+                            (!is_png && !is_jpeg) || (!mime . empty() && !((is_png && mime == "image/png") ||
                                                                            (is_jpeg && mime == "image/jpeg"))))
                             {
                             throw std::runtime_error("Only matching core PNG and JPEG glTF images are supported.");
@@ -904,8 +908,8 @@ namespace tajs::assets
                     throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
                     }
                 }
-            auto const index_count = primitive . indices != nullptr ? primitive . indices -> count : vertex_count;
-            if (index_count < 3U || index_count % 3U != 0U || index_count > max_indices)
+            if (auto const index_count = primitive . indices != nullptr ? primitive . indices -> count : vertex_count;
+                index_count < 3U || index_count % 3U != 0U || index_count > max_indices)
                 {
                 throw std::runtime_error("A glTF triangle primitive needs a nonempty, complete index stream.");
                 }
@@ -1060,7 +1064,7 @@ namespace tajs::assets
                     {
                     ++counts[name];
                     }
-                result . push_back({std::move(name), {}});
+                result . push_back({.name = std::move(name), .key = {}});
                 }
             for (std::size_t i = 0U; i < result . size(); ++i)
                 {
@@ -1188,8 +1192,8 @@ namespace tajs::assets
                 XMStoreFloat4x4(&imported . transform, converted);
                 if (node -> mesh != nullptr)
                     {
-                    float const determinant = XMVectorGetX(XMMatrixDeterminant(transform));
-                    if (!std::isfinite(determinant) || determinant == 0.0F)
+                    if (float const determinant = XMVectorGetX(XMMatrixDeterminant(transform));
+                        !std::isfinite(determinant) || determinant == 0.0F)
                         {
                         throw std::runtime_error("An imported glTF mesh has a singular transform.");
                         }
@@ -1213,8 +1217,7 @@ namespace tajs::assets
                     for (std::size_t index = 0U; index < node -> mesh -> primitives_count; ++index)
                         {
                         auto const mesh_index = base + index;
-                        auto &     mesh       = result . meshes[mesh_index];
-                        if (!mesh)
+                        if (auto & mesh = result . meshes[mesh_index]; mesh == nullptr)
                             {
                             auto const & source_primitive = node -> mesh -> primitives[index];
                             auto const   [surface, fresh] = surfaces . try_emplace(source_primitive . material);

@@ -90,7 +90,7 @@ namespace tajs::assets
                 return attributes;
                 }
             DWORD const error = GetLastError();
-            if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+            if (error == static_cast <DWORD>(ERROR_FILE_NOT_FOUND) || error == static_cast <DWORD>(ERROR_PATH_NOT_FOUND))
                 {
                 return INVALID_FILE_ATTRIBUTES;
                 }
@@ -133,9 +133,9 @@ namespace tajs::assets
                     {
                     throw std::invalid_argument("Invalid project path component: " + path_text(part));
                     }
-                current                /= part;
-                DWORD const attributes = file_attributes(current);
-                if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
+                current /= part;
+                if (DWORD const attributes = file_attributes(current);
+                    attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                     {
                     throw std::invalid_argument("Project authoring paths must not traverse links or junctions: " + path_text(current));
                     }
@@ -221,7 +221,7 @@ namespace tajs::assets
                         file_error("Open project authoring lock", root, GetLastError());
                         }
                     if (DWORD const acquired = WaitForSingleObject(handle_, INFINITE);
-                        acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
+                        acquired != static_cast <DWORD>(WAIT_OBJECT_0) && acquired != static_cast <DWORD>(WAIT_ABANDONED))
                         {
                         DWORD const error = GetLastError();
                         static_cast <void>(CloseHandle(handle_));
@@ -245,7 +245,7 @@ namespace tajs::assets
         std::string read_text(fs::path const & path)
             {
             std::ifstream file(path, std::ios::binary | std::ios::ate);
-            if (!file)
+            if (file . fail())
                 {
                 throw std::runtime_error("Could not open " + path_text(path));
                 }
@@ -255,7 +255,7 @@ namespace tajs::assets
                 throw std::runtime_error("Could not read the file size of " + path_text(path));
                 }
             std::string text(static_cast <std::size_t>(size), '\0');
-            if (!file . seekg(0) || !file . read(text . data(), static_cast <std::streamsize>(text . size())) ||
+            if (file . seekg(0) . fail() || file . read(text . data(), static_cast <std::streamsize>(text . size())) . fail() ||
                 file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Could not read the complete file: " + path_text(path));
@@ -318,7 +318,7 @@ namespace tajs::assets
         std::vector <FileEdit> read_journal(fs::path const & root, fs::path const & journal)
             {
             std::istringstream contents(read_text(journal));
-            if (std::string signature; !std::getline(contents, signature) || signature != "tajs_native_transaction 1")
+            if (std::string signature; std::getline(contents, signature) . fail() || signature != "tajs_native_transaction 1")
                 {
                 throw std::runtime_error("Invalid native project transaction journal.");
                 }
@@ -328,7 +328,7 @@ namespace tajs::assets
                 {
                 std::istringstream fields(line);
                 std::string        previous, destination;
-                if (contents . eof() || !(fields >> std::quoted(previous) >> std::quoted(destination)) ||
+                if (contents . eof() || (fields >> std::quoted(previous) >> std::quoted(destination)) . fail() ||
                     (previous . empty() && destination . empty()) || !(fields >> std::ws) . eof())
                     {
                     throw std::runtime_error("Invalid native project transaction operation.");
@@ -712,9 +712,8 @@ namespace tajs::assets
 
     void NativeAssetStore::check_unchanged(AssetId const id, std::uint64_t const expected_revision) const
         {
-        auto const & entry  = require(id, expected_revision);
-        auto const   opened = opened_fingerprints_ . find(id);
-        if (opened == opened_fingerprints_ . end() ||
+        auto const & entry = require(id, expected_revision);
+        if (auto const opened = opened_fingerprints_ . find(id); opened == opened_fingerprints_ . end() ||
             opened -> second != opened_manifest_fingerprint(fingerprints_ . at(id), entry . path))
             {
             throw std::runtime_error("The native asset changed since it was opened. Reload it before editing: " + path_text(entry . path));
@@ -943,9 +942,9 @@ namespace tajs::assets
                         {
                         throw std::invalid_argument("Asset folders must be relative to a content root.");
                         }
-                    destination       = content_roots_ . front() / record . folder / asset_filename(record . name);
-                    auto const within = relative_to(destination . lexically_normal() . make_preferred(), content_roots_ . front());
-                    if (!within . has_value() || within -> empty())
+                    destination = content_roots_ . front() / record . folder / asset_filename(record . name);
+                    if (auto const within = relative_to(destination . lexically_normal() . make_preferred(), content_roots_ . front());
+                        !within . has_value() || within -> empty())
                         {
                         throw std::invalid_argument("The asset folder is outside its content root.");
                         }
@@ -967,8 +966,8 @@ namespace tajs::assets
                 {
                 for (auto const id : references_to(record . id))
                     {
-                    auto const kind = require(id) . metadata . kind;
-                    if (!removed . contains(id) && (kind == AssetKind::Material || kind == AssetKind::MaterialInstance))
+                    if (auto const kind = require(id) . metadata . kind;
+                        !removed . contains(id) && (kind == AssetKind::Material || kind == AssetKind::MaterialInstance))
                         {
                         validate . push_back(id);
                         }
