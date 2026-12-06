@@ -35,14 +35,14 @@ namespace tajs::editor
         std::optional <XMFLOAT2> project(FXMVECTOR world, FXMMATRIX view_projection, XMFLOAT2 viewport)
             {
             XMFLOAT4 clip;
-            XMStoreFloat4(&clip, XMVector4Transform(XMVectorSetW(world, 1), view_projection));
-            if (!(clip . w > 0 && clip . z >= 0 && clip . z <= clip . w))
+            XMStoreFloat4(&clip, XMVector4Transform(XMVectorSetW(world, 1.0F), view_projection));
+            if (!(clip . w > 0.0F && clip . z >= 0.0F && clip . z <= clip . w))
                 {
                 return std::nullopt;
                 }
             const XMFLOAT2 pixel{
-                    (clip . x / clip . w + 1) * viewport . x * 0.5f - 0.5f,
-                    (1 - clip . y / clip . w) * viewport . y * 0.5f - 0.5f
+                    (clip . x / clip . w + 1.0F) * viewport . x * 0.5f - 0.5f,
+                    (1.0F - clip . y / clip . w) * viewport . y * 0.5f - 0.5f
                     };
             return std::isfinite(pixel . x) && std::isfinite(pixel . y) ? std::optional{pixel} : std::nullopt;
             }
@@ -58,7 +58,7 @@ namespace tajs::editor
                     {
                     const auto clip = [&](XMFLOAT2 p)
                         {
-                        return XMFLOAT2{2 * (p . x + 0.5f) / viewport_ . x - 1, 1 - 2 * (p . y + 0.5f) / viewport_ . y};
+                        return XMFLOAT2{2.0F * (p . x + 0.5f) / viewport_ . x - 1.0F, 1.0F - 2.0F * (p . y + 0.5f) / viewport_ . y};
                         };
                     triangles_ . push_back({{clip(a), clip(b), clip(c)}, color});
                     }
@@ -90,19 +90,19 @@ namespace tajs::editor
                     const float x = center . x, y = center . y;
                     switch (axis)
                         {
-                        case 0:
-                            stroke({x - 3, y - 4}, {x + 3, y + 4}, radius, color);
-                            stroke({x + 3, y - 4}, {x - 3, y + 4}, radius, color);
+                        case 0U:
+                            stroke({x - 3.0F, y - 4.0F}, {x + 3.0F, y + 4.0F}, radius, color);
+                            stroke({x + 3.0F, y - 4.0F}, {x - 3.0F, y + 4.0F}, radius, color);
                             break;
-                        case 1:
-                            stroke({x - 3, y - 4}, {x, y}, radius, color);
-                            stroke({x + 3, y - 4}, {x, y}, radius, color);
-                            stroke({x, y}, {x, y + 4}, radius, color);
+                        case 1U:
+                            stroke({x - 3.0F, y - 4.0F}, {x, y}, radius, color);
+                            stroke({x + 3.0F, y - 4.0F}, {x, y}, radius, color);
+                            stroke({x, y}, {x, y + 4.0F}, radius, color);
                             break;
-                        case 2:
-                            stroke({x - 3, y - 4}, {x + 3, y - 4}, radius, color);
-                            stroke({x + 3, y - 4}, {x - 3, y + 4}, radius, color);
-                            stroke({x - 3, y + 4}, {x + 3, y + 4}, radius, color);
+                        case 2U:
+                            stroke({x - 3.0F, y - 4.0F}, {x + 3.0F, y - 4.0F}, radius, color);
+                            stroke({x + 3.0F, y - 4.0F}, {x - 3.0F, y + 4.0F}, radius, color);
+                            stroke({x - 3.0F, y + 4.0F}, {x + 3.0F, y + 4.0F}, radius, color);
                             break;
                         }
                     }
@@ -145,7 +145,7 @@ namespace tajs::editor
             bool                  use_local_axes
             )
         {
-        if (viewport . x <= 0 || viewport . y <= 0)
+        if (viewport . x <= 0.0F || viewport . y <= 0.0F)
             {
             return std::nullopt;
             }
@@ -158,22 +158,22 @@ namespace tajs::editor
             return std::nullopt;
             }
         const auto     depth = XMVectorGetZ(XMVector4Transform(world . r[3], view));
-        const float    size  = (2 * depth / (viewport . y * XMVectorGetY(projection . r[1]))) * axis_pixels;
+        const float    size  = (2.0F * depth / (viewport . y * XMVectorGetY(projection . r[1]))) * axis_pixels;
         TransformGizmo result{};
         XMStoreFloat3(&result . origin, world . r[3]);
         result . center = *center;
         result . span_m = size;
         const auto axes = use_local_axes ? scene::transform_orientation(world) : XMMatrixIdentity();
-        for (unsigned axis = 0; axis < result . axes . size(); ++axis)
+        for (unsigned axis = 0U; axis < result . axes . size(); ++axis)
             {
             const auto direction = axes . r[axis];
             auto &     handle    = result . axes[axis];
             XMStoreFloat3(&handle . direction, direction);
             if (tool == TransformTool::Rotate)
                 {
-                const auto u = axes . r[(axis + 1) % 3] * size;
-                const auto v = axes . r[(axis + 2) % 3] * size;
-                for (unsigned i = 0; i < handle . ring . size(); ++i)
+                const auto u = axes . r[(axis + 1U) % 3U] * size;
+                const auto v = axes . r[(axis + 2U) % 3U] * size;
+                for (unsigned i = 0U; i < handle . ring . size(); ++i)
                     {
                     const float angle = XM_2PI * static_cast <float>(i) / static_cast <float>(handle . ring . size());
                     handle . ring[i]  = project(world . r[3] + u * std::cos(angle) + v * std::sin(angle), view_projection, viewport);
@@ -213,7 +213,7 @@ namespace tajs::editor
         std::optional <unsigned> picked;
         float                    nearest = hit_radius;
         const auto               delta   = difference(pixel, gizmo . center);
-        for (unsigned axis = 0; axis < gizmo . axes . size(); ++axis)
+        for (unsigned axis = 0U; axis < gizmo . axes . size(); ++axis)
             {
             if (const auto tip = gizmo . axes[axis] . tip)
                 {
@@ -222,7 +222,7 @@ namespace tajs::editor
                 const float fraction = std::clamp(
                                                   (line . x * delta . x + line . y * delta . y) / (length * length),
                                                   0.0f,
-                                                  1 + label_offset / length
+                                                  1.0F + label_offset / length
                                                  );
                 const float distance = std::hypot(delta . x - line . x * fraction, delta . y - line . y * fraction);
                 if (distance <= nearest)
@@ -276,13 +276,13 @@ namespace tajs::editor
             return std::nullopt;
         std::optional <RotationDrag> closest;
         float                        nearest = hit_radius;
-        for (unsigned axis = 0; axis < gizmo . axes . size(); ++axis)
+        for (unsigned axis = 0U; axis < gizmo . axes . size(); ++axis)
             {
             const auto & handle = gizmo . axes[axis];
-            for (std::size_t i = 0; i < handle . ring . size(); ++i)
+            for (std::size_t i = 0ULL; i < handle . ring . size(); ++i)
                 {
                 const auto a = handle . ring[i];
-                const auto b = handle . ring[(i + 1) % handle . ring . size()];
+                const auto b = handle . ring[(i + 1ULL) % handle . ring . size()];
                 if (!a || !b)
                     continue;
                 const auto edge = difference(*b, *a);
@@ -347,7 +347,7 @@ namespace tajs::editor
             )
         {
         GizmoDrawing shape(viewport, triangles);
-        for (unsigned axis = 0; axis < gizmo . axes . size(); ++axis)
+        for (unsigned axis = 0U; axis < gizmo . axes . size(); ++axis)
             {
             if (active_axis && *active_axis != axis)
                 continue;
@@ -355,9 +355,9 @@ namespace tajs::editor
             if (tool == TransformTool::Rotate)
                 {
                 const auto & ring = gizmo . axes[axis] . ring;
-                for (std::size_t i = 0; i < ring . size(); ++i)
+                for (std::size_t i = 0ULL; i < ring . size(); ++i)
                     {
-                    if (const auto next = ring[(i + 1) % ring . size()]; ring[i] && next)
+                    if (const auto next = ring[(i + 1ULL) % ring . size()]; ring[i] && next)
                         {
                         shape . stroke(*ring[i], *next, 2.7f, outline);
                         shape . stroke(*ring[i], *next, 1.3f, color);
@@ -375,25 +375,25 @@ namespace tajs::editor
             const auto     stem_end   = offset(tip, along, -8);
             const auto     arrow_base = offset(tip, along, -11);
             const auto     label      = offset(tip, along, label_offset);
-            shape . stroke(gizmo . center, stem_end, 3, outline);
+            shape . stroke(gizmo . center, stem_end, 3.0F, outline);
             shape . stroke(gizmo . center, stem_end, 1.5f, color);
             if (tool == TransformTool::Scale)
                 {
-                shape . diamond(tip, 7, outline);
-                shape . diamond(tip, 5, color);
+                shape . diamond(tip, 7.0F, outline);
+                shape . diamond(tip, 5.0F, color);
                 }
             else
                 {
-                shape . triangle(offset(tip, along, 2), offset(arrow_base, normal, -6), offset(arrow_base, normal, 6), outline);
-                shape . triangle(tip, offset(arrow_base, normal, -4), offset(arrow_base, normal, 4), color);
+                shape . triangle(offset(tip, along, 2.0F), offset(arrow_base, normal, -6), offset(arrow_base, normal, 6.0F), outline);
+                shape . triangle(tip, offset(arrow_base, normal, -4), offset(arrow_base, normal, 4.0F), color);
                 }
-            shape . axis_label(axis, label, 2, outline);
+            shape . axis_label(axis, label, 2.0F, outline);
             shape . axis_label(axis, label, 0.85f, color);
             }
         if (tool != TransformTool::Rotate)
             {
-            shape . diamond(gizmo . center, 6, outline);
-            shape . diamond(gizmo . center, 4, center_color);
+            shape . diamond(gizmo . center, 6.0F, outline);
+            shape . diamond(gizmo . center, 4.0F, center_color);
             }
         }
 
@@ -403,17 +403,17 @@ namespace tajs::editor
             std::vector <renderer::OverlayTriangle> & triangles
             )
         {
-        if (viewport . x < 95 || viewport . y < 95)
+        if (viewport . x < 95.0F || viewport . y < 95.0F)
             {
             return;
             }
         constexpr std::array     colors{0xffa197efu, 0xffacdcb1u, 0xffe9bbabu};
         constexpr float          extent = 26;
-        const XMFLOAT2           center{41, viewport . y - 41};
+        const XMFLOAT2           center{41.0F, viewport . y - 41.0F};
         const auto               orientation = camera . view();
         GizmoDrawing             shape(viewport, triangles);
         std::optional <unsigned> depth_axis;
-        for (unsigned axis = 0; axis < colors . size(); ++axis)
+        for (unsigned axis = 0U; axis < colors . size(); ++axis)
             {
             const auto     direction = orientation . r[axis];
             const XMFLOAT2 projected{XMVectorGetX(direction), -XMVectorGetY(direction)};
@@ -424,18 +424,18 @@ namespace tajs::editor
                 continue;
                 }
             const auto tip     = offset(center, projected, extent);
-            const auto caption = offset(tip, projected, 9 / length);
-            shape . stroke(center, tip, 2, outline);
+            const auto caption = offset(tip, projected, 9.0F / length);
+            shape . stroke(center, tip, 2.0F, outline);
             shape . stroke(center, tip, 0.9f, colors[axis]);
             shape . diamond(tip, 2.8f, colors[axis]);
             shape . axis_label(axis, caption, 1.8f, outline);
             shape . axis_label(axis, caption, 0.8f, colors[axis]);
             }
-        shape . diamond(center, 3, outline);
+        shape . diamond(center, 3.0F, outline);
         shape . diamond(center, 1.7f, depth_axis ? colors[*depth_axis] : 0xffd3c8b8u);
         if (depth_axis)
             {
-            const XMFLOAT2 caption{center . x - 10, center . y + 10};
+            const XMFLOAT2 caption{center . x - 10.0F, center . y + 10.0F};
             shape . axis_label(*depth_axis, caption, 1.8f, outline);
             shape . axis_label(*depth_axis, caption, 0.8f, colors[*depth_axis]);
             }

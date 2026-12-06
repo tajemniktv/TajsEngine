@@ -54,8 +54,8 @@ namespace tajs::editor
                                                                      "splitter"
                                                                      }
                                                                     );
-        static_assert(action_names . size() == static_cast <std::size_t>(ui::Action::ScrollIntoView) + 1);
-        static_assert(role_names . size() == static_cast <std::size_t>(ui::Role::Splitter) + 1);
+        static_assert(action_names . size() == static_cast <std::size_t>(ui::Action::ScrollIntoView) + 1ULL);
+        static_assert(role_names . size() == static_cast <std::size_t>(ui::Role::Splitter) + 1ULL);
 
         std::string_view role_name(ui::Role role) { return role_names[static_cast <std::size_t>(role)]; }
         std::string_view action_name(ui::Action action) { return action_names[static_cast <std::size_t>(action)]; }
@@ -101,13 +101,13 @@ namespace tajs::editor
                 throw std::runtime_error("Text is too long.");
                 }
             const int units = static_cast <int>(wide . size());
-            const int size  = WideCharToMultiByte(CP_UTF8, 0, wide . data(), units, nullptr, 0, nullptr, nullptr);
+            const int size  = WideCharToMultiByte(CP_UTF8, 0UL, wide . data(), units, nullptr, 0, nullptr, nullptr);
             if (size == 0)
                 {
                 throw std::runtime_error("Could not encode editor text as UTF-8.");
                 }
             std::string text(static_cast <std::size_t>(size), '\0');
-            if (WideCharToMultiByte(CP_UTF8, 0, wide . data(), units, text . data(), size, nullptr, nullptr) != size)
+            if (WideCharToMultiByte(CP_UTF8, 0UL, wide . data(), units, text . data(), size, nullptr, nullptr) != size)
                 throw std::runtime_error("Could not encode editor text as UTF-8.");
             return text;
             }
@@ -199,7 +199,7 @@ namespace tajs::editor
 
         std::optional <std::uint64_t> unsigned_number(std::string_view text)
             {
-            std::uint64_t value  = 0;
+            std::uint64_t value  = 0ULL;
             const auto    result = std::from_chars(text . data(), text . data() + text . size(), value);
             return result . ec == std::errc{} && result . ptr == text . data() + text . size() ? std::optional{value} : std::nullopt;
             }
@@ -227,12 +227,12 @@ namespace tajs::editor
             while (true)
                 {
                 const auto separator = line . find('\t');
-                fields . emplace_back(line . substr(0, separator));
+                fields . emplace_back(line . substr(0ULL, separator));
                 if (separator == std::string_view::npos)
                     {
                     return fields;
                     }
-                line . remove_prefix(separator + 1);
+                line . remove_prefix(separator + 1ULL);
                 }
             }
         } // namespace
@@ -249,27 +249,27 @@ namespace tajs::editor
             std::size_t      max_fields;
             };
         constexpr std::array syntax{
-                Syntax{"snapshot", Operation::Snapshot, 1, 2},
-                Syntax{"perform", Operation::Perform, 3, 4},
-                Syntax{"assert", Operation::Assert, 4, 4},
-                Syntax{"assert-missing", Operation::AssertMissing, 2, 2},
-                Syntax{"remember", Operation::Remember, 3, 3},
-                Syntax{"assert-state", Operation::AssertState, 4, 4},
-                Syntax{"wait", Operation::Wait, 2, 2}
+                Syntax{"snapshot", Operation::Snapshot, 1ULL, 2ULL},
+                Syntax{"perform", Operation::Perform, 3ULL, 4ULL},
+                Syntax{"assert", Operation::Assert, 4ULL, 4ULL},
+                Syntax{"assert-missing", Operation::AssertMissing, 2ULL, 2ULL},
+                Syntax{"remember", Operation::Remember, 3ULL, 3ULL},
+                Syntax{"assert-state", Operation::AssertState, 4ULL, 4ULL},
+                Syntax{"wait", Operation::Wait, 2ULL, 2ULL}
                 };
         std::ifstream input(path, std::ios::binary);
         if (!input)
             {
-            fail(0, "Could not open script.");
+            fail(0ULL, "Could not open script.");
             }
-        std::size_t line_number = 0;
+        std::size_t line_number = 0ULL;
         std::string line;
         while (std::getline(input, line))
             {
             ++line_number;
-            if (line_number == 1 && line . starts_with("\xef\xbb\xbf"))
+            if (line_number == 1ULL && line . starts_with("\xef\xbb\xbf"))
                 {
-                line . erase(0, 3);
+                line . erase(0ULL, 3ULL);
                 }
             if (line . ends_with('\r'))
                 {
@@ -305,7 +305,7 @@ namespace tajs::editor
             }
         if (commands_ . empty())
             {
-            fail(0, "Script contains no commands.");
+            fail(0ULL, "Script contains no commands.");
             }
         }
 
@@ -339,7 +339,7 @@ namespace tajs::editor
             {
             case Operation::Snapshot:
                 {
-                auto       details = std::format(R"(,"label":{},"nodes":[)", json_quote(fields . size() == 2 ? fields[1] : ""));
+                auto       details = std::format(R"(,"label":{},"nodes":[)", json_quote(fields . size() == 2ULL ? fields[1ULL] : ""));
                 const auto nodes   = tree . semantics();
                 bool       first   = true;
                 for (const auto & node : nodes)
@@ -356,15 +356,15 @@ namespace tajs::editor
                 }
             case Operation::Perform:
                 {
-                const auto action = action_from_name(fields[2]);
+                const auto action = action_from_name(fields[2ULL]);
                 if (!action)
                     {
-                    fail(command . line, std::format("Unknown action {}.", json_quote(fields[2])));
+                    fail(command . line, std::format("Unknown action {}.", json_quote(fields[2ULL])));
                     }
-                const std::string_view argument = fields . size() == 4 ? fields[3] : std::string_view{};
-                if (!tree . perform(fields[1], *action, wide_text(argument)))
+                const std::string_view argument = fields . size() == 4ULL ? fields[3ULL] : std::string_view{};
+                if (!tree . perform(fields[1ULL], *action, wide_text(argument)))
                     {
-                    fail(command . line, std::format("Widget {} rejected {}.", json_quote(fields[1]), action_name(*action)));
+                    fail(command . line, std::format("Widget {} rejected {}.", json_quote(fields[1ULL]), action_name(*action)));
                     }
                 report(
                        "perform",
@@ -372,8 +372,8 @@ namespace tajs::editor
                        state,
                        std::format(
                                    R"(,"id":{},"action":{},"value":{})",
-                                   json_quote(fields[1]),
-                                   json_quote(fields[2]),
+                                   json_quote(fields[1ULL]),
+                                   json_quote(fields[2ULL]),
                                    json_quote(argument)
                                   )
                       );
@@ -383,35 +383,35 @@ namespace tajs::editor
             case Operation::AssertMissing:
                 {
                 const auto nodes  = tree . semantics();
-                const auto widget = std::ranges::find(nodes, fields[1], &ui::SemanticNode::id);
+                const auto widget = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
                 if (command . operation == Operation::AssertMissing)
                     {
                     if (widget != nodes . end())
                         {
-                        fail(command . line, std::format("Widget {} is still present.", json_quote(fields[1])));
+                        fail(command . line, std::format("Widget {} is still present.", json_quote(fields[1ULL])));
                         }
-                    report("assert-missing", command, state, std::format(R"(,"id":{})", json_quote(fields[1])));
+                    report("assert-missing", command, state, std::format(R"(,"id":{})", json_quote(fields[1ULL])));
                     break;
                     }
                 if (widget == nodes . end())
                     {
-                    fail(command . line, std::format("Widget {} is missing.", json_quote(fields[1])));
+                    fail(command . line, std::format("Widget {} is missing.", json_quote(fields[1ULL])));
                     }
-                const auto actual = field_value(*widget, fields[2]);
+                const auto actual = field_value(*widget, fields[2ULL]);
                 if (!actual)
                     {
-                    fail(command . line, std::format("Unknown semantic field {}.", json_quote(fields[2])));
+                    fail(command . line, std::format("Unknown semantic field {}.", json_quote(fields[2ULL])));
                     }
-                if (*actual != fields[3])
+                if (*actual != fields[3ULL])
                     {
                     fail(
                          command . line,
                          std::format(
                                      "Widget {} has {} {}, expected {}.",
-                                     json_quote(fields[1]),
-                                     fields[2],
+                                     json_quote(fields[1ULL]),
+                                     fields[2ULL],
                                      json_quote(*actual),
-                                     json_quote(fields[3])
+                                     json_quote(fields[3ULL])
                                     )
                         );
                     }
@@ -421,8 +421,8 @@ namespace tajs::editor
                        state,
                        std::format(
                                    R"(,"id":{},"field":{},"value":{})",
-                                   json_quote(fields[1]),
-                                   json_quote(fields[2]),
+                                   json_quote(fields[1ULL]),
+                                   json_quote(fields[2ULL]),
                                    json_quote(*actual)
                                   )
                       );
@@ -430,22 +430,22 @@ namespace tajs::editor
                 }
             case Operation::Remember:
                 {
-                const auto actual = counter(state, fields[2]);
-                if (fields[1] . empty() || !actual)
+                const auto actual = counter(state, fields[2ULL]);
+                if (fields[1ULL] . empty() || !actual)
                     {
                     fail(command . line, "Expected a variable name and a valid telemetry field.");
                     }
-                variables_[fields[1]] = *actual;
-                report("remember", command, state, std::format(R"(,"variable":{},"value":{})", json_quote(fields[1]), *actual));
+                variables_[fields[1ULL]] = *actual;
+                report("remember", command, state, std::format(R"(,"variable":{},"value":{})", json_quote(fields[1ULL]), *actual));
                 break;
                 }
             case Operation::AssertState:
                 {
-                const auto actual   = counter(state, fields[1]);
-                auto       expected = unsigned_number(fields[3]);
-                if (fields[3] . starts_with('$'))
+                const auto actual   = counter(state, fields[1ULL]);
+                auto       expected = unsigned_number(fields[3ULL]);
+                if (fields[3ULL] . starts_with('$'))
                     {
-                    const auto variable = variables_ . find(std::string_view(fields[3]) . substr(1));
+                    const auto variable = variables_ . find(std::string_view(fields[3ULL]) . substr(1ULL));
                     if (variable != variables_ . end())
                         {
                         expected = variable -> second;
@@ -455,14 +455,14 @@ namespace tajs::editor
                     {
                     fail(command . line, "Expected a valid telemetry field and an unsigned integer or saved variable.");
                     }
-                const auto accepted = compare(*actual, fields[2], *expected);
+                const auto accepted = compare(*actual, fields[2ULL], *expected);
                 if (!accepted)
                     {
-                    fail(command . line, std::format("Unknown comparison {}.", json_quote(fields[2])));
+                    fail(command . line, std::format("Unknown comparison {}.", json_quote(fields[2ULL])));
                     }
                 if (!*accepted)
                     {
-                    fail(command . line, std::format("Telemetry {} is {}, expected {} {}.", fields[1], *actual, fields[2], *expected));
+                    fail(command . line, std::format("Telemetry {} is {}, expected {} {}.", fields[1ULL], *actual, fields[2ULL], *expected));
                     }
                 report(
                        "assert-state",
@@ -470,8 +470,8 @@ namespace tajs::editor
                        state,
                        std::format(
                                    R"(,"field":{},"comparison":{},"expected":{},"actual":{})",
-                                   json_quote(fields[1]),
-                                   json_quote(fields[2]),
+                                   json_quote(fields[1ULL]),
+                                   json_quote(fields[2ULL]),
                                    *expected,
                                    *actual
                                   )
@@ -480,7 +480,7 @@ namespace tajs::editor
                 }
             case Operation::Wait:
                 {
-                const auto amount  = unsigned_number(fields[1]);
+                const auto amount  = unsigned_number(fields[1ULL]);
                 const auto maximum = std::chrono::duration_cast <std::chrono::milliseconds>(Clock::time_point::max() - now) . count();
                 if (!amount || maximum < 0 || *amount > static_cast <std::uint64_t>(maximum))
                     {

@@ -131,7 +131,7 @@ namespace tajs::editor
                 pane              = {left, top, viewport_left - Layout::gap, bottom};
                 column . splitter = {pane . right, top, viewport_left, bottom};
                 }
-            if (column . count > 1)
+            if (column . count > 1U)
                 {
                 column . tabs = {pane . left, pane . top, pane . right, pane . top + Layout::dock_tabs_height};
                 pane . top    = column . tabs . bottom;

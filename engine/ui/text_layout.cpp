@@ -36,7 +36,7 @@ namespace tajs::ui
                       "Initialize DirectWrite"
                      );
                 ComPtr <IDWriteFontCollection> fonts;
-                UINT32                         index      = 0;
+                UINT32                         index      = 0U;
                 BOOL                           has_fluent = FALSE;
                 if (SUCCEEDED(factory -> GetSystemFontCollection(fonts . GetAddressOf())) &&
                     SUCCEEDED(fonts -> FindFamilyName(L"Segoe Fluent Icons", &index, &has_fluent)) && has_fluent)
@@ -57,7 +57,7 @@ namespace tajs::ui
             if (!maximum)
                 return {};
             std::vector <DWRITE_CLUSTER_METRICS> values(maximum);
-            UINT32                               count = 0;
+            UINT32                               count = 0U;
             check(layout . GetClusterMetrics(values . data(), static_cast <UINT32>(values . size()), &count), "Read text clusters");
             values . resize(count);
             return values;
@@ -69,7 +69,7 @@ namespace tajs::ui
 
     ComPtr <IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size, bool semibold, Font font)
         {
-        if (!std::isfinite(font_size) || font_size <= 0)
+        if (!std::isfinite(font_size) || font_size <= 0.0F)
             throw std::invalid_argument("UI font size must be positive and finite.");
         if (text . size() > std::numeric_limits <UINT32>::max())
             throw std::length_error("UI text is too long for DirectWrite.");
@@ -82,7 +82,7 @@ namespace tajs::ui
             return found -> second;
             }
         const auto begin = std::chrono::steady_clock::now();
-        if (data . layouts . size() >= 1024)
+        if (data . layouts . size() >= 1024ULL)
             data . layouts . clear();
         const auto format_key = std::tuple{font_size, semibold, font};
         auto       format     = data . formats . find(format_key);
@@ -144,17 +144,17 @@ namespace tajs::ui
         }
 
     TextLine::TextLine(std::wstring_view text, float height, float font)
-        : layout(text_layout(text, {65536, height}, font)),
+        : layout(text_layout(text, {65536.0F, height}, font)),
           length(text . size()) {}
 
     Rect TextLine::caret(std::size_t position) const
         {
         DWRITE_HIT_TEST_METRICS metrics{};
-        FLOAT                   x      = 0, y = 0;
-        const bool              at_end = position >= length && length != 0;
-        const auto              index  = static_cast <UINT32>(at_end ? length - 1 : std::min(length, position));
+        FLOAT                   x      = 0.0F, y = 0.0F;
+        const bool              at_end = position >= length && length != 0ULL;
+        const auto              index  = static_cast <UINT32>(at_end ? length - 1ULL : std::min(length, position));
         check(layout -> HitTestTextPosition(index, at_end, &x, &y, &metrics), "Locate text caret");
-        return {x, y, 1, metrics . height};
+        return {x, y, 1.0F, metrics . height};
         }
 
     std::size_t TextLine::hit(float x, float y) const
@@ -162,12 +162,12 @@ namespace tajs::ui
         BOOL                    trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS metrics{};
         check(layout -> HitTestPoint(x, y, &trailing, &inside, &metrics), "Hit-test text");
-        return std::min(length, static_cast <std::size_t>(metrics . textPosition) + (trailing ? metrics . length : 0));
+        return std::min(length, static_cast <std::size_t>(metrics . textPosition) + (trailing ? metrics . length : 0U));
         }
 
     std::size_t TextLine::previous(std::size_t position) const
         {
-        std::size_t start = 0;
+        std::size_t start = 0ULL;
         for (const auto & cluster : clusters(*layout . Get(), length))
             {
             if (start + cluster . length >= position)
@@ -179,7 +179,7 @@ namespace tajs::ui
 
     std::size_t TextLine::next(std::size_t position) const
         {
-        std::size_t end = 0;
+        std::size_t end = 0ULL;
         for (const auto & cluster : clusters(*layout . Get(), length))
             {
             end += cluster . length;
@@ -194,16 +194,16 @@ namespace tajs::ui
         if (last <= first)
             return {};
         std::vector <DWRITE_HIT_TEST_METRICS> metrics;
-        UINT32                                count       = 0;
+        UINT32                                count       = 0U;
         const auto                            start       = static_cast <UINT32>(first);
         const auto                            extent      = static_cast <UINT32>(last - first);
-        const auto                            size_result = layout -> HitTestTextRange(start, extent, 0, 0, nullptr, 0, &count);
+        const auto                            size_result = layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, nullptr, 0U, &count);
         if (size_result != E_NOT_SUFFICIENT_BUFFER)
             check(size_result, "Measure text-selection rectangles");
         if (!count)
             return {};
         metrics . resize(count);
-        check(layout -> HitTestTextRange(start, extent, 0, 0, metrics . data(), count, &count), "Locate text-selection rectangles");
+        check(layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, metrics . data(), count, &count), "Locate text-selection rectangles");
         std::vector <Rect> result;
         for (const auto & metric : metrics)
             result . push_back({metric . left, metric . top, metric . width, metric . height});

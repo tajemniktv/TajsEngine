@@ -27,16 +27,16 @@ namespace tajs::editor
         Ray viewport_ray(const scene::Camera & camera, float x, float y, float width, float height)
             {
             const auto  projection = camera . projection(width / height);
-            const float screen_x   = ((x + 0.5f) / width) * 2 - 1;
-            const float screen_y   = 1 - ((y + 0.5f) / height) * 2;
+            const float screen_x   = ((x + 0.5f) / width) * 2.0F - 1.0F;
+            const float screen_y   = 1.0F - ((y + 0.5f) / height) * 2.0F;
             const auto  forward    = camera . forward();
-            const auto  right      = XMVector3Normalize(XMVector3Cross(XMVectorSet(0, 1, 0, 0), forward));
+            const auto  right      = XMVector3Normalize(XMVector3Cross(XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F), forward));
             const auto  up         = XMVector3Cross(forward, right);
             const auto  direction  = XMVector3Normalize(
                                                         forward + right * (screen_x / XMVectorGetX(projection . r[0])) +
                                                         up * (screen_y / XMVectorGetY(projection . r[1]))
                                                        );
-            const float clip_scale = 1 / XMVectorGetX(XMVector3Dot(direction, forward));
+            const float clip_scale = 1.0F / XMVectorGetX(XMVector3Dot(direction, forward));
             Ray         ray{};
             XMStoreFloat3(&ray . origin, XMLoadFloat3(&camera . position) + direction * (camera . near_distance_m * clip_scale));
             XMStoreFloat3(&ray . direction, direction);
@@ -60,11 +60,11 @@ namespace tajs::editor
                 }
 
             float nearest = std::numeric_limits <float>::infinity();
-            for (std::size_t triangle = 0; triangle + 2 < mesh . indices . size(); triangle += 3)
+            for (std::size_t triangle = 0ULL; triangle + 2ULL < mesh . indices . size(); triangle += 3ULL)
                 {
                 const auto a = XMLoadFloat3(&mesh . vertices[mesh . indices[triangle]] . position);
-                const auto b = XMLoadFloat3(&mesh . vertices[mesh . indices[triangle + 1]] . position);
-                const auto c = XMLoadFloat3(&mesh . vertices[mesh . indices[triangle + 2]] . position);
+                const auto b = XMLoadFloat3(&mesh . vertices[mesh . indices[triangle + 1ULL]] . position);
+                const auto c = XMLoadFloat3(&mesh . vertices[mesh . indices[triangle + 2ULL]] . position);
                 if (TriangleTests::Intersects(origin, direction, a, b, c, distance))
                     {
                     nearest = std::min(nearest, distance);
@@ -78,7 +78,7 @@ namespace tajs::editor
             const auto inverse   = XMMatrixInverse(nullptr, XMLoadFloat4x4(&section . transform));
             const auto direction = XMVector3TransformNormal(XMLoadFloat3(&ray . direction), inverse);
             const auto scale     = XMVectorGetX(XMVector3Length(direction));
-            if (!(scale > 0) || !std::isfinite(scale))
+            if (!(scale > 0.0F) || !std::isfinite(scale))
                 return std::numeric_limits <float>::infinity();
             Ray local;
             XMStoreFloat3(&local . origin, XMVector3TransformCoord(XMLoadFloat3(&ray . origin), inverse));
@@ -91,7 +91,7 @@ namespace tajs::editor
     std::vector <OutlinerEntry> scene_outliner(const scene::LevelDocument & document)
         {
         std::unordered_map <scene::EntityId, std::vector <std::size_t>> children;
-        for (std::size_t index = 0; index < document . objects . size(); ++index)
+        for (std::size_t index = 0ULL; index < document . objects . size(); ++index)
             {
             children[document . objects[index] . parent] . push_back(index);
             }
@@ -107,7 +107,7 @@ namespace tajs::editor
                     }
                 }
             };
-        push_children(0, 0);
+        push_children(0ULL, 0U);
         while (!pending . empty())
             {
             const auto entry = pending . back();
@@ -115,7 +115,7 @@ namespace tajs::editor
             ordered . push_back(entry);
             if (const auto id = document . objects[entry . object] . id)
                 {
-                push_children(id, entry . depth + 1);
+                push_children(id, entry . depth + 1U);
                 }
             }
         return ordered;
@@ -145,8 +145,8 @@ namespace tajs::editor
             return result;
             }
         auto &      preview = result . preview . emplace(authored);
-        std::size_t written = 0;
-        for (std::size_t index = 0; index < preview . objects . size(); ++index)
+        std::size_t written = 0ULL;
+        for (std::size_t index = 0ULL; index < preview . objects . size(); ++index)
             {
             if (!result . is_hidden(index))
                 {
@@ -160,11 +160,11 @@ namespace tajs::editor
                 {
                 const auto id = preview . objects[index] . id;
                 if (id == preview . active_camera)
-                    preview . active_camera = 0;
+                    preview . active_camera = 0ULL;
                 if (id == preview . active_environment)
-                    preview . active_environment = 0;
+                    preview . active_environment = 0ULL;
                 if (id == preview . active_sun)
-                    preview . active_sun = 0;
+                    preview . active_sun = 0ULL;
                 }
             }
         preview . objects . resize(written);
@@ -180,10 +180,10 @@ namespace tajs::editor
             float                         height
             )
         {
-        if (width <= 0 || height <= 0)
-            return 0;
+        if (width <= 0.0F || height <= 0.0F)
+            return 0ULL;
         const auto      ray      = viewport_ray(camera, x, y, width, height);
-        scene::EntityId selected = 0;
+        scene::EntityId selected = 0ULL;
         float           nearest  = ray . limit;
         const auto      consider = [&](scene::EntityId entity, float distance)
             {
@@ -239,7 +239,7 @@ namespace tajs::editor
             XMFLOAT3              normal
             )
         {
-        if (viewport . x <= 0 || viewport . y <= 0)
+        if (viewport . x <= 0.0F || viewport . y <= 0.0F)
             {
             return std::nullopt;
             }
@@ -253,7 +253,7 @@ namespace tajs::editor
             return std::nullopt;
             }
         const float distance = XMVectorGetX(XMVector3Dot(XMLoadFloat3(&point) - origin, plane_normal)) / denominator;
-        if (!(distance > 0 && distance < ray . limit))
+        if (!(distance > 0.0F && distance < ray . limit))
             {
             return std::nullopt;
             }
@@ -271,11 +271,11 @@ namespace tajs::editor
         if (!std::in_range <int>(text . size()))
             throw std::length_error("UTF-8 input is too long for Windows text conversion.");
         const auto   length = static_cast <int>(text . size());
-        const auto   count  = MultiByteToWideChar(CP_UTF8, 0, text . data(), length, nullptr, 0);
+        const auto   count  = MultiByteToWideChar(CP_UTF8, 0UL, text . data(), length, nullptr, 0);
         if (count == 0)
             throw std::runtime_error("Could not measure UTF-8 text.");
         std::wstring converted(static_cast <std::size_t>(count), L'\0');
-        if (MultiByteToWideChar(CP_UTF8, 0, text . data(), length, converted . data(), count) != count)
+        if (MultiByteToWideChar(CP_UTF8, 0UL, text . data(), length, converted . data(), count) != count)
             throw std::runtime_error("Could not convert UTF-8 text.");
         return converted;
         }
@@ -291,7 +291,7 @@ namespace tajs::editor
         const auto length = static_cast <int>(text . size());
         const auto count  = WideCharToMultiByte(
                                               CP_UTF8,
-                                              0,
+                                              0UL,
                                               text . data(),
                                               length,
                                               nullptr,
@@ -302,7 +302,7 @@ namespace tajs::editor
         if (count == 0)
             throw std::runtime_error("Could not measure wide text.");
         std::string converted(static_cast <std::size_t>(count), '\0');
-        if (WideCharToMultiByte(CP_UTF8, 0, text . data(), length, converted . data(), count, nullptr, nullptr) != count)
+        if (WideCharToMultiByte(CP_UTF8, 0UL, text . data(), length, converted . data(), count, nullptr, nullptr) != count)
             throw std::runtime_error("Could not encode editor text as UTF-8.");
         return converted;
         }

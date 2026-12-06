@@ -19,12 +19,12 @@ namespace tajs::editor
 
     namespace
         {
-        constexpr double gibibyte = 1024.0 * 1024.0 * 1024.0;
-        constexpr double mebibyte = 1024.0 * 1024.0;
+        constexpr std::uint64_t mebibyte = 1024ULL * 1024ULL;
+        constexpr std::uint64_t gibibyte = 1024ULL * mebibyte;
 
         std::wstring budget_value(std::uint64_t bytes)
             {
-            return std::format(L"{:.9g}", static_cast <double>(bytes) / gibibyte);
+            return std::format(L"{:.9g}", static_cast <double>(bytes) / static_cast <double>(gibibyte));
             }
 
         std::wstring cache_size(std::uint64_t bytes)
@@ -34,8 +34,8 @@ namespace tajs::editor
             if (bytes < mebibyte)
                 return std::format(L"{:.1f} KiB", static_cast <double>(bytes) / 1024.0);
             if (bytes < gibibyte)
-                return std::format(L"{:.1f} MiB", static_cast <double>(bytes) / mebibyte);
-            return std::format(L"{:.2f} GiB", static_cast <double>(bytes) / gibibyte);
+                return std::format(L"{:.1f} MiB", static_cast <double>(bytes) / static_cast <double>(mebibyte));
+            return std::format(L"{:.2f} GiB", static_cast <double>(bytes) / static_cast <double>(gibibyte));
             }
 
         std::uint64_t read_budget(std::wstring_view value, std::uint64_t original)
@@ -44,8 +44,8 @@ namespace tajs::editor
                 return original;
             const std::wstring text(value);
             wchar_t *          end   = nullptr;
-            const auto         bytes = std::wcstold(text . c_str(), &end) * gibibyte;
-            if (end == text . c_str() || *end || !std::isfinite(bytes) || bytes < 1 || bytes >= std::ldexp(1.0L, 64))
+            const auto         bytes = std::wcstold(text . c_str(), &end) * static_cast <long double>(gibibyte);
+            if (end == text . c_str() || *end || !std::isfinite(bytes) || bytes < 1.0L || bytes >= std::ldexp(1.0L, 64))
                 {
                 throw std::invalid_argument("Enter a positive cache budget in GiB.");
                 }
@@ -107,28 +107,28 @@ namespace tajs::editor
                 };
         constexpr std::array <std::string_view, static_cast <unsigned>(Field::Count)> field_properties{
                 "name",
-                scene::local_position_properties[0],
-                scene::local_position_properties[1],
-                scene::local_position_properties[2],
-                scene::mesh_scale_properties[0],
-                scene::mesh_scale_properties[1],
-                scene::mesh_scale_properties[2],
-                scene::light_color_properties[0],
-                scene::light_color_properties[1],
-                scene::light_color_properties[2],
+                scene::local_position_properties[0ULL],
+                scene::local_position_properties[1ULL],
+                scene::local_position_properties[2ULL],
+                scene::mesh_scale_properties[0ULL],
+                scene::mesh_scale_properties[1ULL],
+                scene::mesh_scale_properties[2ULL],
+                scene::light_color_properties[0ULL],
+                scene::light_color_properties[1ULL],
+                scene::light_color_properties[2ULL],
                 "light.intensity",
                 "light.range",
-                scene::light_direction_properties[0],
-                scene::light_direction_properties[1],
-                scene::light_direction_properties[2],
+                scene::light_direction_properties[0ULL],
+                scene::light_direction_properties[1ULL],
+                scene::light_direction_properties[2ULL],
                 "light.inner_angle",
                 "light.outer_angle",
-                scene::local_rotation_properties[0],
-                scene::local_rotation_properties[1],
-                scene::local_rotation_properties[2],
-                scene::local_scale_properties[0],
-                scene::local_scale_properties[1],
-                scene::local_scale_properties[2]
+                scene::local_rotation_properties[0ULL],
+                scene::local_rotation_properties[1ULL],
+                scene::local_rotation_properties[2ULL],
+                scene::local_scale_properties[0ULL],
+                scene::local_scale_properties[1ULL],
+                scene::local_scale_properties[2ULL]
                 };
         constexpr std::array stage_names{
                 L"Culling",
@@ -151,7 +151,7 @@ namespace tajs::editor
                 {
                 linear             = std::clamp(linear, 0.0f, 1.0f);
                 const auto display = linear > .0031308f ? (1.055f * std::pow(linear, 1.0f / 2.4f) - .055f) : (linear * 12.92f);
-                return static_cast <unsigned>(std::lround(display * 255));
+                return static_cast <unsigned>(std::lround(display * 255.0F));
                 };
             return std::format(L"#{:02X}{:02X}{:02X}", convert(color . x), convert(color . y), convert(color . z));
             }
@@ -174,7 +174,7 @@ namespace tajs::editor
     void Workspace::State::refresh_outliner()
         {
         visible_objects . clear();
-        for (std::size_t i = 0; i < outliner . size(); ++i)
+        for (std::size_t i = 0ULL; i < outliner . size(); ++i)
             {
             const auto & row = outliner[i];
             if (outliner_filter == OutlinerFilter::Visible && row . hidden)
@@ -199,7 +199,7 @@ namespace tajs::editor
             {
             const auto & object = document . objects[entry . object];
             auto         title  = object . name . empty() ?
-                                      std::wstring(entity_kind_name(object)) + L" " + std::to_wstring(entry . object + 1) :
+                                      std::wstring(entity_kind_name(object)) + L" " + std::to_wstring(entry . object + 1ULL) :
                                       wide(object . name);
             auto glyph = State::Icon::Group;
             if (object . components . static_mesh)
@@ -233,23 +233,23 @@ namespace tajs::editor
     void Workspace::State::build_outliner(Item & root, Box b)
         {
         auto & dock        = region(root, "dock.outliner", Role::Panel, b, L"Outliner");
-        auto & heading     = label(dock, "outliner.title", {10, 5, b . width - 51, 29}, L"Outliner", text, true);
+        auto & heading     = label(dock, "outliner.title", {10.0F, 5.0F, b . width - 51.0F, 29.0F}, L"Outliner", text, true);
         heading . on_paint = [](const Item & self, DrawList & out)
             {
             const auto b = self . bounds;
-            draw_icon(out, {b . x, b . y, 18, b . height}, Icon::Hierarchy, muted);
-            caption(out, {b . x + 26, b . y, b . width - 26, b . height}, self . label, text, true);
+            draw_icon(out, {b . x, b . y, 18.0F, b . height}, Icon::Hierarchy, muted);
+            caption(out, {b . x + 26.0F, b . y, b . width - 26.0F, b . height}, self . label, text, true);
             };
         auto & more = button(
                              dock,
                              "outliner.more",
-                             {b . width - 36, 6, 26, 26},
+                             {b . width - 36.0F, 6.0F, 26.0F, 26.0F},
                              L"Outliner actions",
                              [this, b]
                                  {
                                  open_menu(
                                            "menu.outliner.actions",
-                                           {b . right() - 36, b . y + 6, 26, 26},
+                                           {b . right() - 36.0F, b . y + 6.0F, 26.0F, 26.0F},
                                            {
                                            {"outliner.action.add", L"Add object", [this] { send({Action::AddMenu}); }},
                                            {"outliner.action.show_all", L"Show all objects", [this] { send({Action::ShowAllObjects}); }},
@@ -259,19 +259,19 @@ namespace tajs::editor
                             );
         style_button(more, Icon::More, false, true, true);
         tooltips[more . id]    = more . label;
-        auto search_icon       = node("", Role::None, {9, 39, 18, 26});
-        search_icon . on_paint = [](const Item & self, DrawList & out) { draw_icon(out, self . bounds, Icon::Search, muted, 14); };
+        auto search_icon       = node("", Role::None, {9.0F, 39.0F, 18.0F, 26.0F});
+        search_icon . on_paint = [](const Item & self, DrawList & out) { draw_icon(out, self . bounds, Icon::Search, muted, 14.0F); };
         dock . add(std::move(search_icon));
         edit_field(
                    dock,
                    "outliner.search",
-                   {29, 39, b . width - 66, 26},
+                   {29.0F, 39.0F, b . width - 66.0F, 26.0F},
                    L"Find objects",
                    outliner_search,
                    [this](std::wstring value)
                        {
                        outliner_search = std::move(value);
-                       outliner_y      = 0;
+                       outliner_y      = 0.0F;
                        expand_objects  = true;
                        refresh_outliner();
                        },
@@ -281,13 +281,13 @@ namespace tajs::editor
         auto & filter = button(
                                dock,
                                "outliner.filter",
-                               {b . width - 35, 39, 26, 26},
+                               {b . width - 35.0F, 39.0F, 26.0F, 26.0F},
                                L"Filter by viewport visibility",
                                [this, b]
                                    {
                                    std::vector <MenuItem> items;
                                    constexpr std::array   names{L"All objects", L"Visible objects", L"Hidden objects"};
-                                   for (unsigned i = 0; i < names . size(); ++i)
+                                   for (unsigned i = 0U; i < names . size(); ++i)
                                        {
                                        const auto choice = static_cast <OutlinerFilter>(i);
                                        items . push_back(
@@ -297,14 +297,14 @@ namespace tajs::editor
                                                          [this, choice]
                                                              {
                                                              outliner_filter = choice;
-                                                             outliner_y      = 0;
+                                                             outliner_y      = 0.0F;
                                                              expand_objects  = true;
                                                              refresh_outliner();
                                                              }
                                                          }
                                                         );
                                        }
-                                   open_menu("menu.outliner.filter", {b . right() - 35, b . y + 39, 26, 26}, std::move(items));
+                                   open_menu("menu.outliner.filter", {b . right() - 35.0F, b . y + 39.0F, 26.0F, 26.0F}, std::move(items));
                                    }
                               );
         style_button(filter, Icon::Filter, outliner_filter != OutlinerFilter::All, true);
@@ -313,12 +313,12 @@ namespace tajs::editor
         auto & scene_root = button(
                                    dock,
                                    "outliner.root",
-                                   {8, 72, b . width - 16, 27},
+                                   {8.0F, 72.0F, b . width - 16.0F, 27.0F},
                                    L"Level",
                                    [this]
                                        {
                                        expand_objects = !expand_objects;
-                                       outliner_y     = 0;
+                                       outliner_y     = 0.0F;
                                        request();
                                        },
                                    true,
@@ -334,7 +334,7 @@ namespace tajs::editor
             if (action != ui::Action::Expand && action != ui::Action::Collapse)
                 return activate_root(self, action, value);
             expand_objects = action == ui::Action::Expand;
-            outliner_y     = 0;
+            outliner_y     = 0.0F;
             request();
             return true;
             };
@@ -343,24 +343,24 @@ namespace tajs::editor
             const auto b = self . bounds;
             if (self . hovered || self . focused)
                 surface(out, b, field, self . focused);
-            draw_icon(out, {b . x, b . y, 22, b . height}, open ? Icon::ChevronDown : Icon::ChevronRight, muted, 12);
-            caption(out, {b . x + 24, b . y, 51, b . height}, self . label);
+            draw_icon(out, {b . x, b . y, 22.0F, b . height}, open ? Icon::ChevronDown : Icon::ChevronRight, muted, 12.0F);
+            caption(out, {b . x + 24.0F, b . y, 51.0F, b . height}, self . label);
             };
         const auto shown = visible_objects . size();
         auto       count = shown == outliner . size() ?
                                std::format(L"{} objects", shown) :
                                std::format(L"{} of {} objects", shown, outliner . size());
-        label(dock, "outliner.count", {74, 72, b . width - 86, 27}, std::move(count), muted);
+        label(dock, "outliner.count", {74.0F, 72.0F, b . width - 86.0F, 27.0F}, std::move(count), muted);
         constexpr float row_height = 28;
-        const Box       view{6, 102, b . width - 17, std::max(0.0f, b . height - 145)};
-        const auto      count_rows = expand_objects ? shown : 0;
+        const Box       view{6.0F, 102.0F, b . width - 17.0F, std::max(0.0f, b . height - 145.0F)};
+        const auto      count_rows = expand_objects ? shown : 0ULL;
         const float     content    = static_cast <float>(count_rows) * row_height;
         auto &          list       = scroll(dock, "outliner.entities", view, L"Entity hierarchy", outliner_y, content);
         list . role                = Role::Tree;
-        if (expand_objects && shown == 0) label(
+        if (expand_objects && shown == 0ULL) label(
                                                 list,
                                                 "outliner.empty",
-                                                {18, 0, view . width - 26, row_height},
+                                                {18.0F, 0.0F, view . width - 26.0F, row_height},
                                                 L"No matching objects",
                                                 muted
                                                );
@@ -369,7 +369,8 @@ namespace tajs::editor
             {
             const auto & row    = outliner[visible_objects[i]];
             const float  y      = static_cast <float>(i) * row_height - outliner_y;
-            const auto   inset  = 15.0f + std::clamp(std::min(row . depth, 9U) * 12.0f, 0.0f, std::max(0.0f, view . width - 115));
+            const auto   indent = static_cast <float>(std::min(row . depth, 9U)) * 12.0F;
+            const auto   inset  = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view . width - 115.0F));
             const auto   select = [this, index = row . object, id = row . entity](Action action)
                 {
                 send({.action = action, .index = index, .entity = id}, true);
@@ -377,7 +378,7 @@ namespace tajs::editor
             auto & widget = button(
                                    list,
                                    key("outliner.entity", row . entity),
-                                   {inset, y, view . width - inset, row_height - 2},
+                                   {inset, y, view . width - inset, row_height - 2.0F},
                                    row . name,
                                    [select] { select(Action::SelectObject); },
                                    true,
@@ -436,10 +437,10 @@ namespace tajs::editor
                                           }
                                          );
                         }
-                    open_menu("menu.outliner", {event . position . x, event . position . y, 0, 0}, std::move(items));
+                    open_menu("menu.outliner", {event . position . x, event . position . y, 0.0F, 0.0F}, std::move(items));
                     return InputReply::Handled;
                     }
-                if (event . type == InputType::PointerDown && event . button == PointerButton::Left && event . clicks > 1)
+                if (event . type == InputType::PointerDown && event . button == PointerButton::Left && event . clicks > 1U)
                     {
                     select(Action::FrameSelection);
                     return InputReply::Handled;
@@ -452,13 +453,13 @@ namespace tajs::editor
                 const auto b = self . bounds;
                 if (current || self . hovered || self . focused)
                     surface(out, b, current ? selected : field, current || self . focused);
-                draw_icon(out, {b . x + 4, b . y, 22, b . height}, glyph, muted, 15);
-                caption(out, {b . x + 32, b . y, b . width - 64, b . height}, self . label, self . value == L"Hidden" ? muted : text);
+                draw_icon(out, {b . x + 4.0F, b . y, 22.0F, b . height}, glyph, muted, 15.0F);
+                caption(out, {b . x + 32.0F, b . y, b . width - 64.0F, b . height}, self . label, self . value == L"Hidden" ? muted : text);
                 };
             auto & visibility = button(
                                        list,
                                        key("outliner.visibility", row . entity),
-                                       {view . width - 29, y, 26, row_height - 2},
+                                       {view . width - 29.0F, y, 26.0F, row_height - 2.0F},
                                        row . hidden ? L"Show " + row . name : L"Hide " + row . name,
                                        [select] { select(Action::ToggleObjectVisibility); },
                                        true,
@@ -469,10 +470,10 @@ namespace tajs::editor
             style_button(visibility, row . hidden ? Icon::EyeOff : Icon::Eye, false, true, true);
             tooltips[visibility . id] = visibility . label;
             }
-        scrollbar(dock, "outliner.scroll", {b . width - 11, view . y, 10, view . height}, outliner_y, content);
-        command(dock, {9, b . height - 34, 68, 25}, L"Add", Action::AddMenu);
-        command(dock, {83, b . height - 34, 61, 25}, L"Parent", Action::ChooseParent, selection >= 0);
-        command(dock, {b . width - 60, b . height - 34, 51, 25}, L"Delete", Action::DeleteObject, selection >= 0);
+        scrollbar(dock, "outliner.scroll", {b . width - 11.0F, view . y, 10.0F, view . height}, outliner_y, content);
+        command(dock, {9.0F, b . height - 34.0F, 68.0F, 25.0F}, L"Add", Action::AddMenu);
+        command(dock, {83.0F, b . height - 34.0F, 61.0F, 25.0F}, L"Parent", Action::ChooseParent, selection >= 0);
+        command(dock, {b . width - 60.0F, b . height - 34.0F, 51.0F, 25.0F}, L"Delete", Action::DeleteObject, selection >= 0);
         }
 
     void Workspace::set_inspector(const scene::LevelDocument & document, int selection)
@@ -485,7 +486,7 @@ namespace tajs::editor
             s . commit_edit(true);
             s . tree . focus({});
             s . tree . cancel();
-            s . details_y = 0;
+            s . details_y = 0.0F;
             if (s . page == Panel::AssetInspector)
                 s . page = Panel::Inspector;
             }
@@ -556,12 +557,12 @@ namespace tajs::editor
     void Workspace::State::build_details(Item & root, Box b)
         {
         auto & dock        = region(root, "dock.details", Role::Panel, b, L"Details");
-        auto & heading     = label(dock, "details.title", {10, 5, b . width - 22, 29}, L"Details", text, true);
+        auto & heading     = label(dock, "details.title", {10.0F, 5.0F, b . width - 22.0F, 29.0F}, L"Details", text, true);
         heading . on_paint = [](const Item & self, DrawList & out)
             {
             const auto b = self . bounds;
-            draw_icon(out, {b . x, b . y, 18, b . height}, Icon::List, muted);
-            caption(out, {b . x + 26, b . y, b . width - 26, b . height}, self . label, text, true);
+            draw_icon(out, {b . x, b . y, 18.0F, b . height}, Icon::List, muted);
+            caption(out, {b . x + 26.0F, b . y, b . width - 26.0F, b . height}, self . label, text, true);
             };
         if (native_assets . find(active_asset))
             {
@@ -569,7 +570,7 @@ namespace tajs::editor
                          button(
                                 dock,
                                 "details.show_asset",
-                                {b . width - 93, 6, 81, 25},
+                                {b . width - 93.0F, 6.0F, 81.0F, 25.0F},
                                 L"Asset",
                                 [this] { inspect_asset(active_asset); }
                                ),
@@ -581,10 +582,10 @@ namespace tajs::editor
             }
         if (selection == no_selection)
             {
-            label(dock, "details.empty", {12, 42, b . width - 24, 27}, L"Select an object to inspect it.", muted);
+            label(dock, "details.empty", {12.0F, 42.0F, b . width - 24.0F, 27.0F}, L"Select an object to inspect it.", muted);
             return;
             }
-        const auto entity = object ? object -> id : 0;
+        const auto entity = object ? object -> id : 0ULL;
         const bool mesh = object && object -> components . static_mesh . has_value();
         const auto kind = object ? light_kind(*object) : std::nullopt;
         const auto * light = object ? light_properties(*object) : nullptr;
@@ -596,25 +597,25 @@ namespace tajs::editor
         constexpr float identity = 32;
         const auto light_rows = 2 + int(local_light) + int(light != nullptr) + int(directional || spot) + 2 * int(spot);
         constexpr float transform_header = 18;
-        const std::array <float, 3> body{transform_header + 3 * row, row, row * light_rows};
+        const std::array <float, 3> body{transform_header + 3.0F * row, row, row * static_cast <float>(light_rows)};
         const auto section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0f); };
         const auto * mesh_record = object && object -> components . static_mesh ?
                                        native_assets . find(object -> components . static_mesh -> mesh) :
                                        nullptr;
         const auto * asset_mesh   = mesh_record ? mesh_record -> get <assets::StaticMeshAsset>() : nullptr;
         const float  slots_height = asset_mesh ?
-                                        row * static_cast <float>(asset_mesh -> slots . size() + 1 + scene::static_mesh_properties . size())
-                                        + 6 :
-                                        0;
-        const float components_height = object ? entity_components_height(*object) : 0;
-        float       extent            = identity + section_height(0) + components_height + slots_height;
+                                        row * static_cast <float>(asset_mesh -> slots . size() + 1ULL + scene::static_mesh_properties . size())
+                                        + 6.0F :
+                                        0.0F;
+        const float components_height = object ? entity_components_height(*object) : 0.0F;
+        float       extent            = identity + section_height(0U) + components_height + slots_height;
         if (mesh)
-            extent += section_height(1);
+            extent += section_height(1U);
         if (light)
-            extent += section_height(2);
-        const Box   view{10, 42, b . width - 22, std::max(0.0f, b . height - 48)};
+            extent += section_height(2U);
+        const Box   view{10.0F, 42.0F, b . width - 22.0F, std::max(0.0f, b . height - 48.0F)};
         auto &      list           = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
-        const float w              = view . width - 8;
+        const float w              = view . width - 8.0F;
         float       y              = -details_y;
         const auto  tag            = entity_kind_name(*object);
         const auto  property_field = [&](Field id, Box b, std::wstring title = {})
@@ -643,30 +644,30 @@ namespace tajs::editor
             };
         if (object)
             {
-            const float tag_width = std::clamp(TextLine(tag, 24) . width() + 14.0f, 48.0f, w * .50f);
-            property_field(Field::Name, {1, y, w - tag_width - 7, 25});
-            auto & type_label     = label(list, "details.kind", {w - tag_width, y, tag_width, 25}, tag, muted);
+            const float tag_width = std::clamp(TextLine(tag, 24.0F) . width() + 14.0f, 48.0f, w * .50f);
+            property_field(Field::Name, {1.0F, y, w - tag_width - 7.0F, 25.0F});
+            auto & type_label     = label(list, "details.kind", {w - tag_width, y, tag_width, 25.0F}, tag, muted);
             type_label . on_paint = [](const Item & self, DrawList & out)
                 {
                 const auto b = self . bounds;
                 surface(out, b, header, true);
-                caption(out, {b . x + 7, b . y, b . width - 13, b . height}, self . label, muted);
+                caption(out, {b . x + 7.0F, b . y, b . width - 13.0F, b . height}, self . label, muted);
                 };
             }
         else
             {
-            label(list, "details.kind", {4, y, w - 6, 24}, tag, muted);
+            label(list, "details.kind", {4.0F, y, w - 6.0F, 24.0F}, tag, muted);
             }
         y                  += identity;
         const auto section = [&](unsigned index, std::wstring title)
             {
-            auto card       = node("", Role::None, {0, y, w, section_height(index) - 4});
+            auto card       = node("", Role::None, {0.0F, y, w, section_height(index) - 4.0F});
             card . on_paint = [](const Item & self, DrawList & out) { surface(out, self . bounds, header, true); };
             list . add(std::move(card));
             auto & widget = button(
                                    list,
                                    key("details.disclosure", index),
-                                   {2, y + 2, w - 4, 25},
+                                   {2.0F, y + 2.0F, w - 4.0F, 25.0F},
                                    std::move(title),
                                    [this, index]
                                        {
@@ -682,8 +683,8 @@ namespace tajs::editor
                 {
                 const auto b = self . bounds;
                 surface(out, b, self . hovered || self . focused ? selected : field, self . focused);
-                draw_icon(out, {b . x + 2, b . y, 22, b . height}, open ? Icon::ChevronDown : Icon::ChevronRight, text, 12);
-                caption(out, {b . x + 25, b . y, b . width - 31, b . height}, self . label, text, true);
+                draw_icon(out, {b . x + 2.0F, b . y, 22.0F, b . height}, open ? Icon::ChevronDown : Icon::ChevronRight, text, 12.0F);
+                caption(out, {b . x + 25.0F, b . y, b . width - 31.0F, b . height}, self . label, text, true);
                 };
             widget . actions . push_back(ui::Action::Expand);
             widget . actions . push_back(ui::Action::Collapse);
@@ -703,25 +704,25 @@ namespace tajs::editor
             };
         const auto three_fields = [&](std::array <Field, 3> ids, std::wstring_view prefix, bool third = true)
             {
-            const auto       third_width = (w - 12) / 3;
+            const auto       third_width = (w - 12.0F) / 3.0F;
             const std::array axes{L"X", L"Y", L"Z"};
-            for (unsigned i = 0; i < (third ? 3U : 2U); ++i)
+            for (unsigned i = 0U; i < (third ? 3U : 2U); ++i)
                 {
-                property_field(ids[i], {3 + i * third_width, y, third_width - 4, 24}, std::wstring(prefix) + L" " + axes[i]);
+                property_field(ids[i], {3.0F + static_cast <float>(i) * third_width, y, third_width - 4.0F, 24.0F}, std::wstring(prefix) + L" " + axes[i]);
                 }
             y += row;
             };
-        if (section(0, object -> parent != 0 ? L"Local transform" : L"Transform"))
+        if (section(0U, object -> parent != 0ULL ? L"Local transform" : L"Transform"))
             {
             const std::array axes{L"X", L"Y", L"Z"};
             const auto       labels_width = std::min(77.f, .32f * w);
-            const auto       column       = (w - labels_width - 3) / 3;
-            for (unsigned i = 0; i < axes . size(); ++i)
+            const auto       column       = (w - labels_width - 3.0F) / 3.0F;
+            for (unsigned i = 0U; i < axes . size(); ++i)
                 {
                 label(
                       list,
                       key("transform.axis", i),
-                      {labels_width + i * column + 6, y, column - 6, transform_header},
+                      {labels_width + static_cast <float>(i) * column + 6.0F, y, column - 6.0F, transform_header},
                       axes[i],
                       muted
                      );
@@ -729,10 +730,10 @@ namespace tajs::editor
             y                        += transform_header;
             const auto transform_row = [&](std::wstring name, std::array <Field, 3> ids)
                 {
-                label(list, key("transform.row", static_cast <unsigned>(ids[0])), {3, y, labels_width - 4, 24}, name, muted);
-                for (unsigned i = 0; i < axes . size(); ++i)
+                label(list, key("transform.row", static_cast <unsigned>(ids[0ULL])), {3.0F, y, labels_width - 4.0F, 24.0F}, name, muted);
+                for (unsigned i = 0U; i < axes . size(); ++i)
                     {
-                    property_field(ids[i], {labels_width + i * column, y, column - 4, 24}, name + L" " + axes[i]);
+                    property_field(ids[i], {labels_width + static_cast <float>(i) * column, y, column - 4.0F, 24.0F}, name + L" " + axes[i]);
                     }
                 y += row;
                 };
@@ -742,24 +743,24 @@ namespace tajs::editor
             }
         if (object)
             {
-            build_entity_components(list, {1, y, w - 2, components_height}, *object);
+            build_entity_components(list, {1.0F, y, w - 2.0F, components_height}, *object);
             y += components_height;
             }
         if (asset_mesh)
             {
-            build_mesh_slots(list, {1, y, w - 2, slots_height}, *object);
+            build_mesh_slots(list, {1.0F, y, w - 2.0F, slots_height}, *object);
             y += slots_height;
             }
-        if (mesh && section(1, L"Mesh-local scale"))
+        if (mesh && section(1U, L"Mesh-local scale"))
             {
             three_fields({Field::Width, Field::Height, Field::Depth}, L"Mesh scale");
             }
-        if (light && section(2, L"Lighting"))
+        if (light && section(2U, L"Lighting"))
             {
             const auto light_row = [&](Field id, std::wstring title)
                 {
-                label(list, key("light.label", static_cast <unsigned>(id)), {3, y, w * .56f, 25}, title);
-                property_field(id, {w * .57f, y, w * .42f, 25}, title);
+                label(list, key("light.label", static_cast <unsigned>(id)), {3.0F, y, w * .56f, 25.0F}, title);
+                property_field(id, {w * .57f, y, w * .42f, 25.0F}, title);
                 y += row;
                 };
             three_fields({Field::LightRed, Field::LightGreen, Field::LightBlue}, L"Color");
@@ -771,7 +772,7 @@ namespace tajs::editor
                 button(
                        list,
                        "details.light.shadows",
-                       {0, y, w, 25},
+                       {0.0F, y, w, 25.0F},
                        light -> shadows ? L"Cast shadows  On" : L"Cast shadows  Off",
                        [this, entity, casts_shadows = light -> shadows]
                            {
@@ -795,7 +796,7 @@ namespace tajs::editor
                 light_row(Field::SpotOuter, L"Outer cone (\u00b0)");
                 }
             }
-        scrollbar(dock, "details.scroll", {b . width - 12, view . y, 10, view . height}, details_y, std::max(extent, y + details_y));
+        scrollbar(dock, "details.scroll", {b . width - 12.0F, view . y, 10.0F, view . height}, details_y, std::max(extent, y + details_y));
         }
 
 
@@ -824,10 +825,10 @@ namespace tajs::editor
             return;
             }
         visible_logs . clear();
-        for (std::size_t i = 0; i < logs . size(); ++i)
+        for (std::size_t i = 0ULL; i < logs . size(); ++i)
             {
             const auto & r = logs[i];
-            if ((severity == All || static_cast <unsigned>(severity) == static_cast <unsigned>(r . level) + 1) &&
+            if ((severity == All || static_cast <unsigned>(severity) == static_cast <unsigned>(r . level) + 1U) &&
                 (log_subsystem . empty() || wide(r . subsystem) == log_subsystem) &&
                 (matches(wide(r . message), log_search) || matches(wide(r . subsystem), log_search)))
                 {
@@ -835,9 +836,9 @@ namespace tajs::editor
                 }
             }
         if (pin_log)
-            log_y = static_cast <float>(visible_logs . size()) * 23;
+            log_y = static_cast <float>(visible_logs . size()) * 23.0F;
         if (std::ranges::none_of(visible_logs, [this](auto i) { return logs[i] . sequence == log_selected; }))
-            log_selected = 0;
+            log_selected = 0ULL;
         request();
         }
 
@@ -866,24 +867,24 @@ namespace tajs::editor
         auto &     dock   = region(root, "dock.log", Role::Panel, b, L"Output Log");
         const auto update = [this]
             {
-            log_sequence = 0;
+            log_sequence = 0ULL;
             refresh_log();
             request();
             };
         button(
                dock,
                "log.severity",
-               {8, 7, 103, 25},
+               {8.0F, 7.0F, 103.0F, 25.0F},
                severity == All ? L"All severity" : level_label(static_cast <core::LogLevel>(severity - 1)),
                [this, b, update]
                    {
                    std::vector <MenuItem> items;
-                   for (unsigned i = 0; i <= static_cast <unsigned>(Error); ++i)
+                   for (unsigned i = 0U; i <= static_cast <unsigned>(Error); ++i)
                        {
                        items . push_back(
                                          {
                                          key("log.severity", i),
-                                         i == 0 ? L"All severity" : level_label(static_cast <core::LogLevel>(i - 1)),
+                                         i == 0U ? L"All severity" : level_label(static_cast <core::LogLevel>(i - 1U)),
                                          [this, update, i]
                                              {
                                              severity = static_cast <LogLevel>(i);
@@ -892,13 +893,13 @@ namespace tajs::editor
                                          }
                                         );
                        }
-                   open_menu("menu.log.severity", {b . x + 8, b . y + 7, 103, 25}, std::move(items));
+                   open_menu("menu.log.severity", {b . x + 8.0F, b . y + 7.0F, 103.0F, 25.0F}, std::move(items));
                    }
               );
         button(
                dock,
                "log.subsystem",
-               {116, 7, 119, 25},
+               {116.0F, 7.0F, 119.0F, 25.0F},
                log_subsystem . empty() ? L"All subsystems" : log_subsystem,
                [this, b, update]
                    {
@@ -918,7 +919,7 @@ namespace tajs::editor
                                }
                            }
                            };
-                   for (std::size_t i = 0; i < values . size(); ++i)
+                   for (std::size_t i = 0ULL; i < values . size(); ++i)
                        {
                        items . push_back(
                                          {
@@ -932,13 +933,13 @@ namespace tajs::editor
                                          }
                                         );
                        }
-                   open_menu("menu.log.subsystem", {b . x + 116, b . y + 7, 119, 25}, std::move(items));
+                   open_menu("menu.log.subsystem", {b . x + 116.0F, b . y + 7.0F, 119.0F, 25.0F}, std::move(items));
                    }
               );
         edit_field(
                    dock,
                    "log.search",
-                   {242, 7, b . width - 440, 25},
+                   {242.0F, 7.0F, b . width - 440.0F, 25.0F},
                    L"Find in log",
                    log_search,
                    [this, update](std::wstring value)
@@ -952,37 +953,37 @@ namespace tajs::editor
         button(
                dock,
                "log.follow",
-               {b . width - 192, 7, 64, 25},
+               {b . width - 192.0F, 7.0F, 64.0F, 25.0F},
                L"Follow",
                [this]
                    {
                    pin_log = !pin_log;
                    if (pin_log)
-                       log_y = static_cast <float>(visible_logs . size()) * 23;
+                       log_y = static_cast <float>(visible_logs . size()) * 23.0F;
                    request();
                    },
                true,
                pin_log,
                Role::Toggle
               );
-        button(dock, "log.copy", {b . width - 122, 7, 52, 25}, L"Copy", [this] { copy_log(); }, log_selected != 0);
+        button(dock, "log.copy", {b . width - 122.0F, 7.0F, 52.0F, 25.0F}, L"Copy", [this] { copy_log(); }, log_selected != 0ULL);
         button(
                dock,
                "log.clear",
-               {b . width - 65, 7, 54, 25},
+               {b . width - 65.0F, 7.0F, 54.0F, 25.0F},
                L"Clear",
                [this]
                    {
                    log_clear_through = log_sequence;
-                   log_selected      = 0;
+                   log_selected      = 0ULL;
                    logs . clear();
                    visible_logs . clear();
                    request();
                    },
                !visible_logs . empty()
               );
-        label(dock, "log.columns", {13, 35, b . width - 26, 21}, L"Time (UTC)     Severity      Subsystem       Message", muted);
-        const Box       bounds{8, 56, b . width - 21, std::max(0.0f, b . height - 63)};
+        label(dock, "log.columns", {13.0F, 35.0F, b . width - 26.0F, 21.0F}, L"Time (UTC)     Severity      Subsystem       Message", muted);
+        const Box       bounds{8.0F, 56.0F, b . width - 21.0F, std::max(0.0f, b . height - 63.0F)};
         constexpr float row     = 23;
         const float     content = static_cast <float>(visible_logs . size()) * row;
         auto &          list    = scroll(dock, "log.records", bounds, L"Engine log records", log_y, content);
@@ -994,13 +995,13 @@ namespace tajs::editor
             return handler(self, event);
             };
         if (visible_logs . empty())
-            label(list, "log.empty", {5, 1, bounds . width - 10, row}, L"No matching messages", muted);
+            label(list, "log.empty", {5.0F, 1.0F, bounds . width - 10.0F, row}, L"No matching messages", muted);
         const auto range = visible_items(visible_logs . size(), row, log_y, bounds . height);
         for (std::size_t i = range . begin; i < range . end; ++i)
             {
             const auto & record = logs[visible_logs[i]];
             const auto   color  = record . level == core::LogLevel::Error ?
-                                      rgb(0xe78284) :
+                                      ui::rgb(0xe78284U) :
                                       record . level == core::LogLevel::Warning ?
                                           warning :
                                           record . level == core::LogLevel::Info ?
@@ -1010,7 +1011,7 @@ namespace tajs::editor
             auto &     line     = button(
                                          list,
                                          key("log.record", sequence),
-                                         {4, i * row - log_y, bounds . width - 8, row},
+                                         {4.0F, static_cast <float>(i) * row - log_y, bounds . width - 8.0F, row},
                                          log_line(record),
                                          [this, sequence]
                                              {
@@ -1040,35 +1041,37 @@ namespace tajs::editor
                 caption(out, self . bounds, self . label, color);
                 };
             }
-        scrollbar(dock, "log.scroll", {b . width - 12, bounds . y, 10, bounds . height}, log_y, content);
+        scrollbar(dock, "log.scroll", {b . width - 12.0F, bounds . y, 10.0F, bounds . height}, log_y, content);
         }
 
     void Workspace::State::build_diagnostics(Item & root, Box b)
         {
         auto & dock = region(root, "dock.diagnostics", Role::Panel, b, L"Render diagnostics");
-        label(dock, "diagnostics.title", {12, 6, b . width - 24, 24}, L"GPU pass timings", text, true);
-        label(dock, "diagnostics.provider", {12, 33, b . width - 24, 24}, L"Provider: " + provider, muted);
+        label(dock, "diagnostics.title", {12.0F, 6.0F, b . width - 24.0F, 24.0F}, L"GPU pass timings", text, true);
+        label(dock, "diagnostics.provider", {12.0F, 33.0F, b . width - 24.0F, 24.0F}, L"Provider: " + provider, muted);
         std::vector <unsigned> measured;
-        for (unsigned i = 0; i < timings . available . size(); ++i)
+        for (unsigned i = 0U; i < timings . available . size(); ++i)
             if (timings . available[i])
                 measured . push_back(i);
         if (measured . empty())
             {
-            label(dock, "diagnostics.empty", {12, 61, b . width - 24, 25}, L"Waiting for a completed render frame", muted);
+            label(dock, "diagnostics.empty", {12.0F, 61.0F, b . width - 24.0F, 25.0F}, L"Waiting for a completed render frame", muted);
             return;
             }
-        const auto rows    = static_cast <unsigned>(std::max(1.0f, std::floor((b . height - 65) / 23)));
-        const auto columns = static_cast <float>((measured . size() + rows - 1) / rows);
-        const auto w       = (b . width - 24) / columns;
-        for (unsigned i = 0; i < measured . size(); ++i)
+        const auto rows    = static_cast <unsigned>(std::max(1.0f, std::floor((b . height - 65.0F) / 23.0F)));
+        const auto columns = (measured . size() + rows - 1ULL) / rows;
+        const auto w       = (b . width - 24.0F) / static_cast <float>(columns);
+        for (unsigned i = 0U; i < measured . size(); ++i)
             {
             const auto stage = measured[i];
-            const auto x     = 12 + (i / rows) * w;
-            const auto y     = 60 + (i % rows) * 23.0f;
+            const auto column = i / rows;
+            const auto row    = i % rows;
+            const auto x     = 12.0F + static_cast <float>(column) * w;
+            const auto y     = 60.0F + static_cast <float>(row) * 23.0F;
             const auto ms    = timings . milliseconds[stage];
-            label(dock, key("diagnostics.pass", stage), {x, y, w - 75, 23}, stage_names[stage]);
-            label(dock, key("diagnostics.time", stage), {x + w - 73, y, 72, 23}, std::format(L"{:.2f} ms", ms), live);
-            auto bar       = node(key("diagnostics.bar", stage), Role::None, {x, y + 22, w - 8, 1});
+            label(dock, key("diagnostics.pass", stage), {x, y, w - 75.0F, 23.0F}, stage_names[stage]);
+            label(dock, key("diagnostics.time", stage), {x + w - 73.0F, y, 72.0F, 23.0F}, std::format(L"{:.2f} ms", ms), live);
+            auto bar       = node(key("diagnostics.bar", stage), Role::None, {x, y + 22.0F, w - 8.0F, 1.0F});
             bar . on_paint = [this, stage](const Item & self, DrawList & out)
                 {
                 const auto maximum = std::max(0.001, *std::ranges::max_element(timings . milliseconds));
@@ -1105,8 +1108,8 @@ namespace tajs::editor
                                              scalar
                                             );
         constexpr float value_width = 112;
-        const Box       control{w - value_width, y, value_width, 26};
-        label(list, id + ".label", {4, y, w - value_width - 9, 26}, title);
+        const Box       control{w - value_width, y, value_width, 26.0F};
+        label(list, id + ".label", {4.0F, y, w - value_width - 9.0F, 26.0F}, title);
         tooltips[id + ".label"] = wide(definition . description);
         if (const auto * toggle = std::get_if <bool>(&scalar))
             {
@@ -1136,7 +1139,7 @@ namespace tajs::editor
                                              if (!widget)
                                                  return;
                                              std::vector <MenuItem> choices;
-                                             for (std::size_t i = 0; i < renderer::techniques . size(); ++i)
+                                             for (std::size_t i = 0ULL; i < renderer::techniques . size(); ++i)
                                                  {
                                                  choices . push_back(
                                                                      {
@@ -1168,11 +1171,11 @@ namespace tajs::editor
         const auto           viewport_override = definition . key == "ambient_occlusion" && id . starts_with("level.render.") &&
                                                  std::get <bool>(scalar) != frame . ambient_occlusion;
         const auto source = std::wstring(scope) + (viewport_override ? L" · Viewport off" : L"");
-        label(list, id + ".scope", {4, y + 27, w - 83, 20}, source, overridden ? accent : muted);
+        label(list, id + ".scope", {4.0F, y + 27.0F, w - 83.0F, 20.0F}, source, overridden ? accent : muted);
         button(
                list,
                id + ".override",
-               {w - 76, y + 27, 76, 21},
+               {w - 76.0F, y + 27.0F, 76.0F, 21.0F},
                overridden ? L"Reset" : L"Override",
                [commit, overridden, value] { commit(overridden ? std::nullopt : std::optional(value)); }
               );
@@ -1182,17 +1185,17 @@ namespace tajs::editor
         {
         using enum RenderParameter;
         auto & dock = region(root, "dock.settings", Role::Panel, b, L"Level settings");
-        command(dock, {10, 7, 103, 26}, L"\u2039 Details", Action::Inspector);
-        label(dock, "scene.settings.title", {121, 7, b . width - 130, 26}, L"Level settings", text, true);
+        command(dock, {10.0F, 7.0F, 103.0F, 26.0F}, L"\u2039 Details", Action::Inspector);
+        label(dock, "scene.settings.title", {121.0F, 7.0F, b . width - 130.0F, 26.0F}, L"Level settings", text, true);
         button(
                dock,
                "scene.settings.category",
-               {10, 42, b . width - 20, 27},
+               {10.0F, 42.0F, b . width - 20.0F, 27.0F},
                category_names[static_cast <unsigned>(category)],
                [this, b]
                    {
                    std::vector <MenuItem> items;
-                   for (unsigned i = 0; i < category_names . size(); ++i)
+                   for (unsigned i = 0U; i < category_names . size(); ++i)
                        {
                        items . push_back(
                                          {
@@ -1201,13 +1204,13 @@ namespace tajs::editor
                                          [this, i]
                                              {
                                              category  = static_cast <Category>(i);
-                                             details_y = 0;
+                                             details_y = 0.0F;
                                              request();
                                              }
                                          }
                                         );
                        }
-                   open_menu("menu.settings.category", {b . x + 10, b . y + 42, b . width - 20, 27}, std::move(items));
+                   open_menu("menu.settings.category", {b . x + 10.0F, b . y + 42.0F, b . width - 20.0F, 27.0F}, std::move(items));
                    }
               );
         constexpr float render_row = 54, component_row = 36;
@@ -1220,13 +1223,13 @@ namespace tajs::editor
                                                                return static_cast <unsigned>(setting . group) == group;
                                                                }
                                                           );
-        const Box  bounds{10, 80, b . width - 22, std::max(0.0f, b . height - 118)};
+        const Box  bounds{10.0F, 80.0F, b . width - 22.0F, std::max(0.0f, b . height - 118.0F)};
         const auto extent = render_row * static_cast <float>(count) +
-                            (category == Category::Lighting ? 4 * component_row : category == Category::Camera ? 3 * component_row : 0);
+                            (category == Category::Lighting ? 4.0F * component_row : category == Category::Camera ? 3.0F * component_row : 0.0F);
         auto &     list = scroll(dock, "scene.settings.properties", bounds, L"Level rendering properties", details_y, extent);
-        const auto w    = bounds . width - 8;
+        const auto w    = bounds . width - 8.0F;
         float      y    = -details_y;
-        for (std::size_t i = 0; i < schema . size(); ++i)
+        for (std::size_t i = 0ULL; i < schema . size(); ++i)
             {
             if (static_cast <unsigned>(schema[i] . group) != group)
                 continue;
@@ -1249,11 +1252,11 @@ namespace tajs::editor
         const auto param = [&](RenderParameter id, std::wstring title, float value, bool units = false, bool enabled = true)
             {
             const auto index = static_cast <unsigned>(id);
-            label(list, key("setting.label", index), {4, y, w - 103, 28}, title);
+            label(list, key("setting.label", index), {4.0F, y, w - 103.0F, 28.0F}, title);
             edit_field(
                        list,
                        key("settings.value", index),
-                       {w - 99, y, 98, 27},
+                       {w - 99.0F, y, 98.0F, 27.0F},
                        std::move(title),
                        units ? scene::format_distance_meters(value, meters) : number(value),
                        [this, index](std::wstring value)
@@ -1271,13 +1274,13 @@ namespace tajs::editor
             label(
                   list,
                   "settings.environment",
-                  {4, y, w - 8, 28},
+                  {4.0F, y, w - 8.0F, 28.0F},
                   environment_record ? wide(environment_record -> name) : L"HDR environment",
                   muted
                  );
             y += component_row;
-            command(list, {0, y, w - 79, 28}, L"Choose HDR\u2026", Action::ChooseEnvironment);
-            command(list, {w - 74, y, 74, 28}, L"Clear HDR", Action::ClearEnvironment, has_environment);
+            command(list, {0.0F, y, w - 79.0F, 28.0F}, L"Choose HDR\u2026", Action::ChooseEnvironment);
+            command(list, {w - 74.0F, y, 74.0F, 28.0F}, L"Clear HDR", Action::ClearEnvironment, has_environment);
             y += component_row;
             param(EnvironmentStrength, L"HDR scale (cd/m\u00b2)", environment . strength, false, has_environment);
             param(EnvironmentYaw, L"HDR yaw (\u00b0)", environment . yaw_degrees, false, has_environment);
@@ -1286,12 +1289,12 @@ namespace tajs::editor
             {
             param(CameraNear, L"Near clip", authored_camera . near_distance_m, true);
             param(CameraFar, L"Far clip", authored_camera . far_distance_m, true);
-            command(list, {0, y, w, 28}, L"Set level camera from viewport", Action::UseCamera);
+            command(list, {0.0F, y, w, 28.0F}, L"Set level camera from viewport", Action::UseCamera);
             }
-        scrollbar(dock, "scene.settings.scroll", {b . width - 12, bounds . y, 10, bounds . height}, details_y, extent);
+        scrollbar(dock, "scene.settings.scroll", {b . width - 12.0F, bounds . y, 10.0F, bounds . height}, details_y, extent);
         command(
                 dock,
-                {10, b . height - 31, b . width - 20, 24},
+                {10.0F, b . height - 31.0F, b . width - 20.0F, 24.0F},
                 L"Reset render overrides",
                 Action::ResetSettings,
                 std::ranges::contains(authored_render . scopes, scene::RenderSettingScope::Level)
@@ -1387,8 +1390,8 @@ namespace tajs::editor
         {
         if (!modal)
             return;
-        commit_edit(choice != 0);
-        if (choice == 0 && modal -> cache_preferences)
+        commit_edit(choice != 0U);
+        if (choice == 0U && modal -> cache_preferences)
             {
             try
                 {
@@ -1411,7 +1414,7 @@ namespace tajs::editor
                 return;
                 }
             }
-        else if (choice == 0 && !modal -> error . empty())
+        else if (choice == 0U && !modal -> error . empty())
             {
             return;
             }
@@ -1421,13 +1424,13 @@ namespace tajs::editor
         request();
         if (finished -> respond)
             finished -> respond(choice);
-        else if (choice == 0 && finished -> apply)
+        else if (choice == 0U && finished -> apply)
             finished -> apply(finished -> draft);
-        else if (choice == 0 && finished -> apply_color)
+        else if (choice == 0U && finished -> apply_color)
             finished -> apply_color(finished -> color);
-        else if (choice == 0 && finished -> apply_text)
+        else if (choice == 0U && finished -> apply_text)
             finished -> apply_text(std::move(finished -> entry));
-        else if (choice == 0 && finished -> project_settings)
+        else if (choice == 0U && finished -> project_settings)
             {
             auto & form = *finished -> project_settings;
             form . apply(std::move(form . draft));
@@ -1441,11 +1444,11 @@ namespace tajs::editor
         const auto   effective                    = assets::derived_data_options();
         const bool   usable                       = assets::derived_data_directory_usable(effective);
         const bool   overridden                   = assets::derived_data_directory_override() . has_value();
-        label(dialog, "ddc.category", {16, 45, w - 32, 24}, L"Derived Data Cache", text, true);
+        label(dialog, "ddc.category", {16.0F, 45.0F, w - 32.0F, 24.0F}, L"Derived Data Cache", text, true);
         button(
                dialog,
                "ddc.enabled",
-               {16, 76, w - 32, 27},
+               {16.0F, 76.0F, w - 32.0F, 27.0F},
                wide(enabled . label),
                [this, setting = &enabled]
                    {
@@ -1460,12 +1463,12 @@ namespace tajs::editor
               );
         tooltips["ddc.enabled"] = wide(enabled . description);
 
-        label(dialog, "ddc.budget.label", {17, 111, w - 145, 27}, wide(budget . label) + L" (GiB)");
+        label(dialog, "ddc.budget.label", {17.0F, 111.0F, w - 145.0F, 27.0F}, wide(budget . label) + L" (GiB)");
         tooltips["ddc.budget.label"] = wide(budget . description);
         edit_field(
                    dialog,
                    "ddc.budget",
-                   {w - 120, 111, 104, 27},
+                   {w - 120.0F, 111.0F, 104.0F, 27.0F},
                    L"Disk budget in GiB",
                    form . budget,
                    [this](std::wstring value)
@@ -1478,13 +1481,13 @@ namespace tajs::editor
         label(
               dialog,
               "ddc.directory.label",
-              {17, 145, w - 34, 20},
+              {17.0F, 145.0F, w - 34.0F, 20.0F},
               overridden ? L"Cache location set by TAJSENGINE_DERIVED_DATA" : wide(directory . label) + L" (blank uses the default)"
              );
         tooltips["ddc.directory.label"] = wide(directory . description);
         if (overridden)
             {
-            label(dialog, "ddc.directory.override", {17, 167, w - 34, 27}, effective . directory . wstring(), muted);
+            label(dialog, "ddc.directory.override", {17.0F, 167.0F, w - 34.0F, 27.0F}, effective . directory . wstring(), muted);
             tooltips["ddc.directory.override"] = effective . directory . wstring();
             }
         else
@@ -1492,7 +1495,7 @@ namespace tajs::editor
             edit_field(
                        dialog,
                        "ddc.directory",
-                       {16, 167, w - 32, 27},
+                       {16.0F, 167.0F, w - 32.0F, 27.0F},
                        L"Cache location",
                        form . draft . directory . wstring(),
                        [this](std::wstring value)
@@ -1508,19 +1511,19 @@ namespace tajs::editor
                                  L"Cache location unavailable" :
                                  (effective . enabled ? L"Enabled · " : L"Disabled · ") + cache_size(form . used_bytes) +
                                  L" used of " + cache_size(effective . budget_bytes);
-        label(dialog, "ddc.usage", {17, 201, w - 34, 22}, details, usable ? text : warning);
+        label(dialog, "ddc.usage", {17.0F, 201.0F, w - 34.0F, 22.0F}, details, usable ? text : warning);
         if (!overridden)
             {
             const auto location = effective . directory . empty() ? L"No cache location" : effective . directory . wstring();
-            label(dialog, "ddc.effective_directory", {17, 225, w - 34, 22}, location, muted);
+            label(dialog, "ddc.effective_directory", {17.0F, 225.0F, w - 34.0F, 22.0F}, location, muted);
             tooltips["ddc.effective_directory"] = location;
             }
-        label(dialog, "ddc.eviction", {17, 248, w - 34, 22}, L"Least recently used products are evicted over budget.", muted);
+        label(dialog, "ddc.eviction", {17.0F, 248.0F, w - 34.0F, 22.0F}, L"Least recently used products are evicted over budget.", muted);
 
         button(
                dialog,
                "ddc.clear",
-               {16, 279, 110, 27},
+               {16.0F, 279.0F, 110.0F, 27.0F},
                L"Clear cache",
                [this]
                    {
@@ -1530,7 +1533,7 @@ namespace tajs::editor
                    form . used_bytes  = assets::derived_data_usage(current);
                    form . status      = removed ?
                                             L"Removed " + cache_size(removed) :
-                                            form . used_bytes == 0 ?
+                                            form . used_bytes == 0ULL ?
                                                 L"Cache is empty" :
                                                 L"Cache is busy or could not be cleared";
                    request();
@@ -1540,7 +1543,7 @@ namespace tajs::editor
         button(
                dialog,
                "ddc.refresh",
-               {133, 279, 115, 27},
+               {133.0F, 279.0F, 115.0F, 27.0F},
                L"Refresh usage",
                [this]
                    {
@@ -1553,7 +1556,7 @@ namespace tajs::editor
         button(
                dialog,
                "ddc.reset",
-               {255, 279, 136, 27},
+               {255.0F, 279.0F, 136.0F, 27.0F},
                L"Reset to defaults",
                [this]
                    {
@@ -1569,7 +1572,7 @@ namespace tajs::editor
                    }
               );
         const auto & cache_message = form . status . empty() ? modal -> message : form . status;
-        label(dialog, "ddc.status", {17, 309, w - 34, 23}, cache_message, form . status . empty() ? warning : muted);
+        label(dialog, "ddc.status", {17.0F, 309.0F, w - 34.0F, 23.0F}, cache_message, form . status . empty() ? warning : muted);
         tooltips["ddc.status"] = cache_message;
         }
 
@@ -1581,12 +1584,12 @@ namespace tajs::editor
         const auto active_label = form . draft . selected_profile . empty() ?
                                       L"Active layer · Project defaults" :
                                       L"Active profile · " + wide(form . draft . selected_profile);
-        label(dialog, "project.settings.active_layer", {16, 43, w - 34, 21}, active_label, muted);
+        label(dialog, "project.settings.active_layer", {16.0F, 43.0F, w - 34.0F, 21.0F}, active_label, muted);
 
         auto & layer_picker = button(
                                      dialog,
                                      "project.settings.layer",
-                                     {16, 69, w - 153, 29},
+                                     {16.0F, 69.0F, w - 153.0F, 29.0F},
                                      quality ? wide(form . layer) : L"Project defaults",
                                      [this]
                                          {
@@ -1598,7 +1601,7 @@ namespace tajs::editor
                                              auto & form         = *modal -> project_settings;
                                              form . layer        = std::move(layer);
                                              form . profile_name = wide(form . layer);
-                                             form . scroll_y     = 0;
+                                             form . scroll_y     = 0.0F;
                                              modal -> error . clear();
                                              request();
                                              };
@@ -1623,7 +1626,7 @@ namespace tajs::editor
         button(
                dialog,
                "project.settings.activate",
-               {w - 126, 69, 110, 29},
+               {w - 126.0F, 69.0F, 110.0F, 29.0F},
                active ? L"Active" : quality ? L"Use profile" : L"Use defaults",
                [this]
                    {
@@ -1637,7 +1640,7 @@ namespace tajs::editor
         edit_field(
                    dialog,
                    "project.settings.profile_name",
-                   {16, 108, w - 259, 27},
+                   {16.0F, 108.0F, w - 259.0F, 27.0F},
                    L"Quality profile name",
                    form . profile_name,
                    [this](std::wstring name)
@@ -1671,7 +1674,7 @@ namespace tajs::editor
                 scene::validate_project_render_settings(candidate);
                 form . draft    = std::move(candidate);
                 form . layer    = name;
-                form . scroll_y = 0;
+                form . scroll_y = 0.0F;
                 modal -> error . clear();
                 }
             catch (const std::exception & error)
@@ -1680,11 +1683,11 @@ namespace tajs::editor
                 }
             request();
             };
-        button(dialog, "project.settings.add_profile", {w - 235, 108, 62, 27}, L"New", [save_profile] { save_profile(false); });
+        button(dialog, "project.settings.add_profile", {w - 235.0F, 108.0F, 62.0F, 27.0F}, L"New", [save_profile] { save_profile(false); });
         button(
                dialog,
                "project.settings.rename_profile",
-               {w - 166, 108, 73, 27},
+               {w - 166.0F, 108.0F, 73.0F, 27.0F},
                L"Rename",
                [save_profile] { save_profile(true); },
                quality
@@ -1692,7 +1695,7 @@ namespace tajs::editor
         button(
                dialog,
                "project.settings.remove_profile",
-               {w - 86, 108, 70, 27},
+               {w - 86.0F, 108.0F, 70.0F, 27.0F},
                L"Remove",
                [this]
                    {
@@ -1703,7 +1706,7 @@ namespace tajs::editor
                    form . layer . clear();
                    form . profile_name . clear();
                    modal -> error . clear();
-                   form . scroll_y = 0;
+                   form . scroll_y = 0.0F;
                    request();
                    },
                quality
@@ -1712,7 +1715,7 @@ namespace tajs::editor
         auto & group_picker = button(
                                      dialog,
                                      "project.settings.group",
-                                     {16, 149, w - 32, 27},
+                                     {16.0F, 149.0F, w - 32.0F, 27.0F},
                                      category_names[form . group],
                                      [this]
                                          {
@@ -1720,7 +1723,7 @@ namespace tajs::editor
                                          if (!anchor)
                                              return;
                                          std::vector <MenuItem> groups;
-                                         for (unsigned i = 0; i < static_cast <unsigned>(Category::Camera); ++i)
+                                         for (unsigned i = 0U; i < static_cast <unsigned>(Category::Camera); ++i)
                                              {
                                              groups . push_back(
                                                                 {
@@ -1729,7 +1732,7 @@ namespace tajs::editor
                                                                 [this, i]
                                                                     {
                                                                     modal -> project_settings -> group    = i;
-                                                                    modal -> project_settings -> scroll_y = 0;
+                                                                    modal -> project_settings -> scroll_y = 0.0F;
                                                                     request();
                                                                     }
                                                                 }
@@ -1750,14 +1753,14 @@ namespace tajs::editor
                                                    );
         constexpr float row = 54;
         const auto      extent = static_cast <float>(count) * row;
-        const Box       bounds{16, 184, w - 43, std::max(0.f, h - 252)};
+        const Box       bounds{16.0F, 184.0F, w - 43.0F, std::max(0.f, h - 252.0F)};
         auto &          list = scroll(dialog, "project.settings.render", bounds, L"Project render settings", form . scroll_y, extent);
         auto            displayed = form . draft;
         displayed . selected_profile = form . layer;
         const auto   resolved = scene::resolve_render_settings(displayed);
         const auto & layer = quality ? form . draft . profiles . at(form . layer) : form . draft . defaults;
         float        y = -form . scroll_y;
-        for (std::size_t i = 0; i < schema . size(); ++i)
+        for (std::size_t i = 0ULL; i < schema . size(); ++i)
             {
             if (static_cast <unsigned>(schema[i] . group) != form . group)
                 continue;
@@ -1795,7 +1798,7 @@ namespace tajs::editor
                               );
             y += row;
             }
-        scrollbar(dialog, "project.settings.scroll", {w - 24, bounds . y, 9, bounds . height}, form . scroll_y, extent);
+        scrollbar(dialog, "project.settings.scroll", {w - 24.0F, bounds . y, 9.0F, bounds . height}, form . scroll_y, extent);
         }
 
     void Workspace::State::build_modal(Item & root)
@@ -1814,7 +1817,7 @@ namespace tajs::editor
             };
         for (const auto & child : root . children)
             inactivate(inactivate, *child);
-        auto backdrop          = node("modal.backdrop", Role::None, {0, 0, width, height});
+        auto backdrop          = node("modal.backdrop", Role::None, {0.0F, 0.0F, width, height});
         backdrop . block_input = true;
         backdrop . on_paint    = [](const Item & self, DrawList & out)
             {
@@ -1828,9 +1831,9 @@ namespace tajs::editor
         const bool pick              = static_cast <bool>(modal -> apply_color);
         const bool text_prompt       = static_cast <bool>(modal -> apply_text);
         const bool confirm           = !modal -> confirm_button . empty();
-        const auto w                 = std::min(project_settings ? 560.f : 490.f, width - 24);
+        const auto w                 = std::min(project_settings ? 560.f : 490.f, width - 24.0F);
         const auto h                 = project_settings ?
-                                           std::min(555.f, height - 24) :
+                                           std::min(555.f, height - 24.0F) :
                                            cache_preferences ?
                                                400.f :
                                                options ?
@@ -1840,8 +1843,8 @@ namespace tajs::editor
                                                        170.f;
         auto & dialog        = region(root, "modal", Role::Dialog, {(width - w) * .5f, (height - h) * .5f, w, h}, modal -> title);
         dialog . block_input = true;
-        label(dialog, "modal.title", {16, 10, w - 32, 28}, modal -> title, accent, true);
-        float y = 48;
+        label(dialog, "modal.title", {16.0F, 10.0F, w - 32.0F, 28.0F}, modal -> title, accent, true);
+        float y = 48.0F;
         if (project_settings)
             {
             build_project_settings(dialog, w, h);
@@ -1865,7 +1868,7 @@ namespace tajs::editor
                     button(
                            dialog,
                            id,
-                           {16, y, w - 32, 27},
+                           {16.0F, y, w - 32.0F, 27.0F},
                            title,
                            [this, definition = &setting, enabled = *enabled]
                                {
@@ -1883,13 +1886,13 @@ namespace tajs::editor
                     label(
                           dialog,
                           id + ".label",
-                          {17, y, w - 145, 27},
+                          {17.0F, y, w - 145.0F, 27.0F},
                           setting . key == "frame_limit" ? title + L" · 0 is unlimited" : title
                          );
                     edit_field(
                                dialog,
                                id,
-                               {w - 120, y, 104, 27},
+                               {w - 120.0F, y, 104.0F, 27.0F},
                                title,
                                wide(core::format_setting_value(value)),
                                [this, definition = &setting](std::wstring input)
@@ -1907,12 +1910,12 @@ namespace tajs::editor
                                    }
                               );
                     }
-                y += 33;
+                y += 33.0F;
                 }
             button(
                    dialog,
                    "prefs.reset",
-                   {17, y + 1, 144, 27},
+                   {17.0F, y + 1.0F, 144.0F, 27.0F},
                    L"Reset to defaults",
                    [this]
                        {
@@ -1929,12 +1932,12 @@ namespace tajs::editor
             }
         else if (pick)
             {
-            const float             column = (w - 32) / 3;
+            const float             column = (w - 32.0F) / 3.0F;
             const std::array        channels{&DirectX::XMFLOAT3::x, &DirectX::XMFLOAT3::y, &DirectX::XMFLOAT3::z};
             const std::array        names{L"Red", L"Green", L"Blue"};
             const float             scale = std::max({1.0f, modal -> color . x, modal -> color . y, modal -> color . z});
             const DirectX::XMFLOAT3 normalized{modal -> color . x / scale, modal -> color . y / scale, modal -> color . z / scale};
-            auto                    swatch = node("color.preview", Role::Image, {17, y, w - 34, 34}, L"Color preview");
+            auto                    swatch = node("color.preview", Role::Image, {17.0F, y, w - 34.0F, 34.0F}, L"Color preview");
             const auto              hex    = color_code(normalized);
             swatch . value                 = hex;
             swatch . on_paint              = [fill = ui::rgb(static_cast <unsigned>(std::wcstoul(hex . c_str() + 1, nullptr, 16)))](
@@ -1945,23 +1948,23 @@ namespace tajs::editor
                         surface(out, self . bounds, fill, true);
                         };
             dialog . add(std::move(swatch));
-            y += 41;
-            for (unsigned i = 0; i < channels . size(); ++i)
+            y += 41.0F;
+            for (unsigned i = 0U; i < channels . size(); ++i)
                 {
                 const auto channel = channels[i];
-                const auto x       = 16 + column * i;
-                label(dialog, key("color.label", i), {x, y, column - 5, 20}, names[i]);
+                const auto x       = 16.0F + column * static_cast <float>(i);
+                label(dialog, key("color.label", i), {x, y, column - 5.0F, 20.0F}, names[i]);
                 edit_field(
                            dialog,
                            key("color.linear", i),
-                           {x, y + 20, column - 5, 26},
+                           {x, y + 20.0F, column - 5.0F, 26.0F},
                            names[i],
                            number(modal -> color .* channel),
                            [this, channel](std::wstring value)
                                {
                                wchar_t *  end       = nullptr;
                                const auto component = std::wcstof(value . c_str(), &end);
-                               if (end == value . c_str() || *end || !std::isfinite(component) || component < 0)
+                               if (end == value . c_str() || *end || !std::isfinite(component) || component < 0.0F)
                                    {
                                    modal -> error = L"Color channels must be finite and nonnegative.";
                                    }
@@ -1980,7 +1983,7 @@ namespace tajs::editor
             edit_field(
                        dialog,
                        "modal.asset_value",
-                       {17, 52, w - 34, 29},
+                       {17.0F, 52.0F, w - 34.0F, 29.0F},
                        modal -> title,
                        modal -> entry,
                        [this](std::wstring value) { modal -> entry = std::move(value); }
@@ -1988,31 +1991,31 @@ namespace tajs::editor
             }
         else
             {
-            label(dialog, "modal.message", {17, y, w - 34, 62}, modal -> message);
+            label(dialog, "modal.message", {17.0F, y, w - 34.0F, 62.0F}, modal -> message);
             }
-        label(dialog, "modal.error", {17, h - 63, w - 34, 23}, modal -> error, warning);
-        const auto button_y = h - 37;
+        label(dialog, "modal.error", {17.0F, h - 63.0F, w - 34.0F, 23.0F}, modal -> error, warning);
+        const auto button_y = h - 37.0F;
         if (confirm)
             {
             button(
                    dialog,
                    "modal.confirm",
-                   {w - 169, button_y, 74, 27},
+                   {w - 169.0F, button_y, 74.0F, 27.0F},
                    modal -> confirm_button,
-                   [this] { finish_modal(0); },
+                   [this] { finish_modal(0U); },
                    true,
                    true
                   );
             }
         else if (!options && !cache_preferences && !project_settings && !pick && !text_prompt)
             {
-            button(dialog, "modal.save", {w - 247, button_y, 70, 27}, modal -> accept_button, [this] { finish_modal(0); }, true, true);
-            button(dialog, "modal.discard", {w - 170, button_y, 75, 27}, modal -> alternate_button, [this] { finish_modal(1); });
+            button(dialog, "modal.save", {w - 247.0F, button_y, 70.0F, 27.0F}, modal -> accept_button, [this] { finish_modal(0U); }, true, true);
+            button(dialog, "modal.discard", {w - 170.0F, button_y, 75.0F, 27.0F}, modal -> alternate_button, [this] { finish_modal(1U); });
             }
         else
             {
-            button(dialog, "modal.apply", {w - 169, button_y, 74, 27}, L"Apply", [this] { finish_modal(0); }, true, true);
+            button(dialog, "modal.apply", {w - 169.0F, button_y, 74.0F, 27.0F}, L"Apply", [this] { finish_modal(0U); }, true, true);
             }
-        button(dialog, "modal.cancel", {w - 87, button_y, 72, 27}, L"Cancel", [this] { finish_modal(2); });
+        button(dialog, "modal.cancel", {w - 87.0F, button_y, 72.0F, 27.0F}, L"Cancel", [this] { finish_modal(2U); });
         }
     } // namespace tajs::editor

@@ -99,7 +99,7 @@ namespace tajs::ui
 
         Size measure(Widget & widget, Size available)
             {
-            const auto inner = inset({0, 0, available . width, available . height}, widget . padding);
+            const auto inner = inset({0.0F, 0.0F, available . width, available . height}, widget . padding);
             Size       limit{inner . width, inner . height};
             if (widget . layout == Layout::ScrollView)
                 {
@@ -179,14 +179,14 @@ namespace tajs::ui
                     content . height = std::max(content . height, desired . height);
                     }
                 }
-            if (linear && children . size() > 1)
+            if (linear && children . size() > 1ULL)
                 {
-                const float gaps                                                = gap * static_cast <float>(children . size() - 1);
+                const float gaps                                                = gap * static_cast <float>(children . size() - 1ULL);
                 (axis == Axis::Horizontal ? content . width : content . height) += gaps;
                 }
             else if (widget . layout == Layout::Grid && !children . empty())
                 {
-                const auto rows  = (children . size() - 1) / grid_columns + 1;
+                const auto rows  = (children . size() - 1ULL) / grid_columns + 1ULL;
                 content . width  = std::max(content . width, (cell . width + gap) * static_cast <float>(grid_columns) - gap);
                 content . height = std::max(content . height, (cell . height + gap) * static_cast <float>(rows) - gap);
                 }
@@ -210,7 +210,7 @@ namespace tajs::ui
                     float available_extent
                     )
                 {
-                const float target = placed > 0 ? placed : preferred > 0 ? preferred : proposed;
+                const float target = placed > 0.0F ? placed : preferred > 0.0F ? preferred : proposed;
                 return std::clamp(target, minimum, std::max(minimum, std::min(available_extent, maximum)));
                 };
             widget . desired_size = {
@@ -252,8 +252,8 @@ namespace tajs::ui
             std::vector <Track> tracks;
             tracks . reserve(children . size());
             const float gap        = layout_gap(widget);
-            float       spare      = extent(bounds, axis) - gap * static_cast <float>(children . size() - 1);
-            float       shrinkable = 0;
+            float       spare      = extent(bounds, axis) - gap * static_cast <float>(children . size() - 1ULL);
+            float       shrinkable = 0.0F;
             for (const auto * child : children)
                 {
                 const float length  = extent(child -> desired_size, axis);
@@ -262,7 +262,7 @@ namespace tajs::ui
                 spare      -= length;
                 shrinkable += length - minimum;
                 }
-            if (spare < 0 && shrinkable > 0)
+            if (spare < 0.0F && shrinkable > 0.0F)
                 {
                 const float amount = std::min(1.0f, -spare / shrinkable);
                 for (auto & track : tracks)
@@ -272,7 +272,7 @@ namespace tajs::ui
                 }
             while (spare > 0.01f)
                 {
-                float total_weight = 0;
+                float total_weight = 0.0F;
                 for (const auto & track : tracks)
                     {
                     if (track . length < track . maximum)
@@ -280,12 +280,12 @@ namespace tajs::ui
                         total_weight += track . weight;
                         }
                     }
-                if (total_weight <= 0)
+                if (total_weight <= 0.0F)
                     {
                     break;
                     }
                 const float share    = spare / total_weight;
-                float       consumed = 0;
+                float       consumed = 0.0F;
                 for (auto & track : tracks)
                     {
                     const float extra = std::clamp(track . maximum - track . length, 0.0f, track . weight * share);
@@ -298,8 +298,8 @@ namespace tajs::ui
                     }
                 spare -= consumed;
                 }
-            float offset = 0;
-            for (std::size_t i = 0; i < children . size(); ++i)
+            float offset = 0.0F;
+            for (std::size_t i = 0ULL; i < children . size(); ++i)
                 {
                 arrange_widget(*children[i], segment(bounds, axis, offset, tracks[i] . length));
                 offset += tracks[i] . length + gap;
@@ -320,8 +320,8 @@ namespace tajs::ui
                 const float used      = std::min(available, extent(child -> desired_size, axis));
                 const float occupied  = std::min(available, used + gap);
                 const bool  leading   = child -> dock == Dock::Left || child -> dock == Dock::Top;
-                arrange_widget(*child, segment(bounds, axis, leading ? 0 : available - used, used));
-                bounds = segment(bounds, axis, leading ? occupied : 0, available - occupied);
+                arrange_widget(*child, segment(bounds, axis, leading ? 0.0F : available - used, used));
+                bounds = segment(bounds, axis, leading ? occupied : 0.0F, available - occupied);
                 }
             for (auto * child : children)
                 {
@@ -355,8 +355,8 @@ namespace tajs::ui
                         auto placed     = child -> placement;
                         placed . x      += bounds . x;
                         placed . y      += bounds . y;
-                        placed . width  = placed . width > 0 ? placed . width : child -> desired_size . width;
-                        placed . height = placed . height > 0 ? placed . height : child -> desired_size . height;
+                        placed . width  = placed . width > 0.0F ? placed . width : child -> desired_size . width;
+                        placed . height = placed . height > 0.0F ? placed . height : child -> desired_size . height;
                         arrange_widget(*child, placed);
                         }
                     break;
@@ -377,10 +377,10 @@ namespace tajs::ui
                         break;
                         }
                     const auto  columns = std::max <std::size_t>(1, widget . columns);
-                    const auto  rows    = (children . size() - 1) / columns + 1;
+                    const auto  rows    = (children . size() - 1ULL) / columns + 1ULL;
                     const float width   = std::max(0.0f, (bounds . width + gap) / static_cast <float>(columns) - gap);
                     const float height  = std::max(0.0f, (bounds . height + gap) / static_cast <float>(rows) - gap);
-                    for (std::size_t i = 0; i < children . size(); ++i)
+                    for (std::size_t i = 0ULL; i < children . size(); ++i)
                         {
                         arrange_widget(
                                        *children[i],
@@ -397,14 +397,14 @@ namespace tajs::ui
                 case Layout::ScrollView:
                     {
                     const auto axis         = widget . orientation;
-                    widget . content_extent = 0;
+                    widget . content_extent = 0.0F;
                     for (const auto * child : children)
                         {
                         widget . content_extent += extent(child -> desired_size, axis);
                         }
-                    if (children . size() > 1)
+                    if (children . size() > 1ULL)
                         {
-                        widget . content_extent += gap * static_cast <float>(children . size() - 1);
+                        widget . content_extent += gap * static_cast <float>(children . size() - 1ULL);
                         }
                     widget . scroll_offset = std::clamp(
                                                         widget . scroll_offset,
@@ -423,15 +423,15 @@ namespace tajs::ui
                 case Layout::Splitter:
                     {
                     const auto axis = widget . orientation;
-                    if (children . size() != 2)
+                    if (children . size() != 2ULL)
                         {
                         arrange_linear(widget, bounds, children, axis);
                         break;
                         }
-                    const float position = split_position(widget, bounds, *children[0], *children[1]);
+                    const float position = split_position(widget, bounds, *children[0ULL], *children[1ULL]);
                     const float trailing = std::min(extent(bounds, axis), position + gap);
-                    arrange_widget(*children[0], segment(bounds, axis, 0, position));
-                    arrange_widget(*children[1], segment(bounds, axis, trailing, extent(bounds, axis) - trailing));
+                    arrange_widget(*children[0ULL], segment(bounds, axis, 0.0F, position));
+                    arrange_widget(*children[1ULL], segment(bounds, axis, trailing, extent(bounds, axis) - trailing));
                     break;
                     }
                 case Layout::DockPanel:
@@ -869,8 +869,8 @@ namespace tajs::ui
             }
         const auto current = std::ranges::find(widgets, focused());
         const auto index   = static_cast <std::size_t>(current - widgets . begin());
-        const auto next    = reverse ? (index == 0 ? widgets . size() - 1 : index - 1) : (index + 1) % widgets . size();
-        return focus(widgets[current == widgets . end() && !reverse ? 0 : next] -> id);
+        const auto next    = reverse ? (index == 0ULL ? widgets . size() - 1ULL : index - 1ULL) : (index + 1ULL) % widgets . size();
+        return focus(widgets[current == widgets . end() && !reverse ? 0ULL : next] -> id);
         }
 
     void Tree::reveal_target(const Route & route)
@@ -942,10 +942,10 @@ namespace tajs::ui
             if (widget -> layout == Layout::Splitter && !widget -> id . empty())
                 {
                 const auto children = active_children(*widget);
-                if (children . size() == 2)
+                if (children . size() == 2ULL)
                     {
                     const float gap      = layout_gap(*widget);
-                    const float position = split_position(*widget, bounds, *children[0], *children[1]);
+                    const float position = split_position(*widget, bounds, *children[0ULL], *children[1ULL]);
                     const float offset   = coordinate(event . position, axis) - start(bounds, axis);
                     if (event . type == InputType::PointerDown && event . button == PointerButton::Left && !captured() &&
                         offset >= position && offset < position + gap)
@@ -956,9 +956,9 @@ namespace tajs::ui
                         return true;
                         }
                     const float available = extent(bounds, axis) - gap;
-                    if (event . type == InputType::PointerMove && widget == captured() && available > 0)
+                    if (event . type == InputType::PointerMove && widget == captured() && available > 0.0F)
                         {
-                        widget -> splitter_fraction = std::clamp((offset - gap / 2) / available, 0.0f, 1.0f);
+                        widget -> splitter_fraction = std::clamp((offset - gap / 2.0F) / available, 0.0f, 1.0f);
                         invalidate(Dirty::Layout);
                         return true;
                         }
@@ -1076,7 +1076,7 @@ namespace tajs::ui
                     activate();
                 return InputReply::Release;
                 }
-            if (event . type == InputType::KeyDown && (event . key == 13 || event . key == 32))
+            if (event . type == InputType::KeyDown && (event . key == 13U || event . key == 32U))
                 {
                 activate();
                 return InputReply::Handled;
@@ -1127,8 +1127,8 @@ namespace tajs::ui
 
     IndexRange visible_items(std::size_t count, float item_extent, float offset, float viewport_extent, std::size_t overscan)
         {
-        if (count == 0 || !std::isfinite(item_extent) || item_extent <= 0 ||
-            !std::isfinite(offset) || !std::isfinite(viewport_extent) || viewport_extent <= 0)
+        if (count == 0ULL || !std::isfinite(item_extent) || item_extent <= 0.0F ||
+            !std::isfinite(offset) || !std::isfinite(viewport_extent) || viewport_extent <= 0.0F)
             {
             return {};
             }

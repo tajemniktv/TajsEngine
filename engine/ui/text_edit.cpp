@@ -20,7 +20,7 @@ namespace tajs::ui
 
     void TextEdit::checkpoint()
         {
-        if (undo_ . size() == 64)
+        if (undo_ . size() == 64ULL)
             undo_ . erase(undo_ . begin());
         undo_ . push_back({text, caret, anchor});
         redo_ . clear();
@@ -69,9 +69,9 @@ namespace tajs::ui
         const auto x = line . caret(display_caret()) . x;
         if (x < scroll)
             scroll = x;
-        if (x > scroll + interior . width - 2)
-            scroll = x - interior . width + 2;
-        scroll = std::clamp(scroll, 0.f, std::max(0.f, line . width() - interior . width + 2));
+        if (x > scroll + interior . width - 2.0F)
+            scroll = x - interior . width + 2.0F;
+        scroll = std::clamp(scroll, 0.f, std::max(0.f, line . width() - interior . width + 2.0F));
         }
 
     Rect TextEdit::caret_bounds(Rect interior) const
@@ -88,17 +88,17 @@ namespace tajs::ui
             {
             for (const auto box : line . selection(first(), last()))
                 {
-                out . rectangle(place(box, interior, scroll), highlight, 2);
+                out . rectangle(place(box, interior, scroll), highlight, 2.0F);
                 }
             }
-        out . text({interior . x - scroll, interior . y, 65536, interior . height}, shown, 13, color);
+        out . text({interior . x - scroll, interior . y, 65536.0F, interior . height}, shown, 13.0F, color);
         if (!composition . empty())
             {
             for (const auto box : line . selection(first(), first() + composition . size()))
                 {
                 auto underline     = place(box, interior, scroll);
-                underline . y      += underline . height - 1;
-                underline . height = 1;
+                underline . y      += underline . height - 1.0F;
+                underline . height = 1.0F;
                 out . rectangle(underline, cursor);
                 }
             }

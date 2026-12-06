@@ -125,14 +125,9 @@ namespace tajs::editor
         explicit State(platform::Window & window) : window(window) {}
         Profile  profile;
 
-        static Color rgb(unsigned hex)
-            {
-            return {((hex >> 16) & 255) / 255.0f, ((hex >> 8) & 255) / 255.0f, (hex & 255) / 255.0f, 1};
-            }
-
-        inline static const Color canvas = rgb(0x191a29), header = rgb(0x202132), panel    = rgb(0x242637),
-                                  field  = rgb(0x2e3044), border = rgb(0x3c3e55), selected = rgb(0x4a3c65), text    = rgb(0xe2e7fa),
-                                  muted  = rgb(0xaeb7d5), accent = rgb(0xca9ee6), live     = rgb(0xa6d189), warning = rgb(0xef9f76);
+        inline static const Color canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel    = ui::rgb(0x242637U),
+                                  field  = ui::rgb(0x2e3044U), border = ui::rgb(0x3c3e55U), selected = ui::rgb(0x4a3c65U), text    = ui::rgb(0xe2e7faU),
+                                  muted  = ui::rgb(0xaeb7d5U), accent = ui::rgb(0xca9ee6U), live     = ui::rgb(0xa6d189U), warning = ui::rgb(0xef9f76U);
 
         static Box box(RECT r)
             {

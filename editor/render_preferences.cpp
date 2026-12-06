@@ -32,7 +32,7 @@ namespace tajs::editor
                 {
                 return {};
                 }
-            return value . substr(first, value . find_last_not_of(whitespace) - first + 1);
+            return value . substr(first, value . find_last_not_of(whitespace) - first + 1ULL);
             }
 
         void read_boolean(std::string_view value, bool & result)
@@ -64,7 +64,7 @@ namespace tajs::editor
 
         constexpr std::array <std::string_view, 3> dock_sides{"left", "right", "bottom"};
         constexpr std::array <std::string_view, 3> dock_panels{"outliner", "details", "content"};
-        constexpr core::SettingRange               layout_range{100, 4096};
+        constexpr core::SettingRange               layout_range{100.0L, 4096};
         constexpr auto                             editor_scope = static_cast <core::SettingScopeMask>(core::SettingScope::Editor);
         using PreferenceConstraint                              = decltype(core::SettingDefinition::constraint);
 
@@ -153,7 +153,7 @@ namespace tajs::editor
                                                                  "Limits viewport refresh. Zero is unlimited.",
                                                                  "prefs.cap",
                                                                  "fps",
-                                                                 core::SettingRange{0, EditorPreferences::max_frame_limit}
+                                                                 core::SettingRange{0.0L, EditorPreferences::max_frame_limit}
                                                                 ),
                 editor_setting <&EditorPreferences::camera_speed_mps>(
                                                                       "camera_speed_mps",
@@ -161,7 +161,7 @@ namespace tajs::editor
                                                                       "Sets the base speed of the editor fly camera.",
                                                                       "prefs.speed",
                                                                       "m/s",
-                                                                      core::SettingRange{0, std::numeric_limits <float>::max(), false}
+                                                                      core::SettingRange{0.0L, std::numeric_limits <float>::max(), false}
                                                                      ),
                 editor_setting <&WorkspacePreferences::left_dock_width>(
                                                                         "left_dock_width",
@@ -221,7 +221,7 @@ namespace tajs::editor
                                                                       "Dock containing the Outliner.",
                                                                       {},
                                                                       {},
-                                                                      core::SettingChoices(dock_sides) . first(2)
+                                                                      core::SettingChoices(dock_sides) . first(2ULL)
                                                                      ),
                 editor_setting <&WorkspacePreferences::details_dock>(
                                                                      "details_dock",
@@ -229,7 +229,7 @@ namespace tajs::editor
                                                                      "Dock containing the Details panel.",
                                                                      {},
                                                                      {},
-                                                                     core::SettingChoices(dock_sides) . first(2)
+                                                                     core::SettingChoices(dock_sides) . first(2ULL)
                                                                     ),
                 editor_setting <&WorkspacePreferences::content_dock>(
                                                                      "content_dock",
@@ -273,15 +273,15 @@ namespace tajs::editor
 
         std::filesystem::path local_app_data()
             {
-            const DWORD capacity = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0);
-            if (capacity == 0)
+            const DWORD capacity = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0UL);
+            if (capacity == 0UL)
                 {
                 throw std::runtime_error("LOCALAPPDATA is unavailable for editor preferences.");
                 }
 
             std::wstring app_data(capacity, L'\0');
             const DWORD  length = GetEnvironmentVariableW(L"LOCALAPPDATA", app_data . data(), capacity);
-            if (length == 0 || length >= capacity)
+            if (length == 0UL || length >= capacity)
                 {
                 throw std::runtime_error("Could not read LOCALAPPDATA for editor preferences.");
                 }
@@ -366,15 +366,15 @@ namespace tajs::editor
             std::string_view entry = line;
             if (first_line && entry . starts_with("\xEF\xBB\xBF"))
                 {
-                entry . remove_prefix(3);
+                entry . remove_prefix(3ULL);
                 }
             first_line           = false;
-            entry                = entry . substr(0, entry . find_first_of("#;"));
+            entry                = entry . substr(0ULL, entry . find_first_of("#;"));
             const auto separator = entry . find('=');
             if (separator != std::string_view::npos)
                 {
-                const auto key     = trim(entry . substr(0, separator));
-                const auto value   = trim(entry . substr(separator + 1));
+                const auto key     = trim(entry . substr(0ULL, separator));
+                const auto value   = trim(entry . substr(separator + 1ULL));
                 const auto setting = std::ranges::find(schema, key, &EditorSetting::key);
                 if (setting != schema . end())
                     {
@@ -462,15 +462,15 @@ namespace tajs::editor
                 std::filesystem::create_directories(path . parent_path());
                 }
 
-            static std::atomic <std::uint64_t> temp_sequence{0};
+            static std::atomic <std::uint64_t> temp_sequence{0ULL};
             std::filesystem::path              temporary;
             HANDLE                             file = INVALID_HANDLE_VALUE;
-            for (unsigned attempt = 0; attempt < 16; ++attempt)
+            for (unsigned attempt = 0U; attempt < 16U; ++attempt)
                 {
                 temporary = path;
                 temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
-                        std::to_wstring(temp_sequence . fetch_add(1, std::memory_order_relaxed)) + L".tmp";
-                file = CreateFileW(temporary . c_str(), GENERIC_WRITE, 0, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
+                        std::to_wstring(temp_sequence . fetch_add(1ULL, std::memory_order_relaxed)) + L".tmp";
+                file = CreateFileW(temporary . c_str(), GENERIC_WRITE, 0UL, nullptr, CREATE_NEW, FILE_ATTRIBUTE_NORMAL, nullptr);
                 if (file != INVALID_HANDLE_VALUE)
                     {
                     break;
@@ -489,7 +489,7 @@ namespace tajs::editor
             try
                 {
                 const auto length  = static_cast <DWORD>(contents . size());
-                DWORD      written = 0;
+                DWORD      written = 0UL;
                 if (!WriteFile(file, contents . data(), length, &written, nullptr))
                     {
                     throw_file_error("Write temporary editor preferences", temporary, GetLastError());

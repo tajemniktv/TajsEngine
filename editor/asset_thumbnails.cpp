@@ -43,24 +43,24 @@ namespace tajs::editor
                 return 0;
             value            = std::clamp(value, 0.0f, 1.0f);
             const float srgb = value <= 0.0031308f ? 12.92f * value : 1.055f * std::pow(value, 1.0f / 2.4f) - 0.055f;
-            return static_cast <std::uint8_t>(std::lround(255 * srgb));
+            return static_cast <std::uint8_t>(std::lround(255.0F * srgb));
             }
 
         std::optional <platform::RgbaImage> preview_meshes(std::span <const PreviewMesh> meshes)
             {
-            const auto view    = XMMatrixLookAtLH(XMVectorSet(1.8f, 1.3f, -2.2f, 0), XMVectorZero(), XMVectorSet(0, 1, 0, 0));
+            const auto view    = XMMatrixLookAtLH(XMVectorSet(1.8f, 1.3f, -2.2f, 0.0F), XMVectorZero(), XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
             XMVECTOR   minimum = XMVectorReplicate(INFINITY), maximum = XMVectorReplicate(-INFINITY);
             for (const auto & instance : meshes)
                 {
                 const auto & mesh      = instance . geometry;
                 const auto   transform = XMLoadFloat4x4(&instance . transform) * view;
-                for (unsigned corner = 0; corner < 8; ++corner)
+                for (unsigned corner = 0U; corner < 8U; ++corner)
                     {
                     const auto point = XMVectorSet(
-                                                   corner & 1 ? mesh -> max . x : mesh -> min . x,
-                                                   corner & 2 ? mesh -> max . y : mesh -> min . y,
-                                                   corner & 4 ? mesh -> max . z : mesh -> min . z,
-                                                   1
+                                                   corner & 1U ? mesh -> max . x : mesh -> min . x,
+                                                   corner & 2U ? mesh -> max . y : mesh -> min . y,
+                                                   corner & 4U ? mesh -> max . z : mesh -> min . z,
+                                                   1.0F
                                                   );
                     const auto projected = XMVector3TransformCoord(point, transform);
                     minimum              = XMVectorMin(minimum, projected);
@@ -75,23 +75,23 @@ namespace tajs::editor
             const auto          scale  = (extent - 12) / span;
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
             std::vector <float> depth(extent * extent, INFINITY);
-            std::size_t         triangles = 0;
+            std::size_t         triangles = 0ULL;
             for (const auto & instance : meshes)
-                triangles += instance . geometry -> indices . size() / 3;
+                triangles += instance . geometry -> indices . size() / 3ULL;
             // Large imports stay bounded and share the same thumbnail view.
-            const auto  stride   = std::max <std::size_t>(1, (triangles + 159'999) / 160'000);
-            std::size_t triangle = 0;
+            const auto  stride   = std::max <std::size_t>(1, (triangles + 159'999ULL) / 160'000ULL);
+            std::size_t triangle = 0ULL;
             for (const auto & instance : meshes)
                 {
                 const auto & mesh      = *instance . geometry;
                 const auto   transform = XMLoadFloat4x4(&instance . transform) * view;
-                for (std::size_t t = 0; t + 2 < mesh . indices . size(); t += 3, ++triangle)
+                for (std::size_t t = 0ULL; t + 2ULL < mesh . indices . size(); t += 3ULL, ++triangle)
                     {
                     if (triangle % stride)
                         continue;
                     std::array <XMFLOAT3, 3> screen{};
                     std::array <XMVECTOR, 3> points;
-                    for (unsigned i = 0; i < 3; ++i)
+                    for (unsigned i = 0U; i < 3U; ++i)
                         {
                         points[i] = XMVector3TransformCoord(XMLoadFloat3(&mesh . vertices[mesh . indices[t + i]] . position), transform);
                         XMStoreFloat3(&screen[i], (points[i] - center) * scale);
@@ -113,8 +113,8 @@ namespace tajs::editor
                     const auto right  = static_cast <int>(std::min(last_pixel, max_x));
                     const auto top    = static_cast <int>(std::max(0.0f, min_y));
                     const auto bottom = static_cast <int>(std::min(last_pixel, max_y));
-                    const auto normal = XMVector3Normalize(XMVector3Cross(points[1] - points[0], points[2] - points[0]));
-                    const float light = 0.26f + 0.74f * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27f, 0.69f, -0.67f, 0))));
+                    const auto normal = XMVector3Normalize(XMVector3Cross(points[1ULL] - points[0ULL], points[2ULL] - points[0ULL]));
+                    const float light = 0.26f + 0.74f * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27f, 0.69f, -0.67f, 0.0F))));
                     const auto base = instance . color;
                     const std::array color{
                             display(base . x * light),
@@ -130,7 +130,7 @@ namespace tajs::editor
                             const auto  sample_y = static_cast <float>(y) + .5f;
                             const float u = edge(sample_x, sample_y, b, c) / area;
                             const float v = edge(sample_x, sample_y, c, a) / area;
-                            const float w = 1 - u - v;
+                            const float w = 1.0F - u - v;
                             if (!(u >= 0 && v >= 0 && w >= 0))
                                 continue;
                             const float z     = u * a . z + v * b . z + w * c . z;
@@ -153,9 +153,9 @@ namespace tajs::editor
                 throw std::invalid_argument("Invalid asset thumbnail image dimensions.");
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
             const auto          source = std::span(image . pixels);
-            const auto          x = (extent - image . width) / 2;
-            const auto          y = (extent - image . height) / 2;
-            for (unsigned row = 0; row < image . height; ++row)
+            const auto          x = (extent - image . width) / 2U;
+            const auto          y = (extent - image . height) / 2U;
+            for (unsigned row = 0U; row < image . height; ++row)
                 {
                 auto * destination = result . pixels . data() + ((y + row) * extent + x) * 4;
                 static_cast <void>(std::ranges::copy(source . subspan(row * row_bytes, row_bytes), destination));
@@ -166,31 +166,33 @@ namespace tajs::editor
         platform::RgbaImage preview_material(const assets::SurfaceMaterial & material)
             {
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
-            const auto          light  = XMVector3Normalize(XMVectorSet(-.55f, .65f, .75f, 0));
-            const auto          half   = XMVector3Normalize(light + XMVectorSet(0, 0, 1, 0));
+            const auto          light  = XMVector3Normalize(XMVectorSet(-.55f, .65f, .75f, 0.0F));
+            const auto          half   = XMVector3Normalize(light + XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F));
             const auto          base   = XMLoadFloat3(&material . base_color);
             const auto          f0     = XMVectorLerp(XMVectorReplicate(.04f * material . specular_factor), base, material . metallic);
             const auto          spread = std::max(.13f, material . roughness);
-            for (unsigned y = 0; y < extent; ++y)
+            for (unsigned y = 0U; y < extent; ++y)
                 {
-                for (unsigned x = 0; x < extent; ++x)
+                for (unsigned x = 0U; x < extent; ++x)
                     {
-                    const auto nx = (static_cast <float>(x) + .5f - extent / 2) / (extent * .43f);
-                    const auto ny = (extent / 2 - static_cast <float>(y) - .5f) / (extent * .43f);
+                    constexpr float center = static_cast <float>(extent) * .5F;
+                    constexpr float radius = static_cast <float>(extent) * .43F;
+                    const auto nx = (static_cast <float>(x) + .5F - center) / radius;
+                    const auto ny = (center - static_cast <float>(y) - .5F) / radius;
                     const auto r2 = nx * nx + ny * ny;
-                    if (r2 >= 1)
+                    if (r2 >= 1.0F)
                         continue;
-                    const auto normal    = XMVectorSet(nx, ny, std::sqrt(1 - r2), 0);
+                    const auto normal    = XMVectorSet(nx, ny, std::sqrt(1.0F - r2), 0.0F);
                     const auto lambert   = std::max(0.f, XMVectorGetX(XMVector3Dot(normal, light)));
-                    const auto highlight = std::pow(std::max(0.f, XMVectorGetX(XMVector3Dot(normal, half))), 2 / (spread * spread));
+                    const auto highlight = std::pow(std::max(0.f, XMVectorGetX(XMVector3Dot(normal, half))), 2.0F / (spread * spread));
                     const auto glossy    = (.25f + 1.5f * highlight / (.25f + spread)) * (.5f + .5f * lambert);
                     XMFLOAT3   color;
-                    XMStoreFloat3(&color, base * ((.10f + .84f * lambert) * (1 - material . metallic)) + f0 * glossy);
-                    const auto offset           = (y * extent + x) * 4;
+                    XMStoreFloat3(&color, base * ((.10f + .84f * lambert) * (1.0F - material . metallic)) + f0 * glossy);
+                    const auto offset           = (y * extent + x) * 4U;
                     result . pixels[offset]     = display(color . x);
-                    result . pixels[offset + 1] = display(color . y);
-                    result . pixels[offset + 2] = display(color . z);
-                    result . pixels[offset + 3] = 255;
+                    result . pixels[offset + 1U] = display(color . y);
+                    result . pixels[offset + 2U] = display(color . z);
+                    result . pixels[offset + 3U] = 255;
                     }
                 }
             return result;
@@ -242,20 +244,20 @@ namespace tajs::editor
                     {
                     const auto hdr = platform::decode_radiance_hdr(environment -> encoded);
                     const auto height = std::max(1u, static_cast <unsigned>((std::min)(1.0, double(hdr . height) / hdr . width) * extent));
-                    platform::RgbaImage image{extent, height, std::vector <std::uint8_t>(extent * height * 4)};
-                    for (unsigned y = 0; y < height; ++y)
+                    platform::RgbaImage image{extent, height, std::vector <std::uint8_t>(extent * height * 4U)};
+                    for (unsigned y = 0U; y < height; ++y)
                         {
-                        for (unsigned x = 0; x < extent; ++x)
+                        for (unsigned x = 0U; x < extent; ++x)
                             {
                             const auto sample = (static_cast <std::size_t>(y * hdr . height / height) * hdr . width + x * hdr . width /
-                                                 extent) * 4;
-                            const auto pixel = (y * extent + x) * 4;
-                            for (unsigned channel = 0; channel < 3; ++channel)
+                                                 extent) * 4ULL;
+                            const auto pixel = (y * extent + x) * 4U;
+                            for (unsigned channel = 0U; channel < 3U; ++channel)
                                 {
                                 const auto value                = hdr . pixels[sample + channel];
-                                image . pixels[pixel + channel] = display(value / (1 + value));
+                                image . pixels[pixel + channel] = display(value / (1.0F + value));
                                 }
-                            image . pixels[pixel + 3] = 255;
+                            image . pixels[pixel + 3U] = 255;
                             }
                         }
                     return square_thumbnail(image);
@@ -277,7 +279,7 @@ namespace tajs::editor
             constexpr std::size_t row_bytes = extent * 4;
             const auto            pixels    = std::as_bytes(std::span(image . pixels));
             std::vector <std::byte> padded(extent * pitch);
-            for (unsigned y = 0; y < extent; ++y)
+            for (unsigned y = 0U; y < extent; ++y)
                 {
                 static_cast <void>(std::ranges::copy(pixels . subspan(y * row_bytes, row_bytes), padded . data() + y * pitch));
                 }
@@ -295,11 +297,11 @@ namespace tajs::editor
             D3D12_TEXTURE_COPY_LOCATION input{};
             input . pResource                   = staging . Get();
             input . Type                        = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT;
-            input . PlacedFootprint . Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, extent, extent, 1, pitch};
+            input . PlacedFootprint . Footprint = {DXGI_FORMAT_R8G8B8A8_UNORM, extent, extent, 1U, pitch};
             D3D12_TEXTURE_COPY_LOCATION destination{};
             destination . pResource = texture . Get();
             destination . Type      = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX;
-            list . CopyTextureRegion(&destination, 0, 0, 0, &input, nullptr);
+            list . CopyTextureRegion(&destination, 0U, 0U, 0U, &input, nullptr);
             graphics::Device::transition(
                                          list,
                                          *texture . Get(),
@@ -342,7 +344,7 @@ namespace tajs::editor
         ++frame_;
         for (const auto & item : draw . commands())
             {
-            if (images . size() >= 256)
+            if (images . size() >= 256ULL)
                 break;
             const auto id = item . texture;
             if (item . type != ui::DrawType::Image || id < native_begin || id >= native_end ||
