@@ -161,14 +161,14 @@ namespace tajs::renderer
         parameters[6] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[6] . DescriptorTable  = {1U, &materials};
         parameters[6] . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        D3D12_DESCRIPTOR_RANGE const scene_views{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, scene_table_size, 116U, 0U, 0U};
+        constexpr D3D12_DESCRIPTOR_RANGE scene_views{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, scene_table_size, 116U, 0U, 0U};
         parameters[8] . ParameterType                         = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[8] . DescriptorTable                       = {1U, &scene_views};
         parameters[8] . ShaderVisibility                      = D3D12_SHADER_VISIBILITY_PIXEL;
         parameters[surface_instances_root] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
         parameters[surface_instances_root] . Descriptor       = {0U, 2U};
         parameters[surface_instances_root] . ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-        D3D12_STATIC_SAMPLER_DESC const sampler{
+        constexpr D3D12_STATIC_SAMPLER_DESC sampler{
                 .Filter           = D3D12_FILTER_MIN_MAG_MIP_POINT,
                 .AddressU         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 .AddressV         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -183,7 +183,7 @@ namespace tajs::renderer
                 .RegisterSpace    = 0U,
                 .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL
                 };
-        D3D12_TEXTURE_ADDRESS_MODE const address_modes[] = {
+        constexpr D3D12_TEXTURE_ADDRESS_MODE address_modes[] = {
                 D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                 D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 D3D12_TEXTURE_ADDRESS_MODE_MIRROR
@@ -204,7 +204,7 @@ namespace tajs::renderer
                     };
             device . CreateSampler(&material, material_samplers . cpu(index));
             }
-        D3D12_DESCRIPTOR_RANGE const material_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, material_sampler_count, 1U, 0U, 0U};
+        constexpr D3D12_DESCRIPTOR_RANGE material_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, material_sampler_count, 1U, 0U, 0U};
         parameters[7] . ParameterType                     = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[7] . DescriptorTable                   = {1U, &material_sampler_range};
         parameters[7] . ShaderVisibility                  = D3D12_SHADER_VISIBILITY_PIXEL;

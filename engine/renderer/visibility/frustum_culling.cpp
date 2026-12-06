@@ -224,8 +224,7 @@ namespace tajs::renderer
             {
             return;
             }
-        auto const input = instances . GetDesc();
-        if (input . Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input . Width < stream_bytes_)
+        if (auto const input = instances . GetDesc(); input . Dimension != D3D12_RESOURCE_DIMENSION_BUFFER || input . Width < stream_bytes_)
             {
             throw std::invalid_argument("The GPU instance stream does not contain all published culling bounds.");
             }

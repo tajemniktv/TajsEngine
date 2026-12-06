@@ -53,7 +53,7 @@ namespace tajs::graphics
                                       static_cast <double>(ticks[index + 1U] - ticks[index]) * 1000.0 / static_cast <double>(frequency_) :
                                       0.0;
             }
-        D3D12_RANGE const no_writes{0U, 0U};
+        constexpr D3D12_RANGE no_writes{0U, 0U};
         readback_ -> Unmap(0U, &no_writes);
         }
     } // namespace tajs::graphics

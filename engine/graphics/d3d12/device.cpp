@@ -21,7 +21,7 @@ namespace tajs::graphics
         {
         if (FAILED(result))
             {
-            auto message = std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast <unsigned>(result));
+            auto const message = std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast <unsigned>(result));
             core::log(core::LogLevel::Error, "d3d12", message);
             throw std::runtime_error(message);
             }
@@ -213,7 +213,7 @@ namespace tajs::graphics
             check(info_ -> GetMessage(index, message, &size), "Read D3D12 debug message");
             if (message -> Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
                 {
-                auto       report = std::format("D3D12 validation #{}: {}", static_cast <int>(message -> ID), message -> pDescription);
+                auto const report = std::format("D3D12 validation #{}: {}", static_cast <int>(message -> ID), message -> pDescription);
                 auto const level  = message -> Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
                 core::log(level, "d3d12", report);
                 throw std::runtime_error(report);
@@ -312,8 +312,8 @@ namespace tajs::graphics
         auto &     list        = recording_list();
         auto &     back_buffer = swap_chain_ -> back_buffer();
         auto const source      = image . GetDesc();
-        auto const destination = back_buffer . GetDesc();
-        if (source . Width != destination . Width || source . Height != destination . Height || source . Format != destination . Format)
+        if (auto const destination = back_buffer . GetDesc();
+            source . Width != destination . Width || source . Height != destination . Height || source . Format != destination . Format)
             {
             throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
             }
@@ -331,7 +331,7 @@ namespace tajs::graphics
                                       D3D12_RESOURCE_STATE_GENERIC_READ,
                                       L"CPU staging"
                                      );
-        D3D12_RANGE const no_read{0U, 0U};
+        constexpr D3D12_RANGE no_read{0U, 0U};
         void *            mapped = nullptr;
         check(resource -> Map(0U, &no_read, &mapped), "Map upload buffer");
         static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
@@ -363,8 +363,7 @@ namespace tajs::graphics
             }
         else
             {
-            auto const old_capacity = pooled != nullptr ? pooled -> GetDesc() . Width : 0U;
-            if (bytes > old_capacity)
+            if (auto const old_capacity = pooled != nullptr ? pooled -> GetDesc() . Width : 0U; bytes > old_capacity)
                 {
                 auto const capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64U * 1024U));
                 pooled              = create_buffer(
@@ -421,6 +420,21 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");
             }
+        bool const block_compressed = (desc . Format >= DXGI_FORMAT_BC1_TYPELESS && desc . Format <= DXGI_FORMAT_BC5_SNORM) ||
+                                      (desc . Format >= DXGI_FORMAT_BC6H_TYPELESS && desc . Format <= DXGI_FORMAT_BC7_UNORM_SRGB);
+        if (block_compressed)
+            {
+            throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
+            }
+        D3D12_FEATURE_DATA_FORMAT_INFO format_info{.Format = desc . Format, .PlaneCount = 0U};
+        check(
+              device_ -> CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &format_info, d3d_uint <sizeof(format_info)>()),
+              "Read texture format plane count"
+             );
+        if (static_cast <UINT>(format_info . PlaneCount) != 1U)
+            {
+            throw std::invalid_argument("Readback requires a single-plane 2D texture.");
+            }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
         UINT64                             bytes = 0U, row_size = 0U;
         unsigned                           rows  = 0U;
@@ -429,7 +443,7 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
             }
-        auto readback = create_buffer(
+        auto const readback = create_buffer(
                                       native(),
                                       bytes,
                                       D3D12_HEAP_TYPE_READBACK,
@@ -459,10 +473,10 @@ namespace tajs::graphics
             }
         submit();
 
-        auto const                 row_bytes = static_cast <std::size_t>(row_size);
+        std::size_t const          row_bytes = row_size;
         std::vector <std::uint8_t> pixels(row_bytes * desc . Height);
         void *                     mapped = nullptr;
-        D3D12_RANGE const          range{0U, static_cast <SIZE_T>(bytes)};
+        D3D12_RANGE const          range{.Begin = 0U, .End = bytes};
         check(readback -> Map(0U, &range, &mapped), "Map frame readback");
         auto const * source_bytes = static_cast <std::uint8_t const *>(mapped) + footprint . Offset;
         for (unsigned row = 0U; row < desc . Height; ++row)
@@ -470,7 +484,7 @@ namespace tajs::graphics
             auto const * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
             static_cast <void>(std::ranges::copy(std::span(source_row, row_bytes), pixels . data() + row_bytes * row));
             }
-        D3D12_RANGE const no_write{0U, 0U};
+        constexpr D3D12_RANGE no_write{0U, 0U};
         readback -> Unmap(0U, &no_write);
         return pixels;
         }

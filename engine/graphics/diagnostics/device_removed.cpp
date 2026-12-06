@@ -4,7 +4,6 @@
 #include <wrl/client.h>
 
 #include <algorithm>
-#include <cstdint>
 #include <format>
 #include <stdexcept>
 #include <string>
@@ -21,8 +20,7 @@ namespace tajs::graphics
             if (wide != nullptr && *wide != L'\0')
                 {
                 constexpr UINT utf8_code_page = static_cast <UINT>(CP_UTF8);
-                int const bytes = WideCharToMultiByte(utf8_code_page, 0U, wide, -1, nullptr, 0, nullptr, nullptr);
-                if (bytes > 0)
+                if (int const bytes = WideCharToMultiByte(utf8_code_page, 0U, wide, -1, nullptr, 0, nullptr, nullptr); bytes > 0)
                     {
                     std::string result(static_cast <std::size_t>(bytes), '\0');
                     if (WideCharToMultiByte(utf8_code_page, 0U, wide, -1, result . data(), bytes, nullptr, nullptr) == bytes)

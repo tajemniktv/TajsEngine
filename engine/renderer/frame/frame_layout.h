@@ -2,8 +2,8 @@
 
 #include "engine/renderer/frame/frame_options.h"
 
+#include <array>
 #include <d3d12.h>
-#include <algorithm>
 
 namespace tajs::renderer::frame_layout
     {
@@ -45,13 +45,13 @@ namespace tajs::renderer::frame_layout
     constexpr unsigned    pass_constant_count    = 16;
     constexpr auto        sampled_depth          = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
-    constexpr float light_background[]      = {0.13F, 0.26F, 0.47F, 1};
-    constexpr float visibility_background[] = {0.12F, 0, 0, 1};
-    constexpr float occlusion_background[]  = {1, 0, 0, 1};
-    constexpr float preview_background[]    = {0.06F, 0.07F, 0.08F, 1};
-    constexpr float empty_background[]      = {0, 0, 0, 0};
+    constexpr std::array light_background{0.13F, 0.26F, 0.47F, 1.0F};
+    constexpr std::array visibility_background{0.12F, 0.0F, 0.0F, 1.0F};
+    constexpr std::array occlusion_background{1.0F, 0.0F, 0.0F, 1.0F};
+    constexpr std::array preview_background{0.06F, 0.07F, 0.08F, 1.0F};
+    constexpr std::array empty_background{0.0F, 0.0F, 0.0F, 0.0F};
 
-    inline D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, float const (& color)[4])
+    constexpr D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, std::array <float, 4U> const & color)
         {
         return {.Format = format, .Color = {color[0], color[1], color[2], color[3]}};
         }

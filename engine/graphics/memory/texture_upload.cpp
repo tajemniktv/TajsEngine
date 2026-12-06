@@ -62,8 +62,8 @@ namespace tajs::graphics
                 }
             auto       width  = product . mips . front() . width;
             auto       height = product . mips . front() . height;
-            auto const levels = product . settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(width, height))) : 1U;
-            if (width == 0U || height == 0U || width > max_texture_2d_extent || height > max_texture_2d_extent ||
+            if (auto const levels = product . settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(width, height))) : 1U;
+                width == 0U || height == 0U || width > max_texture_2d_extent || height > max_texture_2d_extent ||
                 product . mips . size() != levels)
                 {
                 throw std::invalid_argument("Invalid extent or mip policy in a sampled texture product.");
@@ -198,8 +198,8 @@ namespace tajs::graphics
             textures . push_back({std::move(resource), format, levels});
             }
 
-        auto              upload = device . stage_upload(total_bytes);
-        D3D12_RANGE const no_read{0U, 0U};
+        auto const upload = device . stage_upload(total_bytes);
+        constexpr D3D12_RANGE no_read{0U, 0U};
         void *            mapped = nullptr;
         check(upload -> Map(0U, &no_read, &mapped), "Map texture upload arena");
         for (std::size_t i = 0U; i < requests . size(); ++i)

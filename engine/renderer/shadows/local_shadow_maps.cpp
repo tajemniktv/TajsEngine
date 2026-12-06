@@ -161,7 +161,7 @@ namespace tajs::renderer
             return;
             }
         auto &                      native = device_ . native();
-        D3D12_HEAP_PROPERTIES const heap{
+        constexpr D3D12_HEAP_PROPERTIES heap{
                 .Type = D3D12_HEAP_TYPE_DEFAULT,
                 .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                 .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
@@ -180,7 +180,7 @@ namespace tajs::renderer
                 .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 .Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                 };
-        D3D12_CLEAR_VALUE const clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0U}};
+        constexpr D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0U}};
         ComPtr <ID3D12Resource> depth;
         check(
               native . CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),

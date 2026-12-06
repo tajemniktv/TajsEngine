@@ -16,9 +16,17 @@ namespace tajs::renderer
 
         struct MaterialBinding
             {
+            constexpr MaterialBinding(
+                    assets::TextureBinding assets::SurfaceMaterial::* binding,
+                    TextureColorSpace fallback,
+                    bool is_normal = false
+                    )
+                : member(binding), color_space(fallback), normal(is_normal)
+                {}
+
             assets::TextureBinding assets::SurfaceMaterial::* member;
             TextureColorSpace                                  color_space;
-            bool                                               normal = false;
+            bool                                               normal;
             };
 
         constexpr MaterialBinding material_bindings[] = {
@@ -170,12 +178,12 @@ namespace tajs::renderer
                 {
                 throw std::invalid_argument("BC5 requires a linear normal-map binding.");
                 }
-            auto & requested_slot = publication . slots[key];
-            if (requested_slot == 0U)
+            if (auto & requested_slot = publication . slots[key]; requested_slot == 0U)
                 {
                 if (requests . size() == capacity_ - 1U)
                     {
-                    throw std::length_error(std::format("This adapter supports {} material texture views per scene.", capacity_ - 1U));
+                    auto const message = std::format("This adapter supports {} material texture views per scene.", capacity_ - 1U);
+                    throw std::length_error(message);
                     }
                 requested_slot = capacity_;
                 requests . push_back({binding . image, key});
@@ -192,9 +200,8 @@ namespace tajs::renderer
         publication . entries . resize(std::max(current_ . entries . size(), requests . size() + 1U));
         for (unsigned index = 1U; index < current_ . entries . size(); ++index)
             {
-            auto const & old   = current_ . entries[index];
-            auto const   match = publication . slots . find(old . key);
-            if (match != publication . slots . end())
+            auto const & old = current_ . entries[index];
+            if (auto const match = publication . slots . find(old . key); match != publication . slots . end())
                 {
                 publication . entries[index] = old;
                 match -> second              = index;
@@ -261,7 +268,7 @@ namespace tajs::renderer
             entry . texture . write_srv(device_ . native(), slot);
             return;
             }
-        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+        constexpr D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format                  = DXGI_FORMAT_R8G8B8A8_UNORM,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -274,8 +281,8 @@ namespace tajs::renderer
         {
         for (unsigned index = 1U; index < current_ . entries . size(); ++index)
             {
-            auto const previous = current_ . entries[index] . texture . resource . Get();
-            if (previous != nullptr && previous != publication . entries[index] . texture . resource . Get())
+            if (auto const previous = current_ . entries[index] . texture . resource . Get();
+                previous != nullptr && previous != publication . entries[index] . texture . resource . Get())
                 {
                 resources . push_back(previous);
                 }
@@ -286,9 +293,9 @@ namespace tajs::renderer
         {
         for (unsigned index = 1U; index < publication . entries . size(); ++index)
             {
-            auto const & entry    = publication . entries[index];
-            auto const   previous = index < current_ . entries . size() ? current_ . entries[index] . texture . resource . Get() : nullptr;
-            if (entry . texture . resource . Get() != previous)
+            auto const & entry = publication . entries[index];
+            if (auto const previous = index < current_ . entries . size() ? current_ . entries[index] . texture . resource . Get() : nullptr;
+                entry . texture . resource . Get() != previous)
                 {
                 write_descriptor(index, entry);
                 }

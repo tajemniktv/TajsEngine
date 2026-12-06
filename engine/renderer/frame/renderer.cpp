@@ -7,9 +7,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
-#include <limits>
 #include <stdexcept>
-#include <string>
 #include <utility>
 
 namespace tajs::renderer
@@ -75,7 +73,7 @@ namespace tajs::renderer
 
         void write_constants(ID3D12Resource & buffer, std::span <std::byte const> bytes)
             {
-            D3D12_RANGE const no_read{0U, 0U};
+            constexpr D3D12_RANGE no_read{0U, 0U};
             void *            mapped{};
             check(buffer . Map(0U, &no_read, &mapped), "Map frame constants");
             static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
@@ -137,7 +135,7 @@ namespace tajs::renderer
             {
             static_cast <void>(frame_slots_ . emplace_back(graphics));
             }
-        D3D12_SHADER_RESOURCE_VIEW_DESC const unused{
+        constexpr D3D12_SHADER_RESOURCE_VIEW_DESC unused{
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -356,8 +354,8 @@ namespace tajs::renderer
             scene_ . cull(list, frame . view_projection);
             }
 
-        ID3D12DescriptorHeap * heaps[] = {srvs_ . native(), material_samplers_ . native()};
-        list . SetDescriptorHeaps(static_cast <UINT>(std::size(heaps)), heaps);
+        std::array const heaps{srvs_ . native(), material_samplers_ . native()};
+        list . SetDescriptorHeaps(static_cast <UINT>(heaps . size()), heaps . data());
         list . SetGraphicsRootSignature(pipelines_ . root_ . Get());
         list . SetGraphicsRootConstantBufferView(0U, slot . constants -> GetGPUVirtualAddress());
         list . SetGraphicsRootDescriptorTable(6U, srvs_ . gpu(material_texture_srv));
@@ -467,8 +465,8 @@ namespace tajs::renderer
         auto & constants = *frame_slots_[slot] . constants . Get();
         write_constants(constants, std::as_bytes(std::span(&last_preview_inputs_ . view_projection, 1U)));
 
-        ID3D12DescriptorHeap * heaps[] = {srvs_ . native()};
-        list . SetDescriptorHeaps(static_cast <UINT>(std::size(heaps)), heaps);
+        std::array const heaps{srvs_ . native()};
+        list . SetDescriptorHeaps(static_cast <UINT>(heaps . size()), heaps . data());
         list . SetGraphicsRootSignature(pipelines_ . root_ . Get());
         list . SetGraphicsRootConstantBufferView(0U, constants . GetGPUVirtualAddress());
         list . SetGraphicsRootDescriptorTable(8U, srvs_ . gpu(lights_srv));
@@ -534,7 +532,7 @@ namespace tajs::renderer
         list . OMSetRenderTargets(static_cast <UINT>(std::size(targets)), targets, FALSE, &depth);
         for (auto const target : targets)
             {
-            list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
+            list . ClearRenderTargetView(target, empty_background . data(), 0U, nullptr);
             }
         list . ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
         list . SetPipelineState(pipelines_ . surface_pipeline_ . Get());
@@ -561,7 +559,7 @@ namespace tajs::renderer
         auto const depth      = dsvs_ . cpu(2U);
         bool const ray_traced = technique == Technique::RayTraced;
         list . OMSetRenderTargets(1U, &target, FALSE, ray_traced ? nullptr : &depth);
-        list . ClearRenderTargetView(target, visibility_background, 0U, nullptr);
+        list . ClearRenderTargetView(target, visibility_background . data(), 0U, nullptr);
         list . SetPipelineState(pipelines_ . visibility_pipelines_[static_cast <unsigned>(technique)] . Get());
         if (ray_traced)
             {
@@ -606,7 +604,7 @@ namespace tajs::renderer
                           );
         auto const target = rtvs_ . cpu(3U);
         list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, occlusion_background, 0U, nullptr);
+        list . ClearRenderTargetView(target, occlusion_background . data(), 0U, nullptr);
         list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
         if (options . ray_ambient_occlusion)
             {
@@ -655,7 +653,8 @@ namespace tajs::renderer
         auto const target = rtvs_ . cpu(show_probes ? 6U : 1U);
         auto const depth  = dsvs_ . cpu(2U);
         list . OMSetRenderTargets(1U, &target, FALSE, &depth);
-        list . ClearRenderTargetView(target, frame . output == Output::ProbeDiffuse ? empty_background : light_background, 0U, nullptr);
+        auto const & background = frame . output == Output::ProbeDiffuse ? empty_background : light_background;
+        list . ClearRenderTargetView(target, background . data(), 0U, nullptr);
         if (scene_ . has_environment() && frame . output != Output::ProbeDiffuse)
             {
             list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
@@ -703,7 +702,7 @@ namespace tajs::renderer
                           );
         auto const target = rtvs_ . cpu(5U);
         list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
+        list . ClearRenderTargetView(target, empty_background . data(), 0U, nullptr);
         list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
         list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Normals)));
         list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(hybrid ? ray_nodes_srv : static_cast <unsigned>(Output::Lighting)));
@@ -735,7 +734,7 @@ namespace tajs::renderer
         auto const target = rtvs_ . cpu(6U);
         auto const depth  = dsvs_ . cpu(2U);
         list . OMSetRenderTargets(1U, &target, FALSE, &depth);
-        list . ClearRenderTargetView(target, empty_background, 0U, nullptr);
+        list . ClearRenderTargetView(target, empty_background . data(), 0U, nullptr);
         std::uint32_t const parameters[pass_constant_count] = {
                 static_cast <unsigned>(output) - static_cast <unsigned>(Output::BaseColor)
                 };
@@ -764,7 +763,7 @@ namespace tajs::renderer
         Device::transition(list, *targets_ . preview_ . Get(), PreviewTexture::state, D3D12_RESOURCE_STATE_RENDER_TARGET);
         auto const target = rtvs_ . cpu(2U);
         list . OMSetRenderTargets(1U, &target, FALSE, nullptr);
-        list . ClearRenderTargetView(target, preview_background, 0U, nullptr);
+        list . ClearRenderTargetView(target, preview_background . data(), 0U, nullptr);
         if (available && output == Output::ShadowMap)
             {
             unsigned const side = std::min(targets_ . width_, targets_ . height_);
@@ -845,7 +844,7 @@ namespace tajs::renderer
 
     platform::LinearImage Renderer::capture_linear(Output output)
         {
-        auto const sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+        constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         if (output == Output::MotionVectors)
             {
             if (!last_plan_ . executes(Stage::Surface))
@@ -861,8 +860,8 @@ namespace tajs::renderer
                 return graphics::read_hdr_texture(graphics_, *image, sampled);
                 }
             }
-        auto const & lighting = last_plan_ . pass(Stage::Lighting);
-        if (output == Output::Lighting && lighting . execute && includes(lighting . writes, FrameProduct::Lighting))
+        if (auto const & lighting = last_plan_ . pass(Stage::Lighting);
+            output == Output::Lighting && lighting . execute && includes(lighting . writes, FrameProduct::Lighting))
             {
             auto * image = history_ . resolved_temporal();
             return graphics::read_hdr_texture(graphics_, image != nullptr ? *image : *targets_ . lighting_ . Get(), sampled);

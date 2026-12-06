@@ -2,7 +2,6 @@
 
 #include "engine/assets/mesh_asset.h"
 
-#include <array>
 #include <cstddef>
 #include <span>
 #include <limits>

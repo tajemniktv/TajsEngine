@@ -1,6 +1,7 @@
 #include "engine/renderer/transport/ray_acceleration.h"
 
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <stdexcept>
 #include <unordered_set>
@@ -422,9 +423,10 @@ namespace tajs::renderer
         result -> triangles_ . reserve(triangle_count);
         for (auto const index : tree . leaf_order)
             {
-            auto const & a = vertices[indices[index * 3U]];
-            auto const & b = vertices[indices[index * 3U + 1U]];
-            auto const & c = vertices[indices[index * 3U + 2U]];
+            auto const triangle = indices . subspan(static_cast <std::size_t>(index) * 3U, 3U);
+            auto const & a = vertices[triangle[0U]];
+            auto const & b = vertices[triangle[1U]];
+            auto const & c = vertices[triangle[2U]];
             result -> triangles_ . push_back(
                                              {
                                              a . position,
@@ -544,8 +546,8 @@ namespace tajs::renderer
             {
             for (auto const & input : inputs)
                 {
-                auto const * blas = input . blas . get();
-                if (next_roots . try_emplace(blas, static_cast <std::uint32_t>(next_blas_nodes . size())) . second)
+                if (auto const * blas = input . blas . get();
+                    next_roots . try_emplace(blas, static_cast <std::uint32_t>(next_blas_nodes . size())) . second)
                     {
                     append_blas(*blas, next_blas_nodes, next_triangles);
                     }
@@ -568,8 +570,7 @@ namespace tajs::renderer
         std::vector <std::uint32_t> next_leaves(inputs . size());
         for (std::uint32_t index = 0U; index < tree . nodes . size(); ++index)
             {
-            auto & node = tree . nodes[index];
-            if (leaf(node))
+            if (auto & node = tree . nodes[index]; leaf(node))
                 {
                 node . left_or_first              = tree . leaf_order[node . left_or_first];
                 next_leaves[node . left_or_first] = index;

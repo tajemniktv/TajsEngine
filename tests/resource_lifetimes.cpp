@@ -60,6 +60,23 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     viewer.draw(document.camera, frame);
     const auto original = viewer.capture();
 
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT planar_support{
+        .Format = DXGI_FORMAT_NV12, .Support1 = D3D12_FORMAT_SUPPORT1_NONE, .Support2 = D3D12_FORMAT_SUPPORT2_NONE};
+    if (SUCCEEDED(device.native().CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &planar_support,
+            graphics::d3d_uint<sizeof(planar_support)>())) &&
+        (planar_support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != D3D12_FORMAT_SUPPORT1_NONE) {
+        const auto planar = graphics::create_texture_2d(device.native(), 8, 8, DXGI_FORMAT_NV12,
+            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, L"Multi-plane readback test");
+        const auto submission = device.last_submission();
+        bool rejected = false;
+        try {
+            device.read_texture_2d(*planar.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        require(rejected && device.last_submission() == submission, "Multi-plane readback must fail before a partial GPU copy.");
+    }
+
     const auto reject_bad_binding = [&](const auto &edit) {
         auto malformed = document;
         auto &section = malformed.sections.front();

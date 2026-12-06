@@ -9,7 +9,12 @@ namespace tajs::graphics
     CommandQueue::CommandQueue(ID3D12Device & device) : fence_(device)
         {
         constexpr auto                 type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        D3D12_COMMAND_QUEUE_DESC const queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0U};
+        constexpr D3D12_COMMAND_QUEUE_DESC queue_desc{
+                .Type = type,
+                .Priority = D3D12_COMMAND_QUEUE_PRIORITY_NORMAL,
+                .Flags = D3D12_COMMAND_QUEUE_FLAG_NONE,
+                .NodeMask = 0U
+                };
         check(device . CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
         check(queue_ -> SetName(L"Direct graphics queue"), "Name graphics queue");
         for (auto & slot : slots_)
@@ -121,7 +126,7 @@ namespace tajs::graphics
     ID3D12GraphicsCommandList & CommandQueue::begin()
         {
         prepare_slot();
-        auto & slot = slots_[slot_];
+        auto const & slot = slots_[slot_];
         state_      = State::Failed;
         check(slot . allocator -> Reset(), "Reset command allocator");
         check(slot . list -> Reset(slot . allocator . Get(), nullptr), "Reset command list");

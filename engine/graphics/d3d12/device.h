@@ -90,6 +90,7 @@ namespace tajs::graphics
                     ID3D12Resource &      image,
                     D3D12_RESOURCE_STATES current_state = D3D12_RESOURCE_STATE_COPY_SOURCE
                     );
+            // Returns tightly packed rows from the base mip of a single-plane uncompressed texture.
             std::vector <std::uint8_t> read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state);
 
             static void transition(

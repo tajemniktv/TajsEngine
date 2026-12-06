@@ -25,8 +25,7 @@ namespace tajs::graphics
     std::uint64_t Fence::signal(ID3D12CommandQueue & queue)
         {
         auto const    next_value = value_ + 1U;
-        HRESULT const signal     = queue . Signal(fence_ . Get(), next_value);
-        if (FAILED(signal))
+        if (HRESULT const signal = queue . Signal(fence_ . Get(), next_value); FAILED(signal))
             {
             check_device_removed(device_, "Signal graphics fence");
             check(signal, "Signal graphics fence");
@@ -51,15 +50,15 @@ namespace tajs::graphics
             {
             return;
             }
-        HRESULT const set_event = fence_ -> SetEventOnCompletion(value, event_);
-        if (FAILED(set_event))
+        if (HRESULT const set_event = fence_ -> SetEventOnCompletion(value, event_); FAILED(set_event))
             {
             check_device_removed(device_, "Set fence completion event");
             check(set_event, "Set fence completion event");
             }
 
         auto const deadline = GetTickCount64() + 30'000U;
-        for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64())
+        auto now = GetTickCount64();
+        while (now < deadline)
             {
             DWORD const wait_result = WaitForSingleObject(event_, static_cast <DWORD>(deadline - now));
             DWORD const wait_error  = wait_result == WAIT_FAILED ? GetLastError() : static_cast <DWORD>(ERROR_SUCCESS);
@@ -78,6 +77,7 @@ namespace tajs::graphics
                 {
                 break;
                 }
+            now = GetTickCount64();
             }
         throw std::runtime_error("The GPU did not complete the submitted frame.");
         }

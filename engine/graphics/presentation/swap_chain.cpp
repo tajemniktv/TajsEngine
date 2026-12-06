@@ -62,7 +62,7 @@ namespace tajs::graphics
             frame_ready_event_ . reset(swap_chain_ -> GetFrameLatencyWaitableObject());
             if (frame_ready_event_ == nullptr)
                 {
-                check(HRESULT_FROM_WIN32(ERROR_INVALID_HANDLE), "Get the swap chain frame-ready event");
+                check(E_HANDLE, "Get the swap chain frame-ready event");
                 }
             }
         check(swap_chain_ -> GetDesc1(&desc), "Get swap chain dimensions");

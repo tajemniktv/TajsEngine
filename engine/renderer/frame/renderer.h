@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/platform/hdr_image.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_pipelines.h"
 #include "engine/renderer/frame/frame_targets.h"

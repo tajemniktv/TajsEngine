@@ -47,8 +47,8 @@ namespace tajs::graphics
             keep_alive . push_back(buffers . back() . Get());
             }
 
-        auto              staging = device . stage_upload(bytes);
-        D3D12_RANGE const no_read{0U, 0U};
+        auto const staging = device . stage_upload(bytes);
+        constexpr D3D12_RANGE no_read{0U, 0U};
         void *            mapped = nullptr;
         check(staging -> Map(0U, &no_read, &mapped), "Map static upload arena");
         auto * output = static_cast <std::byte *>(mapped);

@@ -2,6 +2,7 @@
 #include "engine/core/log.h"
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -213,7 +214,7 @@ namespace tajs::renderer
           rays_(graphics, srvs)
         {
         auto &                          device = graphics . native();
-        D3D12_SHADER_RESOURCE_VIEW_DESC const null_environment{
+        constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -299,8 +300,7 @@ namespace tajs::renderer
                 {
                 continue;
                 }
-            auto const existing = meshes_ . find(source);
-            if (existing != meshes_ . end())
+            if (auto const existing = meshes_ . find(source); existing != meshes_ . end())
                 {
                 static_cast <void>(new_meshes . emplace(source, existing -> second));
                 continue;
@@ -466,8 +466,8 @@ namespace tajs::renderer
             for (auto const & instance : sections)
                 {
                 SurfaceKey const key{instance . id, instance . primitive};
-                auto const       found = previous_surfaces_ . find(key);
-                if (found != previous_surfaces_ . end() && found -> second . mesh == instance . mesh)
+                if (auto const found = previous_surfaces_ . find(key);
+                    found != previous_surfaces_ . end() && found -> second . mesh == instance . mesh)
                     {
                     static_cast <void>(still_present -> emplace(key, found -> second));
                     }
@@ -514,7 +514,7 @@ namespace tajs::renderer
         if (!updates . empty())
             {
             auto              dirty_upload = graphics_ . stage_upload(instance_bytes . size());
-            D3D12_RANGE const no_read{0U, 0U};
+            constexpr D3D12_RANGE no_read{0U, 0U};
             void *            mapped = nullptr;
             graphics::check(dirty_upload -> Map(0U, &no_read, &mapped), "Map instance upload arena");
             static_cast <void>(std::ranges::copy(instance_bytes, static_cast <std::byte *>(mapped)));
@@ -560,7 +560,7 @@ namespace tajs::renderer
                 }
             else
                 {
-                D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+                constexpr D3D12_SHADER_RESOURCE_VIEW_DESC view{
                         .Format                  = scene_color_format,
                         .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -666,7 +666,7 @@ namespace tajs::renderer
             slot . capacity = capacity;
             }
 
-        D3D12_RANGE const no_read{0U, 0U};
+        constexpr D3D12_RANGE no_read{0U, 0U};
         void *            mapped = nullptr;
         graphics::check(slot . buffer -> Map(0U, &no_read, &mapped), "Map view surface instances");
         auto * records = static_cast <GpuSurfaceInstance *>(mapped);

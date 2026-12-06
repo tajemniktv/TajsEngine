@@ -1,7 +1,7 @@
 #pragma once
 
 #include "engine/graphics/commands/command_queue.h"
-#include "engine/graphics/memory/hdr_texture.h"
+#include "engine/graphics/memory/texture_upload.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/renderer/materials/material_textures.h"

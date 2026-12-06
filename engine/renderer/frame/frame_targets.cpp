@@ -16,7 +16,7 @@ namespace tajs::renderer
             return false;
             }
         auto &            device = graphics_ . native();
-        D3D12_CLEAR_VALUE const depth_clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
+        constexpr D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
         auto const visibility_clear = color_clear(visibility_format, visibility_background);
         auto const lighting_clear   = color_clear(lighting_format, light_background);
         auto const radiance_clear   = color_clear(lighting_format, empty_background);

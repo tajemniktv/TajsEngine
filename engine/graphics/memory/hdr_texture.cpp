@@ -27,7 +27,7 @@ namespace tajs::graphics
         constexpr auto     full_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
         constexpr float    max_half    = 65'504.0F;
 
-        DXGI_FORMAT choose_format(const LinearImage & image)
+        DXGI_FORMAT choose_format(LinearImage const & image)
             {
             if (image . width == 0U || image . height == 0U ||
                 image . width > max_texture_2d_extent || image . height > max_texture_2d_extent ||
@@ -47,7 +47,7 @@ namespace tajs::graphics
             return peak <= max_half ? half_format : full_format;
             }
 
-        LinearImage reduce(const LinearImage & source)
+        LinearImage reduce(LinearImage const & source)
             {
             unsigned const width  = std::max(1U, source . width / 2U);
             unsigned const height = std::max(1U, source . height / 2U);
@@ -93,7 +93,7 @@ namespace tajs::graphics
                 DXGI_FORMAT                                format
                 )
             {
-            D3D12_RANGE const no_read{0U, 0U};
+            constexpr D3D12_RANGE no_read{0U, 0U};
             void *            mapped = nullptr;
             check(upload . Map(0U, &no_read, &mapped), "Map HDR texture staging");
             auto *     destination = static_cast <std::byte *>(mapped) + layout . Offset;
@@ -112,14 +112,14 @@ namespace tajs::graphics
                     static_cast <void>(std::ranges::copy(std::as_bytes(std::span(source, row_samples)), row));
                     }
                 }
-            const std::size_t row_bytes = row_samples * (format == half_format ? sizeof(HALF) : sizeof(float));
+            std::size_t const row_bytes = row_samples * (format == half_format ? sizeof(HALF) : sizeof(float));
             auto const        last_row  = static_cast <std::size_t>(image . height - 1U) * layout . Footprint . RowPitch;
             D3D12_RANGE const written{layout . Offset, layout . Offset + last_row + row_bytes};
             upload . Unmap(0U, &written);
             }
         } // namespace
 
-    SampledTexture upload_hdr_texture(Device & device, const LinearImage & image, wchar_t const * name)
+    SampledTexture upload_hdr_texture(Device & device, LinearImage const & image, wchar_t const * name)
         {
         auto const format   = choose_format(image);
         auto const levels   = static_cast <unsigned>(std::bit_width(std::max(image . width, image . height)));
@@ -143,7 +143,7 @@ namespace tajs::graphics
             {
             throw std::length_error("The HDR texture upload is too large.");
             }
-        auto staging = device . stage_upload(bytes);
+        auto const staging = device . stage_upload(bytes);
 
         stage_mip(*staging . Get(), layouts[0U], image, format);
         auto const * parent = &image;
@@ -200,7 +200,7 @@ namespace tajs::graphics
                 layout . Footprint . Height,
                 std::vector <float>(row_samples * layout . Footprint . Height)
                 };
-        auto readback = create_buffer(native, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Linear HDR readback");
+        auto const readback = create_buffer(native, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Linear HDR readback");
 
         auto &     list             = device . begin();
         bool const needs_transition = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
@@ -228,7 +228,7 @@ namespace tajs::graphics
         void *            mapped = nullptr;
         D3D12_RANGE const range{layout . Offset, bytes};
         check(readback -> Map(0U, &range, &mapped), "Map linear HDR readback");
-        auto const * read_start = static_cast <const std::byte *>(mapped) + layout . Offset;
+        auto const * read_start = static_cast <std::byte const *>(mapped) + layout . Offset;
         for (unsigned y = 0U; y < image . height; ++y)
             {
             auto *       destination_row = image . pixels . data() + y * row_samples;
@@ -244,7 +244,7 @@ namespace tajs::graphics
                 static_cast <void>(std::ranges::copy(std::span(source_row, samples . size()), samples . begin()));
                 }
             }
-        D3D12_RANGE const no_write{0U, 0U};
+        constexpr D3D12_RANGE no_write{0U, 0U};
         readback -> Unmap(0U, &no_write);
         return image;
         }
