@@ -77,7 +77,7 @@ namespace tajs::scene
 
     enum class LightKind { Point, Spot, Directional };
 
-    constexpr bool is_local_light(LightKind kind) { return kind == LightKind::Point || kind == LightKind::Spot; }
+    constexpr bool is_local_light(LightKind const kind) { return kind == LightKind::Point || kind == LightKind::Spot; }
 
     struct LightComponent
         {

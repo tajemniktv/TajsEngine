@@ -45,7 +45,7 @@ namespace tajs::scene
                 return XMMatrixIdentity();
                 }
             auto const index = transforms . index(parent);
-            if (!index)
+            if (!index . has_value())
                 {
                 throw std::invalid_argument(std::format("Parent entity {} does not exist.", parent));
                 }
@@ -66,7 +66,7 @@ namespace tajs::scene
         std::size_t entity_index(SceneTransforms const & transforms, EntityId entity)
             {
             auto const index = transforms . index(entity);
-            if (!index)
+            if (!index . has_value())
                 {
                 throw std::invalid_argument(std::format("Entity {} does not exist.", entity));
                 }
@@ -136,7 +136,7 @@ namespace tajs::scene
                    XMMatrixRotationZ(XMConvertToRadians(angles . z));
             }
 
-        XMMATRIX axis_rotation(unsigned axis, float degrees)
+        XMMATRIX axis_rotation(unsigned const axis, float const degrees)
             {
             if (axis > 2U || !std::isfinite(degrees))
                 {
@@ -146,7 +146,7 @@ namespace tajs::scene
             return XMMatrixRotationNormal(basis . r[axis], XMConvertToRadians(degrees));
             }
 
-        void set_local_basis(LevelDocument & document, std::size_t row, FXMMATRIX value)
+        void set_local_basis(LevelDocument & document, std::size_t const row, FXMMATRIX value)
             {
             if (!invertible(value))
                 {
@@ -192,7 +192,7 @@ namespace tajs::scene
             if (auto const parent = objects[row] . parent; parent != 0U)
                 {
                 auto const found = index(parent);
-                if (!found)
+                if (!found . has_value())
                     {
                     throw std::invalid_argument(std::format("Entity {} references missing parent {}.", objects[row] . id, parent));
                     }
@@ -236,7 +236,7 @@ namespace tajs::scene
             }
         }
 
-    std::optional <std::size_t> SceneTransforms::index(EntityId id) const
+    std::optional <std::size_t> SceneTransforms::index(EntityId const id) const
         {
         auto const found = indices_ . find(id);
         if (found == indices_ . end())
@@ -246,18 +246,18 @@ namespace tajs::scene
         return found -> second;
         }
 
-    XMMATRIX SceneTransforms::world(std::size_t index) const
+    XMMATRIX SceneTransforms::world(std::size_t const index) const
         {
         return XMLoadFloat4x4(&world_ . at(index));
         }
 
-    XMFLOAT3 SceneTransforms::position(std::size_t index) const
+    XMFLOAT3 SceneTransforms::position(std::size_t const index) const
         {
         auto const & transform = world_ . at(index);
         return {transform . _41, transform . _42, transform . _43};
         }
 
-    void reparent(LevelDocument & document, EntityId entity, EntityId parent)
+    void reparent(LevelDocument & document, EntityId const entity, EntityId const parent)
         {
         SceneTransforms const transforms(document);
         auto const            row    = entity_index(transforms, entity);
@@ -284,7 +284,7 @@ namespace tajs::scene
         object . parent = parent;
         }
 
-    void remove_entity(LevelDocument & document, EntityId entity)
+    void remove_entity(LevelDocument & document, EntityId const entity)
         {
         SceneTransforms const                             transforms(document);
         auto const                                        row     = entity_index(transforms, entity);
@@ -309,7 +309,7 @@ namespace tajs::scene
             store_local_transform(object, XMLoadFloat4x4(&local));
             object . parent = parent;
             }
-        document . objects . erase(document . objects . begin() + static_cast <std::ptrdiff_t>(row));
+        static_cast <void>(document . objects . erase(document . objects . begin() + static_cast <std::ptrdiff_t>(row)));
         if (document . active_camera == entity)
             {
             document . active_camera = 0U;
@@ -324,7 +324,7 @@ namespace tajs::scene
             }
         }
 
-    void set_world_position(LevelDocument & document, EntityId entity, XMFLOAT3 position)
+    void set_world_position(LevelDocument & document, EntityId const entity, XMFLOAT3 position)
         {
         SceneTransforms const transforms(document);
         auto &                object = document . objects[entity_index(transforms, entity)];
@@ -345,14 +345,14 @@ namespace tajs::scene
         {
         auto const local    = XMLoadFloat4x4(&object . local_basis);
         auto const rotation = orientation(local);
-        auto const length   = [&](unsigned row)
+        auto const length   = [&](unsigned const row)
             {
             return XMVectorGetX(XMVector3Dot(local . r[row], rotation . r[row]));
             };
-        return {degrees_from_rotation(rotation), {length(0U), length(1U), length(2U)}};
+        return {.rotation_degrees = degrees_from_rotation(rotation), .scale = {length(0U), length(1U), length(2U)}};
         }
 
-    bool set_local_rotation_axis(LevelDocument & document, EntityId entity, unsigned axis, float degrees)
+    bool set_local_rotation_axis(LevelDocument & document, EntityId const entity, unsigned const axis, float const degrees)
         {
         if (axis > 2U || !std::isfinite(degrees))
             {
@@ -375,7 +375,7 @@ namespace tajs::scene
         return true;
         }
 
-    bool set_local_scale_axis(LevelDocument & document, EntityId entity, unsigned axis, float scale)
+    bool set_local_scale_axis(LevelDocument & document, EntityId const entity, unsigned const axis, float const scale)
         {
         if (axis > 2U || !std::isfinite(scale) || scale == 0.0F || (axis < 2U && scale < 0.0F))
             {
@@ -394,7 +394,7 @@ namespace tajs::scene
         return true;
         }
 
-    void rotate_entity(LevelDocument & document, EntityId entity, unsigned axis, float degrees, TransformSpace space)
+    void rotate_entity(LevelDocument & document, EntityId const entity, unsigned const axis, float const degrees, TransformSpace space)
         {
         auto const            delta = axis_rotation(axis, degrees);
         SceneTransforms const transforms(document);
@@ -413,7 +413,7 @@ namespace tajs::scene
             }
         }
 
-    void scale_entity(LevelDocument & document, EntityId entity, XMFLOAT3 factors, TransformSpace space)
+    void scale_entity(LevelDocument & document, EntityId const entity, XMFLOAT3 factors, TransformSpace space)
         {
         auto const            delta = XMMatrixScalingFromVector(XMLoadFloat3(&factors));
         SceneTransforms const transforms(document);
@@ -456,7 +456,7 @@ namespace tajs::scene
             }
         } // namespace
 
-    Bounds mesh_bounds(assets::MeshAsset const & mesh, FXMMATRIX transform, bool cylindrical_bounds)
+    Bounds mesh_bounds(assets::MeshAsset const & mesh, FXMMATRIX transform, bool const cylindrical_bounds)
         {
         if (cylindrical_bounds)
             {

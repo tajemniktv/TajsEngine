@@ -30,7 +30,7 @@ namespace tajs::scene
             return {text . begin(), text . end()};
             }
 
-        std::uint64_t next_revision(std::uint64_t revision)
+        std::uint64_t next_revision(std::uint64_t const revision)
             {
             if (revision == std::numeric_limits <std::uint64_t>::max())
                 {
@@ -42,7 +42,7 @@ namespace tajs::scene
 
     std::vector <ProjectReference> find_project_references(
             NativeProject const *               project,
-            assets::AssetId                     target,
+            assets::AssetId const               target,
             assets::AssetDatabase const *       draft_assets,
             LevelDocument const *               draft_level,
             std::filesystem::path const &       draft_level_path,
@@ -65,10 +65,10 @@ namespace tajs::scene
                     auto const * saved  = store != nullptr ? store -> find(owner) : nullptr;
                     result . push_back(
                                        {
-                                       ProjectReferenceKind::Asset,
-                                       owner,
-                                       record . name,
-                                       saved != nullptr ? saved -> path : std::filesystem::path{}
+                                       .kind = ProjectReferenceKind::Asset,
+                                       .owner = owner,
+                                       .name = record . name,
+                                       .path = saved != nullptr ? saved -> path : std::filesystem::path{}
                                        }
                                       );
                     }
@@ -78,7 +78,7 @@ namespace tajs::scene
                 for (auto const owner : store -> references_to(target))
                     {
                     auto const & entry = *store -> find(owner);
-                    result . push_back({ProjectReferenceKind::Asset, owner, entry . metadata . name, entry . path});
+                    result . push_back({.kind = ProjectReferenceKind::Asset, .owner = owner, .name = entry . metadata . name, .path = entry . path});
                     }
                 }
             assets::AssetId draft_level_id{};
@@ -97,7 +97,12 @@ namespace tajs::scene
                         }
                     if (std::ranges::contains(level . metadata . dependencies, target))
                         {
-                        result . push_back({ProjectReferenceKind::Level, level . metadata . id, level . metadata . name, level . path});
+                        result . push_back({
+                                .kind = ProjectReferenceKind::Level,
+                                .owner = level . metadata . id,
+                                .name = level . metadata . name,
+                                .path = level . path
+                                });
                         }
                     }
                 }
@@ -105,7 +110,7 @@ namespace tajs::scene
                 {
                 if (std::ranges::contains(scene_asset_references(*draft . document), target))
                     {
-                    result . push_back({ProjectReferenceKind::Level, draft . id, draft . name, draft . path});
+                    result . push_back({.kind = ProjectReferenceKind::Level, .owner = draft . id, .name = draft . name, .path = draft . path});
                     }
                 }
             if (draft_level)
@@ -114,7 +119,13 @@ namespace tajs::scene
                     {
                     if (std::ranges::contains(entity_asset_references(entity), target))
                         {
-                        result . push_back({ProjectReferenceKind::Level, draft_level_id, entity . name, draft_level_path, entity . id});
+                        result . push_back({
+                                .kind = ProjectReferenceKind::Level,
+                                .owner = draft_level_id,
+                                .name = entity . name,
+                                .path = draft_level_path,
+                                .entity = entity . id
+                                });
                         }
                     }
                 }
@@ -137,14 +148,14 @@ namespace tajs::scene
         revisions . reserve(entries . size());
         for (auto const & entry : entries)
             {
-            revisions . emplace(entry . metadata . id, entry . metadata . revision);
+            static_cast <void>(revisions . emplace(entry . metadata . id, entry . metadata . revision));
             }
         return revisions;
         }
 
     NativeLevelSnapshot PreparedLevelSave::take_snapshot()
         {
-        return {std::move(level), std::move(write . path), std::move(write . contents)};
+        return {.level = std::move(level), .path = std::move(write . path), .contents = std::move(write . contents)};
         }
 
     PreparedLevelSave prepare_level_save(
@@ -158,13 +169,13 @@ namespace tajs::scene
         auto const * expected = opened && opened -> path == path ? opened : nullptr;
         auto const   stem     = path . stem() . u8string();
         NativeLevel  level{
-                expected != nullptr ? expected -> level . id : assets::new_asset_id(),
-                expected != nullptr ? expected -> level . name : std::string(stem . begin(), stem . end()),
-                expected != nullptr ? next_revision(expected -> level . revision) : 1U,
-                std::move(document)
+                .id = expected != nullptr ? expected -> level . id : assets::new_asset_id(),
+                .name = expected != nullptr ? expected -> level . name : std::string(stem . begin(), stem . end()),
+                .revision = expected != nullptr ? next_revision(expected -> level . revision) : 1U,
+                .document = std::move(document)
                 };
         auto write = project . level_write(path, level, expected);
-        return {std::move(level), std::move(write)};
+        return {.level = std::move(level), .write = std::move(write)};
         }
 
     NativeLevelSnapshot save_project_level(
@@ -224,13 +235,13 @@ namespace tajs::scene
                     {
                     path = store . edited_path(record . id, record . name, record . folder);
                     }
-                writes . push_back({std::move(record), expected, std::move(path)});
+                writes . push_back({.record = std::move(record), .expected_revision = expected, .path = std::move(path)});
                 }
             for (auto const & asset : before . records())
                 {
                 if (draft . find(asset . id) == nullptr)
                     {
-                    deletions . push_back({asset . id, revisions . at(asset . id)});
+                    deletions . push_back({.id = asset . id, .expected_revision = revisions . at(asset . id)});
                     }
                 }
             }
@@ -241,7 +252,7 @@ namespace tajs::scene
             published_revisions = revisions;
             for (auto const & write : writes)
                 {
-                published_revisions -> insert_or_assign(write . record . id, write . record . revision);
+                static_cast <void>(published_revisions -> insert_or_assign(write . record . id, write . record . revision));
                 }
             }
         std::optional <std::vector <NativeLevelEntry>> saved_levels;
@@ -271,7 +282,7 @@ namespace tajs::scene
                 }
             return *saved_levels;
             };
-        auto const check_external_references = [&](assets::AssetId id)
+        auto const check_external_references = [&](assets::AssetId const id)
             {
             for (auto const & entry : levels_outside_batch())
                 {
@@ -281,7 +292,7 @@ namespace tajs::scene
                     }
                 }
             };
-        auto const check_external_slots = [&](assets::AssetId mesh, std::string_view slot)
+        auto const check_external_slots = [&](assets::AssetId const mesh, std::string_view slot)
             {
             for (auto const & entry : levels_outside_batch())
                 {

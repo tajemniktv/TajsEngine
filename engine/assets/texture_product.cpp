@@ -30,16 +30,20 @@ namespace tajs::assets
             return table;
             }();
 
-        double encode_srgb(double linear)
+        double encode_srgb(double const linear)
             {
             return 255.0 * (linear <= 0.0031308 ? linear * 12.92 : 1.055 * std::pow(linear, 1.0 / 2.4) - 0.055);
             }
 
-        RgbaImage downsample(RgbaImage const & source, TextureColorSpace color_space)
+        RgbaImage downsample(RgbaImage const & source, TextureColorSpace const color_space)
             {
             unsigned const width = std::max(1U, source . width / 2U);
             unsigned const height = std::max(1U, source . height / 2U);
-            RgbaImage destination{width, height, std::vector <std::uint8_t>(static_cast <std::size_t>(width) * height * rgba_components)};
+            RgbaImage destination{
+                    .width = width,
+                    .height = height,
+                    .pixels = std::vector <std::uint8_t>(static_cast <std::size_t>(width) * height * rgba_components)
+                    };
             bool const srgb = color_space == TextureColorSpace::SRgb;
             double const area = static_cast <double>(source . width) * static_cast <double>(source . height);
             for (unsigned y = 0U; y < height; ++y)
@@ -126,7 +130,7 @@ namespace tajs::assets
     TextureProduct build_texture_product(RgbaImage const & image, TextureProductSettings settings, DerivedDataOptions const & cache)
         {
         validate_texture_product_input(image, settings);
-        TextureProduct result{settings, {}, {}};
+        TextureProduct result{.settings = settings, .mips = {}, .bytes = {}};
         auto const levels = settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(image . width, image . height))) : 1U;
         result . mips . reserve(levels);
         bool const  compressed  = settings . compression != TextureCompression::None;
@@ -138,7 +142,7 @@ namespace tajs::assets
             {
             auto const row_bytes = compressed ? ((width + 3U) / 4U) * block_bytes : width * rgba_components;
             auto const row_count = compressed ? (height + 3U) / 4U : height;
-            result . mips . push_back({width, height, row_bytes, row_count, end});
+            result . mips . push_back({.width = width, .height = height, .row_bytes = row_bytes, .row_count = row_count, .offset = end});
             end    += static_cast <std::size_t>(row_bytes) * row_count;
             width  = std::max(1U, width / 2U);
             height = std::max(1U, height / 2U);
@@ -201,8 +205,8 @@ namespace tajs::assets
         else
             {
             result . bytes . reserve(end);
-            result . bytes . insert(result . bytes . end(), image . pixels . begin(), image . pixels . end());
-            result . bytes . insert(result . bytes . end(), built . begin(), built . end());
+            static_cast <void>(result . bytes . insert(result . bytes . end(), image . pixels . begin(), image . pixels . end()));
+            static_cast <void>(result . bytes . insert(result . bytes . end(), built . begin(), built . end()));
             }
         return result;
         }

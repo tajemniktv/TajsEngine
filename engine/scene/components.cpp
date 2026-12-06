@@ -16,7 +16,7 @@ namespace tajs::scene
         {
         using namespace DirectX;
 
-        SceneObject * find_entity(LevelDocument & document, EntityId id)
+        SceneObject * find_entity(LevelDocument & document, EntityId const id)
             {
             auto const found = std::ranges::find(document . objects, id, &SceneObject::id);
             return id != 0U && found != document . objects . end() ? &*found : nullptr;
@@ -74,7 +74,7 @@ namespace tajs::scene
             }
         } // namespace
 
-    EntityId place_mesh(LevelDocument & document, assets::AssetId mesh, std::string name, XMFLOAT3 position, EntityId parent)
+    EntityId place_mesh(LevelDocument & document, assets::AssetId const mesh, std::string name, XMFLOAT3 position, EntityId const parent)
         {
         if (!mesh || !valid_point(position))
             {
@@ -88,12 +88,12 @@ namespace tajs::scene
         entity . name                     = std::move(name);
         entity . position                 = position;
         entity . parent                   = parent;
-        entity . components . static_mesh = StaticMeshComponent{mesh, {}};
+        entity . components . static_mesh = StaticMeshComponent{.mesh = mesh, .materials = {}};
         entity . id                       = allocate_entity_id(document);
         return document . objects . emplace_back(std::move(entity)) . id;
         }
 
-    void set_material_slot(LevelDocument & document, EntityId entity, std::string_view slot, assets::AssetId material)
+    void set_material_slot(LevelDocument & document, EntityId const entity, std::string_view const slot, assets::AssetId const material)
         {
         auto * object = find_entity(document, entity);
         if (object == nullptr || !object -> components . static_mesh || slot . empty())
@@ -106,12 +106,12 @@ namespace tajs::scene
             {
             if (found != overrides . end())
                 {
-                overrides . erase(found);
+                static_cast <void>(overrides . erase(found));
                 }
             }
         else if (found == overrides . end())
             {
-            overrides . push_back({std::string(slot), material});
+            overrides . push_back({.slot = std::string(slot), .material = material});
             }
         else
             {
@@ -217,7 +217,7 @@ namespace tajs::scene
             }
         std::ranges::sort(references);
         auto const unique = std::ranges::unique(references);
-        references . erase(unique . begin(), unique . end());
+        static_cast <void>(references . erase(unique . begin(), unique . end()));
         return references;
         }
 
@@ -227,11 +227,11 @@ namespace tajs::scene
         for (auto const & entity : document . objects)
             {
             auto const used = entity_asset_references(entity);
-            references . insert(references . end(), used . begin(), used . end());
+            static_cast <void>(references . insert(references . end(), used . begin(), used . end()));
             }
         std::ranges::sort(references);
         auto const unique = std::ranges::unique(references);
-        references . erase(unique . begin(), unique . end());
+        static_cast <void>(references . erase(unique . begin(), unique . end()));
         return references;
         }
 
@@ -259,7 +259,8 @@ namespace tajs::scene
             throw std::invalid_argument("Entity transform produces an invalid camera position.");
             }
         auto const forward = normalized_direction(XMVector3TransformNormal(camera . forward(), world));
-        camera . yaw       = camera . pitch = 0.0F;
+        camera . yaw   = 0.0F;
+        camera . pitch = 0.0F;
         camera . turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
         return camera;
         }
@@ -305,24 +306,24 @@ namespace tajs::scene
         {
         if (document . active_sun == 0U)
             {
-            return {{0.0F, 1.0F, 0.0F}, {}, 0.0F, false};
+            return {.direction_to_light = {0.0F, 1.0F, 0.0F}, .color = {}, .illuminance = 0.0F, .shadows = false};
             }
         auto const &     entity = require_entity(document, document . active_sun);
         auto const &     light  = entity . components . light . value() . properties;
         auto const       world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
-        DirectionalLight result{{}, light . color, light . intensity, light . shadows};
+        DirectionalLight result{.direction_to_light = {}, .color = light . color, .illuminance = light . intensity, .shadows = light . shadows};
         auto const       local = normalized_direction(XMLoadFloat3(&light . direction));
         XMStoreFloat3(&result . direction_to_light, -normalized_direction(XMVector3TransformNormal(local, world)));
         return result;
         }
 
-    assets::CompositionAsset capture_composition(LevelDocument const & document, EntityId root)
+    assets::CompositionAsset capture_composition(LevelDocument const & document, EntityId const root)
         {
         static_cast <void>(require_entity(document, root));
         std::unordered_multimap <EntityId, EntityId> children;
         for (auto const & entity : document . objects)
             {
-            children . emplace(entity . parent, entity . id);
+            static_cast <void>(children . emplace(entity . parent, entity . id));
             }
         std::unordered_set <EntityId> included{root};
         std::vector <EntityId>        pending{root};
@@ -356,14 +357,14 @@ namespace tajs::scene
                 entry . position = {};
                 }
             }
-        return {encode_native_graph(composition), scene_asset_references(composition)};
+        return {.graph = encode_native_graph(composition), .references = scene_asset_references(composition)};
         }
 
     std::vector <EntityId> instantiate_composition(
             LevelDocument &                  document,
             assets::CompositionAsset const & composition,
             assets::AssetDatabase const &    database,
-            EntityId                         parent,
+            EntityId const                   parent,
             XMFLOAT3                         offset
             )
         {
@@ -396,7 +397,7 @@ namespace tajs::scene
                 {
                 throw std::overflow_error("Scene entity IDs exhausted.");
                 }
-            remapping . emplace(entity . id, next++);
+            static_cast <void>(remapping . emplace(entity . id, next++));
             }
         for (auto & entity : parsed . objects)
             {

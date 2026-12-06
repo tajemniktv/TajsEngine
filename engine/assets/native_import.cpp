@@ -29,12 +29,12 @@ namespace tajs::assets
             return {reinterpret_cast <char const *>(text . data()), text . size()};
             }
 
-        std::string hash_text(std::string_view text)
+        std::string hash_text(std::string_view const text)
             {
             return hash_asset_bytes({reinterpret_cast <std::uint8_t const *>(text . data()), text . size()});
             }
 
-        std::string graph_fingerprint(std::string_view graph)
+        std::string graph_fingerprint(std::string_view const graph)
             {
             return hash_text(scene::encode_native_graph(scene::decode_native_graph(graph)));
             }
@@ -53,12 +53,12 @@ namespace tajs::assets
 
             bool preserve_existing(std::optional <ImportProvenance> const & previous, std::string_view key)
                 {
-                if (!provenance || provenance -> allow_index_matches || key . find(":index:") == std::string_view::npos ||
+                if (!provenance . has_value() || provenance -> allow_index_matches || key . find(":index:") == std::string_view::npos ||
                     (previous && previous -> fingerprint == provenance -> fingerprint))
                     {
                     return false;
                     }
-                ambiguous . emplace(key);
+                static_cast <void>(ambiguous . emplace(key));
                 return true;
                 }
             };
@@ -88,7 +88,7 @@ namespace tajs::assets
                 std::string                   name,
                 std::filesystem::path const & folder,
                 AssetPayload                  payload,
-                bool                          refresh,
+                bool const                    refresh,
                 std::string                   imported_graph = {}
                 )
             {
@@ -131,7 +131,7 @@ namespace tajs::assets
                 std::string     key,
                 std::string     name,
                 Texture2DAsset  texture,
-                bool            refresh
+                bool const      refresh
                 )
             {
             if (auto const * record = database . find(run . source, key))
@@ -150,7 +150,7 @@ namespace tajs::assets
             if (texture . extent . width == 0U)
                 {
                 auto const [width, height] = platform::texture_image_dimensions(texture . image -> encoded);
-                texture . extent = {width, height};
+                texture . extent = {.width = width, .height = height};
                 }
             return store(database, run, std::move(key), std::move(name), L"Textures", std::move(texture), refresh);
             }
@@ -187,12 +187,12 @@ namespace tajs::assets
                                              run,
                                              "texture:" + image . key,
                                              image . name,
-                                             Texture2DAsset{image . image},
+                                             Texture2DAsset{.image = image . image},
                                              run . refresh
                                             );
-                images . emplace(image . image . get(), id);
+                static_cast <void>(images . emplace(image . image . get(), id));
                 }
-            auto const default_material = [&](std::size_t index)
+            auto const default_material = [&](std::size_t const index)
                 {
                 auto const & identity = gltf . material_sources . at(index);
                 auto const   key      = "material:" + identity . key;
@@ -209,7 +209,7 @@ namespace tajs::assets
                         }
                     return id;
                     }
-                if (!identity . surface)
+                if (identity . surface == nullptr)
                     {
                     throw std::invalid_argument("The imported primitive is missing its material data.");
                     }
@@ -218,14 +218,13 @@ namespace tajs::assets
                     {
                     auto const property = static_cast <scene::MaterialProperty>(
                         static_cast <unsigned>(scene::MaterialProperty::BaseColorTexture) + slot);
-                    auto const & binding = scene::material_texture(material . surface, property);
-                    if (binding . image)
+                    if (auto const & binding = scene::material_texture(material . surface, property); binding . image)
                         {
                         material . textures[slot] = {
-                                images . at(binding . image . get()),
-                                binding . texcoord,
-                                binding . address_u,
-                                binding . address_v
+                                .texture = images . at(binding . image . get()),
+                                .texcoord = binding . texcoord,
+                                .address_u = binding . address_u,
+                                .address_v = binding . address_v
                                 };
                         scene::material_detail::set_texture_binding(material . surface, property, {});
                         }
@@ -243,7 +242,7 @@ namespace tajs::assets
                     }
                 auto const   source_key = "mesh:" + entry . key;
                 auto const * previous   = staged . find(run . source, source_key);
-                if (previous && (!run . refresh || run . preserve_existing(previous -> import_provenance, source_key)))
+                if (previous != nullptr && (!run . refresh || run . preserve_existing(previous -> import_provenance, source_key)))
                     {
                     imported[i] = previous -> id;
                     continue;
@@ -263,9 +262,9 @@ namespace tajs::assets
                     auto const   [slot, inserted] = slots . try_emplace(identity . key, static_cast <unsigned>(mesh . slots . size()));
                     if (inserted)
                         {
-                        if (old_mesh && std::ranges::contains(old_mesh -> slots, identity . key, &MaterialSlot::source_key))
+                        if (old_mesh != nullptr && std::ranges::contains(old_mesh -> slots, identity . key, &MaterialSlot::source_key))
                             {
-                            run . preserve_existing(previous_import, "material:" + identity . key);
+                            static_cast <void>(run . preserve_existing(previous_import, "material:" + identity . key));
                             }
                         auto name = clean_import_name(identity . name);
                         auto old  = std::ranges::find(mesh . slots, identity . key, &MaterialSlot::source_key);
@@ -298,16 +297,16 @@ namespace tajs::assets
                                 }
                             mesh . slots . push_back(
                                                      {
-                                                     std::move(name),
-                                                     default_material(index),
-                                                     asset_id_string(new_asset_id()),
-                                                     identity . key
+                                                     .name = std::move(name),
+                                                     .material = default_material(index),
+                                                     .id = asset_id_string(new_asset_id()),
+                                                     .source_key = identity . key
                                                      }
                                                     );
                             }
                         }
                     auto const & geometry = gltf . meshes . at(index);
-                    mesh . primitives . push_back({mesh . weld_vertices ? weld_mesh_vertices(*geometry) : geometry, slot -> second});
+                    mesh . primitives . push_back({.mesh = mesh . weld_vertices ? weld_mesh_vertices(*geometry) : geometry, .slot = slot -> second});
                     }
                 imported[i] = store(staged, run, source_key, entry . name, L"Meshes", std::move(mesh), run . refresh);
                 }
@@ -345,7 +344,9 @@ namespace tajs::assets
                 entity . parent            = parent;
                 entity . local_basis       = node . transform;
                 entity . position          = {node . transform . _41, node . transform . _42, node . transform . _43};
-                entity . local_basis . _41 = entity . local_basis . _42 = entity . local_basis . _43 = 0.0F;
+                entity . local_basis . _41 = 0.0F;
+                entity . local_basis . _42 = 0.0F;
+                entity . local_basis . _43 = 0.0F;
                 }
             return scene::capture_composition(definition, root_id);
             }
@@ -355,7 +356,7 @@ namespace tajs::assets
             AssetDatabase &   database,
             fs::path const &  input,
             GltfAsset const & gltf,
-            bool              reimport
+            bool const        reimport
             )
         {
         auto      staged = database;
@@ -370,7 +371,7 @@ namespace tajs::assets
             AssetDatabase &   database,
             fs::path const &  input,
             GltfAsset const & gltf,
-            bool              reimport
+            bool const        reimport
             )
         {
         auto       staged = database;
@@ -392,7 +393,7 @@ namespace tajs::assets
 
     namespace
         {
-        AssetPayload decode_texture_source(std::vector <std::uint8_t> bytes, AssetKind kind)
+        AssetPayload decode_texture_source(std::vector <std::uint8_t> bytes, AssetKind const kind)
             {
             if (kind == AssetKind::EnvironmentTexture)
                 {
@@ -407,7 +408,7 @@ namespace tajs::assets
             auto const [width, height] = platform::texture_image_dimensions(bytes);
             return Texture2DAsset{
                     .image  = std::make_shared <ImageAsset const>(ImageAsset{std::move(bytes)}),
-                    .extent = {width, height}
+                    .extent = {.width = width, .height = height}
                     };
             }
 
@@ -459,7 +460,7 @@ namespace tajs::assets
                 }
             }
 
-        fs::path managed_import_root(NativeImportSource const & source, fs::path const & project_root, AssetId group)
+        fs::path managed_import_root(NativeImportSource const & source, fs::path const & project_root, AssetId const group)
             {
             if (project_root . empty())
                 {
@@ -534,10 +535,10 @@ namespace tajs::assets
                                             target,
                                             [&](std::ostream & output)
                                                 {
-                                                output . write(
+                                                static_cast <void>(output . write(
                                                              reinterpret_cast <char const *>(bytes . data()),
                                                              static_cast <std::streamsize>(bytes . size())
-                                                            );
+                                                            ));
                                                 }
                                            );
                 }
@@ -552,32 +553,32 @@ namespace tajs::assets
                     {
                     continue;
                     }
-                objects . insert("mesh:" + mesh . key);
+                static_cast <void>(objects . insert("mesh:" + mesh . key));
                 for (auto const primitive : mesh . primitives)
                     {
-                    objects . insert("material:" + gltf . material_sources . at(primitive) . key);
+                    static_cast <void>(objects . insert("material:" + gltf . material_sources . at(primitive) . key));
                     }
                 }
             for (auto const & image : gltf . images)
                 {
-                objects . insert("texture:" + image . key);
+                static_cast <void>(objects . insert("texture:" + image . key));
                 }
             return objects;
             }
         } // namespace
 
-    AssetPayload read_texture_source(fs::path const & source, AssetKind kind)
+    AssetPayload read_texture_source(fs::path const & source, AssetKind const kind)
         {
         return decode_texture_source(read_texture_bytes(source), kind);
         }
 
-    AssetId import_texture_asset(AssetDatabase & database, fs::path const & input, AssetPayload payload, bool reimport)
+    AssetId import_texture_asset(AssetDatabase & database, fs::path const & input, AssetPayload payload, bool const reimport)
         {
         ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
         return import_image_source(database, std::move(payload), run);
         }
 
-    NativeImportSource read_native_import(fs::path const & input, AssetKind kind, bool managed)
+    NativeImportSource read_native_import(fs::path const & input, AssetKind kind, bool const managed)
         {
         NativeImportSource source{};
         source . path = fs::weakly_canonical(fs::absolute(input));
@@ -614,8 +615,8 @@ namespace tajs::assets
         for (auto const & [path, hash] : files)
             {
             auto const name = path_text(path);
-            manifest        += std::to_string(name . size()) + " " + name + " " + hash + '\n';
-            source . files . push_back({path, hash});
+            manifest . append(std::to_string(name . size())) . append(" ") . append(name) . append(" ") . append(hash) . push_back('\n');
+            source . files . push_back({.path = path, .fingerprint = hash});
             }
         source . fingerprint = hash_text(manifest);
         return source;
@@ -643,11 +644,11 @@ namespace tajs::assets
                 selected = &*found;
                 }
             }
-        if (selected && !options . relink && !assets_from_source(*selected))
+        if (selected != nullptr && !options . relink && !assets_from_source(*selected))
             {
             throw std::invalid_argument("Use Relink source to change the import locator.");
             }
-        if (selected)
+        if (selected != nullptr)
             {
             auto const selected_is_gltf = selected -> kind() == AssetKind::StaticMesh || selected -> kind() == AssetKind::Material ||
                                           selected -> kind() == AssetKind::Composition || selected -> source_key . starts_with("texture:");
@@ -679,7 +680,7 @@ namespace tajs::assets
                 }
             return selected && same_path(record . source, selected -> source);
             };
-        if (selected)
+        if (selected != nullptr)
             {
             for (auto const & record : database . records())
                 {
@@ -737,7 +738,7 @@ namespace tajs::assets
             if (!same_path(effective, record . source))
                 {
                 auto moved = record . import_provenance . value_or(*run . provenance);
-                if (!record . import_provenance)
+                if (!record . import_provenance . has_value())
                     {
                     moved . fingerprint . clear();
                     }
@@ -746,7 +747,7 @@ namespace tajs::assets
                 staged . set_import_source(record . id, effective, std::move(moved));
                 }
             }
-        if (gltf)
+        if (gltf != nullptr)
             {
             auto const meshes        = import_gltf_meshes(staged, *gltf, run);
             auto       incoming      = build_gltf_composition(source . path, *gltf, meshes);
@@ -776,10 +777,10 @@ namespace tajs::assets
                 else if (prior_hash . empty() || prior_hash != current_hash || !run . ambiguous . empty())
                     {
                     result . replace_hierarchy = ImportHierarchyReplacement{
-                            record -> id,
-                            std::move(incoming),
-                            current_hash,
-                            source . fingerprint
+                            .asset = record -> id,
+                            .composition = std::move(incoming),
+                            .expected_graph = current_hash,
+                            .expected_source = source . fingerprint
                             };
                     }
                 else
@@ -828,7 +829,7 @@ namespace tajs::assets
     void replace_imported_hierarchy(AssetDatabase & database, ImportHierarchyReplacement replacement)
         {
         auto const * record = database . find(replacement . asset);
-        if (record == nullptr || !record -> import_provenance)
+        if (record == nullptr || !record -> import_provenance . has_value())
             {
             throw std::invalid_argument("The imported Blueprint is unavailable.");
             }

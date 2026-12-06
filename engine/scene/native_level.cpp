@@ -343,7 +343,7 @@ namespace tajs::scene
                 require_object(*materials);
                 for (auto const & [slot, id] : materials -> items())
                     {
-                    component . materials . push_back({slot, read_id(id)});
+                    component . materials . push_back({.slot = slot, .material = read_id(id)});
                     }
                 }
             return component;
@@ -474,7 +474,7 @@ namespace tajs::scene
                     }
                 auto const index = static_cast <std::size_t>(field - schema . begin());
                 std::visit([&](auto member) { read_field(value, key, settings . values .* member); }, field -> member);
-                settings . fields . set(index);
+                static_cast <void>(settings . fields . set(index));
                 }
             return settings;
             }
@@ -518,8 +518,8 @@ namespace tajs::scene
                     "render",
                     write_render_settings(
                                           {
-                                          document . render_settings,
-                                          document . render_overrides
+                                          .values = document . render_settings,
+                                          .fields = document . render_overrides
                                           }
                                          )
                     }
@@ -587,7 +587,7 @@ namespace tajs::scene
                             {
                             auto const material_id = read_id(material);
                             result . dependencies . push_back(material_id);
-                            result . mesh_slots . push_back({mesh_id, slot, entity_id, material_id});
+                            result . mesh_slots . push_back({.mesh = mesh_id, .slot = slot, .entity = entity_id, .material = material_id});
                             }
                         }
                     }
@@ -602,7 +602,7 @@ namespace tajs::scene
                 }
             std::ranges::sort(result . dependencies);
             auto const duplicates = std::ranges::unique(result . dependencies);
-            result . dependencies . erase(duplicates . begin(), duplicates . end());
+            static_cast <void>(result . dependencies . erase(duplicates . begin(), duplicates . end()));
             return result;
             }
 
@@ -619,7 +619,13 @@ namespace tajs::scene
                 {
                 throw std::invalid_argument("A native level needs a positive revision.");
                 }
-            return {read_id(level . at("id")), level . at("name") . get <std::string>(), revision, {}, {}};
+            return {
+                    .id = read_id(level . at("id")),
+                    .name = level . at("name") . get <std::string>(),
+                    .revision = revision,
+                    .dependencies = {},
+                    .mesh_slots = {}
+                    };
             }
 
         Json parse_json(std::string_view source)
@@ -634,9 +640,9 @@ namespace tajs::scene
         return write_render_settings(layer) . dump();
         }
 
-    RenderSettingsLayer decode_render_settings(std::string_view source)
+    RenderSettingsLayer decode_render_settings(std::string_view const source)
         {
-        auto layer = read_render_settings(parse_json(source));
+        auto const layer = read_render_settings(parse_json(source));
         validate_render_settings(layer . values);
         return layer;
         }
@@ -656,7 +662,7 @@ namespace tajs::scene
                                            );
             if (changed)
                 {
-                document . render_overrides . set(index);
+                static_cast <void>(document . render_overrides . set(index));
                 }
             }
         document . render_settings = values;
@@ -668,7 +674,7 @@ namespace tajs::scene
             {
             throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");
             }
-        validate_scene_metadata(level . document);
+        static_cast <void>(validate_scene_metadata(level . document));
         Json const value = {
                 {"format", level_format},
                 {"schema_version", schema_version},
@@ -681,17 +687,17 @@ namespace tajs::scene
         return value . dump(2) + '\n';
         }
 
-    NativeLevel decode_native_level(std::string_view source)
+    NativeLevel decode_native_level(std::string_view const source)
         {
         auto const level    = parse_json(source);
         auto       header   = read_header(level);
         auto       document = read_graph(level . at("graph"));
         read_level_settings(level . at("settings"), document);
-        validate_scene_metadata(document);
-        return {header . id, std::move(header . name), header . revision, std::move(document)};
+        static_cast <void>(validate_scene_metadata(document));
+        return {.id = header . id, .name = std::move(header . name), .revision = header . revision, .document = std::move(document)};
         }
 
-    NativeLevelMetadata inspect_native_level(std::string_view source)
+    NativeLevelMetadata inspect_native_level(std::string_view const source)
         {
         auto const level    = parse_json(source);
         auto       metadata = read_header(level);
@@ -704,18 +710,18 @@ namespace tajs::scene
 
     std::string encode_native_graph(LevelDocument const & document)
         {
-        validate_scene_metadata(document);
+        static_cast <void>(validate_scene_metadata(document));
         return write_graph(document) . dump();
         }
 
-    LevelDocument decode_native_graph(std::string_view source)
+    LevelDocument decode_native_graph(std::string_view const source)
         {
         auto document = read_graph(parse_json(source));
-        validate_scene_metadata(document);
+        static_cast <void>(validate_scene_metadata(document));
         return document;
         }
 
-    NativeGraphReferences inspect_native_graph_references(std::string_view source)
+    NativeGraphReferences inspect_native_graph_references(std::string_view const source)
         {
         return graph_references(parse_json(source));
         }

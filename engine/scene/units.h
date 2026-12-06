@@ -12,7 +12,7 @@ namespace tajs::scene
     {
     inline float parse_distance_meters(std::string_view text)
         {
-        auto const trim = [](std::string_view value)
+        auto const trim = [](std::string_view const value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 begin      = value . find_first_not_of(whitespace);
@@ -72,7 +72,7 @@ namespace tajs::scene
         return distance;
         }
 
-    inline std::wstring format_distance_meters(float distance, bool always_meters = false)
+    inline std::wstring format_distance_meters(float distance, bool const always_meters = false)
         {
         if (always_meters)
             {

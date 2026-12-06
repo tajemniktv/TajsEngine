@@ -58,9 +58,14 @@ namespace tajs::scene
         };
 
     inline constexpr std::array static_mesh_properties{
-            StaticMeshProperty{"static_mesh.visible", "Visible", &StaticMeshComponent::visible, true},
-            StaticMeshProperty{"static_mesh.casts_shadows", "Cast shadows", &StaticMeshComponent::casts_shadows, true},
-            StaticMeshProperty{"static_mesh.collision_enabled", "Use shared collision", &StaticMeshComponent::collision_enabled, true},
+            StaticMeshProperty{.key = "static_mesh.visible", .label = "Visible", .field = &StaticMeshComponent::visible, .default_value = true},
+            StaticMeshProperty{.key = "static_mesh.casts_shadows", .label = "Cast shadows", .field = &StaticMeshComponent::casts_shadows, .default_value = true},
+            StaticMeshProperty{
+                    .key = "static_mesh.collision_enabled",
+                    .label = "Use shared collision",
+                    .field = &StaticMeshComponent::collision_enabled,
+                    .default_value = true
+                    },
             };
 
     bool          apply_property_edit(LevelDocument & document, PropertyEdit const & edit);
@@ -80,7 +85,7 @@ namespace tajs::scene
     EntityId place_asset(
             LevelDocument &               document,
             assets::AssetDatabase const & database,
-            assets::AssetId               asset,
+            assets::AssetId               id,
             DirectX::XMFLOAT3             position = {}
             );
     void set_level_camera(LevelDocument & document, Camera camera);

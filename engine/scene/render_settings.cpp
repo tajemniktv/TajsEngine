@@ -17,16 +17,16 @@ namespace tajs::scene
         constexpr auto authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile | core::SettingScope::Level;
 
         RenderSettingDefinition field(
-                std::string_view key,
-                std::string_view label,
-                std::string_view description,
+                std::string_view const key,
+                std::string_view const label,
+                std::string_view const description,
                 Group            group,
                 bool Settings::* member,
-                bool             session_override = false
+                bool const       session_override = false
                 )
             {
             auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
-            return {{key, label, description, scopes, Settings{} .* member}, group, member};
+            return {{.key = key, .label = label, .description = description, .scopes = scopes, .default_value = Settings{} .* member}, group, member};
             }
 
         template <class T> RenderSettingDefinition field(
@@ -36,9 +36,9 @@ namespace tajs::scene
                 Group            group,
                 T Settings::*    member,
                 std::string_view unit,
-                long double      minimum,
+                long double const minimum,
                 long double      maximum,
-                bool             session_override = false
+                bool const       session_override = false
                 )
             {
             auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
@@ -50,7 +50,7 @@ namespace tajs::scene
                     scopes,
                     Settings{} .* member,
                     unit,
-                    core::SettingRange{minimum, maximum}
+                    core::SettingRange{.minimum = minimum, .maximum = maximum}
                     },
                     group,
                     member
@@ -236,14 +236,14 @@ namespace tajs::scene
                 }
                 };
 
-        std::string_view trim(std::string_view text)
+        std::string_view trim(std::string_view const text)
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = text . find_first_not_of(whitespace);
             return first == std::string_view::npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
             }
 
-        void resolve_layer(EffectiveRenderSettings & settings, RenderSettingsLayer const & layer, RenderSettingScope scope)
+        void resolve_layer(EffectiveRenderSettings & settings, RenderSettingsLayer const & layer, RenderSettingScope const scope)
             {
             settings . values = apply_render_settings_layer(settings . values, layer);
             for (std::size_t i = 0U; i < schema . size(); ++i)
@@ -280,7 +280,7 @@ namespace tajs::scene
         return names . at(static_cast <std::size_t>(scope));
         }
 
-    RenderSettingScalar render_setting_value(RenderSettings const & values, std::size_t index)
+    RenderSettingScalar render_setting_value(RenderSettings const & values, std::size_t const index)
         {
         return std::visit([&](auto member) -> RenderSettingScalar { return values .* member; }, schema . at(index) . member);
         }
@@ -365,7 +365,7 @@ namespace tajs::scene
                               auto const next    = std::get <T>(next_value);
                               bool const changed = authored != value . has_value() || (authored && field != next);
                               field              = next;
-                              layer . fields . set(index, value . has_value());
+                              static_cast <void>(layer . fields . set(index, value . has_value()));
                               return changed;
                               },
                           setting -> member
@@ -375,11 +375,11 @@ namespace tajs::scene
     bool edit_level_render_setting(
             LevelDocument &                  document,
             ProjectRenderSettings const &    project,
-            std::string_view                 key,
+            std::string_view const           key,
             std::optional <std::string_view> value
             )
         {
-        RenderSettingsLayer layer{document . render_settings, document . render_overrides};
+        RenderSettingsLayer layer{.values = document . render_settings, .fields = document . render_overrides};
         if (!edit_render_setting(layer, key, value))
             {
             return false;
@@ -391,6 +391,6 @@ namespace tajs::scene
 
     void inherit_level_render_settings(LevelDocument & document, ProjectRenderSettings const & project)
         {
-        document . render_settings = resolve_render_settings(project, {document . render_settings, document . render_overrides}) . values;
+        document . render_settings = resolve_render_settings(project, {.values = document . render_settings, .fields = document . render_overrides}) . values;
         }
     } // namespace tajs::scene

@@ -23,7 +23,7 @@ namespace tajs::scene
                 }
             }
 
-        void update_selection(EntityId & active, EntityId entity, ComponentOperation operation)
+        void update_selection(EntityId & active, EntityId const entity, ComponentOperation operation)
             {
             if (operation == ComponentOperation::Activate)
                 {
@@ -38,10 +38,10 @@ namespace tajs::scene
 
     void edit_entity_component(
             LevelDocument &               document,
-            EntityId                      entity,
+            EntityId const                entity,
             ComponentOperation            operation,
-            std::string_view              kind,
-            assets::AssetId               reference,
+            std::string_view const        kind,
+            assets::AssetId const         reference,
             std::filesystem::path const & source
             )
         {
@@ -104,7 +104,7 @@ namespace tajs::scene
                 }
             else
                 {
-                apply(parts . static_mesh, operation, StaticMeshComponent{reference, {}});
+                apply(parts . static_mesh, operation, StaticMeshComponent{.mesh = reference, .materials = {}});
                 }
             }
         else if (kind == "point-light" || kind == "spot-light" || kind == "directional-light")
@@ -120,7 +120,7 @@ namespace tajs::scene
                 {
                 properties . intensity = default_directional_intensity;
                 }
-            apply(parts . light, operation, LightComponent{type, properties});
+            apply(parts . light, operation, LightComponent{.kind = type, .properties = properties});
             if (document . active_sun == entity && (!parts . light || parts . light -> kind != LightKind::Directional))
                 {
                 document . active_sun = 0U;

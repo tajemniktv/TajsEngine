@@ -15,18 +15,18 @@ namespace tajs::assets::block_compression
     using Pixel = std::array <int, 4>;
     using Block = std::array <Pixel, 16>;
 
-    constexpr std::size_t block_bytes(assets::TextureCompression format)
+    constexpr std::size_t block_bytes(assets::TextureCompression const format)
         {
         return format == assets::TextureCompression::BC1 ? 8 : 16;
         }
 
-    inline void write_little_endian(std::uint8_t * out, std::uint64_t value, unsigned size)
+    inline void write_little_endian(std::uint8_t * out, std::uint64_t const value, unsigned const size)
         {
         for (unsigned i = 0; i < size; ++i)
             out[i] = static_cast <std::uint8_t>(value >> (8 * i));
         }
 
-    inline int color_error(Pixel const & left, Pixel const & right, unsigned channels)
+    inline int color_error(Pixel const & left, Pixel const & right, unsigned const channels)
         {
         int error = 0;
         for (unsigned i = 0; i < channels; ++i)
@@ -37,7 +37,7 @@ namespace tajs::assets::block_compression
         return error;
         }
 
-    inline std::array <Pixel, 2> endpoints(Block const & block, unsigned channels, bool mask)
+    inline std::array <Pixel, 2> endpoints(Block const & block, unsigned const channels, bool const mask)
         {
         std::size_t first = 0;
         if (mask)
@@ -70,11 +70,11 @@ namespace tajs::assets::block_compression
 
     inline unsigned rgb565(Pixel const & pixel)
         {
-        auto const scale = [](int value, int maximum) { return static_cast <unsigned>((value * maximum + 127) / 255); };
+        auto const scale = [](int const value, int const maximum) { return static_cast <unsigned>((value * maximum + 127) / 255); };
         return (scale(pixel[0], 31) << 11) | (scale(pixel[1], 63) << 5) | scale(pixel[2], 31);
         }
 
-    inline Pixel rgb565(unsigned color)
+    inline Pixel rgb565(unsigned const color)
         {
         auto const r = static_cast <int>(color >> 11);
         auto const g = static_cast <int>((color >> 5) & 63);
@@ -82,7 +82,7 @@ namespace tajs::assets::block_compression
         return {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255};
         }
 
-    inline void encode_color(Block const & block, std::uint8_t * out, bool mask)
+    inline void encode_color(Block const & block, std::uint8_t * out, bool const mask)
         {
         auto const ends  = endpoints(block, 3, mask);
         auto       first = rgb565(ends[0]);
@@ -195,7 +195,7 @@ namespace tajs::assets::block_compression
             }
         std::ranges::fill_n(out, 16, std::uint8_t{0});
         unsigned   bit        = 0;
-        auto const write_bits = [&](unsigned value, unsigned count)
+        auto const write_bits = [&](unsigned const value, unsigned const count)
             {
             for (unsigned i = 0; i < count; ++i, ++bit)
                 {
@@ -216,9 +216,9 @@ namespace tajs::assets::block_compression
 
     inline void encode(
             platform::RgbaImage const & image,
-            assets::TextureCompression  compression,
+            assets::TextureCompression const compression,
             std::uint8_t *              destination,
-            std::size_t                 row_pitch
+            std::size_t const           row_pitch
             )
         {
         using enum assets::TextureCompression;

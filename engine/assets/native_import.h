@@ -45,7 +45,7 @@ namespace tajs::assets
         };
 
     NativeImportSource read_native_import(
-            std::filesystem::path const & source,
+            std::filesystem::path const & input,
             AssetKind                     kind,
             bool                          managed = false
             );
@@ -56,13 +56,13 @@ namespace tajs::assets
     // IDs are in GltfAsset::mesh_sources order. Empty entries represent unused source meshes.
     std::vector <AssetId> import_gltf_assets(
             AssetDatabase &               database,
-            std::filesystem::path const & source,
+            std::filesystem::path const & input,
             GltfAsset const &             gltf,
             bool                          reimport = false
             );
     AssetId import_gltf_composition(
             AssetDatabase &               database,
-            std::filesystem::path const & source,
+            std::filesystem::path const & input,
             GltfAsset const &             gltf,
             bool                          reimport = false
             );
@@ -71,7 +71,7 @@ namespace tajs::assets
     AssetPayload read_texture_source(std::filesystem::path const & source, AssetKind kind);
     AssetId      import_texture_asset(
             AssetDatabase &               database,
-            std::filesystem::path const & source,
+            std::filesystem::path const & input,
             AssetPayload                  payload,
             bool                          reimport = false
             );

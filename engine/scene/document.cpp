@@ -32,7 +32,7 @@ namespace tajs::scene
             std::ranges::transform(
                                    extension,
                                    extension . begin(),
-                                   [](wchar_t character) { return static_cast <wchar_t>(std::towlower(character)); }
+                                   [](wchar_t const character) { return static_cast <wchar_t>(std::towlower(character)); }
                                   );
             return extension;
             }
@@ -80,7 +80,7 @@ namespace tajs::scene
         return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
         }
 
-    DirectX::XMMATRIX Camera::projection(float aspect) const
+    DirectX::XMMATRIX Camera::projection(float const aspect) const
         {
         float sine{};
         float cosine{};
@@ -107,7 +107,7 @@ namespace tajs::scene
                           );
         }
 
-    void Camera::move(float forward_distance, float right_distance, float up_distance)
+    void Camera::move(float const forward_distance, float const right_distance, float const up_distance)
         {
         auto const right  = XMVectorSet(std::cos(yaw), 0.0F, -std::sin(yaw), 0.0F);
         auto const offset = forward() * forward_distance + right * right_distance +
@@ -115,7 +115,7 @@ namespace tajs::scene
         XMStoreFloat3(&position, XMLoadFloat3(&position) + offset);
         }
 
-    void Camera::turn(float yaw_delta, float pitch_delta)
+    void Camera::turn(float const yaw_delta, float const pitch_delta)
         {
         yaw   = std::remainder(yaw + yaw_delta, XM_2PI);
         pitch = std::clamp(pitch + pitch_delta, -1.55F, 1.55F);
@@ -141,14 +141,14 @@ namespace tajs::scene
             {
             throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
             }
-        auto const depth = camera . far_distance_m / (camera . far_distance_m - camera . near_distance_m);
-        if (!std::isfinite(depth * camera . near_distance_m))
+        if (auto const depth = camera . far_distance_m / (camera . far_distance_m - camera . near_distance_m);
+            !std::isfinite(depth * camera . near_distance_m))
             {
             throw std::runtime_error("The camera clipping range is too large to project.");
             }
         }
 
-    void validate_light(LightKind kind, LocalLight const & light)
+    void validate_light(LightKind const kind, LocalLight const & light)
         {
         if (kind == LightKind::Directional)
             {
@@ -218,8 +218,8 @@ namespace tajs::scene
         sun_entity . id                 = allocate_entity_id(document);
         sun_entity . name               = "Directional Light";
         sun_entity . components . light = LightComponent{
-                LightKind::Directional,
-                {
+                .kind = LightKind::Directional,
+                .properties = {
                 .color     = default_directional_color,
                 .intensity = default_directional_intensity,
                 .direction = {0.62F, -0.95F, 0.48F}

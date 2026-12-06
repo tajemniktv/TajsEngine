@@ -17,7 +17,7 @@ namespace tajs::scene
     {
     namespace
         {
-        SceneObject & find_entity(LevelDocument & document, EntityId entity)
+        SceneObject & find_entity(LevelDocument & document, EntityId const entity)
             {
             auto const found = std::ranges::find(document . objects, entity, &SceneObject::id);
             if (entity == 0U || found == document . objects . end())
@@ -27,7 +27,7 @@ namespace tajs::scene
             return *found;
             }
 
-        float & axis(DirectX::XMFLOAT3 & vector, unsigned component)
+        float & axis(DirectX::XMFLOAT3 & vector, unsigned const component)
             {
             switch (component)
                 {
@@ -65,7 +65,7 @@ namespace tajs::scene
             return result;
             }
 
-        float material_number(MaterialPropertyMetadata const & metadata, std::string_view value)
+        float material_number(MaterialPropertyMetadata const & metadata, std::string_view const value)
             {
             return metadata . unit == MaterialPropertyUnit::Meters ? parse_distance_meters(value) : number(value);
             }
@@ -86,7 +86,7 @@ namespace tajs::scene
             }
         } // namespace
 
-    MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value)
+    MaterialValue parse_material_parameter(MaterialProperty const property, std::string_view const value)
         {
         switch (auto const & metadata = material_property_metadata(property); metadata . kind)
             {
@@ -106,7 +106,7 @@ namespace tajs::scene
         throw std::invalid_argument("Unknown material property type.");
         }
 
-    bool set_entity_name(LevelDocument & document, EntityId entity, std::string_view name)
+    bool set_entity_name(LevelDocument & document, EntityId const entity, std::string_view const name)
         {
         if (name . find_first_of("\r\n") != std::string_view::npos || name . find('\0') != std::string_view::npos)
             {
@@ -121,7 +121,7 @@ namespace tajs::scene
         return true;
         }
 
-    bool set_local_position_component(LevelDocument & document, EntityId entity, unsigned component, std::string_view distance)
+    bool set_local_position_component(LevelDocument & document, EntityId const entity, unsigned const component, std::string_view const distance)
         {
         auto const position = parse_distance_meters(distance);
         auto &     current  = axis(find_entity(document, entity) . position, component);
@@ -330,7 +330,7 @@ namespace tajs::scene
         if (kind == EntityTemplate::Box || kind == EntityTemplate::Column)
             {
             bool const column = kind == EntityTemplate::Column;
-            entity . components . static_mesh . emplace();
+            static_cast <void>(entity . components . static_mesh . emplace());
             entity . components . static_mesh -> mesh = ensure_primitive_asset(
                                                                                database,
                                                                                column ?
@@ -344,7 +344,7 @@ namespace tajs::scene
             }
         else if (kind == EntityTemplate::PointLight || kind == EntityTemplate::SpotLight)
             {
-            entity . components . light = LightComponent{kind == EntityTemplate::SpotLight ? LightKind::Spot : LightKind::Point, {}};
+            entity . components . light = LightComponent{.kind = kind == EntityTemplate::SpotLight ? LightKind::Spot : LightKind::Point, .properties = {}};
             }
         entity . id = allocate_entity_id(document);
         return document . objects . emplace_back(std::move(entity)) . id;
@@ -368,8 +368,7 @@ namespace tajs::scene
             }
         if (auto const * composition = record -> get <assets::CompositionAsset>())
             {
-            auto const roots = instantiate_composition(document, *composition, database, 0U, position);
-            if (!roots . empty())
+            if (auto const roots = instantiate_composition(document, *composition, database, 0U, position); !roots . empty())
                 {
                 return roots . front();
                 }
@@ -387,7 +386,8 @@ namespace tajs::scene
             auto const            inverse = XMMatrixInverse(nullptr, transforms . world(*transforms . index(document . active_camera)));
             auto const            forward = XMVector3Normalize(XMVector3TransformNormal(camera . forward(), inverse));
             XMStoreFloat3(&camera . position, XMVector3TransformCoord(XMLoadFloat3(&camera . position), inverse));
-            camera . yaw = camera . pitch = 0.0F;
+            camera . yaw   = 0.0F;
+            camera . pitch = 0.0F;
             camera . turn(
                           std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)),
                           std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F))
@@ -431,7 +431,7 @@ namespace tajs::scene
             }
         }
 
-    void set_camera_clip(LevelDocument & document, bool near_plane, float meters)
+    void set_camera_clip(LevelDocument & document, bool const near_plane, float const meters)
         {
         auto camera = evaluate_scene_camera(document);
         if (auto const * active = authored_camera(document))
@@ -560,7 +560,8 @@ namespace tajs::scene
                     result . selected = material;
                     }
                 set_material_slot(document, edit . entity, slot, material);
-                result . level_changed = result . affects_world = true;
+                result . level_changed = true;
+                result . affects_world = true;
                 break;
                 }
             case SetMaterialParent:
@@ -589,7 +590,7 @@ namespace tajs::scene
                 auto const binding = edit . texture ?
                                          edit . texture :
                                          edit . value ?
-                                             std::optional(assets::AssetTextureBinding{edit . reference}) :
+                                             std::optional(assets::AssetTextureBinding{.texture = edit . reference}) :
                                              std::nullopt;
                 database . set_material_texture(edit . asset, edit . property, binding);
                 result . affects_world = true;

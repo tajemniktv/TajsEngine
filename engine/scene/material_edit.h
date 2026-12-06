@@ -17,7 +17,7 @@ namespace tajs::scene::material_detail
         return static_cast <std::size_t>(property);
         }
 
-    constexpr bool is_texture(MaterialProperty property)
+    constexpr bool is_texture(MaterialProperty const property)
         {
         return index(property) < material_properties . size() &&
                material_property_metadata(property) . kind == MaterialPropertyKind::Texture;

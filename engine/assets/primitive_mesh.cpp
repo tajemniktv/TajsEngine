@@ -19,7 +19,7 @@ namespace tajs::assets
             constexpr std::array <XMFLOAT2, 4U> uv{{{0.0F, 1.0F}, {1.0F, 1.0F}, {1.0F, 0.0F}, {0.0F, 0.0F}}};
             for (auto const index : {0U, 1U, 2U, 0U, 2U, 3U})
                 {
-                vertices . push_back({positions[index], normal, uv[index]});
+                vertices . push_back({.position = positions[index], .normal = normal, .uv = uv[index]});
                 }
             }
 
@@ -39,7 +39,7 @@ namespace tajs::assets
             quad(vertices, {Point{left, bottom, far}, {right, bottom, far}, {right, bottom, near}, {left, bottom, near}}, {0.0F, -1.0F, 0.0F});
             }
 
-        void add_column(std::vector <MeshVertex> & vertices, Point base, float radius, float height)
+        void add_column(std::vector <MeshVertex> & vertices, Point base, float const radius, float const height)
             {
             constexpr auto segments = static_cast <float>(column_sides);
             for (std::size_t side = 0U; side < column_sides; ++side)
@@ -56,23 +56,23 @@ namespace tajs::assets
                 float const    u_b = static_cast <float>(side + 1U) / segments;
                 XMFLOAT2 const cap_a{0.5F + 0.5F * normal_a . x, 0.5F + 0.5F * normal_a . z};
                 XMFLOAT2 const cap_b{0.5F + 0.5F * normal_b . x, 0.5F + 0.5F * normal_b . z};
-                vertices . insert(
+                static_cast <void>(vertices . insert(
                                   vertices . end(),
                                   {
-                                  {lower_a, normal_a, {u_a, 1.0F}},
-                                  {lower_b, normal_b, {u_b, 1.0F}},
-                                  {upper_b, normal_b, {u_b, 0.0F}},
-                                  {lower_a, normal_a, {u_a, 1.0F}},
-                                  {upper_b, normal_b, {u_b, 0.0F}},
-                                  {upper_a, normal_a, {u_a, 0.0F}},
-                                  {base, {0.0F, -1.0F, 0.0F}, {0.5F, 0.5F}},
-                                  {lower_a, {0.0F, -1.0F, 0.0F}, cap_a},
-                                  {lower_b, {0.0F, -1.0F, 0.0F}, cap_b},
-                                  {{base . x, base . y + height, base . z}, {0.0F, 1.0F, 0.0F}, {0.5F, 0.5F}},
-                                  {upper_b, {0.0F, 1.0F, 0.0F}, cap_b},
-                                  {upper_a, {0.0F, 1.0F, 0.0F}, cap_a}
+                                  {.position = lower_a, .normal = normal_a, .uv = {u_a, 1.0F}},
+                                  {.position = lower_b, .normal = normal_b, .uv = {u_b, 1.0F}},
+                                  {.position = upper_b, .normal = normal_b, .uv = {u_b, 0.0F}},
+                                  {.position = lower_a, .normal = normal_a, .uv = {u_a, 1.0F}},
+                                  {.position = upper_b, .normal = normal_b, .uv = {u_b, 0.0F}},
+                                  {.position = upper_a, .normal = normal_a, .uv = {u_a, 0.0F}},
+                                  {.position = base, .normal = {0.0F, -1.0F, 0.0F}, .uv = {0.5F, 0.5F}},
+                                  {.position = lower_a, .normal = {0.0F, -1.0F, 0.0F}, .uv = cap_a},
+                                  {.position = lower_b, .normal = {0.0F, -1.0F, 0.0F}, .uv = cap_b},
+                                  {.position = {base . x, base . y + height, base . z}, .normal = {0.0F, 1.0F, 0.0F}, .uv = {0.5F, 0.5F}},
+                                  {.position = upper_b, .normal = {0.0F, 1.0F, 0.0F}, .uv = cap_b},
+                                  {.position = upper_a, .normal = {0.0F, 1.0F, 0.0F}, .uv = cap_a}
                                   }
-                                 );
+                                 ));
                 }
             }
 
@@ -80,7 +80,7 @@ namespace tajs::assets
 
         VertexKey vertex_key(MeshVertex const & vertex)
             {
-            auto const bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
+            auto const bits = [](float const component) { return std::bit_cast <std::uint32_t>(component); };
             return {
                     bits(vertex . position . x),
                     bits(vertex . position . y),

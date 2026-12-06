@@ -214,7 +214,7 @@ namespace tajs::assets
                     std::string                      name,
                     AssetPayload                     payload,
                     std::filesystem::path            folder            = {},
-                    std::filesystem::path            source            = {},
+                    std::filesystem::path const &    source            = {},
                     std::string                      source_key        = {},
                     std::optional <ImportProvenance> import_provenance = {}
                     );

@@ -151,11 +151,11 @@ namespace tajs::scene
                 throw std::runtime_error("Unsupported native project schema.");
                 }
             NativeProjectDescriptor descriptor{
-                    assets::parse_asset_id(json . at("id") . get <std::string>()),
-                    json . at("name") . get <std::string>(),
-                    assets::parse_asset_id(json . at("startup_level") . get <std::string>()),
-                     {},
-                     {},
+                    .id = assets::parse_asset_id(json . at("id") . get <std::string>()),
+                    .name = json . at("name") . get <std::string>(),
+                    .startup_level = assets::parse_asset_id(json . at("startup_level") . get <std::string>()),
+                     .render_settings = {},
+                     .layout = {},
                     };
             if (!descriptor . id || !descriptor . startup_level || descriptor . name . find_first_not_of(" \t\r\n") == std::string::npos)
                 {
@@ -173,7 +173,7 @@ namespace tajs::scene
                     }
                 for (auto const & [name, settings] : profiles -> items())
                     {
-                    descriptor . render_settings . profiles . emplace(name, decode_render_settings(settings . dump()));
+                    static_cast <void>(descriptor . render_settings . profiles . emplace(name, decode_render_settings(settings . dump())));
                     }
                 }
             descriptor . render_settings . selected_profile = json . value("quality_profile", "");
@@ -197,9 +197,9 @@ namespace tajs::scene
         void write_render_settings(Json & json, ProjectRenderSettings const & settings)
             {
             validate_project_render_settings(settings);
-            json . erase("render_defaults");
-            json . erase("quality_profiles");
-            json . erase("quality_profile");
+            static_cast <void>(json . erase("render_defaults"));
+            static_cast <void>(json . erase("quality_profiles"));
+            static_cast <void>(json . erase("quality_profile"));
             if (settings . defaults . fields . any())
                 {
                 json["render_defaults"] = Json::parse(encode_render_settings(settings . defaults));
@@ -254,13 +254,13 @@ namespace tajs::scene
                 {
                 throw std::invalid_argument("Use a .tproject descriptor for the new project.");
                 }
-            fs::create_directories(path . parent_path());
+            static_cast <void>(fs::create_directories(path . parent_path()));
             if (descriptor_in(path . parent_path()))
                 {
                 throw std::runtime_error("The directory already contains a native project.");
                 }
             assets::NativeAssetStore store(path . parent_path(), descriptor . layout . content_roots);
-            documents . push_back({path, std::nullopt, encode_project(descriptor)});
+            documents . push_back({.path = path, .expected_contents = std::nullopt, .contents = encode_project(descriptor)});
             store . write(asset_writes, documents);
             }
         } // namespace
@@ -352,7 +352,7 @@ namespace tajs::scene
                                              {
                                              throw std::runtime_error("Duplicate native level identity: " + path . string());
                                              }
-                                         result . push_back({std::move(metadata), path});
+                                         result . push_back({.metadata = std::move(metadata), .path = path});
                                          }
                                      }
                                 );
@@ -386,7 +386,7 @@ namespace tajs::scene
         {
         auto json = Json::parse(descriptor_contents_);
         write_render_settings(json, settings);
-        return {path_, descriptor_contents_, json . dump(2) + '\n'};
+        return {.path = path_, .expected_contents = descriptor_contents_, .contents = json . dump(2) + '\n'};
         }
 
     void NativeProject::accept_settings_write(ProjectRenderSettings settings, std::string contents)
@@ -402,8 +402,8 @@ namespace tajs::scene
         assets_ . with_read_lock([&] { text = read_document(path); });
         auto level = decode_native_level(text);
         inherit_level_render_settings(level . document, descriptor_ . render_settings);
-        validate_scene_metadata(level . document);
-        return {std::move(level), std::move(path), std::move(text)};
+        static_cast <void>(validate_scene_metadata(level . document));
+        return {.level = std::move(level), .path = std::move(path), .contents = std::move(text)};
         }
 
     assets::NativeDocumentWrite NativeProject::level_write(
@@ -413,19 +413,19 @@ namespace tajs::scene
             ) const
         {
         auto destination = checked_level_path(path, levels_directory());
-        if (expected && (expected -> path != destination || level . id != expected -> level . id ||
+        if (expected != nullptr && (expected -> path != destination || level . id != expected -> level . id ||
                          level . revision <= expected -> level . revision))
             {
             throw std::invalid_argument("A level update must keep its identity and advance its revision at the open path.");
             }
         return {
-                std::move(destination),
-                expected != nullptr ? std::optional(expected -> contents) : std::nullopt,
-                encode_native_level(level)
+                .path = std::move(destination),
+                .expected_contents = expected != nullptr ? std::optional(expected -> contents) : std::nullopt,
+                .contents = encode_native_level(level)
                 };
         }
 
-    void NativeProject::check_level_references(assets::AssetId asset, fs::path const & ignored_level) const
+    void NativeProject::check_level_references(assets::AssetId const asset, fs::path const & ignored_level) const
         {
         for (auto const & entry : levels())
             {
@@ -450,14 +450,20 @@ namespace tajs::scene
         std::vector <assets::NativeAssetWrite> writes;
         for (auto const & asset : database . records())
             {
-            writes . push_back({asset, std::nullopt, {}});
+            writes . push_back({.record = asset, .expected_revision = std::nullopt, .path = {}});
             }
         auto const level_path = layout . levels_root / L"Main.tlevel";
         publish_new_project(
                             destination,
-                            {assets::new_asset_id(), std::move(name), level . id, {}, std::move(layout)},
+                            {
+                            .id = assets::new_asset_id(),
+                            .name = std::move(name),
+                            .startup_level = level . id,
+                            .render_settings = {},
+                            .layout = std::move(layout)
+                            },
                             writes,
-                            {{level_path, std::nullopt, encode_native_level(level)}}
+                            {{.path = level_path, .expected_contents = std::nullopt, .contents = encode_native_level(level)}}
                            );
         }
 
@@ -481,10 +487,10 @@ namespace tajs::scene
         OpenedLevel open_source_model(fs::path const & source)
             {
             using namespace DirectX;
-            OpenedLevel  opened{create_default_level(), {}};
+            OpenedLevel  opened{.document = create_default_level(), .assets = {}};
             auto const   blueprint   = assets::import_gltf_composition(opened . assets, source, assets::load_gltf(source));
             auto const & composition = *opened . assets . find(blueprint) -> get <assets::CompositionAsset>();
-            instantiate_composition(opened . document, composition, opened . assets);
+            static_cast <void>(instantiate_composition(opened . document, composition, opened . assets));
             auto const world = evaluate_world(opened . document, opened . assets);
             if (world . sections . empty())
                 {
@@ -536,14 +542,14 @@ namespace tajs::scene
             throw std::invalid_argument("Open a .tproject or .tlevel document, or preview a glTF source model.");
             }
         auto const descriptor = is_native_project(source) ? std::optional(source) : find_native_project(source);
-        if (!descriptor)
+        if (!descriptor . has_value())
             {
             auto document = decode_native_level(read_document(source)) . document;
             if (!scene_asset_references(document) . empty())
                 {
                 throw std::runtime_error("This level needs its owning .tproject.");
                 }
-            return {std::move(document), {}};
+            return {.document = std::move(document), .assets = {}};
             }
         NativeProject project(*descriptor);
         OpenedLevel   opened;

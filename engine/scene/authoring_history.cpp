@@ -12,7 +12,7 @@ namespace tajs::scene
         {
         LevelDraft take_level(AuthoringSnapshot & snapshot)
             {
-            return {std::move(snapshot . document), snapshot . selection, snapshot . revision};
+            return {.document = std::move(snapshot . document), .selection = snapshot . selection, .revision = snapshot . revision};
             }
 
         void apply_inherited_settings(AuthoringSnapshot & snapshot)
@@ -78,15 +78,15 @@ namespace tajs::scene
             }
         catch (...)
             {
-            parked_ . erase(parked);
+            static_cast <void>(parked_ . erase(parked));
             throw;
             }
         parked -> second = take_level(current);
-        parked_ . erase(next . level);
+        static_cast <void>(parked_ . erase(next . level));
         current = std::move(next);
         }
 
-    LevelDraft const * AuthoringHistory::parked_level(assets::AssetId level) const
+    LevelDraft const * AuthoringHistory::parked_level(assets::AssetId const level) const
         {
         auto const found = parked_ . find(level);
         return found == parked_ . end() ? nullptr : &found -> second;
@@ -95,13 +95,13 @@ namespace tajs::scene
     void AuthoringHistory::commit(
             AuthoringSnapshot & current,
             AuthoringSnapshot   next,
-            bool                level_changed,
+            bool const          level_changed,
             Prepare const &     prepare
             )
         {
         next . revision = level_changed ? allocate_revision() : current . revision;
         next . level    = current . level;
-        undo_ . emplace_back();
+        static_cast <void>(undo_ . emplace_back());
         try
             {
             if (prepare)
@@ -114,7 +114,7 @@ namespace tajs::scene
             undo_ . pop_back();
             throw;
             }
-        undo_ . back() = {std::move(current), next . selection};
+        undo_ . back() = {.snapshot = std::move(current), .return_selection = next . selection};
         current        = std::move(next);
         finish_commit();
         }
@@ -122,12 +122,12 @@ namespace tajs::scene
     void AuthoringHistory::commit_preview(AuthoringSnapshot & current, AuthoringSnapshot before)
         {
         auto const revision = allocate_revision();
-        undo_ . push_back({std::move(before), current . selection});
+        undo_ . push_back({.snapshot = std::move(before), .return_selection = current . selection});
         current . revision = revision;
         finish_commit();
         }
 
-    bool AuthoringHistory::restore(AuthoringSnapshot & current, HistoryDirection direction, Prepare const & prepare)
+    bool AuthoringHistory::restore(AuthoringSnapshot & current, HistoryDirection const direction, Prepare const & prepare)
         {
         auto & from = direction == HistoryDirection::Undo ? undo_ : redo_;
         auto & to   = direction == HistoryDirection::Undo ? redo_ : undo_;
@@ -150,7 +150,7 @@ namespace tajs::scene
             }
         staged . document . next_entity_id = std::max(next_entity_id, staged . document . next_entity_id);
         apply_inherited_settings(staged);
-        to . emplace_back();
+        static_cast <void>(to . emplace_back());
         bool parked_current = false;
         try
             {
@@ -171,7 +171,7 @@ namespace tajs::scene
             {
             if (parked_current)
                 {
-                parked_ . erase(current . level);
+                static_cast <void>(parked_ . erase(current . level));
                 }
             to . pop_back();
             throw;
@@ -180,22 +180,22 @@ namespace tajs::scene
             {
             auto & parked = parked_ . at(staged . level);
             to . back()   = {
-                    {
-                    std::move(parked . document),
-                    parked . selection,
-                    parked . revision,
-                    current . database,
-                    current . project_settings,
-                    staged . level
+                    .snapshot = {
+                    .document = std::move(parked . document),
+                    .selection = parked . selection,
+                    .revision = parked . revision,
+                    .database = current . database,
+                    .project_settings = current . project_settings,
+                    .level = staged . level
                     },
-                    entry . snapshot . selection
+                    .return_selection = entry . snapshot . selection
                     };
             parked_ . at(current . level) = take_level(current);
-            parked_ . erase(staged . level);
+            static_cast <void>(parked_ . erase(staged . level));
             }
         else
             {
-            to . back() = {std::move(current), entry . snapshot . selection};
+            to . back() = {.snapshot = std::move(current), .return_selection = entry . snapshot . selection};
             }
         to . back() . snapshot . selection = entry . return_selection;
         current                            = std::move(staged);
@@ -214,8 +214,7 @@ namespace tajs::scene
 
     void AuthoringHistory::finish_commit()
         {
-        constexpr std::size_t history_limit = 64U;
-        if (undo_ . size() > history_limit)
+        if (constexpr std::size_t history_limit = 64U; undo_ . size() > history_limit)
             {
             undo_ . pop_front();
             }

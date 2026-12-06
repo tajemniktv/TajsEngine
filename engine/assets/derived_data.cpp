@@ -70,7 +70,7 @@ namespace tajs::assets
             return result;
             }
 
-        Bytes as_bytes(std::string_view value)
+        Bytes as_bytes(std::string_view const value)
             {
             return {reinterpret_cast <std::uint8_t const *>(value . data()), value . size()};
             }
@@ -93,7 +93,7 @@ namespace tajs::assets
 
                         ~Algorithm()
                             {
-                            if (handle)
+                            if (handle != nullptr)
                                 {
                                 static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0U));
                                 }
@@ -109,7 +109,7 @@ namespace tajs::assets
 
                 ~Sha256()
                     {
-                    if (handle_)
+                    if (handle_ != nullptr)
                         {
                         static_cast <void>(BCryptDestroyHash(handle_));
                         }
@@ -239,7 +239,7 @@ namespace tajs::assets
                                                {
                                                name . remove_suffix(1U);
                                                }
-                                           auto const same = [&](std::wstring_view reserved)
+                                           auto const same = [&](std::wstring_view const reserved)
                                                {
                                                return name . size() == reserved . size() && _wcsnicmp(
                                                            name . data(),
@@ -333,7 +333,7 @@ namespace tajs::assets
                     BY_HANDLE_FILE_INFORMATION info{};
                     if (GetFileInformationByHandle(handle_, &info) == FALSE || (info . dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                         {
-                        CloseHandle(handle_);
+                        static_cast <void>(CloseHandle(handle_));
                         handle_ = INVALID_HANDLE_VALUE;
                         }
                     }
@@ -342,7 +342,7 @@ namespace tajs::assets
                     {
                     if (*this)
                         {
-                        CloseHandle(handle_);
+                        static_cast <void>(CloseHandle(handle_));
                         }
                     }
 
@@ -388,7 +388,7 @@ namespace tajs::assets
                     return std::nullopt;
                     }
                 auto const access = item -> last_write_time(file_error);
-                entries . push_back({path, file_error ? std::filesystem::file_time_type::min() : access, size});
+                entries . push_back({.path = path, .access = file_error ? std::filesystem::file_time_type::min() : access, .bytes = size});
                 }
             if (error && error != std::errc::no_such_file_or_directory)
                 {
@@ -403,14 +403,14 @@ namespace tajs::assets
             return regular_cache_file(path) && std::filesystem::remove(path, error);
             }
 
-        bool make_space(std::filesystem::path const & directory, std::filesystem::path const & replacement, std::uint64_t available)
+        bool make_space(std::filesystem::path const & directory, std::filesystem::path const & replacement, std::uint64_t const available)
             {
             auto entries = cache_entries(directory);
-            if (!entries)
+            if (!entries . has_value())
                 {
                 return false;
                 }
-            std::erase_if(*entries, [&](auto const & entry) { return entry . path == replacement; });
+            static_cast <void>(std::erase_if(*entries, [&](auto const & entry) { return entry . path == replacement; }));
             std::uint64_t used = 0U;
             for (auto const & entry : *entries)
                 {
@@ -484,7 +484,7 @@ namespace tajs::assets
             std::exception_ptr      failure;
             try
                 {
-                loaded . emplace(load());
+                static_cast <void>(loaded . emplace(load()));
                 }
             catch (...)
                 {
@@ -497,11 +497,11 @@ namespace tajs::assets
                 {
                 if (loaded)
                     {
-                    pending -> product . emplace(std::move(*loaded));
+                    static_cast <void>(pending -> product . emplace(std::move(*loaded)));
                     }
                 pending -> failure = failure;
                 }
-            active . erase(entry);
+            static_cast <void>(active . erase(entry));
             lock . unlock();
             if (shared)
                 {
@@ -530,11 +530,11 @@ namespace tajs::assets
                 return std::nullopt;
                 }
             auto const fingerprint = hash_key(key);
-            if (!fingerprint)
+            if (!fingerprint . has_value())
                 {
                 return std::nullopt;
                 }
-            return ProductLocation{std::move(directory), *fingerprint, options . budget_bytes};
+            return ProductLocation{.directory = std::move(directory), .key = *fingerprint, .budget = options . budget_bytes};
             }
 
         void record_access(std::filesystem::path const & path)
@@ -551,7 +551,7 @@ namespace tajs::assets
         std::optional <std::vector <std::uint8_t>> read_product(
                 ProductLocation const &  location,
                 std::span <std::uint8_t> product_header,
-                std::uint64_t            maximum_data_bytes
+                std::uint64_t const      maximum_data_bytes
                 )
             {
             auto const path = location . directory / product_name(location . key);
@@ -562,14 +562,15 @@ namespace tajs::assets
             std::ifstream input(path, std::ios::binary | std::ios::ate);
             auto const    bytes   = input . tellg();
             auto const    minimum = header_size + product_header . size();
+            auto const    maximum = std::min(location . budget, stream_limit);
             if (bytes < 0 || static_cast <std::uint64_t>(bytes) < minimum ||
-                static_cast <std::uint64_t>(bytes) > location . budget || !input . seekg(0))
+                static_cast <std::uint64_t>(bytes) > maximum || !input . seekg(0))
                 {
                 return std::nullopt;
                 }
             auto const size = static_cast <std::uint64_t>(bytes) - minimum;
             std::vector <std::uint8_t> data;
-            if (size > maximum_data_bytes || size > data . max_size() || size > stream_limit)
+            if (size > maximum_data_bytes || size > data . max_size())
                 {
                 return std::nullopt;
                 }
@@ -615,7 +616,7 @@ namespace tajs::assets
                 }
             auto const bytes = overhead + data . size();
             auto const fingerprint = hash_product(location . key, product_header, data);
-            if (!fingerprint)
+            if (!fingerprint . has_value())
                 {
                 return;
                 }
@@ -626,7 +627,7 @@ namespace tajs::assets
                     {
                     return;
                     }
-                std::filesystem::create_directories(location . directory);
+                static_cast <void>(std::filesystem::create_directories(location . directory));
                 if (safe_directory(location . directory) . empty())
                     {
                     return;
@@ -636,8 +637,8 @@ namespace tajs::assets
                     {
                     return;
                     }
-                auto const flags = GetFileAttributesW(path . c_str());
-                if (flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U)
+                if (auto const flags = GetFileAttributesW(path . c_str());
+                    flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U)
                     {
                     return;
                     }
@@ -645,22 +646,22 @@ namespace tajs::assets
                                             path,
                                             [&](std::ostream & output)
                                                 {
-                                                output . write(magic . data(), static_cast <std::streamsize>(magic . size()));
-                                                output . write(
+                                                static_cast <void>(output . write(magic . data(), static_cast <std::streamsize>(magic . size())));
+                                                static_cast <void>(output . write(
                                                                reinterpret_cast <char const *>(fingerprint -> data()),
                                                                static_cast <std::streamsize>(fingerprint -> size())
-                                                              );
+                                                              ));
                                                 if (!product_header . empty())
                                                     {
-                                                    output . write(
+                                                    static_cast <void>(output . write(
                                                                    reinterpret_cast <char const *>(product_header . data()),
                                                                    static_cast <std::streamsize>(product_header . size())
-                                                                  );
+                                                                  ));
                                                     }
                                                 if (!data . empty())
                                                     {
-                                                    output . write(reinterpret_cast <char const *>(data . data()),
-                                                                    static_cast <std::streamsize>(data . size()));
+                                                    static_cast <void>(output . write(reinterpret_cast <char const *>(data . data()),
+                                                                    static_cast <std::streamsize>(data . size())));
                                                     }
                                                 }
                                            );
@@ -747,7 +748,7 @@ namespace tajs::assets
             )
         {
         auto const product = locate_product(key, options);
-        if (!product)
+        if (!product . has_value())
             {
             return generate();
             }
@@ -769,7 +770,7 @@ namespace tajs::assets
     std::uint64_t derived_data_usage(DerivedDataOptions const & options)
         {
         auto const entries = cache_entries(safe_directory(options . directory));
-        if (!entries)
+        if (!entries . has_value())
             {
             return 0U;
             }
@@ -799,7 +800,7 @@ namespace tajs::assets
             return 0U;
             }
         auto const entries = cache_entries(directory);
-        if (!entries)
+        if (!entries . has_value())
             {
             return 0U;
             }
@@ -814,14 +815,14 @@ namespace tajs::assets
         return removed;
         }
 
-    platform::RgbaImage decoded_texture(std::span <std::uint8_t const> encoded, unsigned maximum_extent)
+    platform::RgbaImage decoded_texture(std::span <std::uint8_t const> encoded, unsigned const maximum_extent)
         {
         return decoded_texture(encoded, maximum_extent, derived_data_options());
         }
 
     platform::RgbaImage decoded_texture(
             std::span <std::uint8_t const> encoded,
-            unsigned                       maximum_extent,
+            unsigned const                 maximum_extent,
             std::filesystem::path const &  cache
             )
         {
@@ -830,13 +831,13 @@ namespace tajs::assets
 
     platform::RgbaImage decoded_texture(
             std::span <std::uint8_t const> encoded,
-            unsigned                       maximum_extent,
+            unsigned const                 maximum_extent,
             DerivedDataOptions const &     options
             )
         {
         auto const settings = little_endian(maximum_extent);
         auto const product  = locate_product({.product = "texture-rgba8", .input = encoded, .settings = settings}, options);
-        if (!product)
+        if (!product . has_value())
             {
             return platform::decode_texture_image(encoded, maximum_extent);
             }
@@ -849,11 +850,11 @@ namespace tajs::assets
                                                               {
                                                               auto const width  = read_uint32(std::span(extent) . first <4>());
                                                               auto const height = read_uint32(std::span(extent) . last <4>());
-                                                              auto const limit  = maximum_extent != 0U ? maximum_extent : 16'384U;
-                                                              if (width != 0U && height != 0U && (std::max)(width, height) <= limit && 4ULL * width *
-                                                                  height == pixels -> size())
+                                                              if (auto const limit = maximum_extent != 0U ? maximum_extent : 16'384U;
+                                                                  width != 0U && height != 0U && (std::max)(width, height) <= limit &&
+                                                                  4ULL * width * height == pixels -> size())
                                                                   {
-                                                                  return {width, height, std::move(*pixels)};
+                                                                  return {.width = width, .height = height, .pixels = std::move(*pixels)};
                                                                   }
                                                               }
                                                           auto image = platform::decode_texture_image(encoded, maximum_extent);

@@ -61,7 +61,7 @@ namespace tajs::scene
             [[nodiscard]] RenderSettings                 level_render_defaults() const;
             [[nodiscard]] assets::NativeDocumentWrite    settings_write(ProjectRenderSettings const & settings) const;
             void                           accept_settings_write(ProjectRenderSettings settings, std::string contents);
-            [[nodiscard]] NativeLevelSnapshot            read_level(std::filesystem::path const & path) const;
+            [[nodiscard]] NativeLevelSnapshot            read_level(std::filesystem::path const & source) const;
             assets::NativeDocumentWrite    level_write(
                     std::filesystem::path const & path,
                     NativeLevel const &           level,
@@ -95,7 +95,7 @@ namespace tajs::scene
             std::filesystem::path const & destination,
             std::string                   name,
             NativeLevel                   level,
-            assets::AssetDatabase const & assets
+            assets::AssetDatabase const & database
             );
-    OpenedLevel open_level(std::filesystem::path const & path);
+    OpenedLevel open_level(std::filesystem::path const & source);
     } // namespace tajs::scene

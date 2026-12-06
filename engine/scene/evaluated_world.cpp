@@ -74,7 +74,7 @@ namespace tajs::scene
                     material -> second = database . resolve_material(id);
                     }
                 validate_material_geometry(*primitive . mesh, material -> second);
-                result . push_back({&primitive, &material -> second});
+                result . push_back({.primitive = &primitive, .material = &material -> second});
                 }
             return result;
             }
@@ -125,20 +125,20 @@ namespace tajs::scene
                 add_section(
                             world,
                             {
-                            primitive . mesh,
-                            placement,
-                            *resolved . material,
-                            mesh_bounds(*primitive . mesh, transform, primitive . cylindrical_bounds),
-                            object . id,
-                            section++,
-                            primitive . authored_outward_normals,
-                            component . casts_shadows
+                            .mesh = primitive . mesh,
+                            .transform = placement,
+                            .material = *resolved . material,
+                            .bounds = mesh_bounds(*primitive . mesh, transform, primitive . cylindrical_bounds),
+                            .id = object . id,
+                            .primitive = section++,
+                            .authored_outward_normals = primitive . authored_outward_normals,
+                            .casts_shadows = component . casts_shadows
                             }
                            );
                 }
             }
 
-        void extract_light(EvaluatedWorld & world, SceneObject const & object, SceneTransforms const & transforms, std::size_t index)
+        void extract_light(EvaluatedWorld & world, SceneObject const & object, SceneTransforms const & transforms, std::size_t const index)
             {
             auto const & component = object . components . light;
             if (!component || component -> kind == LightKind::Directional)
@@ -159,7 +159,7 @@ namespace tajs::scene
                     }
                 XMStoreFloat3(&light . direction, XMVector3Normalize(transformed / maximum));
                 }
-            world . local_lights . push_back({object . id, kind, transforms . position(index), light});
+            world . local_lights . push_back({.entity = object . id, .kind = kind, .position = transforms . position(index), .properties = light});
             }
         } // namespace
 
@@ -169,7 +169,12 @@ namespace tajs::scene
         EvaluatedWorld world;
         world . camera = evaluate_scene_camera(document, transforms);
         auto const & active_environment = scene_environment(document);
-        world . environment = {active_environment . strength, active_environment . yaw_degrees, active_environment . texture, {}};
+        world . environment = {
+                .strength = active_environment . strength,
+                .yaw_degrees = active_environment . yaw_degrees,
+                .texture = active_environment . texture,
+                .encoded = {}
+                };
         if (active_environment . texture)
             {
             auto const * record  = database . find(active_environment . texture);
@@ -226,12 +231,12 @@ namespace tajs::scene
         return world;
         }
 
-    Bounds evaluated_bounds(EvaluatedWorld const & world, EntityId entity, XMFLOAT3 position)
+    Bounds evaluated_bounds(EvaluatedWorld const & world, EntityId const entity, XMFLOAT3 position)
         {
         constexpr auto radius = local_light_marker_radius;
         Bounds         bounds{
-                {position . x - radius, position . y - radius, position . z - radius},
-                {position . x + radius, position . y + radius, position . z + radius}
+                .min = {position . x - radius, position . y - radius, position . z - radius},
+                .max = {position . x + radius, position . y + radius, position . z + radius}
                 };
         bool seen = false;
         for (auto const & section : world . sections)

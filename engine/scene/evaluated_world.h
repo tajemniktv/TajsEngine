@@ -40,8 +40,8 @@ namespace tajs::scene
         std::vector <EvaluatedLocalLight>        local_lights;
         Camera                                   camera;
         EvaluatedEnvironment                     environment;
-        DirectionalLight                         sun{{0, 1, 0}, {}, 0, false};
-        Bounds                                   bounds{{-1, -1, -1}, {1, 1, 1}};
+        DirectionalLight                         sun{.direction_to_light = {0, 1, 0}, .color = {}, .illuminance = 0, .shadows = false};
+        Bounds                                   bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
         };
 
     EvaluatedWorld evaluate_world(LevelDocument const & document, assets::AssetDatabase const & database = {});

@@ -22,35 +22,35 @@ namespace tajs::assets
                 {
                 {
                 {
-                "derived_data.enabled",
-                "Enable cache",
-                "Stores regenerable derived products on disk when enabled.",
-                engine_scope,
-                DerivedDataPreferences{} . enabled
+                .key = "derived_data.enabled",
+                .label = "Enable cache",
+                .description = "Stores regenerable derived products on disk when enabled.",
+                .scopes = engine_scope,
+                .default_value = DerivedDataPreferences{} . enabled
                 },
                 &DerivedDataPreferences::enabled
                 },
                 {
                 {
-                "derived_data.directory",
-                "Cache location",
-                "An empty value uses the default local cache directory. TAJSENGINE_DERIVED_DATA overrides the preference.",
-                core::SettingScope::Engine | core::SettingScope::Session,
-                fs::path{},
-                {},
-                core::SettingPathRule::AbsoluteOrEmpty
+                .key = "derived_data.directory",
+                .label = "Cache location",
+                .description = "An empty value uses the default local cache directory. TAJSENGINE_DERIVED_DATA overrides the preference.",
+                .scopes = core::SettingScope::Engine | core::SettingScope::Session,
+                .default_value = fs::path{},
+                .unit = {},
+                .constraint = core::SettingPathRule::AbsoluteOrEmpty
                 },
                 &DerivedDataPreferences::directory
                 },
                 {
                 {
-                "derived_data.budget_bytes",
-                "Disk budget",
-                "Evicts the least recently used derived products over this limit.",
-                engine_scope,
-                DerivedDataPreferences{} . budget_bytes,
-                "bytes",
-                core::SettingRange{1.0L}
+                .key = "derived_data.budget_bytes",
+                .label = "Disk budget",
+                .description = "Evicts the least recently used derived products over this limit.",
+                .scopes = engine_scope,
+                .default_value = DerivedDataPreferences{} . budget_bytes,
+                .unit = "bytes",
+                .constraint = core::SettingRange{.minimum = 1.0L}
                 },
                 &DerivedDataPreferences::budget_bytes
                 }
@@ -169,11 +169,11 @@ namespace tajs::assets
                                              );
                 set_derived_data_setting(preferences, setting, value);
                 }
-            return {std::move(preferences), {}};
+            return {.preferences = std::move(preferences), .diagnostic = {}};
             }
         catch (std::exception const & error)
             {
-            return {{}, error . what()};
+            return {.preferences = {}, .diagnostic = error . what()};
             }
         }
 
@@ -203,7 +203,7 @@ namespace tajs::assets
         Json const document{{"schema_version", 1}, {"derived_data", std::move(cache)}};
         if (destination . has_parent_path())
             {
-            fs::create_directories(destination . parent_path());
+            static_cast <void>(fs::create_directories(destination . parent_path()));
             }
         platform::write_atomic_file(destination, [&](std::ostream & output) { output << document . dump(2) << '\n'; });
         }
@@ -221,7 +221,7 @@ namespace tajs::assets
             {
             directory = fs::absolute(directory) . lexically_normal() . make_preferred();
             }
-        return {std::move(directory), preferences . budget_bytes, enabled};
+        return {.directory = std::move(directory), .budget_bytes = preferences . budget_bytes, .enabled = enabled};
         }
 
     void initialize_derived_data_preferences()

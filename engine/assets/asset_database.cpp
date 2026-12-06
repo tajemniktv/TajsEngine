@@ -14,6 +14,7 @@
 #include <ostream>
 #include <format>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <type_traits>
 #include <unordered_set>
@@ -33,8 +34,8 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Could not create an asset ID.");
                 }
-            AssetId id{(static_cast <std::uint64_t>(guid . Data1) << 32U) |
-                       (static_cast <std::uint64_t>(guid . Data2) << 16U) | guid . Data3, 0U};
+            AssetId id{.high = (static_cast <std::uint64_t>(guid . Data1) << 32U) |
+                       (static_cast <std::uint64_t>(guid . Data2) << 16U) | guid . Data3, .low = 0U};
             for (auto const byte : guid . Data4)
                 {
                 id . low = (id . low << 8) | byte;
@@ -93,12 +94,12 @@ namespace tajs::assets
             return static_cast <MaterialProperty>(metadata - scene::material_properties . begin());
             }
 
-        bool is_material(AssetKind kind)
+        bool is_material(AssetKind const kind)
             {
             return kind == AssetKind::Material || kind == AssetKind::MaterialInstance;
             }
 
-        void check_text(std::string_view text, char const * message)
+        void check_text(std::string_view const text, char const * message)
             {
             if (text . find_first_not_of(" \t") == std::string_view::npos || text . find_first_of("\r\n") != std::string_view::npos ||
                 text . find('\0') != std::string_view::npos)
@@ -166,8 +167,8 @@ namespace tajs::assets
                         {
                         throw std::invalid_argument("Native materials must reference texture assets instead of embedding images.");
                         }
-                    auto const & binding = material . textures[i - first_texture];
-                    if (active . test(i) && (binding . texcoord > 1U || binding . address_u > TextureAddress::Mirror ||
+                    if (auto const & binding = material . textures[i - first_texture];
+                        active . test(i) && (binding . texcoord > 1U || binding . address_u > TextureAddress::Mirror ||
                                              binding . address_v > TextureAddress::Mirror))
                         {
                         throw std::invalid_argument("The material has an invalid texture binding.");
@@ -268,7 +269,7 @@ namespace tajs::assets
                       );
             }
 
-        bool normal_texture_slot(std::size_t index)
+        bool normal_texture_slot(std::size_t const index)
             {
             auto const property = static_cast <MaterialProperty>(first_texture + index);
             return property == MaterialProperty::NormalTexture || property == MaterialProperty::CoatNormalTexture;
@@ -287,7 +288,7 @@ namespace tajs::assets
 
         void check_dependencies(AssetDatabase const & db, AssetRecord const & record)
             {
-            auto const require_input = [&](AssetId id) -> AssetKind
+            auto const require_input = [&](AssetId const id) -> AssetKind
                 {
                 auto const * target = db . find(id);
                 if (target == nullptr)
@@ -339,7 +340,7 @@ namespace tajs::assets
                     }
                 check_textures(instance -> overrides, instance -> overridden);
                 }
-            if (auto const * texture = record . get <Texture2DAsset>(); texture && texture -> compression == TextureCompression::BC5)
+            if (auto const * texture = record . get <Texture2DAsset>(); texture != nullptr && texture -> compression == TextureCompression::BC5)
                 {
                 auto const check_usage = [&](MaterialAsset const & material, MaterialMask const & active)
                     {
@@ -369,7 +370,7 @@ namespace tajs::assets
                 }
             }
 
-        bool dependency_reaches(AssetDatabase const & db, AssetRecord const & record, AssetId target)
+        bool dependency_reaches(AssetDatabase const & db, AssetRecord const & record, AssetId const target)
             {
             auto                                      frontier = record . dependencies();
             std::unordered_set <AssetId, AssetIdHash> visited;
@@ -381,10 +382,10 @@ namespace tajs::assets
                     {
                     return true;
                     }
-                if (auto const * child = db . find(id); child && visited . insert(id) . second)
+                if (auto const * child = db . find(id); child != nullptr && visited . insert(id) . second)
                     {
                     auto const grandchildren = child -> dependencies();
-                    frontier . insert(frontier . end(), grandchildren . begin(), grandchildren . end());
+                    static_cast <void>(frontier . insert(frontier . end(), grandchildren . begin(), grandchildren . end()));
                     }
                 }
             return false;
@@ -422,7 +423,7 @@ namespace tajs::assets
                 }
             }
 
-        std::uint64_t next_revision(std::uint64_t current)
+        std::uint64_t next_revision(std::uint64_t const current)
             {
             if (current == std::numeric_limits <std::uint64_t>::max())
                 {
@@ -432,12 +433,12 @@ namespace tajs::assets
             }
         } // namespace
 
-    std::size_t AssetIdHash::operator()(AssetId id) const noexcept
+    std::size_t AssetIdHash::operator()(AssetId const id) const noexcept
         {
         return std::hash <std::uint64_t>{}(id . high) ^ std::rotl(std::hash <std::uint64_t>{}(id . low), 1);
         }
 
-    std::string asset_id_string(AssetId id)
+    std::string asset_id_string(AssetId const id)
         {
         return std::format(
                            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
@@ -500,13 +501,13 @@ namespace tajs::assets
             }
         if (asset . collision == SharedCollision::MeshTriangles)
             {
-            return SharedCollisionGeometry{minimum, maximum, asset . primitives};
+            return SharedCollisionGeometry{.minimum = minimum, .maximum = maximum, .triangles = asset . primitives};
             }
         auto const padding = asset . collision_padding_m;
         return SharedCollisionGeometry{
-                {minimum . x - padding, minimum . y - padding, minimum . z - padding},
-                {maximum . x + padding, maximum . y + padding, maximum . z + padding},
-                {}
+                .minimum = {minimum . x - padding, minimum . y - padding, minimum . z - padding},
+                .maximum = {maximum . x + padding, maximum . y + padding, maximum . z + padding},
+                .triangles = {}
                 };
         }
 
@@ -524,7 +525,7 @@ namespace tajs::assets
         }
 
     DeferredAssetPayload::DeferredAssetPayload(
-            AssetKind                       asset_kind,
+            AssetKind const                 asset_kind,
             std::vector <AssetId>           asset_dependencies,
             std::optional <CompositionRole> composition_role,
             Loader                          loader
@@ -643,20 +644,20 @@ namespace tajs::assets
             {
             ids = composition -> references;
             }
-        std::erase(ids, AssetId{});
+        static_cast <void>(std::erase(ids, AssetId{}));
         std::ranges::sort(ids);
         auto const duplicates = std::ranges::unique(ids);
-        ids . erase(duplicates . begin(), duplicates . end());
+        static_cast <void>(ids . erase(duplicates . begin(), duplicates . end()));
         return ids;
         }
 
-    AssetRecord const * AssetDatabase::find(AssetId id) const
+    AssetRecord const * AssetDatabase::find(AssetId const id) const
         {
         auto const index = indices_ . find(id);
         return index == indices_ . end() ? nullptr : &records_[index -> second];
         }
 
-    AssetRecord const * AssetDatabase::find(std::filesystem::path const & source, std::string_view source_key) const
+    AssetRecord const * AssetDatabase::find(std::filesystem::path const & source, std::string_view const source_key) const
         {
         if (source . empty())
             {
@@ -673,7 +674,7 @@ namespace tajs::assets
         return match == records_ . end() ? nullptr : &*match;
         }
 
-    AssetRecord const & AssetDatabase::require(AssetId id) const
+    AssetRecord const & AssetDatabase::require(AssetId const id) const
         {
         if (auto const * record = find(id))
             {
@@ -704,7 +705,7 @@ namespace tajs::assets
             {
             throw std::invalid_argument("An asset with that name already exists in this folder.");
             }
-        if (auto const * owner = find(record . source, record . source_key); owner && owner -> id != record . id)
+        if (auto const * owner = find(record . source, record . source_key); owner != nullptr && owner -> id != record . id)
             {
             throw std::invalid_argument("That import source is already registered under the same import key.");
             }
@@ -736,7 +737,7 @@ namespace tajs::assets
             }
         catch (...)
             {
-            indices_ . erase(index);
+            static_cast <void>(indices_ . erase(index));
             throw;
             }
         }
@@ -745,29 +746,29 @@ namespace tajs::assets
             std::string                      name,
             AssetPayload                     payload,
             std::filesystem::path            folder,
-            std::filesystem::path            source,
+            std::filesystem::path const &    source,
             std::string                      source_key,
             std::optional <ImportProvenance> import_provenance
             )
         {
         auto const  id = generate_asset_id();
         AssetRecord record{
-                id,
-                std::move(name),
-                normalized_folder(std::move(folder)),
-                normalized_source(source),
-                std::move(source_key),
-                1U,
-                std::make_shared <AssetPayload>(std::move(payload)),
-                {},
-                std::move(import_provenance)
+                .id = id,
+                .name = std::move(name),
+                .folder = normalized_folder(std::move(folder)),
+                .source = normalized_source(source),
+                .source_key = std::move(source_key),
+                .revision = 1U,
+                .payload = std::make_shared <AssetPayload>(std::move(payload)),
+                .deferred_payload = {},
+                .import_provenance = std::move(import_provenance)
                 };
         check_edit(record);
         insert(std::move(record));
         return id;
         }
 
-    void AssetDatabase::replace(AssetId id, AssetPayload payload)
+    void AssetDatabase::replace(AssetId const id, AssetPayload payload)
         {
         auto record = require(id);
         if (record . kind() != static_cast <AssetKind>(payload . index()))
@@ -796,7 +797,7 @@ namespace tajs::assets
         records_[indices_ . at(id)] = std::move(record);
         }
 
-    void AssetDatabase::rename(AssetId id, std::string name)
+    void AssetDatabase::rename(AssetId const id, std::string name)
         {
         auto record = require(id);
         if (record . name == name)
@@ -808,7 +809,7 @@ namespace tajs::assets
         records_[indices_ . at(id)] = std::move(record);
         }
 
-    void AssetDatabase::move(AssetId id, std::filesystem::path folder)
+    void AssetDatabase::move(AssetId const id, std::filesystem::path folder)
         {
         auto record = require(id);
         auto target = normalized_folder(std::move(folder));
@@ -821,7 +822,7 @@ namespace tajs::assets
         records_[indices_ . at(id)] = std::move(record);
         }
 
-    AssetId AssetDatabase::duplicate(AssetId id, std::string name)
+    AssetId AssetDatabase::duplicate(AssetId const id, std::string name)
         {
         auto copy   = require(id);
         copy . id   = generate_asset_id();
@@ -836,7 +837,7 @@ namespace tajs::assets
         return duplicate_id;
         }
 
-    std::vector <AssetId> AssetDatabase::references_to(AssetId id) const
+    std::vector <AssetId> AssetDatabase::references_to(AssetId const id) const
         {
         std::vector <AssetId> results;
         for (auto const & record : records_)
@@ -849,15 +850,15 @@ namespace tajs::assets
         return results;
         }
 
-    void AssetDatabase::erase(AssetId id)
+    void AssetDatabase::erase(AssetId const id)
         {
         static_cast <void>(require(id));
         if (!references_to(id) . empty())
             {
             throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
             }
-        records_ . erase(records_ . begin() + static_cast <std::ptrdiff_t>(indices_ . at(id)));
-        indices_ . erase(id);
+        static_cast <void>(records_ . erase(records_ . begin() + static_cast <std::ptrdiff_t>(indices_ . at(id))));
+        static_cast <void>(indices_ . erase(id));
         for (std::size_t i = 0U; i < records_ . size(); ++i)
             {
             indices_ . at(records_[i] . id) = i;
@@ -865,8 +866,8 @@ namespace tajs::assets
         }
 
     bool AssetDatabase::set_material_parameter(
-            AssetId                          id,
-            std::string_view                 property_name,
+            AssetId const                    id,
+            std::string_view const           property_name,
             std::optional <std::string_view> value
             )
         {
@@ -900,7 +901,7 @@ namespace tajs::assets
                     {
                     return false;
                     }
-                replacement . overridden . set(slot);
+                static_cast <void>(replacement . overridden . set(slot));
                 }
             else
                 {
@@ -908,7 +909,7 @@ namespace tajs::assets
                     {
                     return false;
                     }
-                replacement . overridden . reset(slot);
+                static_cast <void>(replacement . overridden . reset(slot));
                 }
             replace(id, std::move(replacement));
             }
@@ -920,8 +921,8 @@ namespace tajs::assets
         }
 
     void AssetDatabase::set_material_texture(
-            AssetId                             id,
-            std::string_view                    property_name,
+            AssetId const                       id,
+            std::string_view const              property_name,
             std::optional <AssetTextureBinding> binding
             )
         {
@@ -950,7 +951,7 @@ namespace tajs::assets
                 return;
                 }
             auto replacement = *instance;
-            replacement . overridden . set(slot, binding . has_value());
+            static_cast <void>(replacement . overridden . set(slot, binding . has_value()));
             replacement . overrides . textures[slot - first_texture] = assignment;
             replace(id, std::move(replacement));
             }
@@ -960,7 +961,7 @@ namespace tajs::assets
             }
         }
 
-    MaterialAsset AssetDatabase::resolve_authored_material(AssetId id) const
+    MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const
         {
         if (!id)
             {
@@ -983,10 +984,10 @@ namespace tajs::assets
             throw std::invalid_argument("The asset is not a material.");
             }
         auto effective = *material;
-        for (auto layer = inheritance . rbegin(); layer != inheritance . rend(); ++layer)
+        for (auto const layer : std::views::reverse(inheritance))
             {
-            auto const & instance = **layer;
-            for (std::size_t i = 0U; i < scene::material_property_count; ++i)
+            auto const & instance = *layer;
+            for (auto const i : std::views::iota(std::size_t{0U}, scene::material_property_count))
                 {
                 if (!instance . overridden . test(i))
                     {
@@ -1022,22 +1023,22 @@ namespace tajs::assets
             throw std::invalid_argument("Material texture is not a 2D texture asset.");
             }
         return {
-                texture -> image,
-                binding . texcoord,
-                binding . address_u,
-                binding . address_v,
-                texture -> color_space,
-                texture -> compression,
-                texture -> generate_mips
+                .image = texture -> image,
+                .texcoord = binding . texcoord,
+                .address_u = binding . address_u,
+                .address_v = binding . address_v,
+                .color_space = texture -> color_space,
+                .compression = texture -> compression,
+                .generate_mips = texture -> generate_mips
                 };
         }
 
-    SurfaceMaterial AssetDatabase::resolve_material(AssetId id) const
+    SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const
         {
         auto material = resolve_authored_material(id);
         for (std::size_t i = 0U; i < material . textures . size(); ++i)
             {
-            auto binding = resolve_texture_binding(material . textures[i]);
+            auto const binding = resolve_texture_binding(material . textures[i]);
             if (binding . compression == TextureCompression::BC5 && !normal_texture_slot(i))
                 {
                 throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
@@ -1077,7 +1078,7 @@ namespace tajs::assets
             public:
                 explicit AssetWriter(std::ostream & stream) : stream_(stream) {}
 
-                void raw(void const * data, std::size_t size)
+                void raw(void const * data, std::size_t const size)
                     {
                     if (size != 0U && !stream_ . write(static_cast <char const *>(data), static_cast <std::streamsize>(size)))
                         {
@@ -1097,7 +1098,7 @@ namespace tajs::assets
                     raw(bytes . data(), bytes . size());
                     }
 
-                void count(std::size_t value)
+                void count(std::size_t const value)
                     {
                     if (value > std::numeric_limits <std::uint32_t>::max())
                         {
@@ -1106,10 +1107,10 @@ namespace tajs::assets
                     integer(static_cast <std::uint32_t>(value));
                     }
 
-                void boolean(bool value) { integer(value ? std::uint8_t{1U} : std::uint8_t{0U}); }
-                void number(float value) { integer(std::bit_cast <std::uint32_t>(value)); }
+                void boolean(bool const value) { integer(value ? std::uint8_t{1U} : std::uint8_t{0U}); }
+                void number(float const value) { integer(std::bit_cast <std::uint32_t>(value)); }
 
-                void text(std::string_view value)
+                void text(std::string_view const value)
                     {
                     count(value . size());
                     raw(value . data(), value . size());
@@ -1136,10 +1137,10 @@ namespace tajs::assets
         class AssetReader
             {
             public:
-                AssetReader(std::istream & stream, std::uint64_t size) : stream_(stream),
+                AssetReader(std::istream & stream, std::uint64_t const size) : stream_(stream),
                                                                          remaining_(size) {}
 
-                void raw(void * data, std::size_t size)
+                void raw(void * data, std::size_t const size)
                     {
                     if (size > remaining_ || (size != 0U && !stream_ . read(static_cast <char *>(data), static_cast <std::streamsize>(size))))
                         {
@@ -1160,7 +1161,7 @@ namespace tajs::assets
                     return static_cast <T>(value);
                     }
 
-                std::size_t count(std::size_t minimum_size)
+                std::size_t count(std::size_t const minimum_size)
                     {
                     auto const count = integer <std::uint32_t>();
                     if (count > remaining_ / minimum_size)
@@ -1251,11 +1252,11 @@ namespace tajs::assets
             for (auto & vertex : mesh -> vertices)
                 {
                 vertex = {
-                        in . vector <DirectX::XMFLOAT3>(),
-                        in . vector <DirectX::XMFLOAT3>(),
-                        in . vector <DirectX::XMFLOAT2>(),
-                        in . vector <DirectX::XMFLOAT4>(),
-                        in . vector <DirectX::XMFLOAT2>()
+                        .position = in . vector <DirectX::XMFLOAT3>(),
+                        .normal = in . vector <DirectX::XMFLOAT3>(),
+                        .uv = in . vector <DirectX::XMFLOAT2>(),
+                        .tangent = in . vector <DirectX::XMFLOAT4>(),
+                        .uv1 = in . vector <DirectX::XMFLOAT2>()
                         };
                 }
             mesh -> indices . resize(in . count(4U));
@@ -1282,7 +1283,7 @@ namespace tajs::assets
             }
         }
 
-    std::vector <std::shared_ptr <MeshAsset const>> read_static_mesh_bulk(std::istream & input, std::uint64_t size)
+    std::vector <std::shared_ptr <MeshAsset const>> read_static_mesh_bulk(std::istream & input, std::uint64_t const size)
         {
         AssetReader                                     reader(input, size);
         std::vector <std::shared_ptr <MeshAsset const>> meshes(reader . count(43U));

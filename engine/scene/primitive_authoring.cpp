@@ -15,12 +15,12 @@ namespace tajs::scene
         std::filesystem::path const material_folder  = L"Materials";
         std::filesystem::path const primitive_folder = L"Meshes/Primitives";
 
-        std::string asset_name(std::string_view suggested, std::string_view fallback)
+        std::string asset_name(std::string_view const suggested, std::string_view const fallback)
             {
             std::string name(suggested);
             std::ranges::replace_if(
                                     name,
-                                    [](unsigned char ch)
+                                    [](unsigned char const ch)
                                         {
                                        return ch < 32U || std::string_view("<>:\"/\\|?*") . contains(static_cast <char>(ch));
                                         },
@@ -115,7 +115,12 @@ namespace tajs::scene
             }
         return database . create(
                                  available_name(database, primitive_folder, std::string(name)),
-                                 StaticMeshAsset{{{geometry, 0U, true, column}}, {{"Surface", material, surface_slot, {}}}},
+                                 StaticMeshAsset{.primitives = {{.mesh = geometry, .slot = 0U, .authored_outward_normals = true, .cylindrical_bounds = column}}, .slots = {{
+                                         .name = "Surface",
+                                         .material = material,
+                                         .id = surface_slot,
+                                         .source_key = {}
+                                         }}},
                                  primitive_folder
                                 );
         }

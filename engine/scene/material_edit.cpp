@@ -72,7 +72,7 @@ namespace tajs::scene
             return left . x == right . x && left . y == right . y && left . z == right . z;
             }
 
-        TextureBinding SurfaceMaterial::* texture_member(MaterialProperty property)
+        TextureBinding SurfaceMaterial::* texture_member(MaterialProperty const property)
             {
             if (!is_texture(property))
                 {
@@ -82,7 +82,7 @@ namespace tajs::scene
             SurfaceMaterial:: * > (members[index(property)]);
             }
 
-        void validate(float amount, MaterialProperty property)
+        void validate(float const amount, MaterialProperty const property)
             {
             if (!std::isfinite(amount))
                 {
@@ -113,7 +113,7 @@ namespace tajs::scene
                 }
             }
 
-        void validate(XMFLOAT3 color, MaterialProperty property)
+        void validate(XMFLOAT3 color, MaterialProperty const property)
             {
             bool const allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
             for (float const channel : {color . x, color . y, color . z})
@@ -131,15 +131,15 @@ namespace tajs::scene
 
         void validate(bool, MaterialProperty) {}
 
-        void validate_texture(assets::MeshAsset const & mesh, MaterialProperty property, TextureBinding const & binding)
+        void validate_texture(assets::MeshAsset const & mesh, MaterialProperty const property, TextureBinding const & binding)
             {
             if (!binding . image)
                 {
                 return;
                 }
-            auto const texcoords  = mesh . texcoord_mask;
-            auto const tangent_uv = mesh . tangent_texcoord;
-            if (binding . texcoord > 1U || (texcoords & (1U << binding . texcoord)) == 0U ||
+            auto const texcoords = mesh . texcoord_mask;
+            if (auto const tangent_uv = mesh . tangent_texcoord;
+                binding . texcoord > 1U || (texcoords & (1U << binding . texcoord)) == 0U ||
                 (property == MaterialProperty::NormalTexture && binding . texcoord != tangent_uv))
                 {
                 throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");
@@ -151,7 +151,7 @@ namespace tajs::scene
             }
         } // namespace
 
-    MaterialValue material_property_value(SurfaceMaterial const & material, MaterialProperty property)
+    MaterialValue material_property_value(SurfaceMaterial const & material, MaterialProperty const property)
         {
         return std::visit(
                           [&](auto member) -> MaterialValue
@@ -192,12 +192,12 @@ namespace tajs::scene
                          );
         }
 
-    TextureBinding const & material_texture(SurfaceMaterial const & material, MaterialProperty property)
+    TextureBinding const & material_texture(SurfaceMaterial const & material, MaterialProperty const property)
         {
         return material .* texture_member(property);
         }
 
-    void material_detail::set_texture_binding(SurfaceMaterial & material, MaterialProperty property, TextureBinding binding)
+    void material_detail::set_texture_binding(SurfaceMaterial & material, MaterialProperty const property, TextureBinding binding)
         {
         material .* texture_member(property) = std::move(binding);
         }
