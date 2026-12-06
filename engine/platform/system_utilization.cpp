@@ -32,7 +32,7 @@ namespace tajs::platform
                     {
                     if (auto const status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
                         {
-                        core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
+                        log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
                                          static_cast <DWORD>(status));
                         }
                     }
@@ -164,7 +164,7 @@ namespace tajs::platform
                       static_cast <void>(PdhCollectQueryData(query . handle));
                       while (!stop . stop_requested())
                           {
-                          wake . wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
+                          static_cast <void>(wake . wait_for(lock, stop, std::chrono::seconds(1), [] { return false; }));
                           if (stop . stop_requested())
                               {
                               break;

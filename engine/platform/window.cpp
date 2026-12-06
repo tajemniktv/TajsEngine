@@ -21,21 +21,22 @@ namespace tajs::platform
     {
     namespace
         {
-        constexpr wchar_t class_name[]            = L"TajsEngineEditor";
-        constexpr wchar_t native_level_filter[]   = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
-        constexpr wchar_t native_project_filter[] = L"TajsEngine project (*.tproject)\0*.tproject\0";
-        constexpr wchar_t open_filter[]           = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.gltf;*.glb\0"
+        constexpr auto class_name            = L"TajsEngineEditor";
+        constexpr auto native_level_filter   = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
+        constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
+        constexpr auto open_filter           = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.gltf;*.glb\0"
                 L"TajsEngine projects\0*.tproject\0"
                 L"TajsEngine levels\0*.tlevel\0"
                 L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
-        constexpr wchar_t capture_filter[]     = L"PNG image (*.png)\0*.png\0";
-        constexpr wchar_t environment_filter[] = L"Radiance HDR (*.hdr)\0*.hdr\0";
-        constexpr wchar_t mesh_asset_filter[]  = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
-        constexpr wchar_t texture_filter[]     = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
+        constexpr auto capture_filter     = L"PNG image (*.png)\0*.png\0";
+        constexpr auto environment_filter = L"Radiance HDR (*.hdr)\0*.hdr\0";
+        constexpr auto mesh_asset_filter  = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
+        constexpr auto texture_filter     = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
 
         bool acquire_pointer_capture(HWND window)
             {
-            SetCapture(window);
+            // SetCapture returns the previous target. GetCapture confirms the new target.
+            static_cast <void>(SetCapture(window));
             return GetCapture() == window;
             }
 
@@ -43,7 +44,7 @@ namespace tajs::platform
             {
             if (window != nullptr && GetCapture() == window && ReleaseCapture() == FALSE)
                 {
-                core::log_format(core::LogLevel::Debug, "window", "Pointer capture release failed (error {})", GetLastError());
+                log_format(core::LogLevel::Debug, "window", "Pointer capture release failed (error {})", GetLastError());
                 }
             }
 
@@ -51,6 +52,22 @@ namespace tajs::platform
             {
             SetLastError(ERROR_SUCCESS);
             return SetWindowLongPtrW(window, index, value) == 0 ? GetLastError() : ERROR_SUCCESS;
+            }
+
+        void destroy_menu(HMENU menu) noexcept
+            {
+            if (menu != nullptr && DestroyMenu(menu) == FALSE)
+                {
+                log_format(core::LogLevel::Debug, "window", "Could not destroy the unattached window menu");
+                }
+            }
+
+        void destroy_shortcuts(HACCEL shortcuts) noexcept
+            {
+            if (shortcuts != nullptr && DestroyAcceleratorTable(shortcuts) == FALSE)
+                {
+                log_format(core::LogLevel::Debug, "window", "Could not destroy the window shortcut table");
+                }
             }
 
         POINT raw_mouse_position(RAWMOUSE const & mouse)
@@ -82,17 +99,18 @@ namespace tajs::platform
                 .lpszMenuName  = nullptr,
                 .lpszClassName = class_name
                 };
-        if (!RegisterClassW(&window_class))
+        if (RegisterClassW(&window_class) == 0U)
             {
-            DestroyMenu(menu);
-            throw std::runtime_error("Could not register the viewer window.");
+            auto const error = GetLastError();
+            destroy_menu(menu);
+            throw std::system_error(static_cast <int>(error), std::system_category(), "Could not register the viewer window");
             }
         constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
         RECT            desired{.left = 0, .top = 0, .right = 1440, .bottom = 840};
-        if (!AdjustWindowRect(&desired, style, menu != nullptr))
+        if (AdjustWindowRect(&desired, style, menu != nullptr ? TRUE : FALSE) == FALSE)
             {
             auto const error = GetLastError();
-            DestroyMenu(menu);
+            destroy_menu(menu);
             throw std::system_error(static_cast <int>(error), std::system_category(), "Could not size the viewer window");
             }
         window_ = CreateWindowExW(
@@ -109,15 +127,19 @@ namespace tajs::platform
                                   instance,
                                   this
                                  );
-        if (!window_)
+        if (window_ == nullptr)
             {
-            DestroyMenu(menu);
-            throw std::runtime_error("Could not create the viewer window.");
+            auto const error = GetLastError();
+            destroy_menu(menu);
+            throw std::system_error(static_cast <int>(error), std::system_category(), "Could not create the viewer window");
             }
-        constexpr BOOL dark_title = TRUE;
-        if (auto const result = DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, static_cast <DWORD>(sizeof(dark_title)));
+        constexpr BOOL  dark_title = TRUE;
+        constexpr DWORD attr_size{sizeof(dark_title)};
+        if (auto const result = DwmSetWindowAttribute(window_, DWMWA_USE_IMMERSIVE_DARK_MODE, &dark_title, attr_size);
             FAILED(result))
-            core::log_format(core::LogLevel::Debug, "window", "Dark title bar unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
+            {
+            log_format(core::LogLevel::Debug, "window", "Dark title bar unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
+            }
         }
 
     Window::~Window()
@@ -127,13 +149,10 @@ namespace tajs::platform
         scene_hit_        = {};
         caption_drag_     = {};
         caption_maximize_ = {};
-        if (shortcuts_)
+        destroy_shortcuts(shortcuts_);
+        if (window_ != nullptr && DestroyWindow(window_) == FALSE)
             {
-            DestroyAcceleratorTable(shortcuts_);
-            }
-        if (window_)
-            {
-            DestroyWindow(window_);
+            log_format(core::LogLevel::Debug, "window", "Window destruction failed (error {})", GetLastError());
             }
         }
 
@@ -147,10 +166,10 @@ namespace tajs::platform
                 throw std::system_error(static_cast <int>(error), std::system_category(), "Could not set the viewer window activation style");
                 }
             }
-        ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE);
+        static_cast <void>(ShowWindow(window_, activate ? SW_SHOW : SW_SHOWNOACTIVATE));
         if (activate)
             {
-            SetFocus(window_);
+            static_cast <void>(SetFocus(window_));
             }
         }
 
@@ -169,10 +188,14 @@ namespace tajs::platform
         caption_drag_     = std::move(draggable);
         caption_maximize_ = std::move(maximize_button);
         constexpr DWM_WINDOW_CORNER_PREFERENCE corners = DWMWCP_ROUND;
-        if (auto const result = DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, static_cast <DWORD>(sizeof(corners)));
+        constexpr DWORD attr_size{sizeof(corners)};
+        if (auto const result = DwmSetWindowAttribute(window_, DWMWA_WINDOW_CORNER_PREFERENCE, &corners, attr_size);
             FAILED(result))
-            core::log_format(core::LogLevel::Debug, "window", "Rounded window corners unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
-        if (!SetWindowPos(window_, nullptr, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED))
+            {
+            log_format(core::LogLevel::Debug, "window", "Rounded window corners unavailable (HRESULT 0x{:08X})", static_cast <DWORD>(result));
+            }
+        constexpr UINT flags{SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED};
+        if (SetWindowPos(window_, nullptr, 0, 0, 0, 0, flags) == FALSE)
             {
             throw std::system_error(static_cast <int>(GetLastError()), std::system_category(), "Could not refresh the viewer window frame");
             }
@@ -217,15 +240,12 @@ namespace tajs::platform
         if (!shortcuts . empty())
             {
             next = CreateAcceleratorTableW(shortcuts . data(), static_cast <int>(shortcuts . size()));
-            if (!next)
+            if (next == nullptr)
                 {
                 throw std::runtime_error("Could not create the window shortcut table.");
                 }
             }
-        if (auto const previous = std::exchange(shortcuts_, next))
-            {
-            DestroyAcceleratorTable(previous);
-            }
+        destroy_shortcuts(std::exchange(shortcuts_, next));
         }
 
     bool Window::poll() const
@@ -237,23 +257,23 @@ namespace tajs::platform
                 {
                 return false;
                 }
-            if (auto const root = message . hwnd ? GetAncestor(message . hwnd, GA_ROOT) : nullptr;
+            if (auto const root = message . hwnd != nullptr ? GetAncestor(message . hwnd, GA_ROOT) : nullptr;
                 root != nullptr && root != window_ && GetWindow(root, GW_OWNER) == window_)
                 {
-                if (IsDialogMessageW(root, &message))
+                if (IsDialogMessageW(root, &message) != FALSE)
                     {
                     continue;
                     }
                 }
             else
                 {
-                if (shortcuts_ && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message))
+                if (shortcuts_ != nullptr && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message) != 0)
                     {
                     continue;
                     }
                 }
-            TranslateMessage(&message);
-            DispatchMessageW(&message);
+            static_cast <void>(TranslateMessage(&message));
+            static_cast <void>(DispatchMessageW(&message));
             }
         return true;
         }
@@ -291,7 +311,7 @@ namespace tajs::platform
     SIZE Window::client_size() const
         {
         RECT rect{};
-        if (IsIconic(window_) || !GetClientRect(window_, &rect))
+        if (IsIconic(window_) != FALSE || GetClientRect(window_, &rect) == FALSE)
             {
             return {};
             }
@@ -306,9 +326,9 @@ namespace tajs::platform
 
     void Window::title(std::wstring const & text) const
         {
-        if (!SetWindowTextW(window_, text . c_str()))
+        if (SetWindowTextW(window_, text . c_str()) == FALSE)
             {
-            core::log_format(core::LogLevel::Debug, "window", "Window title update failed (error {})", GetLastError());
+            log_format(core::LogLevel::Debug, "window", "Window title update failed (error {})", GetLastError());
             }
         }
 
@@ -360,7 +380,7 @@ namespace tajs::platform
             ) const
         {
         std::array < wchar_t, 32'768U > buffer{};
-        std::copy_n(filename . begin(), std::min(filename . size(), buffer . size() - 1U), buffer . begin());
+        static_cast <void>(std::copy_n(filename . begin(), std::min(filename . size(), buffer . size() - 1U), buffer . begin()));
         OPENFILENAMEW options{};
         options . lStructSize  = static_cast <DWORD>(sizeof(options));
         options . hwndOwner    = window_;
@@ -371,13 +391,13 @@ namespace tajs::platform
         options . lpstrDefExt  = extension;
         options . Flags        = OFN_EXPLORER | OFN_NOCHANGEDIR | OFN_PATHMUSTEXIST |
                           (save ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST);
-        if (save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options))
+        if ((save ? GetSaveFileNameW(&options) : GetOpenFileNameW(&options)) != FALSE)
             {
             return buffer . data();
             }
         if (auto const error = CommDlgExtendedError(); error != 0U)
             {
-            core::log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
+            log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
             throw std::runtime_error("Could not open the file picker.");
             }
         return {};
@@ -388,18 +408,18 @@ namespace tajs::platform
         if (message == WM_NCCREATE)
             {
             auto * window     = static_cast <Window *>(reinterpret_cast <CREATESTRUCTW *>(lparam) -> lpCreateParams);
-            if (!window || set_window_long(hwnd, GWLP_USERDATA, reinterpret_cast <LONG_PTR>(window)) != ERROR_SUCCESS)
+            if (window == nullptr || set_window_long(hwnd, GWLP_USERDATA, reinterpret_cast <LONG_PTR>(window)) != ERROR_SUCCESS)
                 {
                 return FALSE;
                 }
             window -> window_ = hwnd;
-            if (!SetPropW(hwnd, native_appearance_property, reinterpret_cast <HANDLE>(1)))
+            if (SetPropW(hwnd, native_appearance_property, hwnd) == FALSE)
                 {
-                core::log_format(core::LogLevel::Debug, "window", "Native appearance marker unavailable (error {})", GetLastError());
+                log_format(core::LogLevel::Debug, "window", "Native appearance marker unavailable (error {})", GetLastError());
                 }
             }
         auto * window = reinterpret_cast <Window *>(GetWindowLongPtrW(hwnd, GWLP_USERDATA));
-        return window ? window -> on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
+        return window != nullptr ? window -> on_message(message, wparam, lparam) : DefWindowProcW(hwnd, message, wparam, lparam);
         }
 
     LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const lparam)
@@ -412,7 +432,7 @@ namespace tajs::platform
                 return result;
                 }
             POINT point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-            if (!ScreenToClient(window_, &point))
+            if (ScreenToClient(window_, &point) == FALSE)
                 {
                 return result;
                 }
@@ -431,19 +451,20 @@ namespace tajs::platform
                                             message == WM_NCLBUTTONDBLCLK))
         {
             POINT point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-            if (!ScreenToClient(window_, &point))
+            if (ScreenToClient(window_, &point) == FALSE)
                 {
                 return DefWindowProcW(window_, message, wparam, lparam);
                 }
             auto const client_point = MAKELPARAM(point . x, point . y);
             if (message == WM_NCMOUSEMOVE)
                 {
-                input_message(WM_MOUSEMOVE, 0U, client_point);
+                static_cast <void>(input_message(WM_MOUSEMOVE, 0U, client_point));
                 // Windows tracks the nonclient maximize hit to show Snap Layouts.
                 return DefWindowProcW(window_, message, wparam, lparam);
                 }
-            auto const client_message = message == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN;
-            input_message(client_message, client_message == WM_LBUTTONDOWN ? MK_LBUTTON : 0, client_point);
+            UINT const   client_message = message == WM_NCLBUTTONUP ? WM_LBUTTONUP : WM_LBUTTONDOWN;
+            WPARAM const button         = message == WM_NCLBUTTONUP ? 0U : static_cast <WPARAM>(MK_LBUTTON);
+            static_cast <void>(input_message(client_message, button, client_point));
             return 0;
         }
         if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_)
@@ -474,26 +495,27 @@ namespace tajs::platform
                 return DefWindowProcW(window_, message, wparam, lparam);
             case WM_DPICHANGED:
                 {
-                auto const & [left, top, right, bottom] = *reinterpret_cast <RECT const *>(lparam);
-                if (!SetWindowPos(
+                constexpr UINT flags{SWP_NOACTIVATE | SWP_NOZORDER};
+                if (auto const & [left, top, right, bottom] = *reinterpret_cast <RECT const *>(lparam);
+                    SetWindowPos(
                              window_,
                              nullptr,
                              left,
                              top,
                              right - left,
                              bottom - top,
-                             SWP_NOACTIVATE | SWP_NOZORDER
-                            ))
+                             flags
+                            ) == FALSE)
                     {
-                    core::log_format(core::LogLevel::Warning, "window", "DPI window resize failed (error {})", GetLastError());
+                    log_format(core::LogLevel::Warning, "window", "DPI window resize failed (error {})", GetLastError());
                     }
                 redraw_ = true;
                 return 0;
                 }
             case WM_CLOSE:
-                if (!DestroyWindow(window_))
+                if (DestroyWindow(window_) == FALSE)
                     {
-                    core::log_format(core::LogLevel::Warning, "window", "Window close failed (error {})", GetLastError());
+                    log_format(core::LogLevel::Warning, "window", "Window close failed (error {})", GetLastError());
                     }
                 return 0;
             case WM_DESTROY:
@@ -515,7 +537,7 @@ namespace tajs::platform
                 limits . ptMinTrackSize = {.x = MulDiv(640, dpi, USER_DEFAULT_SCREEN_DPI), .y = MulDiv(440, dpi, USER_DEFAULT_SCREEN_DPI)};
                 MONITORINFO monitor{};
                 monitor . cbSize = static_cast <DWORD>(sizeof(monitor));
-                if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor))
+                if (GetMonitorInfoW(MonitorFromWindow(window_, MONITOR_DEFAULTTONEAREST), &monitor) != FALSE)
                     {
                     auto const & work  = monitor . rcWork;
                     RECT         outer = work;
@@ -525,7 +547,7 @@ namespace tajs::platform
                         // Maximize those invisible margins beyond the work area so the client reaches its edges.
                         auto const style = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_STYLE));
                         if (auto const extended_style = static_cast <DWORD>(GetWindowLongPtrW(window_, GWL_EXSTYLE));
-                            !AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr, extended_style, static_cast <UINT>(dpi)))
+                            AdjustWindowRectExForDpi(&outer, style, GetMenu(window_) != nullptr ? TRUE : FALSE, extended_style, static_cast <UINT>(dpi)) == FALSE)
                             {
                             outer = work;
                             }
@@ -560,7 +582,7 @@ namespace tajs::platform
         bool const           hardware_mouse = GetCurrentInputMessageSource(&source) != FALSE && source . originId == IMO_HARDWARE;
         if (GetForegroundWindow() == window_)
             {
-            SetFocus(window_);
+            static_cast <void>(SetFocus(window_));
             }
         if (!acquire_pointer_capture(window_))
             {
@@ -574,10 +596,11 @@ namespace tajs::platform
             return;
             }
         RAWINPUTDEVICE const device{.usUsagePage = HID_USAGE_PAGE_GENERIC, .usUsage = HID_USAGE_GENERIC_MOUSE, .dwFlags = 0U, .hwndTarget = window_};
-        raw_mouse_registered_ = RegisterRawInputDevices(&device, 1U, static_cast <UINT>(sizeof(device))) != FALSE;
+        constexpr UINT device_size{sizeof(device)};
+        raw_mouse_registered_ = RegisterRawInputDevices(&device, 1U, device_size) != FALSE;
         if (!raw_mouse_registered_)
             {
-            core::log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
+            log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
             }
         }
 
@@ -593,16 +616,20 @@ namespace tajs::platform
                     .dwFlags = RIDEV_REMOVE,
                     .hwndTarget = nullptr
                     };
-            if (RegisterRawInputDevices(&device, 1U, static_cast <UINT>(sizeof(device))) == FALSE)
-                core::log_format(core::LogLevel::Debug, "window", "Raw mouse removal failed (error {})", GetLastError());
+            constexpr UINT device_size{sizeof(device)};
+            if (RegisterRawInputDevices(&device, 1U, device_size) == FALSE)
+                {
+                log_format(core::LogLevel::Debug, "window", "Raw mouse removal failed (error {})", GetLastError());
+                }
             }
         }
 
     void Window::read_raw_mouse(HRAWINPUT handle)
         {
-        RAWINPUT   data{};
-        UINT       size = static_cast <UINT>(sizeof(data));
-        if (auto const copied = GetRawInputData(handle, RID_INPUT, &data, &size, static_cast <UINT>(sizeof(RAWINPUTHEADER)));
+        RAWINPUT data{};
+        UINT     size{sizeof(data)};
+        constexpr UINT header_size{sizeof(RAWINPUTHEADER)};
+        if (auto const copied = GetRawInputData(handle, RID_INPUT, &data, &size, header_size);
             copied == std::numeric_limits <UINT>::max() || copied < offsetof(RAWINPUT, data) + sizeof(RAWMOUSE) ||
             data . header . dwType != RIM_TYPEMOUSE)
             {
@@ -657,7 +684,7 @@ namespace tajs::platform
     std::optional <LRESULT> Window::input_message(UINT const message, WPARAM const wparam, LPARAM const lparam)
         {
         POINT window_point{.x = GET_X_LPARAM(lparam), .y = GET_Y_LPARAM(lparam)};
-        if (message == WM_MOUSEWHEEL && !ScreenToClient(window_, &window_point))
+        if (message == WM_MOUSEWHEEL && ScreenToClient(window_, &window_point) == FALSE)
             {
             return std::nullopt;
             }
@@ -706,7 +733,7 @@ namespace tajs::platform
                 return false;
                 }
             auto const context = ImmGetContext(window_);
-            if (!context)
+            if (context == nullptr)
                 {
                 return false;
                 }
@@ -763,7 +790,7 @@ namespace tajs::platform
                     .ptCurrentPos = insertion,
                     .rcArea = {.left = insertion . x, .top = std::lround(bounds . y * scale), .right = insertion . x + 1, .bottom = insertion . y}
                     };
-            if (!ImmSetCandidateWindow(context, &candidate))
+            if (ImmSetCandidateWindow(context, &candidate) == FALSE)
                 {
                 log_format(core::LogLevel::Debug, "window", "Could not position the IME candidate window");
                 }
@@ -806,7 +833,7 @@ namespace tajs::platform
                     auto const lead = std::exchange(lead_surrogate_, wchar_t{});
                     if (code >= 0xdc00 && code <= 0xdfff)
                         {
-                        if (lead)
+                        if (lead != L'\0')
                             {
                             wchar_t const pair[]{lead, code};
                             route_text({pair, 2U});
@@ -844,7 +871,7 @@ namespace tajs::platform
                     }
                 return 0;
             case WM_INPUT:
-                if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam)== RIM_INPUT)
+                if (looking_ && raw_mouse_registered_ && GET_RAWINPUT_CODE_WPARAM(wparam) == RIM_INPUT)
                 {
                     read_raw_mouse(reinterpret_cast <HRAWINPUT>(lparam));
                 }
@@ -896,7 +923,7 @@ namespace tajs::platform
                     }
                 if (GetForegroundWindow() == window_)
                     {
-                    SetFocus(window_);
+                    static_cast <void>(SetFocus(window_));
                     }
                 if (route(PointerDown, Left, message == WM_LBUTTONDBLCLK ? 2U : 1U) || !over_scene())
                     {

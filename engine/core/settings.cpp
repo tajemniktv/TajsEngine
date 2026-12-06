@@ -24,7 +24,7 @@ namespace tajs::core
         std::string_view choice_text(SettingValue const & value)
             {
             auto const * choice = std::get_if <std::string>(&value);
-            if (!choice)
+            if (choice == nullptr)
                 {
                 throw std::logic_error("Setting choices require text values.");
                 }

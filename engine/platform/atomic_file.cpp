@@ -45,16 +45,19 @@ namespace tajs::platform
                 {
                 throw std::runtime_error("Could not finish writing the selected file.");
                 }
-            constexpr unsigned max_publish_attempts = 5U;
             for (unsigned attempt = 1U; ; ++attempt)
                 {
-                if (MoveFileExW(temporary . c_str(), path . c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
+                constexpr DWORD flags{MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH};
+                if (MoveFileExW(temporary . c_str(), path . c_str(), flags) != FALSE)
                     {
                     return;
                     }
                 // Another process can briefly hold the destination open during a concurrent replacement.
+                constexpr unsigned max_publish_attempts = 5U;
+                constexpr DWORD denied{ERROR_ACCESS_DENIED};
+                constexpr DWORD shared{ERROR_SHARING_VIOLATION};
                 if (DWORD const reason = GetLastError();
-                    attempt == max_publish_attempts || (reason != ERROR_ACCESS_DENIED && reason != ERROR_SHARING_VIOLATION))
+                    attempt == max_publish_attempts || (reason != denied && reason != shared))
                     {
                     std::error_code const error(static_cast <int>(reason), std::system_category());
                     throw std::filesystem::filesystem_error("Could not replace the selected file", path, error);
@@ -69,8 +72,7 @@ namespace tajs::platform
                 target . exceptions(std::ios::goodbit);
                 target . close();
                 }
-            std::error_code cleanup_error;
-            if (!remove(temporary, cleanup_error) && cleanup_error)
+            if (std::error_code cleanup_error; !remove(temporary, cleanup_error) && cleanup_error)
                 {
                 log_format(core::LogLevel::Debug, "files", "Could not clean up an atomic write (error {})", cleanup_error . value());
                 }

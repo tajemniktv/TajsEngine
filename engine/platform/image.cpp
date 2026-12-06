@@ -46,16 +46,7 @@ namespace tajs::platform
 
         class TextureFrame
             {
-            WicApartment               apartment{"Could not initialize COM for texture decoding."};
-            // IWICStream takes a writable backing buffer. Keep it separate from the immutable asset data.
-            std::vector <std::uint8_t> backing;
-            ComPtr <IWICStream>        stream;
-            ComPtr <IWICBitmapDecoder> decoder;
-
             public:
-                ComPtr <IWICImagingFactory>    factory;
-                ComPtr <IWICBitmapFrameDecode> frame;
-
                 explicit TextureFrame(std::span <std::uint8_t const> encoded)
                     {
                     auto const & container = texture_container(encoded);
@@ -77,9 +68,12 @@ namespace tajs::platform
                     check_decode(decoder -> GetFrame(0U, &frame), "The texture image has no decodable frame.");
                     }
 
+                [[nodiscard]] IWICImagingFactory * imaging_factory() const noexcept { return factory . Get(); }
+                [[nodiscard]] IWICBitmapSource *   bitmap() const noexcept { return frame . Get(); }
+
                 [[nodiscard]] ImageExtent dimensions() const
                     {
-                    ImageExtent result;
+                    ImageExtent result{};
                     check_decode(frame -> GetSize(&result . width, &result . height), "Could not read the texture image size.");
                     if (result . width == 0U || result . height == 0U || result . width > max_texture_extent || result . height >
                         max_texture_extent)
@@ -88,6 +82,15 @@ namespace tajs::platform
                         }
                     return result;
                     }
+
+            private:
+                WicApartment apartment{"Could not initialize COM for texture decoding."};
+                // IWICStream takes a writable backing buffer. Keep it separate from the immutable asset data.
+                std::vector <std::uint8_t>      backing;
+                ComPtr <IWICStream>            stream;
+                ComPtr <IWICBitmapDecoder>     decoder;
+                ComPtr <IWICImagingFactory>    factory;
+                ComPtr <IWICBitmapFrameDecode> frame;
             };
         } // namespace
 
@@ -101,13 +104,14 @@ namespace tajs::platform
         TextureFrame const        texture(encoded);
         auto const [width, height] = texture . dimensions();
         RgbaImage                 image{.width = width, .height = height, .pixels = {}};
-        auto *                    source = static_cast <IWICBitmapSource *>(texture . frame . Get());
+        auto *                    source = texture . bitmap();
+        auto * const              factory = texture . imaging_factory();
         ComPtr <IWICBitmapScaler> scaler;
         if (auto const longest = std::max(width, height); maximum_output_extent != 0U && maximum_output_extent < longest)
             {
             image . width  = std::max(1U, image . width * maximum_output_extent / longest);
             image . height = std::max(1U, image . height * maximum_output_extent / longest);
-            check_decode(texture . factory -> CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
+            check_decode(factory -> CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
             check_decode(
                          scaler -> Initialize(source, image . width, image . height, WICBitmapInterpolationModeFant),
                          "Could not resize the texture preview."
@@ -115,7 +119,7 @@ namespace tajs::platform
             source = scaler . Get();
             }
         ComPtr <IWICFormatConverter> converter;
-        check_decode(texture . factory -> CreateFormatConverter(&converter), "Could not create the texture pixel format converter.");
+        check_decode(factory -> CreateFormatConverter(&converter), "Could not create the texture pixel format converter.");
         check_decode(
                      converter -> Initialize(
                                              source,

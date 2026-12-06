@@ -85,7 +85,7 @@ namespace tajs::platform
         std::array <ScanAxis, 2U> parse_resolution(std::string_view const line)
             {
             std::istringstream fields{std::string(line)};
-            fields . imbue(std::locale::classic());
+            static_cast <void>(fields . imbue(std::locale::classic()));
             std::string major_axis, major_size, minor_axis, minor_size;
             if (std::string extra; !(fields >> major_axis >> major_size >> minor_axis >> minor_size) || fields >> extra)
                 {
@@ -136,7 +136,7 @@ namespace tajs::platform
                         throw std::runtime_error("Legacy Radiance HDR run extends beyond the scanline.");
                         }
                     auto const previous = scanline[filled - 1U];
-                    std::fill_n(scanline . data() + filled, repeat, previous);
+                    static_cast <void>(std::fill_n(scanline . data() + filled, repeat, previous));
                     filled       += repeat;
                     repeat_shift += 8U;
                     }
@@ -274,12 +274,12 @@ namespace tajs::platform
             throw std::runtime_error("Could not read the Radiance HDR image.");
             }
         auto image = decode_radiance_hdr(encoded);
-        core::log_path(core::LogLevel::Info, "assets", "Loaded Radiance HDR image", path);
+        log_path(core::LogLevel::Info, "assets", "Loaded Radiance HDR image", path);
         return image;
         }
     catch (std::exception const & error)
         {
-        core::log_path(core::LogLevel::Error, "assets", "Could not load Radiance HDR image", path, error . what());
+        log_path(core::LogLevel::Error, "assets", "Could not load Radiance HDR image", path, error . what());
         throw;
         }
 
@@ -297,7 +297,7 @@ namespace tajs::platform
             {
             throw std::runtime_error("Could not open the PFM destination.");
             }
-        output . imbue(std::locale::classic());
+        static_cast <void>(output . imbue(std::locale::classic()));
         output << "PF\n" << image . width << ' ' << image . height << "\n-1.0\n";
         constexpr unsigned  rgb_components = 3U;
         std::vector <float> row(static_cast <std::size_t>(image . width) * rgb_components);
@@ -306,11 +306,11 @@ namespace tajs::platform
             auto const offset = static_cast <std::size_t>(y - 1U) * image . width * rgba_components;
             for (unsigned x = 0U; x < image . width; ++x)
                 {
-                std::copy_n(
+                static_cast <void>(std::copy_n(
                             image . pixels . data() + offset + static_cast <std::size_t>(x) * rgba_components,
                             rgb_components,
                             row . data() + static_cast <std::size_t>(x) * rgb_components
-                           );
+                           ));
                 }
             if (!output . write(reinterpret_cast <char const *>(row . data()), static_cast <std::streamsize>(row . size() * sizeof(float))))
                 {
