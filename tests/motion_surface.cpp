@@ -30,14 +30,16 @@ struct Projection {
 };
 
 Projection project(XMFLOAT3 position, const scene::Camera& camera, unsigned viewport_width = width, unsigned viewport_height = height) {
-    const auto matrix = camera.view() * camera.projection(static_cast<float>(viewport_width) / viewport_height);
+    const auto matrix = camera.view() * camera.projection(static_cast<float>(viewport_width) / static_cast<float>(viewport_height));
     XMFLOAT4   clip{};
     XMStoreFloat4(&clip, XMVector4Transform(XMVectorSet(position.x, position.y, position.z, 1.0f), matrix));
     return {0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w, clip.z / clip.w};
 }
 
 std::size_t pixel(Projection position, unsigned viewport_width = width, unsigned viewport_height = height) {
-    return static_cast<unsigned>(position.y * viewport_height) * viewport_width + static_cast<unsigned>(position.x * viewport_width);
+    const auto x = static_cast<unsigned>(position.x * static_cast<float>(viewport_width));
+    const auto y = static_cast<unsigned>(position.y * static_cast<float>(viewport_height));
+    return static_cast<std::size_t>(y) * viewport_width + x;
 }
 
 std::array<float, 4> sample(const platform::LinearImage& image, std::size_t pixel_index) {
@@ -78,7 +80,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     const auto     other_initial = project(other_front, document.camera);
     render();
     auto ids = viewer.capture_surface_ids();
-    require(ids.width == width && ids.height == height && ids.pixels.size() == width * height,
+    require(ids.width == width && ids.height == height && ids.pixels.size() == static_cast<std::size_t>(width) * height,
             "Surface ID capture must retain the viewport extent.");
     require(ids.pixels.front() == 0 && ids.pixels[pixel(box_initial)] == visible_id && ids.pixels[pixel(other_initial)] == other_id &&
                 std::ranges::find(ids.pixels, offscreen.id) == ids.pixels.end(),

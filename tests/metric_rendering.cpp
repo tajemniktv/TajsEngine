@@ -2,6 +2,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
 #include <iostream>
 #include <stdexcept>
 #include <string_view>
@@ -15,12 +16,11 @@ void require(bool condition, const char* message) {
     }
 }
 
-constexpr unsigned width = 81;
-constexpr unsigned height = 61;
+constexpr unsigned    width = 81;
+constexpr unsigned    height = 61;
+constexpr std::size_t center_rgba_offset = ((static_cast<std::size_t>(height) / 2) * width + width / 2) * 4;
 
-std::span<const float> center_rgb(const platform::LinearImage& image) {
-    return std::span(image.pixels).subspan(((height / 2) * width + width / 2) * 4, 3);
-}
+std::span<const float> center_rgb(const platform::LinearImage& image) { return std::span(image.pixels).subspan(center_rgba_offset, 3); }
 
 float luminance(const platform::LinearImage& image) {
     const auto color = center_rgb(image);
@@ -98,7 +98,7 @@ void verify_metric_camera(renderer::Renderer& renderer) {
     const auto center = [&] {
         test::publish(renderer, scene, false);
         renderer.draw(scene.camera, frame);
-        return renderer.capture()[((height / 2) * width + width / 2) * 4];
+        return renderer.capture()[center_rgba_offset];
     };
     require(center() > 100, "A four-millimeter object should render in the close metric camera.");
 
@@ -115,8 +115,9 @@ void verify_probes(renderer::Renderer& renderer) {
     for (auto& object : scene.sections) {
         object.transform._41 += 50.0f;
     }
-    for (auto& light : scene.local_lights)
+    for (auto& light : scene.local_lights) {
         light.position.x += 50.0f;
+    }
     scene.camera.position.x += 50.0f;
     test::publish(renderer, scene, true);
     auto frame = renderer::frame_options(level.document.render_settings);
@@ -124,7 +125,7 @@ void verify_probes(renderer::Renderer& renderer) {
     frame.probe_strength = 0;
     renderer.draw(scene.camera, frame);
     const auto disabled = renderer.capture();
-    require(disabled[((height / 2) * width + width / 2) * 4] < 5, "Zero-strength diffuse probes should publish black diffuse radiance.");
+    require(disabled[center_rgba_offset] < 5, "Zero-strength diffuse probes should publish black diffuse radiance.");
     frame.probe_strength = 1;
     renderer.draw(scene.camera, frame);
     const auto lit = renderer.capture();

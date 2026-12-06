@@ -174,8 +174,9 @@ void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld doc
     require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
 
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-    for (auto& light : document.local_lights)
+    for (auto& light : document.local_lights) {
         light.properties.intensity = 0;
+    }
     test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
@@ -190,8 +191,9 @@ void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld doc
 void check_placement_shadows(renderer::Renderer& viewer, const scene::EvaluatedWorld& document, const scene::RenderSettings& settings) {
     const auto& casting = document;
     auto        noncasting = casting;
-    for (auto& section : noncasting.sections)
+    for (auto& section : noncasting.sections) {
         section.casts_shadows = false;
+    }
 
     auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
@@ -271,11 +273,13 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     };
 
     auto unlit = doc;
-    for (auto& light : unlit.local_lights)
+    for (auto& light : unlit.local_lights) {
         light.properties.intensity = 0;
+    }
     auto no_shadows = doc;
-    for (auto& light : no_shadows.local_lights)
+    for (auto& light : no_shadows.local_lights) {
         light.properties.shadows = false;
+    }
 
     for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
         const auto dark = capture(unlit, technique);

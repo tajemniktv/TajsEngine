@@ -3,22 +3,24 @@
 #include "engine/platform/png.h"
 
 #include <algorithm>
+#include <cstdio>
 #include <filesystem>
 #include <fstream>
-#include <iostream>
 #include <stdexcept>
+#include <utility>
 
 namespace {
 using namespace tajs::assets;
 
 void expect(bool passed, const char* message) {
-    if (!passed)
+    if (!passed) {
         throw std::runtime_error(message);
+    }
 }
 
 void rejects(auto&& callback, const char* message) {
     try {
-        callback();
+        std::forward<decltype(callback)>(callback)();
     } catch (const std::exception&) {
         return;
     }
@@ -107,8 +109,9 @@ void native_assets(const std::filesystem::path& folder) {
 
     NativeAssetStore              store(folder, {"Content"});
     std::vector<NativeAssetWrite> writes;
-    for (const auto& record : assets.records())
+    for (const auto& record : assets.records()) {
         writes.push_back({record, std::nullopt, {}});
+    }
     store.write(writes);
     expect(store.find(texture)->metadata.texture_extent == TextureExtent{2, 1},
            "Registry must expose native texture dimensions before opening the bulk payload.");
@@ -146,15 +149,20 @@ void native_assets(const std::filesystem::path& folder) {
 }
 
 int main(int argc, char** argv) {
-    if (argc != 2)
+    if (argc != 2) {
         return 2;
-    const auto folder = std::filesystem::absolute(argv[1]) / asset_id_string(new_asset_id());
+    }
     try {
+        auto const folder = std::filesystem::absolute(argv[1]) / asset_id_string(new_asset_id());
         std::filesystem::create_directories(folder);
         native_assets(folder);
         return 0;
-    } catch (const std::exception& error) {
-        std::cerr << error.what() << '\n';
+    } catch (std::exception const& error) {
+        std::fputs(error.what(), stderr);
+        std::fputc('\n', stderr);
+        return 1;
+    } catch (...) {
+        std::fputs("Unexpected exception in native asset database test.\n", stderr);
         return 1;
     }
 }

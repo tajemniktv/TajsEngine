@@ -80,7 +80,7 @@ void require(bool condition, std::string_view message) {
 
 bool near(float value, float expected) { return std::abs(value - expected) <= 0.0001f; }
 
-template <class T, std::size_t size> void append(Bytes& target, const std::array<T, size>& values) {
+template <class T, std::size_t Size> void append(Bytes& target, const std::array<T, Size>& values) {
     const auto  bytes = std::as_bytes(std::span(values));
     const auto* begin = reinterpret_cast<const std::uint8_t*>(bytes.data());
     target.insert(target.end(), begin, begin + bytes.size());
@@ -113,7 +113,8 @@ std::string base64(std::span<const std::uint8_t> bytes) {
     std::string                result;
     for (std::size_t offset = 0; offset < bytes.size(); offset += 3) {
         const auto     remaining = bytes.size() - offset;
-        const unsigned bits = (unsigned(bytes[offset]) << 16) | (remaining >= 2 ? unsigned(bytes[offset + 1]) << 8 : 0) |
+        const unsigned bits = (static_cast<unsigned>(bytes[offset]) << 16) |
+                              (remaining >= 2 ? static_cast<unsigned>(bytes[offset + 1]) << 8 : 0) |
                               (remaining >= 3 ? bytes[offset + 2] : 0);
         result += alphabet[bits >> 18];
         result += alphabet[(bits >> 12) & 63];
@@ -194,7 +195,7 @@ void check_rejected(const std::filesystem::path& path, std::string_view error) {
     try {
         (void)tajs::assets::load_gltf(path);
     } catch (const std::runtime_error& failure) {
-        require(std::string_view(failure.what()).find(error) != std::string_view::npos, failure.what());
+        require(std::string_view(failure.what()).contains(error), failure.what());
         return;
     }
     throw std::runtime_error("invalid glTF fixture unexpectedly loaded");
