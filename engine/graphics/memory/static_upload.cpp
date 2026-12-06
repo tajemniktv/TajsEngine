@@ -7,80 +7,61 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tajs::graphics
-    {
-    std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> upload_static_buffers(
-            Device &                             device,
-            std::span <StaticBufferUpload const> const requests
-            )
-        {
-        if (requests . empty())
-            {
-            return {};
-            }
+namespace tajs::graphics {
+std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device&                                   device,
+                                                                          std::span<StaticBufferUpload const> const requests) {
+    if (requests.empty()) {
+        return {};
+    }
 
-        std::size_t bytes = 0U;
-        for (auto const & request : requests)
-            {
-            if (request . bytes . empty())
-                {
-                throw std::invalid_argument("A static buffer upload requires nonempty data.");
-                }
-            if (request . bytes . size() > std::numeric_limits <std::size_t>::max() - bytes)
-                {
-                throw std::length_error("The static upload batch is too large.");
-                }
-            bytes += request . bytes . size();
-            }
-
-        std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers;
-        buffers . reserve(requests . size());
-        std::vector <ID3D12Resource *> keep_alive;
-        keep_alive . reserve(requests . size() + 1U);
-        for (auto const & request : requests)
-            {
-            buffers . push_back(
-                                create_buffer(
-                                              device . native(),
-                                              request . bytes . size(),
-                                              D3D12_HEAP_TYPE_DEFAULT,
-                                              D3D12_RESOURCE_STATE_COMMON,
-                                              request . name
-                                             )
-                               );
-            keep_alive . push_back(buffers . back() . Get());
-            }
-
-        auto const staging = device . stage_upload(bytes);
-        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
-        void *            mapped = nullptr;
-        check(staging -> Map(0U, &no_read, &mapped), "Map static upload arena");
-        auto * output = static_cast <std::byte *>(mapped);
-        for (auto const & request : requests)
-            {
-            output = std::ranges::copy(request . bytes, output) . out;
-            }
-        D3D12_RANGE const written{.Begin = 0U, .End = bytes};
-        staging -> Unmap(0U, &written);
-        keep_alive . push_back(staging . Get());
-        device . retain_upload_targets(keep_alive);
-
-        // Finish all allocations before opening the list so a failed request never records part of the batch.
-        auto &      list   = device . begin();
-        std::size_t offset = 0U;
-        for (std::size_t index = 0U; index < buffers . size(); ++index)
-            {
-            auto const & request     = requests[index];
-            auto *       destination = buffers[index] . Get();
-            // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
-            list . CopyBufferRegion(destination, 0U, staging . Get(), offset, request . bytes . size());
-            offset += request . bytes . size();
-            if (request . final_state != D3D12_RESOURCE_STATE_COPY_DEST)
-                {
-                Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request . final_state);
-                }
-            }
-        device . submit(false, false);
-        return buffers;
+    std::size_t bytes = 0U;
+    for (auto const& request : requests) {
+        if (request.bytes.empty()) {
+            throw std::invalid_argument("A static buffer upload requires nonempty data.");
         }
-    } // namespace tajs::graphics
+        if (request.bytes.size() > std::numeric_limits<std::size_t>::max() - bytes) {
+            throw std::length_error("The static upload batch is too large.");
+        }
+        bytes += request.bytes.size();
+    }
+
+    std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers;
+    buffers.reserve(requests.size());
+    std::vector<ID3D12Resource*> keep_alive;
+    keep_alive.reserve(requests.size() + 1U);
+    for (auto const& request : requests) {
+        buffers.push_back(
+            create_buffer(device.native(), request.bytes.size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON, request.name));
+        keep_alive.push_back(buffers.back().Get());
+    }
+
+    auto const            staging = device.stage_upload(bytes);
+    constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
+    void*                 mapped = nullptr;
+    check(staging->Map(0U, &no_read, &mapped), "Map static upload arena");
+    auto* output = static_cast<std::byte*>(mapped);
+    for (auto const& request : requests) {
+        output = std::ranges::copy(request.bytes, output).out;
+    }
+    D3D12_RANGE const written{.Begin = 0U, .End = bytes};
+    staging->Unmap(0U, &written);
+    keep_alive.push_back(staging.Get());
+    device.retain_upload_targets(keep_alive);
+
+    // Finish all allocations before opening the list so a failed request never records part of the batch.
+    auto&       list = device.begin();
+    std::size_t offset = 0U;
+    for (std::size_t index = 0U; index < buffers.size(); ++index) {
+        auto const& request = requests[index];
+        auto*       destination = buffers[index].Get();
+        // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
+        list.CopyBufferRegion(destination, 0U, staging.Get(), offset, request.bytes.size());
+        offset += request.bytes.size();
+        if (request.final_state != D3D12_RESOURCE_STATE_COPY_DEST) {
+            Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request.final_state);
+        }
+    }
+    device.submit(false, false);
+    return buffers;
+}
+} // namespace tajs::graphics

@@ -9,14 +9,14 @@
 using namespace tajs::core;
 
 namespace {
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         require(argc == 2, "Provide a temporary test directory.");
         const std::filesystem::path directory(argv[1]);
@@ -37,7 +37,7 @@ int wmain(int argc, wchar_t **argv) {
         log(LogLevel::Debug, "test", "history only");
         log(LogLevel::Warning, "renderer", "shared warning");
         require(open_log(directory / L"unused.log", LogLevel::Off), "Disable the file sink for the concurrency check.");
-        std::ifstream file(file_name);
+        std::ifstream     file(file_name);
         const std::string stored((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         require(stored.contains("shared warning") && !stored.contains("history only"),
                 "The file and interactive history must filter independently.");
@@ -62,11 +62,10 @@ int wmain(int argc, wchar_t **argv) {
             log(LogLevel::Info, "test", "bounded history");
         }
         snapshot = read_log_history(snapshot->sequence);
-        require(snapshot && snapshot->records.size() == 2048 &&
-                snapshot->records.back().sequence == snapshot->sequence &&
-                snapshot->records.front().sequence == snapshot->sequence - 2047,
+        require(snapshot && snapshot->records.size() == 2048 && snapshot->records.back().sequence == snapshot->sequence &&
+                    snapshot->records.front().sequence == snapshot->sequence - 2047,
                 "History must keep the newest records in its fixed capacity.");
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

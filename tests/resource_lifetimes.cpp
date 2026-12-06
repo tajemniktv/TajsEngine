@@ -17,20 +17,19 @@
 namespace {
 using namespace tajs;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
-template<class Work>
-void run_with_gpu_held(graphics::Device &device, Work work) {
+template <class Work> void run_with_gpu_held(graphics::Device& device, Work work) {
     Microsoft::WRL::ComPtr<ID3D12Fence> gate;
     graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "Create resource lifetime test gate");
     device.enqueue_wait(*gate.Get(), 1);
     std::promise<void> queued;
-    auto completion = queued.get_future();
-    std::jthread submitter([&] {
+    auto               completion = queued.get_future();
+    std::jthread       submitter([&] {
         try {
             work();
             queued.set_value();
@@ -38,14 +37,14 @@ void run_with_gpu_held(graphics::Device &device, Work work) {
             queued.set_exception(std::current_exception());
         }
     });
-    const auto status = completion.wait_for(std::chrono::seconds(5));
+    const auto         status = completion.wait_for(std::chrono::seconds(5));
     graphics::check(gate->Signal(1), "Release resource lifetime test gate");
     submitter.join();
     completion.get();
     require(status == std::future_status::ready, "Scene publication drained a queue with free submission slots.");
 }
 
-void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
+void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     auto document = test::open_world(test::lab_directory / "Sources" / "Textured.gltf");
     require(document.sections.size() == 2 && document.sections[0].mesh, "Resource fixture must have shared textured geometry.");
     auto alternate = document.sections[0].material.metallic_roughness_texture.image;
@@ -54,10 +53,10 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     document.camera = {};
     document.camera.position = {0, 0, -6};
     graphics::Device device(nullptr, warp, validate);
-    bool overflow_rejected = false;
+    bool             overflow_rejected = false;
     try {
         graphics::GpuTimestamps timestamps(device, std::numeric_limits<unsigned>::max());
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument&) {
         overflow_rejected = true;
     }
     require(overflow_rejected, "The timestamp interval count must leave room for the final timestamp.");
@@ -73,44 +72,44 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     D3D12_FEATURE_DATA_FORMAT_SUPPORT planar_support{
         .Format = DXGI_FORMAT_NV12, .Support1 = D3D12_FORMAT_SUPPORT1_NONE, .Support2 = D3D12_FORMAT_SUPPORT2_NONE};
     if (SUCCEEDED(device.native().CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &planar_support,
-            graphics::d3d_uint<sizeof(planar_support)>())) &&
+                                                      graphics::d3d_uint<sizeof(planar_support)>())) &&
         (planar_support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != D3D12_FORMAT_SUPPORT1_NONE) {
-        const auto planar = graphics::create_texture_2d(device.native(), 8, 8, DXGI_FORMAT_NV12,
-            D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, L"Multi-plane readback test");
+        const auto planar = graphics::create_texture_2d(device.native(), 8, 8, DXGI_FORMAT_NV12, D3D12_RESOURCE_FLAG_NONE,
+                                                        D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, L"Multi-plane readback test");
         const auto submission = device.last_submission();
-        bool rejected = false;
+        bool       rejected = false;
         try {
             device.read_texture_2d(*planar.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE);
-        } catch (const std::invalid_argument &) {
+        } catch (const std::invalid_argument&) {
             rejected = true;
         }
         require(rejected && device.last_submission() == submission, "Multi-plane readback must fail before a partial GPU copy.");
     }
 
-    const auto reject_bad_binding = [&](const auto &edit) {
-        auto malformed = document;
-        auto &section = malformed.sections.front();
+    const auto reject_bad_binding = [&](const auto& edit) {
+        auto  malformed = document;
+        auto& section = malformed.sections.front();
         section.mesh = std::make_shared<assets::MeshAsset>(*section.mesh);
         edit(section.material.base_color_texture);
         const auto submission = device.last_submission();
         const auto staged = device.upload_staging_stats().staged_bytes;
-        bool rejected = false;
+        bool       rejected = false;
         try {
             test::publish(viewer, std::move(malformed), false);
-        } catch (const std::invalid_argument &) {
+        } catch (const std::invalid_argument&) {
             rejected = true;
         }
         require(rejected, "A malformed material texture sampler must be rejected.");
         require(device.last_submission() == submission && device.upload_staging_stats().staged_bytes == staged,
                 "Malformed material texture samplers must be rejected before uploading new meshes.");
     };
-    reject_bad_binding([](auto &binding) { binding.texcoord = 2U; });
-    reject_bad_binding([](auto &binding) { binding.address_v = static_cast<assets::TextureAddress>(-1); });
+    reject_bad_binding([](auto& binding) { binding.texcoord = 2U; });
+    reject_bad_binding([](auto& binding) { binding.address_v = static_cast<assets::TextureAddress>(-1); });
     viewer.draw(document.camera, frame);
     require(viewer.capture() == original, "Rejected sampler edits must preserve the published material.");
 
     auto recolored_document = document;
-    for (auto &object : recolored_document.sections) {
+    for (auto& object : recolored_document.sections) {
         object.material.base_color_texture.image = alternate;
     }
     run_with_gpu_held(device, [&] {
@@ -135,7 +134,7 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     viewer.draw(empty.camera, frame);
     require(viewer.capture() != recolored, "The next draw must drop removed geometry.");
 
-    std::vector<std::byte> small_bytes(256, std::byte{0x5c});
+    std::vector<std::byte>             small_bytes(256, std::byte{0x5c});
     const graphics::StaticBufferUpload upload{small_bytes, D3D12_RESOURCE_STATE_COPY_SOURCE, L"Upload reuse test"};
     for (unsigned i = 0; i < graphics::CommandQueue::slot_count * 2; ++i) {
         graphics::upload_static_buffers(device, std::span(&upload, 1));
@@ -145,7 +144,7 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     require(reused.reusable_capacity_bytes <= 16 * 1024 * 1024 * graphics::CommandQueue::slot_count,
             "Reusable staging capacity must remain bounded.");
 
-    std::vector<std::byte> large_bytes(17 * 1024 * 1024);
+    std::vector<std::byte>             large_bytes(17 * 1024 * 1024);
     const graphics::StaticBufferUpload large_upload{large_bytes, D3D12_RESOURCE_STATE_COPY_SOURCE, L"Transient upload test"};
     graphics::upload_static_buffers(device, std::span(&large_upload, 1));
     device.wait_idle();
@@ -163,8 +162,8 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     viewer.resize(96, 64);
     require(!viewer.preview_texture().resource, "A new preview target must remain unpublished until recorded.");
     device.wait_idle();
-    auto copied = graphics::create_texture_2d(device.native(), 48, 40, renderer::PreviewTexture::format,
-        D3D12_RESOURCE_FLAG_NONE, D3D12_RESOURCE_STATE_COPY_DEST, nullptr, L"Preview subregion test");
+    auto          copied = graphics::create_texture_2d(device.native(), 48, 40, renderer::PreviewTexture::format, D3D12_RESOURCE_FLAG_NONE,
+                                                       D3D12_RESOURCE_STATE_COPY_DEST, nullptr, L"Preview subregion test");
     std::uint64_t scene_submission = 0;
     run_with_gpu_held(device, [&] {
         require(device.try_begin_frame(), "A free submission slot must open while the GPU is busy.");
@@ -178,20 +177,14 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
         const auto samples = viewer.path_samples();
         require(samples == 1, "The scene recording must advance reference accumulation once.");
 
-        auto *list = device.try_begin_frame();
+        auto* list = device.try_begin_frame();
         require(list, "A following composition-only submission must have its own free slot.");
         const renderer::OverlayTriangle triangle{{DirectX::XMFLOAT2{-1, 1}, {0, 1}, {-1, 0}}, 0xff0000ff};
         viewer.record_preview_overlay(nullptr, std::span(&triangle, 1));
         const D3D12_TEXTURE_COPY_LOCATION source{
-                .pResource = preview.resource,
-                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                .SubresourceIndex = 0
-                };
+            .pResource = preview.resource, .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
         const D3D12_TEXTURE_COPY_LOCATION destination{
-                .pResource = copied.Get(),
-                .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
-                .SubresourceIndex = 0
-                };
+            .pResource = copied.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
         const D3D12_BOX region{0, 0, 0, 48, 40, 1};
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, &region);
         device.submit(false, false);
@@ -209,7 +202,7 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     const auto cropped = device.read_rgba(*copied.Get(), D3D12_RESOURCE_STATE_COPY_DEST);
     const auto triangle_pixel = (4 * 48 + 4) * 4;
     require(cropped.size() == 48 * 40 * 4 && cropped[triangle_pixel] == 255 && cropped[triangle_pixel + 1] == 0 &&
-            cropped[triangle_pixel + 2] == 0 && cropped[triangle_pixel + 3] == 255,
+                cropped[triangle_pixel + 2] == 0 && cropped[triangle_pixel + 3] == 255,
             "A composition-only list must be able to consume the previous preview across resize.");
     require(device.submission_complete(scene_submission), "Readback must observe completion of previously queued scene work.");
     viewer.draw(cornell.camera, frame);
@@ -225,13 +218,12 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
         device.begin();
         viewer.record_preview_overlay(nullptr);
         device.submit(false, false);
-        require(viewer.capture() == expected_preview,
-                "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
+        require(viewer.capture() == expected_preview, "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
     }
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -248,7 +240,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         run(argv[1], warp, validate);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

@@ -8,7 +8,7 @@
 namespace {
 using namespace tajs;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
@@ -17,7 +17,7 @@ void require(bool condition, const char *message) {
 constexpr unsigned width = 99;
 constexpr unsigned height = 67;
 
-void verify_reflections(renderer::Renderer &renderer) {
+void verify_reflections(renderer::Renderer& renderer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
     document.sun.illuminance = 0;
@@ -42,8 +42,8 @@ void verify_reflections(renderer::Renderer &renderer) {
     frame.ambient_occlusion = false;
     const auto capture = [&] {
         renderer.draw(document.camera, frame);
-        const auto data = renderer.capture();
-        const auto *pixel = data.data() + ((height / 2) * width + width / 2) * 4;
+        const auto  data = renderer.capture();
+        const auto* pixel = data.data() + ((height / 2) * width + width / 2) * 4;
         return std::array{unsigned(pixel[0]), unsigned(pixel[1]), unsigned(pixel[2])};
     };
     const auto screen = capture();
@@ -56,9 +56,9 @@ void verify_reflections(renderer::Renderer &renderer) {
     require(capture()[0] < 5, "Deleting the emitter should invalidate its world reflection.");
 }
 
-void verify_temporal(renderer::Renderer &renderer) {
+void verify_temporal(renderer::Renderer& renderer) {
     const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
-    auto document = scene::evaluate_world(level.document, level.assets);
+    auto       document = scene::evaluate_world(level.document, level.assets);
     require(document.sections.size() == 7 && document.local_lights.size() == 2,
             "Opening the Lab project must resolve the Cornell startup Level.");
     test::publish(renderer, document, false);
@@ -73,8 +73,8 @@ void verify_temporal(renderer::Renderer &renderer) {
     require(!renderer.temporal_pending(), "A stationary camera should settle after eight frames.");
     require(initial != renderer.capture(), "Settling must change the jittered edge samples.");
     const auto linear = renderer.capture_linear();
-    require(linear.width == width && linear.height == height &&
-                linear.pixels.size() == 4 * width * height, "Temporal history should provide linear HDR at viewport size.");
+    require(linear.width == width && linear.height == height && linear.pixels.size() == 4 * width * height,
+            "Temporal history should provide linear HDR at viewport size.");
 
     document.sections.front().material.emission = {80, 30, 8};
     test::publish(renderer, document, false);
@@ -85,8 +85,7 @@ void verify_temporal(renderer::Renderer &renderer) {
     renderer.draw(document.camera, frame);
     frame.temporal_antialiasing = true;
     renderer.draw(document.camera, frame);
-    require(first_after_edit == renderer.capture_linear().pixels,
-            "The first frame after an edit must match a fresh temporal history.");
+    require(first_after_edit == renderer.capture_linear().pixels, "The first frame after an edit must match a fresh temporal history.");
 
     document.camera.position.x += 0.15f;
     renderer.draw(document.camera, frame);
@@ -96,10 +95,10 @@ void verify_temporal(renderer::Renderer &renderer) {
     require(!renderer.temporal_pending(), "Disabling TAA should stop settling.");
 }
 
-void verify_provider_fallback(renderer::Renderer &renderer) {
+void verify_provider_fallback(renderer::Renderer& renderer) {
     using namespace renderer;
-    auto document = test::world();
-    auto &box = document.sections.emplace_back(test::section(1));
+    auto  document = test::world();
+    auto& box = document.sections.emplace_back(test::section(1));
     test::set_scale(box, {2, 2, 2});
     document.camera.position = {0, 0, -5};
     test::publish(renderer, document, false);
@@ -116,8 +115,7 @@ void verify_provider_fallback(renderer::Renderer &renderer) {
 
     options.output = Output::PathReference;
     renderer.draw(document.camera, options);
-    require(!renderer.frame_plan().available() && renderer.frame_plan().output_producer.fallback ==
-                FrameFallback::RaySceneUnavailable,
+    require(!renderer.frame_plan().available() && renderer.frame_plan().output_producer.fallback == FrameFallback::RaySceneUnavailable,
             "The reference preview must report unavailable ray data.");
     const auto cleared = renderer.capture();
     for (std::size_t index = 4; index < cleared.size(); ++index) {
@@ -130,11 +128,11 @@ void verify_provider_fallback(renderer::Renderer &renderer) {
             "Publishing the requested ray scene must make the reference preview available.");
 }
 
-void verify_selection_overlay(renderer::Renderer &renderer) {
+void verify_selection_overlay(renderer::Renderer& renderer) {
     using namespace renderer;
     auto document = test::world();
     document.camera.position = {0, 0, -5};
-    auto &box = document.sections.emplace_back(test::section(1));
+    auto& box = document.sections.emplace_back(test::section(1));
     test::set_scale(box, {2, 2, 2});
     const auto selection = test::bounds(box);
     test::publish(renderer, document, true);
@@ -156,7 +154,7 @@ void verify_selection_overlay(renderer::Renderer &renderer) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -168,7 +166,7 @@ int wmain(int argc, wchar_t **argv) {
             warp &= option != L"--hardware";
             validate |= option == L"--validate";
         }
-        graphics::Device device(nullptr, warp, validate);
+        graphics::Device   device(nullptr, warp, validate);
         renderer::Renderer renderer(device, argv[1]);
         renderer.resize(width, height);
         verify_reflections(renderer);
@@ -176,7 +174,7 @@ int wmain(int argc, wchar_t **argv) {
         verify_provider_fallback(renderer);
         verify_selection_overlay(renderer);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

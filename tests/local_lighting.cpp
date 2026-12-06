@@ -16,13 +16,13 @@
 namespace {
 using namespace tajs;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
-double linear_sum(const platform::LinearImage &image) {
+double linear_sum(const platform::LinearImage& image) {
     double sum = 0;
     for (std::size_t i = 0; i < image.pixels.size(); i += 4) {
         for (unsigned channel = 0; channel < 3; ++channel) {
@@ -34,17 +34,17 @@ double linear_sum(const platform::LinearImage &image) {
     return sum;
 }
 
-void check_probe_grid_validation(graphics::Device &device) {
+void check_probe_grid_validation(graphics::Device& device) {
     using namespace renderer::frame_layout;
     graphics::DescriptorHeap rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, probe_rtv + 1);
     graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, probe_atlas_srv + 1);
-    renderer::DiffuseProbes probes(device, rtvs, srvs);
-    const scene::Bounds bounds{{-1, -1, -1}, {1, 1, 1}};
+    renderer::DiffuseProbes  probes(device, rtvs, srvs);
+    const scene::Bounds      bounds{{-1, -1, -1}, {1, 1, 1}};
     require(probes.prepare(bounds, 1.0f, 10.0f) && probes.dimensions() == std::array<std::uint32_t, 3>{4, 4, 4},
             "The probe grid must cover the authored box and its padding.");
     probes.finish_update();
 
-    const auto require_invalid = [&](const scene::Bounds &test_bounds, float spacing, float radius) {
+    const auto require_invalid = [&](const scene::Bounds& test_bounds, float spacing, float radius) {
         require(!probes.prepare(test_bounds, spacing, radius), "Invalid probe grids must be rejected before GPU allocation.");
     };
     constexpr auto huge = std::numeric_limits<float>::max();
@@ -54,13 +54,12 @@ void check_probe_grid_validation(graphics::Device &device) {
     require_invalid({{-huge, 0, 0}, {huge, 0, 0}}, 1.0f, 10.0f);
     require_invalid({{-huge, 0, 0}, {-huge, 0, 0}}, huge, 10.0f);
     require_invalid({{huge, 0, 0}, {huge, 0, 0}}, huge, 10.0f);
-    require(!probes.needs_update() && probes.dimensions() == std::array<std::uint32_t, 3>{4, 4, 4} &&
-                probes.origin_spacing().w == 1.0f && probes.radius() == 10.0f,
+    require(!probes.needs_update() && probes.dimensions() == std::array<std::uint32_t, 3>{4, 4, 4} && probes.origin_spacing().w == 1.0f &&
+                probes.radius() == 10.0f,
             "Rejected updates must leave the cached probe grid usable.");
 }
 
-void check_probe_grid_fallback(renderer::Renderer &viewer, const scene::EvaluatedWorld &world,
-                               const scene::RenderSettings &settings) {
+void check_probe_grid_fallback(renderer::Renderer& viewer, const scene::EvaluatedWorld& world, const scene::RenderSettings& settings) {
     using namespace renderer;
     auto frame = frame_options(settings);
     frame.diffuse_probes = true;
@@ -68,35 +67,35 @@ void check_probe_grid_fallback(renderer::Renderer &viewer, const scene::Evaluate
     frame.probe_spacing = std::numeric_limits<float>::quiet_NaN();
     test::publish(viewer, world, true);
     viewer.draw(world.camera, frame);
-    const auto &lighting = viewer.frame_plan();
+    const auto& lighting = viewer.frame_plan();
     require(lighting.available() && lighting.executes(Stage::Lighting) && !lighting.executes(Stage::Probes) &&
                 lighting.visibility.effective == FrameProvider::RayTracedShadows &&
-                lighting.diffuse == ProviderChoice{FrameProvider::DiffuseProbes, FrameProvider::EnvironmentDiffuse,
-                                                   FrameFallback::InvalidProbeGrid},
+                lighting.diffuse ==
+                    ProviderChoice{FrameProvider::DiffuseProbes, FrameProvider::EnvironmentDiffuse, FrameFallback::InvalidProbeGrid},
             "Invalid probe settings must fall back to environment diffuse without disabling ray shadows.");
 
     frame.output = Output::ProbeDiffuse;
     viewer.draw(world.camera, frame);
-    const auto &diagnostic = viewer.frame_plan();
+    const auto& diagnostic = viewer.frame_plan();
     require(!diagnostic.available() && diagnostic.executes(Stage::Preview) && !diagnostic.executes(Stage::Probes) &&
                 diagnostic.output_producer.fallback == FrameFallback::InvalidProbeGrid,
             "The standalone probe view must present an unavailable preview for invalid grids.");
 
     frame.probe_spacing = 1.25f;
     viewer.draw(world.camera, frame);
-    const auto &recovered = viewer.frame_plan();
+    const auto& recovered = viewer.frame_plan();
     require(recovered.available() && recovered.executes(Stage::Probes),
             "A valid probe frame must succeed on the same device after an invalid one.");
 }
 
-void check_local_shadow_budget(graphics::Device &device) {
+void check_local_shadow_budget(graphics::Device& device) {
     std::vector<renderer::AnalyticLight> lights(7);
-    for (auto &light : lights) {
+    for (auto& light : lights) {
         light.range = 10;
         light.kind = 1;
         light.shadows = 1;
     }
-    auto &spot = lights.back();
+    auto& spot = lights.back();
     spot.kind = 2;
     spot.direction = {0, 0, 1};
     spot.outer_cosine = 0.8f;
@@ -111,7 +110,7 @@ void check_local_shadow_budget(graphics::Device &device) {
     renderer::LocalShadowMaps atlas(device, std::move(grown));
     require(atlas.layers() == 37 && atlas.resource().GetDesc().DepthOrArraySize == atlas.layers(),
             "The shadow resource must be sized to the published layers.");
-    auto &list = device.begin();
+    auto& list = device.begin();
     atlas.begin_depth(list);
     list.ClearDepthStencilView(atlas.dsv(36), D3D12_CLEAR_FLAG_DEPTH, 1.0f, 0, 0, nullptr);
     atlas.end_depth(list);
@@ -122,14 +121,14 @@ void check_local_shadow_budget(graphics::Device &device) {
             "Removing all shadow lights must release the large atlas and leave a valid empty view.");
 }
 
-void check_nonblocking_submissions(graphics::Device &device) {
-    graphics::CommandQueue queue(device.native());
+void check_nonblocking_submissions(graphics::Device& device) {
+    graphics::CommandQueue              queue(device.native());
     Microsoft::WRL::ComPtr<ID3D12Fence> gate;
     graphics::check(device.native().CreateFence(0, D3D12_FENCE_FLAG_NONE, IID_PPV_ARGS(&gate)), "Create test fence");
     graphics::check(queue.native().Wait(gate.Get(), 1), "Hold test GPU submissions");
     std::promise<void> queued;
-    auto completion = queued.get_future();
-    std::jthread submitter([&] {
+    auto               completion = queued.get_future();
+    std::jthread       submitter([&] {
         try {
             for (unsigned i = 0; i < graphics::CommandQueue::slot_count; ++i) {
                 queue.begin();
@@ -141,7 +140,7 @@ void check_nonblocking_submissions(graphics::Device &device) {
             queued.set_exception(std::current_exception());
         }
     });
-    const auto status = completion.wait_for(std::chrono::seconds(3));
+    const auto         status = completion.wait_for(std::chrono::seconds(3));
     graphics::check(gate->Signal(1), "Release test GPU submissions");
     submitter.join();
     queue.wait_idle();
@@ -150,11 +149,10 @@ void check_nonblocking_submissions(graphics::Device &device) {
     require(status == std::future_status::ready, "All free ring slots should submit while the GPU is gated.");
 }
 
-void check_submission_ring(renderer::Renderer &viewer, scene::EvaluatedWorld document,
-                           const scene::RenderSettings &settings) {
+void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld document, const scene::RenderSettings& settings) {
     constexpr unsigned width = 64;
     constexpr unsigned height = 48;
-    auto frame = renderer::frame_options(settings);
+    auto               frame = renderer::frame_options(settings);
     frame.output = renderer::Output::PathReference;
     frame.reference_bounces = 2;
     frame.reference_samples = graphics::CommandQueue::slot_count + 2;
@@ -176,23 +174,24 @@ void check_submission_ring(renderer::Renderer &viewer, scene::EvaluatedWorld doc
     require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
 
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-    for (auto &light : document.local_lights) light.properties.intensity = 0;
+    for (auto& light : document.local_lights)
+        light.properties.intensity = 0;
     test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
     viewer.resize(width / 2, height / 2);
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
     const auto republished = capture();
-    require(republished.width == width / 2 && republished.height == height / 2 &&
-                viewer.path_samples() == 1 && linear_sum(republished) < linear_sum(queued) / 4,
+    require(republished.width == width / 2 && republished.height == height / 2 && viewer.path_samples() == 1 &&
+                linear_sum(republished) < linear_sum(queued) / 4,
             "Scene publication and resize must safely retire queued work and capture the new frame.");
 }
 
-void check_placement_shadows(renderer::Renderer &viewer, const scene::EvaluatedWorld &document,
-                             const scene::RenderSettings &settings) {
-    const auto &casting = document;
-    auto noncasting = casting;
-    for (auto &section : noncasting.sections) section.casts_shadows = false;
+void check_placement_shadows(renderer::Renderer& viewer, const scene::EvaluatedWorld& document, const scene::RenderSettings& settings) {
+    const auto& casting = document;
+    auto        noncasting = casting;
+    for (auto& section : noncasting.sections)
+        section.casts_shadows = false;
 
     auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
@@ -202,8 +201,8 @@ void check_placement_shadows(renderer::Renderer &viewer, const scene::EvaluatedW
         viewer.draw(casting.camera, frame);
         const auto shadowed = linear_sum(viewer.capture_linear());
         const auto update = viewer.set_world(noncasting, true);
-        require(!update.mesh_uploads && !update.ray_blas_uploaded && !update.ray_tlas_rebuilt &&
-                !update.ray_tlas_refitted && !update.instance_bytes,
+        require(!update.mesh_uploads && !update.ray_blas_uploaded && !update.ray_tlas_rebuilt && !update.ray_tlas_refitted &&
+                    !update.instance_bytes,
                 "Changing caster flags should not republish mesh geometry or refit the TLAS.");
         viewer.draw(noncasting.camera, frame);
         require(linear_sum(viewer.capture_linear()) > shadowed * 1.005,
@@ -225,7 +224,7 @@ void check_placement_shadows(renderer::Renderer &viewer, const scene::EvaluatedW
     viewer.set_world(casting, true);
     viewer.draw(casting.camera, frame);
     require(std::ranges::any_of(noncasting_ids, [](scene::EntityId id) { return id != 0; }) &&
-            viewer.capture_surface_ids().pixels == noncasting_ids,
+                viewer.capture_surface_ids().pixels == noncasting_ids,
             "Noncasting placements should still appear in camera surface passes.");
 
     frame.output = renderer::Output::Occlusion;
@@ -250,12 +249,11 @@ void check_placement_shadows(renderer::Renderer &viewer, const scene::EvaluatedW
             "Path Reference direct lighting should skip noncasting placements for shadow queries.");
 }
 
-void run(const std::filesystem::path &assets, bool warp, bool validate) {
-    const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
-    const auto doc = scene::evaluate_world(level.document, level.assets);
-    const auto &settings = level.document.render_settings;
-    require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0,
-            "Cornell fixture must exercise both local light kinds.");
+void run(const std::filesystem::path& assets, bool warp, bool validate) {
+    const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
+    const auto  doc = scene::evaluate_world(level.document, level.assets);
+    const auto& settings = level.document.render_settings;
+    require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0, "Cornell fixture must exercise both local light kinds.");
 
     graphics::Device device(nullptr, warp, validate);
     check_probe_grid_validation(device);
@@ -265,7 +263,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     renderer.resize(160, 120);
     auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
-    const auto capture = [&](const scene::EvaluatedWorld &scene, renderer::Technique technique) {
+    const auto capture = [&](const scene::EvaluatedWorld& scene, renderer::Technique technique) {
         frame.technique = technique;
         test::publish(renderer, scene, technique == renderer::Technique::RayTraced);
         renderer.draw(scene.camera, frame);
@@ -273,9 +271,11 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     };
 
     auto unlit = doc;
-    for (auto &light : unlit.local_lights) light.properties.intensity = 0;
+    for (auto& light : unlit.local_lights)
+        light.properties.intensity = 0;
     auto no_shadows = doc;
-    for (auto &light : no_shadows.local_lights) light.properties.shadows = false;
+    for (auto& light : no_shadows.local_lights)
+        light.properties.shadows = false;
 
     for (const auto technique : {renderer::Technique::Hard, renderer::Technique::RayTraced}) {
         const auto dark = capture(unlit, technique);
@@ -306,7 +306,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -320,7 +320,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         run(argv[1], warp, validate);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

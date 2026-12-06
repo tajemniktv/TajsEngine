@@ -14,29 +14,27 @@ namespace {
 using namespace DirectX;
 using namespace tajs::scene;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
-void near(XMFLOAT3 actual, XMFLOAT3 expected, const char *message) {
+void near(XMFLOAT3 actual, XMFLOAT3 expected, const char* message) {
     const float distance = XMVectorGetX(XMVector3Length(XMLoadFloat3(&actual) - XMLoadFloat3(&expected)));
     require(distance < 0.0001f, message);
 }
 
-void near_matrix(FXMMATRIX actual, CXMMATRIX expected, const char *message) {
+void near_matrix(FXMMATRIX actual, CXMMATRIX expected, const char* message) {
     for (unsigned row = 0; row < 4; ++row) {
         require(XMVector4NearEqual(actual.r[row], expected.r[row], XMVectorReplicate(0.0001f)), message);
     }
 }
 
-void set_basis(SceneObject &object, FXMMATRIX matrix) {
-    XMStoreFloat4x4(&object.local_basis, matrix);
-}
+void set_basis(SceneObject& object, FXMMATRIX matrix) { XMStoreFloat4x4(&object.local_basis, matrix); }
 
-SceneObject &add(LevelDocument &document, XMFLOAT3 position, EntityId parent = 0) {
-    auto &object = document.objects.emplace_back();
+SceneObject& add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
+    auto& object = document.objects.emplace_back();
     object.id = allocate_entity_id(document);
     object.position = position;
     object.parent = parent;
@@ -47,8 +45,8 @@ void verify_primitive_reuse() {
     using namespace tajs::assets;
     const auto verify = [](auto change_geometry) {
         AssetDatabase database;
-        const auto original = ensure_primitive_asset(database, PrimitiveKind::Box);
-        auto asset = *database.find(original)->get<StaticMeshAsset>();
+        const auto    original = ensure_primitive_asset(database, PrimitiveKind::Box);
+        auto          asset = *database.find(original)->get<StaticMeshAsset>();
         asset.primitives.front().mesh = std::make_shared<MeshAsset>(*asset.primitives.front().mesh);
         database.replace(original, asset);
         require(ensure_primitive_asset(database, PrimitiveKind::Box) == original,
@@ -61,25 +59,25 @@ void verify_primitive_reuse() {
         require(ensure_primitive_asset(database, PrimitiveKind::Box) != original,
                 "A mesh with different bounds or texture-coordinate metadata cannot stand in for a built-in Box.");
     };
-    verify([](MeshAsset &mesh) { mesh.min.x = -1.0f; });
-    verify([](MeshAsset &mesh) { mesh.texcoord_mask = 0; });
+    verify([](MeshAsset& mesh) { mesh.min.x = -1.0f; });
+    verify([](MeshAsset& mesh) { mesh.texcoord_mask = 0; });
 }
 
 void verify_publication() {
     using namespace tajs::renderer;
     LevelDocument document;
-    auto &group = add(document, {10, 20, 30});
-    const auto group_id = group.id;
+    auto&         group = add(document, {10, 20, 30});
+    const auto    group_id = group.id;
     set_basis(group, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
 
     tajs::assets::AssetDatabase assets;
-    auto &box = add(document, {2, 1, -1}, group_id);
+    auto&                       box = add(document, {2, 1, -1}, group_id);
     box.components.static_mesh = StaticMeshComponent{
         .mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box),
         .scale = {1, 2, 4},
     };
     const auto box_id = box.id;
-    auto &spot = add(document, {0, 1, 0}, box_id);
+    auto&      spot = add(document, {0, 1, 0}, box_id);
     const auto spotlight_id = spot.id;
     spot.components.light = LightComponent{.kind = LightKind::Spot};
     spot.components.light->properties.direction = {0, 0, 1};
@@ -111,7 +109,7 @@ void verify_publication() {
     bool cycle_rejected = false;
     try {
         reparent(document, other_id, spotlight_id);
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument&) {
         cycle_rejected = true;
     }
     require(cycle_rejected && document.objects.back().parent == 0 && document.objects[1].parent == other_id,
@@ -143,17 +141,16 @@ void verify_level_io() {
     const auto id = tajs::assets::new_asset_id();
     const auto saved = encode_native_level({id, "Tree", 1, document});
     const auto reopened = decode_native_level(saved);
-    require(reopened.id == id && reopened.document.next_entity_id == 43 &&
-                reopened.document.objects.size() == 2 && reopened.document.objects.front().parent == 17,
+    require(reopened.id == id && reopened.document.next_entity_id == 43 && reopened.document.objects.size() == 2 &&
+                reopened.document.objects.front().parent == 17,
             "The serialized hierarchy must retain transform-only entities and its ID allocator.");
-    near_matrix(SceneTransforms(reopened.document).world(0), transforms.world(0),
-                "Hierarchy transforms must survive save and reopen.");
+    near_matrix(SceneTransforms(reopened.document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
 
     const auto reject = [&](LevelDocument invalid) {
         bool rejected = false;
         try {
             static_cast<void>(encode_native_level({id, "Invalid", 1, std::move(invalid)}));
-        } catch (const std::exception &) {
+        } catch (const std::exception&) {
             rejected = true;
         }
         require(rejected, "Malformed hierarchy accepted.");
@@ -174,12 +171,12 @@ void verify_level_io() {
 
 void verify_transform_authoring() {
     LevelDocument document;
-    const auto parent = add(document, {10, 1, 0}).id;
-    const auto child = add(document, {1, 1, 0}, parent).id;
+    const auto    parent = add(document, {10, 1, 0}).id;
+    const auto    child = add(document, {1, 1, 0}, parent).id;
     add(document, {0, 0, 2}, child);
 
     require(apply_property_edit(document, {parent, "transform.scale.x", "2"}) &&
-            apply_property_edit(document, {parent, "transform.rotation.z", "90"}),
+                apply_property_edit(document, {parent, "transform.rotation.z", "90"}),
             "Authoring must expose independent local rotation and scale.");
     auto transforms = SceneTransforms(document);
     near(transforms.position(1), {9, 3, 0}, "Children inherit the full entity rotation and scale.");
@@ -209,7 +206,7 @@ void verify_transform_authoring() {
     transforms = SceneTransforms(document);
     near(transforms.position(2), {6, 3, 0}, "World-axis scaling must convert through the nonuniform parent.");
 
-    auto &grandchild = document.objects.back();
+    auto& grandchild = document.objects.back();
     set_basis(grandchild, XMMatrixSet(2, 0, 0, 0, 1, 3, 0, 0, .5f, .75f, -4, 0, 0, 0, 0, 1));
     const auto shear = XMLoadFloat4x4(&grandchild.local_basis);
     near(local_transform_values(grandchild).scale, {2, 3, -4}, "Mirrored shear must retain a signed scale.");
@@ -217,10 +214,10 @@ void verify_transform_authoring() {
     near_matrix(XMLoadFloat4x4(&grandchild.local_basis), shear * XMMatrixRotationZ(XM_PIDIV2),
                 "Editing rotation must retain the affine shear and reflection.");
     const auto valid = grandchild.local_basis;
-    bool rejected = false;
+    bool       rejected = false;
     try {
         static_cast<void>(apply_property_edit(document, {grandchild.id, "transform.scale.z", "0"}));
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument&) {
         rejected = true;
     }
     require(rejected, "Zero scale must be rejected before the graph becomes singular.");
@@ -232,7 +229,7 @@ void verify_transform_authoring() {
 }
 
 void verify_depth() {
-    LevelDocument document;
+    LevelDocument      document;
     constexpr unsigned depth = 8192;
     for (unsigned row = 0; row < depth; ++row) {
         add(document, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
@@ -250,7 +247,7 @@ int main() {
         verify_transform_authoring();
         verify_depth();
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

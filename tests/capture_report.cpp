@@ -13,7 +13,7 @@
 #include <utility>
 
 namespace {
-void verify_png_in_mta(const std::filesystem::path &target) {
+void verify_png_in_mta(const std::filesystem::path& target) {
     if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
         throw std::runtime_error("Could not initialize the capture test's multithreaded COM apartment.");
     }
@@ -23,21 +23,21 @@ void verify_png_in_mta(const std::filesystem::path &target) {
 
     const std::vector<std::uint8_t> pixel{23, 71, 119, 255};
     tajs::platform::write_png(target, 1, 1, pixel);
-    APTTYPE apartment{};
+    APTTYPE          apartment{};
     APTTYPEQUALIFIER qualifier{};
     if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || apartment != APTTYPE_MTA) {
         throw std::runtime_error("PNG export must leave the caller's COM apartment active.");
     }
-    std::ifstream input(target, std::ios::binary);
+    std::ifstream                   input(target, std::ios::binary);
     const std::vector<std::uint8_t> encoded(std::istreambuf_iterator<char>(input), {});
-    const auto decoded = tajs::platform::decode_texture_image(encoded);
+    const auto                      decoded = tajs::platform::decode_texture_image(encoded);
     if (decoded.width != 1 || decoded.height != 1 || decoded.pixels != pixel) {
         throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
     }
 }
 }
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     using namespace tajs;
     using namespace renderer;
     try {
@@ -46,24 +46,26 @@ int wmain(int argc, wchar_t **argv) {
         }
         const std::filesystem::path assets = argv[1];
         const std::filesystem::path output = argv[2];
-        const auto report = capture::capture_batch({
-            .input = test::lab_level("Fixture.tlevel"),
-            .capture_directory = output,
-            .warp = true,
-            .gpu_frustum_culling = false,
-            .linear_capture = true,
-            .publish_ray_scene = false,
-            .width = 32,
-            .height = 24,
-            .output = Output::Lighting,
-            .technique = Technique::RayTraced,
-        }, assets);
+        const auto                  report = capture::capture_batch(
+            {
+                .input = test::lab_level("Fixture.tlevel"),
+                .capture_directory = output,
+                .warp = true,
+                .gpu_frustum_culling = false,
+                .linear_capture = true,
+                .publish_ray_scene = false,
+                .width = 32,
+                .height = 24,
+                .output = Output::Lighting,
+                .technique = Technique::RayTraced,
+            },
+            assets);
         if (report.scenes.size() != 1 || report.scenes.front().captures.size() != 1) {
             throw std::runtime_error("Expected one captured frame for the shadow fixture.");
         }
-        const auto &frame = report.scenes.front().captures.front();
-        if (frame.plan.visibility != ProviderChoice{FrameProvider::RayTracedShadows, FrameProvider::HardShadows,
-                                                    FrameFallback::RaySceneUnavailable} ||
+        const auto& frame = report.scenes.front().captures.front();
+        if (frame.plan.visibility !=
+                ProviderChoice{FrameProvider::RayTracedShadows, FrameProvider::HardShadows, FrameFallback::RaySceneUnavailable} ||
             !frame.plan.executes(Stage::Shadow) || !frame.plan.executes(Stage::Visibility)) {
             throw std::runtime_error("The capture must report its executed raster fallback.");
         }
@@ -81,7 +83,7 @@ int wmain(int argc, wchar_t **argv) {
         const auto require_invalid_png = [&](unsigned width, unsigned height, std::vector<std::uint8_t> rgba) {
             try {
                 platform::write_png(frame.display, width, height, std::move(rgba));
-            } catch (const std::invalid_argument &) {
+            } catch (const std::invalid_argument&) {
                 if (display_contents() != original_png) {
                     throw std::runtime_error("An invalid PNG write changed the existing capture.");
                 }
@@ -96,7 +98,7 @@ int wmain(int argc, wchar_t **argv) {
         json.exceptions(std::ios::failbit | std::ios::badbit);
         capture::write_capture_report(json, report);
         json.close();
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

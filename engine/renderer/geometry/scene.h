@@ -6,25 +6,23 @@
 
 #include <array>
 
-namespace tajs::renderer
-    {
-    using Vertex = assets::MeshVertex;
+namespace tajs::renderer {
+using Vertex = assets::MeshVertex;
 
-    // Input-assembler data. Keep these fields synchronized with raster-surface.slang.
-    struct InstanceData
-        {
-        std::array <DirectX::XMFLOAT3, 3> axes{};
-        std::array <DirectX::XMFLOAT3, 3> normal_axes{};
-        DirectX::XMFLOAT3                 origin{};
-        // Bit 31 stores orientation. Low bits retain the source row through GPU compaction.
-        std::uint32_t                     source_row_orientation = 0;
-        DirectX::XMFLOAT4                 color_opacity{};
-        DirectX::XMFLOAT4                 material_factors{};
-        DirectX::XMFLOAT4                 emission_cutoff{};
-        std::array <std::uint32_t, 5>     textures{};
-        std::uint32_t                     double_sided = 0;
-        GpuMaterialLayers                 layers;
-        };
+// Input-assembler data. Keep these fields synchronized with raster-surface.slang.
+struct InstanceData {
+    std::array<DirectX::XMFLOAT3, 3> axes{};
+    std::array<DirectX::XMFLOAT3, 3> normal_axes{};
+    DirectX::XMFLOAT3                origin{};
+    // Bit 31 stores orientation. Low bits retain the source row through GPU compaction.
+    std::uint32_t                source_row_orientation = 0;
+    DirectX::XMFLOAT4            color_opacity{};
+    DirectX::XMFLOAT4            material_factors{};
+    DirectX::XMFLOAT4            emission_cutoff{};
+    std::array<std::uint32_t, 5> textures{};
+    std::uint32_t                double_sided = 0;
+    GpuMaterialLayers            layers;
+};
 
-    using SceneInstance = scene::EvaluatedStaticMeshSection;
-    } // namespace tajs::renderer
+using SceneInstance = scene::EvaluatedStaticMeshSection;
+} // namespace tajs::renderer

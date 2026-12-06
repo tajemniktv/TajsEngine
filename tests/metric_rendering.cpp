@@ -9,7 +9,7 @@
 namespace {
 using namespace tajs;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
@@ -18,16 +18,16 @@ void require(bool condition, const char *message) {
 constexpr unsigned width = 81;
 constexpr unsigned height = 61;
 
-std::span<const float> center_rgb(const platform::LinearImage &image) {
+std::span<const float> center_rgb(const platform::LinearImage& image) {
     return std::span(image.pixels).subspan(((height / 2) * width + width / 2) * 4, 3);
 }
 
-float luminance(const platform::LinearImage &image) {
+float luminance(const platform::LinearImage& image) {
     const auto color = center_rgb(image);
     return 0.2126f * color[0] + 0.7152f * color[1] + 0.0722f * color[2];
 }
 
-void verify_photometry(renderer::Renderer &renderer) {
+void verify_photometry(renderer::Renderer& renderer) {
     auto scene = test::world();
     scene.camera.position = {0, 0, -6};
     scene.sun.direction_to_light = {0, 0, -1};
@@ -72,21 +72,19 @@ void verify_photometry(renderer::Renderer &renderer) {
 
     scene.local_lights.back().properties.color = {1, 0, 0};
     const auto red = capture() - dark;
-    require(std::abs(red / at_four_meters - 1.0f) < 0.02f,
-            "Tinting a point light must preserve the authored photometric luminance.");
+    require(std::abs(red / at_four_meters - 1.0f) < 0.02f, "Tinting a point light must preserve the authored photometric luminance.");
 
     scene.local_lights.pop_back();
     scene.sun.illuminance = 100'000;
     scene.sections.front().material.metallic = 1;
     scene.sections.front().material.roughness = 0.05f;
     const auto daylight = capture();
-    require(std::isfinite(daylight) && daylight > 65504,
-            "A bright mirror highlight should survive the FP32 lighting capture.");
+    require(std::isfinite(daylight) && daylight > 65504, "A bright mirror highlight should survive the FP32 lighting capture.");
     frame.exposure_ev = -24;
     require(capture() == daylight, "Exposure compensation must leave the scene-linear capture unchanged.");
 }
 
-void verify_metric_camera(renderer::Renderer &renderer) {
+void verify_metric_camera(renderer::Renderer& renderer) {
     auto scene = test::world();
     scene.camera.position = {};
     scene.camera.near_distance_m = 0.001f;
@@ -111,13 +109,14 @@ void verify_metric_camera(renderer::Renderer &renderer) {
     require(center() > 10, "Geometry two kilometers away should render inside the authored clip planes.");
 }
 
-void verify_probes(renderer::Renderer &renderer) {
+void verify_probes(renderer::Renderer& renderer) {
     const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
-    auto scene = scene::evaluate_world(level.document, level.assets);
-    for (auto &object : scene.sections) {
+    auto       scene = scene::evaluate_world(level.document, level.assets);
+    for (auto& object : scene.sections) {
         object.transform._41 += 50.0f;
     }
-    for (auto &light : scene.local_lights) light.position.x += 50.0f;
+    for (auto& light : scene.local_lights)
+        light.position.x += 50.0f;
     scene.camera.position.x += 50.0f;
     test::publish(renderer, scene, true);
     auto frame = renderer::frame_options(level.document.render_settings);
@@ -125,20 +124,18 @@ void verify_probes(renderer::Renderer &renderer) {
     frame.probe_strength = 0;
     renderer.draw(scene.camera, frame);
     const auto disabled = renderer.capture();
-    require(disabled[((height / 2) * width + width / 2) * 4] < 5,
-            "Zero-strength diffuse probes should publish black diffuse radiance.");
+    require(disabled[((height / 2) * width + width / 2) * 4] < 5, "Zero-strength diffuse probes should publish black diffuse radiance.");
     frame.probe_strength = 1;
     renderer.draw(scene.camera, frame);
     const auto lit = renderer.capture();
     require(lit != disabled, "The world probes should contribute diffuse lighting to the Lab.");
     renderer.draw(scene.camera, frame);
     require(lit == renderer.capture(), "A static probe cache should reproduce the same image.");
-    require(renderer.timings().stage(renderer::Stage::Probes) == 0,
-            "A static probe update should be skipped after publication.");
+    require(renderer.timings().stage(renderer::Stage::Probes) == 0, "A static probe update should be skipped after publication.");
     require(renderer.timings().stage(renderer::Stage::Shadow) == 0,
             "Unchanged light transforms and casters should reuse their shadow maps.");
 
-    for (auto &object : scene.sections) {
+    for (auto& object : scene.sections) {
         object.material.emission = {80, 11, 3};
     }
     test::publish(renderer, scene, true);
@@ -150,7 +147,7 @@ void verify_probes(renderer::Renderer &renderer) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -162,14 +159,14 @@ int wmain(int argc, wchar_t **argv) {
             warp &= option != L"--hardware";
             validate |= option == L"--validate";
         }
-        graphics::Device device(nullptr, warp, validate);
+        graphics::Device   device(nullptr, warp, validate);
         renderer::Renderer renderer(device, argv[1]);
         renderer.resize(width, height);
         verify_photometry(renderer);
         verify_metric_camera(renderer);
         verify_probes(renderer);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

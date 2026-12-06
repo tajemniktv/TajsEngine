@@ -16,11 +16,9 @@ using tajs::assets::GltfAsset;
 using tajs::assets::TextureAddress;
 using Bytes = std::vector<std::uint8_t>;
 
-constexpr std::array<std::uint8_t, 67> png{
-    137, 80, 78, 71, 13, 10, 26, 10, 0, 0, 0, 13, 73, 72, 68, 82, 0, 0, 0, 1, 0, 0, 0, 1,
-    8, 6, 0, 0, 0, 31, 21, 196, 137, 0, 0, 0, 10, 73, 68, 65, 84, 120, 156, 99, 0, 1, 0, 0, 5,
-    0, 1, 13, 10, 45, 180, 0, 0, 0, 0, 73, 69, 78, 68, 174, 66, 96, 130
-};
+constexpr std::array<std::uint8_t, 67> png{137, 80, 78, 71, 13, 10, 26, 10, 0,   0,   0, 13, 73, 72, 68, 82, 0,  0,   0,   1,   0,  0, 0,
+                                           1,   8,  6,  0,  0,  0,  31, 21, 196, 137, 0, 0,  0,  10, 73, 68, 65, 84,  120, 156, 99, 0, 1,
+                                           0,   0,  5,  0,  1,  13, 10, 45, 180, 0,   0, 0,  0,  73, 69, 78, 68, 174, 66,  96,  130};
 
 constexpr std::string_view fixture = R"({
     "asset": {"version": "2.0"},
@@ -80,14 +78,11 @@ void require(bool condition, std::string_view message) {
     }
 }
 
-bool near(float value, float expected) {
-    return std::abs(value - expected) <= 0.0001f;
-}
+bool near(float value, float expected) { return std::abs(value - expected) <= 0.0001f; }
 
-template <class T, std::size_t size>
-void append(Bytes &target, const std::array<T, size> &values) {
-    const auto bytes = std::as_bytes(std::span(values));
-    const auto *begin = reinterpret_cast<const std::uint8_t *>(bytes.data());
+template <class T, std::size_t size> void append(Bytes& target, const std::array<T, size>& values) {
+    const auto  bytes = std::as_bytes(std::span(values));
+    const auto* begin = reinterpret_cast<const std::uint8_t*>(bytes.data());
     target.insert(target.end(), begin, begin + bytes.size());
 }
 
@@ -102,24 +97,23 @@ Bytes geometry_bytes() {
     return bytes;
 }
 
-void write(const std::filesystem::path &path, std::span<const std::uint8_t> bytes) {
+void write(const std::filesystem::path& path, std::span<const std::uint8_t> bytes) {
     std::ofstream output(path, std::ios::binary);
-    output.write(reinterpret_cast<const char *>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
+    output.write(reinterpret_cast<const char*>(bytes.data()), static_cast<std::streamsize>(bytes.size()));
     output.close();
     require(output.good(), "could not write importer test fixture");
 }
 
-void write(const std::filesystem::path &path, std::string_view bytes) {
-    write(path, std::span(reinterpret_cast<const std::uint8_t *>(bytes.data()), bytes.size()));
+void write(const std::filesystem::path& path, std::string_view bytes) {
+    write(path, std::span(reinterpret_cast<const std::uint8_t*>(bytes.data()), bytes.size()));
 }
 
 std::string base64(std::span<const std::uint8_t> bytes) {
     constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    std::string result;
+    std::string                result;
     for (std::size_t offset = 0; offset < bytes.size(); offset += 3) {
-        const auto remaining = bytes.size() - offset;
-        const unsigned bits = (unsigned(bytes[offset]) << 16) |
-                              (remaining >= 2 ? unsigned(bytes[offset + 1]) << 8 : 0) |
+        const auto     remaining = bytes.size() - offset;
+        const unsigned bits = (unsigned(bytes[offset]) << 16) | (remaining >= 2 ? unsigned(bytes[offset + 1]) << 8 : 0) |
                               (remaining >= 3 ? bytes[offset + 2] : 0);
         result += alphabet[bits >> 18];
         result += alphabet[(bits >> 12) & 63];
@@ -129,7 +123,7 @@ std::string base64(std::span<const std::uint8_t> bytes) {
     return result;
 }
 
-void replace(std::string &text, std::string_view search, std::string_view value) {
+void replace(std::string& text, std::string_view search, std::string_view value) {
     const auto start = text.find(search);
     require(start != std::string::npos, "test fixture replacement token missing");
     text.replace(start, search.size(), value);
@@ -146,17 +140,15 @@ std::string make_json(std::string_view image, std::string_view buffer, std::stri
 Bytes make_glb() {
     auto geometry = geometry_bytes();
     append(geometry, png);
-    auto json = make_json(
-        R"({"bufferView": 5, "mimeType": "image/png"})",
-        R"({"byteLength": 163})",
-        R"(, {"buffer": 0, "byteOffset": 96, "byteLength": 67})");
+    auto json = make_json(R"({"bufferView": 5, "mimeType": "image/png"})", R"({"byteLength": 163})",
+                          R"(, {"buffer": 0, "byteOffset": 96, "byteLength": 67})");
     while (json.size() % 4) {
         json += ' ';
     }
     while (geometry.size() % 4) {
         geometry.push_back(0);
     }
-    Bytes glb;
+    Bytes      glb;
     const auto size = static_cast<std::uint32_t>(12 + 8 + json.size() + 8 + geometry.size());
     append(glb, std::array<std::uint32_t, 5>{0x46546c67, 2, size, static_cast<std::uint32_t>(json.size()), 0x4e4f534a});
     glb.insert(glb.end(), json.begin(), json.end());
@@ -165,50 +157,50 @@ Bytes make_glb() {
     return glb;
 }
 
-void check_asset(const GltfAsset &asset) {
+void check_asset(const GltfAsset& asset) {
     require(asset.instances.size() == 2 && asset.meshes.size() == 2 && asset.meshes[0] && !asset.meshes[1] &&
-            asset.instances[0].mesh == 0 && asset.instances[1].mesh == 0, "shared geometry or selected glTF scene is incorrect");
-    const auto &first = asset.instances[0];
-    const auto &second = asset.instances[1];
-    require(first.name == "Caf\xc3\xa9" && near(first.transform._11, 2) && near(first.transform._22, 3) &&
-            near(first.transform._33, 4) && near(first.transform._41, 7) && near(first.transform._42, 1) &&
-            near(first.transform._43, -11), "nested glTF transform or UTF-8 name is incorrect");
-    require(second.name == "Mirrored \xf0\x9f\x8c\x83" &&
-            near(second.transform._11, -1) && near(second.transform._41, 2) && near(second.transform._43, 3),
+                asset.instances[0].mesh == 0 && asset.instances[1].mesh == 0,
+            "shared geometry or selected glTF scene is incorrect");
+    const auto& first = asset.instances[0];
+    const auto& second = asset.instances[1];
+    require(first.name == "Caf\xc3\xa9" && near(first.transform._11, 2) && near(first.transform._22, 3) && near(first.transform._33, 4) &&
+                near(first.transform._41, 7) && near(first.transform._42, 1) && near(first.transform._43, -11),
+            "nested glTF transform or UTF-8 name is incorrect");
+    require(second.name == "Mirrored \xf0\x9f\x8c\x83" && near(second.transform._11, -1) && near(second.transform._41, 2) &&
+                near(second.transform._43, 3),
             "mirrored explicit node matrix is incorrect");
 
-    const auto &mesh = *asset.meshes[0];
-    require(mesh.vertices.size() == 3 && mesh.indices == std::vector<std::uint32_t>({0, 1, 2}) &&
-            near(mesh.vertices[1].position.y, 1) && near(mesh.vertices[1].uv1.y, 1) &&
-            near(mesh.vertices[2].position.x, 2) && near(mesh.vertices[2].uv1.x, 1) &&
-            near(mesh.min.z, -1) && near(mesh.max.z, -1) && near(mesh.max.x, 2) &&
-            near(mesh.vertices[0].normal.z, -1) && near(mesh.vertices[0].tangent.x, 1) &&
-            near(mesh.vertices[0].tangent.w, -1), "sparse geometry, LH winding or generated tangent frame is incorrect");
+    const auto& mesh = *asset.meshes[0];
+    require(mesh.vertices.size() == 3 && mesh.indices == std::vector<std::uint32_t>({0, 1, 2}) && near(mesh.vertices[1].position.y, 1) &&
+                near(mesh.vertices[1].uv1.y, 1) && near(mesh.vertices[2].position.x, 2) && near(mesh.vertices[2].uv1.x, 1) &&
+                near(mesh.min.z, -1) && near(mesh.max.z, -1) && near(mesh.max.x, 2) && near(mesh.vertices[0].normal.z, -1) &&
+                near(mesh.vertices[0].tangent.x, 1) && near(mesh.vertices[0].tangent.w, -1),
+            "sparse geometry, LH winding or generated tangent frame is incorrect");
 
-    const auto &surface = *asset.material_sources[0].surface;
+    const auto& surface = *asset.material_sources[0].surface;
     require(near(surface.base_color.y, 0.4f) && near(surface.opacity, 0.9f) && near(surface.alpha_cutoff, 0.4f) &&
-            near(surface.roughness, 0.3f) && near(surface.metallic, 0.8f) && near(surface.emission.x, 2) &&
-            near(surface.normal_scale, 0.75f) && near(surface.occlusion_strength, 0.5f) && surface.double_sided,
+                near(surface.roughness, 0.3f) && near(surface.metallic, 0.8f) && near(surface.emission.x, 2) &&
+                near(surface.normal_scale, 0.75f) && near(surface.occlusion_strength, 0.5f) && surface.double_sided,
             "material factors were not imported");
-    const auto &binding = surface.base_color_texture;
+    const auto& binding = surface.base_color_texture;
     require(binding.image && binding.image->encoded == Bytes(png.begin(), png.end()) && binding.texcoord == 1 &&
-            binding.address_u == TextureAddress::Clamp && binding.address_v == TextureAddress::Mirror &&
-            binding.image == surface.metallic_roughness_texture.image && binding.image == surface.normal_texture.image &&
-            binding.image == surface.occlusion_texture.image && binding.image == surface.emissive_texture.image,
+                binding.address_u == TextureAddress::Clamp && binding.address_v == TextureAddress::Mirror &&
+                binding.image == surface.metallic_roughness_texture.image && binding.image == surface.normal_texture.image &&
+                binding.image == surface.occlusion_texture.image && binding.image == surface.emissive_texture.image,
             "image payload, index reuse, UV set or sampler addressing is incorrect");
 }
 
-void check_rejected(const std::filesystem::path &path, std::string_view error) {
+void check_rejected(const std::filesystem::path& path, std::string_view error) {
     try {
         (void)tajs::assets::load_gltf(path);
-    } catch (const std::runtime_error &failure) {
+    } catch (const std::runtime_error& failure) {
         require(std::string_view(failure.what()).find(error) != std::string_view::npos, failure.what());
         return;
     }
     throw std::runtime_error("invalid glTF fixture unexpectedly loaded");
 }
 
-void check_material_extensions(const std::filesystem::path &directory, std::string extended) {
+void check_material_extensions(const std::filesystem::path& directory, std::string extended) {
     replace(extended, R"("extensionsUsed": ["KHR_materials_emissive_strength"])",
             R"("extensionsUsed": ["KHR_materials_emissive_strength","KHR_materials_ior","KHR_materials_specular",
                 "KHR_materials_clearcoat","KHR_materials_sheen","KHR_materials_transmission","KHR_materials_volume",
@@ -239,18 +231,16 @@ void check_material_extensions(const std::filesystem::path &directory, std::stri
     write(optical_path, extended);
     const auto asset = tajs::assets::load_gltf(optical_path);
     check_asset(asset);
-    const auto &m = *asset.material_sources[0].surface;
-    require(near(m.index_of_refraction, 1.8f) && near(m.specular_factor, 0.5f) && near(m.specular_color.x, 1.5f) &&
-                near(m.coat, 0.9f) && near(m.coat_roughness, 0.2f) && near(m.coat_normal_scale, 0.75f) &&
-                near(m.sheen_color.z, 0.4f) && near(m.sheen_roughness, 0.8f) &&
-                near(m.transmission, 0.45f) && near(m.thickness_m, 0.15f) &&
-                near(m.attenuation_color.y, 0.7f) && near(m.attenuation_distance_m, 0.75f) &&
-                near(m.diffuse_transmission, 0.1f) && near(m.diffuse_transmission_color.x, 0.6f) &&
-                near(m.dispersion, 0.23f), "glTF optical extensions must retain their authored values");
-    for (const auto *map : {&m.specular_texture, &m.specular_color_texture, &m.coat_texture, &m.coat_roughness_texture,
-                           &m.coat_normal_texture, &m.sheen_color_texture, &m.sheen_roughness_texture,
-                           &m.transmission_texture, &m.thickness_texture, &m.diffuse_transmission_texture,
-                           &m.diffuse_transmission_color_texture}) {
+    const auto& m = *asset.material_sources[0].surface;
+    require(near(m.index_of_refraction, 1.8f) && near(m.specular_factor, 0.5f) && near(m.specular_color.x, 1.5f) && near(m.coat, 0.9f) &&
+                near(m.coat_roughness, 0.2f) && near(m.coat_normal_scale, 0.75f) && near(m.sheen_color.z, 0.4f) &&
+                near(m.sheen_roughness, 0.8f) && near(m.transmission, 0.45f) && near(m.thickness_m, 0.15f) &&
+                near(m.attenuation_color.y, 0.7f) && near(m.attenuation_distance_m, 0.75f) && near(m.diffuse_transmission, 0.1f) &&
+                near(m.diffuse_transmission_color.x, 0.6f) && near(m.dispersion, 0.23f),
+            "glTF optical extensions must retain their authored values");
+    for (const auto* map : {&m.specular_texture, &m.specular_color_texture, &m.coat_texture, &m.coat_roughness_texture,
+                            &m.coat_normal_texture, &m.sheen_color_texture, &m.sheen_roughness_texture, &m.transmission_texture,
+                            &m.thickness_texture, &m.diffuse_transmission_texture, &m.diffuse_transmission_color_texture}) {
         require(*map == m.base_color_texture, "extension maps must preserve image sharing, UVs and sampler addressing");
     }
 
@@ -272,7 +262,7 @@ void check_material_extensions(const std::filesystem::path &directory, std::stri
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         require(argc == 2, "expected importer test output directory");
         const std::filesystem::path directory(argv[1]);
@@ -281,13 +271,12 @@ int wmain(int argc, wchar_t **argv) {
         write(directory / L"caf\u00e9 buffer.bin", geometry);
         write(directory / L"caf\u00e9 image.png", png);
 
-        const auto external = make_json(R"({"uri": "caf%C3%A9%20image.png"})",
-                                        R"({"uri": "caf%C3%A9%20buffer.bin", "byteLength": 96})");
+        const auto external = make_json(R"({"uri": "caf%C3%A9%20image.png"})", R"({"uri": "caf%C3%A9%20buffer.bin", "byteLength": 96})");
         write(directory / L"external.gltf", external);
         check_asset(tajs::assets::load_gltf(directory / L"external.gltf"));
 
         const auto inline_json = make_json("{\"uri\":\"data:image/png;base64," + base64(png) + "\"}",
-            "{\"byteLength\":96,\"uri\":\"data:application/octet-stream;base64," + base64(geometry) + "\"}");
+                                           "{\"byteLength\":96,\"uri\":\"data:application/octet-stream;base64," + base64(geometry) + "\"}");
         write(directory / L"inline.gltf", inline_json);
         check_asset(tajs::assets::load_gltf(directory / L"inline.gltf"));
 
@@ -316,7 +305,7 @@ int wmain(int argc, wchar_t **argv) {
         write(directory / L"unsupported.gltf", unsupported);
         check_rejected(directory / L"unsupported.gltf", "Required glTF extension is unsupported");
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

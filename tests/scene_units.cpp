@@ -13,17 +13,16 @@
 namespace {
 using namespace tajs::scene;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
 }
 
-template <typename Test>
-void require_rejection(Test test, const char *message) {
+template <typename Test> void require_rejection(Test test, const char* message) {
     try {
         test();
-    } catch (const std::runtime_error &) {
+    } catch (const std::runtime_error&) {
         return;
     }
     throw std::runtime_error(message);
@@ -36,37 +35,36 @@ void check_distance_units() {
     require(parse_distance_meters("1.25e2 mm") == 0.125f, "Scientific notation supports a suffix.");
     require(parse_distance_meters("3.5") == 3.5f, "Bare distances are in meters.");
     require(format_distance_meters(0.004f) == L"4 mm" && format_distance_meters(-0.125f) == L"-12.5 cm" &&
-            format_distance_meters(3.25f) == L"3.25 m" && format_distance_meters(2400) == L"2.4 km",
+                format_distance_meters(3.25f) == L"3.25 m" && format_distance_meters(2400) == L"2.4 km",
             "Distance formatting selects an appropriate SI unit.");
-    require(format_distance_meters(0.004f, true) == L"0.004 m" &&
-            format_distance_meters(-0.125f, true) == L"-0.125 m" &&
-            format_distance_meters(2400, true) == L"2400 m",
+    require(format_distance_meters(0.004f, true) == L"0.004 m" && format_distance_meters(-0.125f, true) == L"-0.125 m" &&
+                format_distance_meters(2400, true) == L"2400 m",
             "Fixed meter formatting keeps the same unit at both ends of the scale.");
     for (const auto invalid : {"12 px", "1 m/s", "nan m", "1e100 km", "1e-49 mm", "+-1 m", ""}) {
         require_rejection([&] { static_cast<void>(parse_distance_meters(invalid)); }, "Malformed distance was accepted.");
     }
 }
 
-void write_fixture(const std::filesystem::path &path, std::string_view contents) {
+void write_fixture(const std::filesystem::path& path, std::string_view contents) {
     std::ofstream target(path, std::ios::binary | std::ios::trunc);
     target << contents;
     target.close();
     require(static_cast<bool>(target), "Could not write the scene-unit fixture.");
 }
 
-float depth_at(const Camera &camera, float distance) {
+float depth_at(const Camera& camera, float distance) {
     using namespace DirectX;
     const auto position = XMVector4Transform(XMVectorSet(0, 0, distance, 1), camera.projection(16.0f / 9.0f));
     return XMVectorGetZ(position) / XMVectorGetW(position);
 }
 
-void check_projection(const Camera &camera) {
+void check_projection(const Camera& camera) {
     require(std::abs(depth_at(camera, camera.near_distance_m)) < 0.0001f, "The near clip maps to depth zero.");
     require(std::abs(depth_at(camera, camera.far_distance_m) - 1.0f) < 0.0001f, "The far clip maps to depth one.");
 }
 
-void check_import_framing(const std::filesystem::path &folder, float scale) {
-    const auto path = folder / "framing.gltf";
+void check_import_framing(const std::filesystem::path& folder, float scale) {
+    const auto  path = folder / "framing.gltf";
     std::string asset = R"({"asset":{"version":"2.0"},"scene":0,"scenes":[{"nodes":[0]}],
 "buffers":[{"byteLength":36,"uri":"data:application/octet-stream;base64,AACAvwAAgL8AAAAAAACAPwAAgL8AAAAAAAAAAAAAgD8AAAAA"}],
 "bufferViews":[{"buffer":0,"byteLength":36,"target":34962}],
@@ -82,11 +80,9 @@ void check_import_framing(const std::filesystem::path &folder, float scale) {
     const auto camera = evaluate_scene_camera(level.document);
     const auto distance = XMVectorGetX(XMVector3Length(XMLoadFloat3(&camera.position)));
     require(distance > 3 * scale && distance < 4 * scale, "The imported camera fit scales with the geometry.");
-    require(camera.near_distance_m < distance && camera.far_distance_m > distance,
-            "The camera clip interval spans the framed geometry.");
+    require(camera.near_distance_m < distance && camera.far_distance_m > distance, "The camera clip interval spans the framed geometry.");
     if (scale < 0.01f) {
-        require(camera.near_distance_m < 0.001f && camera.far_distance_m < 0.05f,
-                "Millimeter-scale imports receive small clip planes.");
+        require(camera.near_distance_m < 0.001f && camera.far_distance_m < 0.05f, "Millimeter-scale imports receive small clip planes.");
     } else if (scale > 100) {
         require(camera.far_distance_m > 1000, "Kilometer-scale imports receive a large far clip.");
     } else {
@@ -96,14 +92,14 @@ void check_import_framing(const std::filesystem::path &folder, float scale) {
     check_projection(camera);
 }
 
-void check_scene_units(const std::filesystem::path &folder) {
+void check_scene_units(const std::filesystem::path& folder) {
     std::filesystem::create_directories(folder);
     Camera camera;
     camera.position = {0, 0, -0.00011f};
     camera.near_distance_m = 0.0001f;
     camera.far_distance_m = 0.0001015f;
-    auto document = create_default_level(camera);
-    auto &sun = authored_sun(document)->properties;
+    auto  document = create_default_level(camera);
+    auto& sun = authored_sun(document)->properties;
     sun.intensity = 100000;
     sun.color = {2, 4, 1};
     SceneObject point;
@@ -133,39 +129,39 @@ void check_scene_units(const std::filesystem::path &folder) {
     const auto serialized = encode_native_level({tajs::assets::new_asset_id(), "Metric", 1, document});
     const auto reopened = decode_native_level(serialized);
     const auto evaluated = evaluate_world(reopened.document, {});
-    require(evaluated.sun.illuminance == 100000 &&
-            evaluated.camera.near_distance_m == camera.near_distance_m &&
-            evaluated.camera.far_distance_m == camera.far_distance_m,
+    require(evaluated.sun.illuminance == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
+                evaluated.camera.far_distance_m == camera.far_distance_m,
             "Reopening preserves lux and camera clip distances.");
     require(evaluated.local_lights.size() == 1 && evaluated.local_lights.front().properties.intensity == 0.25f &&
-            evaluated.local_lights.front().properties.range == 0.003f, "Local lights preserve candela and meter values.");
+                evaluated.local_lights.front().properties.range == 0.003f,
+            "Local lights preserve candela and meter values.");
     require(reopened.document.render_settings == document.render_settings, "Reopening preserves SI renderer settings.");
 
     for (const float scale : {0.001f, 1.0f, 1000.0f}) {
         check_import_framing(folder, scale);
     }
 }
-void check_project_settings(const std::filesystem::path &folder) {
+void check_project_settings(const std::filesystem::path& folder) {
     const auto project_folder = folder / tajs::assets::asset_id_string(tajs::assets::new_asset_id());
     const auto path = project_folder / "Settings.tproject";
     create_native_project(path, "Settings fixture");
     NativeProject project(path);
     NativeProject stale(path);
-    const auto level_path = project.startup_level();
-    const auto before = project.read_level(level_path);
-    auto settings = project.descriptor().render_settings;
+    const auto    level_path = project.startup_level();
+    const auto    before = project.read_level(level_path);
+    auto          settings = project.descriptor().render_settings;
     edit_render_setting(settings.defaults, "ao_radius_m", "125 cm");
     edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "75 cm");
     settings.selected_profile = "Preview";
-    auto write = project.settings_write(settings);
+    auto                              write = project.settings_write(settings);
     const tajs::assets::AssetDatabase empty;
-    auto revisions = project_asset_revisions(project);
+    auto                              revisions = project_asset_revisions(project);
     write_project_changes(project, empty, empty, revisions, std::span(&write, 1));
     project.accept_settings_write(settings, std::move(write.contents));
 
     const auto inherited = project.read_level(level_path);
-    require(inherited.level.document.render_settings.ao_radius == 0.75f &&
-            inherited.level.document.render_overrides.none() && before.contents == inherited.contents,
+    require(inherited.level.document.render_settings.ao_radius == 0.75f && inherited.level.document.render_overrides.none() &&
+                before.contents == inherited.contents,
             "A quality profile updates an inherited value without rewriting the Level.");
 
     auto stale_write = stale.settings_write({});
@@ -186,7 +182,7 @@ void check_project_settings(const std::filesystem::path &folder) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         require(argc == 2, "Pass the scene-unit fixture directory.");
         check_distance_units();
@@ -194,7 +190,7 @@ int wmain(int argc, wchar_t **argv) {
         check_project_settings(argv[1]);
         std::cout << "Level units, illuminance, and camera clipping checks passed.\n";
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

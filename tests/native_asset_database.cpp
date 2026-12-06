@@ -11,33 +11,33 @@
 namespace {
 using namespace tajs::assets;
 
-void expect(bool passed, const char *message) {
-    if (!passed) throw std::runtime_error(message);
+void expect(bool passed, const char* message) {
+    if (!passed)
+        throw std::runtime_error(message);
 }
 
-void rejects(auto &&callback, const char *message) {
+void rejects(auto&& callback, const char* message) {
     try {
         callback();
-    } catch (const std::exception &) {
+    } catch (const std::exception&) {
         return;
     }
     throw std::runtime_error(message);
 }
 
-void native_assets(const std::filesystem::path &folder) {
+void native_assets(const std::filesystem::path& folder) {
     const auto source = folder / "oak-normal.png";
-    const auto read_image = [](const auto &path) {
+    const auto read_image = [](const auto& path) {
         std::ifstream file(path, std::ios::binary);
-        return std::make_shared<ImageAsset>(ImageAsset{
-            std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {})});
+        return std::make_shared<ImageAsset>(ImageAsset{std::vector<std::uint8_t>(std::istreambuf_iterator<char>(file), {})});
     };
     tajs::platform::write_png(source, 1, 1, {1, 2, 3, 4});
     const auto image = read_image(source);
 
     AssetDatabase assets;
-    const auto texture = assets.create("Oak normal", Texture2DAsset{image, TextureColorSpace::Linear,
-                                       TextureCompression::BC5, false}, "Textures", source, "normal");
-    const auto wood = assets.create("Wood", MaterialAsset{}, "Materials");
+    const auto    texture = assets.create("Oak normal", Texture2DAsset{image, TextureColorSpace::Linear, TextureCompression::BC5, false},
+                                          "Textures", source, "normal");
+    const auto    wood = assets.create("Wood", MaterialAsset{}, "Materials");
     assets.set_material_texture(wood, "normal_texture", AssetTextureBinding{texture, 1, TextureAddress::Clamp});
     const auto dark = assets.create("Dark oak", MaterialInstanceAsset{.parent = wood}, "Materials");
     const auto smooth = assets.create("Smooth dark oak", MaterialInstanceAsset{.parent = dark}, "Materials");
@@ -48,10 +48,10 @@ void native_assets(const std::filesystem::path &folder) {
     const auto dark_material = assets.resolve_material(smooth);
     expect(dark_material.metallic == 0 && dark_material.roughness == .25f, "Sparse chained overrides did not resolve.");
     expect(dark_material.normal_texture.image == image && dark_material.normal_texture.texcoord == 1 &&
-           dark_material.normal_texture.address_u == TextureAddress::Clamp &&
-           dark_material.normal_texture.color_space == TextureColorSpace::Linear &&
-           dark_material.normal_texture.compression == TextureCompression::BC5 &&
-           !dark_material.normal_texture.generate_mips, "The native texture lost its binding or import options.");
+               dark_material.normal_texture.address_u == TextureAddress::Clamp &&
+               dark_material.normal_texture.color_space == TextureColorSpace::Linear &&
+               dark_material.normal_texture.compression == TextureCompression::BC5 && !dark_material.normal_texture.generate_mips,
+           "The native texture lost its binding or import options.");
     assets.set_material_texture(dark, "normal_texture", AssetTextureBinding{});
     expect(!assets.resolve_material(smooth).normal_texture.image, "Explicitly clearing a binding must mask inheritance.");
     assets.set_material_texture(dark, "normal_texture", std::nullopt);
@@ -71,11 +71,11 @@ void native_assets(const std::filesystem::path &folder) {
     const auto welded = weld_mesh_vertices(repeated);
     expect(welded->vertices.size() == 3 && welded->indices == triangle->indices,
            "Exact vertex welding must remove duplicates without changing triangle order.");
-    const auto chair = assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}},
-                                      SharedCollision::Bounds, true, 0.25f}, "Models");
+    const auto chair =
+        assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}, SharedCollision::Bounds, true, 0.25f}, "Models");
     tajs::scene::LevelDocument composition;
-    const auto root = tajs::scene::place_mesh(composition, chair, "Chair");
-    const auto prefab = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Blueprints");
+    const auto                 root = tajs::scene::place_mesh(composition, chair, "Chair");
+    const auto                 prefab = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Blueprints");
 
     const auto previous = assets;
     const auto dark_revision = assets.find(dark)->revision;
@@ -90,11 +90,11 @@ void native_assets(const std::filesystem::path &folder) {
     assets.rename(wood, "Oak");
     assets.move(wood, "Furniture/Finishes");
     const auto duplicate = assets.duplicate(texture, "Oak normal copy");
-    expect(duplicate != texture && assets.find(duplicate)->source.empty() &&
-           assets.find(duplicate)->get<Texture2DAsset>()->image == image, "Asset duplication lost ID or immutable data semantics.");
+    expect(duplicate != texture && assets.find(duplicate)->source.empty() && assets.find(duplicate)->get<Texture2DAsset>()->image == image,
+           "Asset duplication lost ID or immutable data semantics.");
     expect(previous.find(wood)->name == "Wood" && assets.find(wood)->name == "Oak", "An edit mutated the prior snapshot.");
-    expect(assets.references_to(chair) == std::vector<AssetId>{prefab} &&
-           assets.references_to(texture) == std::vector<AssetId>{wood}, "Direct asset dependencies were not reported.");
+    expect(assets.references_to(chair) == std::vector<AssetId>{prefab} && assets.references_to(texture) == std::vector<AssetId>{wood},
+           "Direct asset dependencies were not reported.");
 
     assets.rename(texture, "Oak normal after rename");
     assets.move(texture, "Furniture/Textures");
@@ -105,26 +105,28 @@ void native_assets(const std::filesystem::path &folder) {
     assets.replace(texture, Texture2DAsset{replacement});
     expect(assets.resolve_material(smooth).normal_texture.image == replacement, "A texture replacement did not propagate.");
 
-    NativeAssetStore store(folder, {"Content"});
+    NativeAssetStore              store(folder, {"Content"});
     std::vector<NativeAssetWrite> writes;
-    for (const auto &record : assets.records()) writes.push_back({record, std::nullopt, {}});
+    for (const auto& record : assets.records())
+        writes.push_back({record, std::nullopt, {}});
     store.write(writes);
     expect(store.find(texture)->metadata.texture_extent == TextureExtent{2, 1},
            "Registry must expose native texture dimensions before opening the bulk payload.");
     const auto snapshot = store.load_catalog();
     expect(snapshot.records().size() == assets.records().size() && snapshot.find(wood)->name == "Oak" &&
-           snapshot.find(wood)->folder == std::filesystem::path("Furniture/Finishes") &&
-           snapshot.find(texture)->revision == assets.find(texture)->revision && snapshot.find(source, "normal")->id == texture,
+               snapshot.find(wood)->folder == std::filesystem::path("Furniture/Finishes") &&
+               snapshot.find(texture)->revision == assets.find(texture)->revision && snapshot.find(source, "normal")->id == texture,
            "The asset database did not preserve names, paths, identity, and revisions on reopen.");
-    const auto *stored = snapshot.find(chair)->get<StaticMeshAsset>();
+    const auto* stored = snapshot.find(chair)->get<StaticMeshAsset>();
     expect(stored->slots.front().material == smooth && stored->primitives.front().mesh->indices == triangle->indices &&
-           stored->primitives.front().mesh->source_mesh_name == triangle->source_mesh_name,
+               stored->primitives.front().mesh->source_mesh_name == triangle->source_mesh_name,
            "The static mesh did not preserve its geometry and default slot assignment.");
     const auto collision = shared_collision_geometry(*stored);
     expect(stored->weld_vertices && collision && collision->minimum.x == -.25f && collision->maximum.y == 1.25f &&
-               collision->triangles.empty(), "Authored collision bounds padding and geometry settings must survive save and reopen.");
+               collision->triangles.empty(),
+           "Authored collision bounds padding and geometry settings must survive save and reopen.");
     expect(snapshot.resolve_material(smooth).roughness == .25f && snapshot.resolve_material(smooth).metallic == 0 &&
-           snapshot.resolve_material(smooth).normal_texture.image->encoded == replacement->encoded,
+               snapshot.resolve_material(smooth).normal_texture.image->encoded == replacement->encoded,
            "Persisted inherited values or textures changed after reopen.");
     expect(snapshot.resolve_authored_material(smooth).shading_model == ShadingModel::PhysicallyBased &&
                snapshot.find(texture)->get<Texture2DAsset>()->extent == TextureExtent{2, 1},
@@ -137,21 +139,21 @@ void native_assets(const std::filesystem::path &folder) {
     std::filesystem::copy(folder / "Content", moved / "Content", std::filesystem::copy_options::recursive);
     std::filesystem::copy(folder / "Bulk", moved / "Bulk", std::filesystem::copy_options::recursive);
     const auto portable = NativeAssetStore(moved, {"Content"}).load_catalog();
-    expect(portable.find(moved / source.filename(), "normal")->id == texture,
-           "Moving the project lost its relative source metadata.");
+    expect(portable.find(moved / source.filename(), "normal")->id == texture, "Moving the project lost its relative source metadata.");
     std::ofstream(store.find(texture)->path, std::ios::binary | std::ios::app).put('x');
     rejects([&] { store.rebuild(); }, "Unexpected trailing asset document bytes were accepted.");
 }
 }
 
-int main(int argc, char **argv) {
-    if (argc != 2) return 2;
+int main(int argc, char** argv) {
+    if (argc != 2)
+        return 2;
     const auto folder = std::filesystem::absolute(argv[1]) / asset_id_string(new_asset_id());
     try {
         std::filesystem::create_directories(folder);
         native_assets(folder);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

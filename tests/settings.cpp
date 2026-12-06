@@ -13,34 +13,34 @@ namespace {
 
 using namespace tajs;
 
-void expect(bool condition, const char *message) {
-    if (!condition) throw std::runtime_error(message);
+void expect(bool condition, const char* message) {
+    if (!condition)
+        throw std::runtime_error(message);
 }
 
-template<class F>
-void expect_invalid(F &&action, const char *message) {
+template <class F> void expect_invalid(F&& action, const char* message) {
     try {
         action();
-    } catch (const std::invalid_argument &) {
+    } catch (const std::invalid_argument&) {
         return;
     }
     throw std::runtime_error(message);
 }
 
-void check_editor(const std::filesystem::path &root) {
+void check_editor(const std::filesystem::path& root) {
     const auto path = root / "editor.ini";
     std::ofstream(path, std::ios::binary | std::ios::trunc)
         << "\xEF\xBB\xBFgpu_timings=0\nrealtime_viewport=1\nvsync=false\nframe_limit=120\n"
         << "camera_speed_mps=3.4\noutliner_width=271\ndetails_width=403\nswap_sides=1\n"
         << "right_dock_width=318\ncontent_dock=bottom\nleft_dock_tab=content\n";
     auto preferences = editor::load_editor_preferences(path);
-    expect(!preferences.gpu_timings && preferences.realtime_viewport && !preferences.vsync &&
-           preferences.frame_limit == 120 && preferences.camera_speed_mps == 3.4f,
+    expect(!preferences.gpu_timings && preferences.realtime_viewport && !preferences.vsync && preferences.frame_limit == 120 &&
+               preferences.camera_speed_mps == 3.4f,
            "Editor schema must read existing boolean and numeric INI values.");
     expect(preferences.workspace.left_dock_width == 403 && preferences.workspace.right_dock_width == 318 &&
-           preferences.workspace.outliner_dock == editor::DockSide::Right &&
-           preferences.workspace.details_dock == editor::DockSide::Left &&
-           preferences.workspace.left_dock_tab == editor::DockPanel::Content,
+               preferences.workspace.outliner_dock == editor::DockSide::Right &&
+               preferences.workspace.details_dock == editor::DockSide::Left &&
+               preferences.workspace.left_dock_tab == editor::DockPanel::Content,
            "Legacy layout migration must retain explicit overrides and side swapping.");
     const auto schema = editor::editor_setting_schema();
     const auto limit = std::ranges::find(schema, "frame_limit", &editor::EditorSetting::key);
@@ -55,7 +55,7 @@ void check_editor(const std::filesystem::path &root) {
            "Reset should persist the default without changing layout.");
 }
 
-void check_cache(const std::filesystem::path &root) {
+void check_cache(const std::filesystem::path& root) {
     const auto path = root / "engine-preferences.json";
     const auto cache = std::filesystem::absolute(root / L"cache-\u0141");
     const auto schema = assets::derived_data_setting_schema();
@@ -76,8 +76,7 @@ void check_cache(const std::filesystem::path &root) {
     expect(preferences.directory == cache && preferences.budget_bytes == 4ull * 1024 * 1024 * 1024,
            "Reset must use the default budget without changing the selected directory.");
     const auto override = (cache / "session").wstring();
-    expect(_wputenv_s(L"TAJSENGINE_DERIVED_DATA", override.c_str()) == 0,
-           "Configure a process-local directory override.");
+    expect(_wputenv_s(L"TAJSENGINE_DERIVED_DATA", override.c_str()) == 0, "Configure a process-local directory override.");
     const auto effective = assets::effective_derived_data_options(preferences);
     expect(effective.directory == (cache / "session").make_preferred() && !effective.enabled,
            "The session cache path overrides the Engine Preference without enabling a disabled cache.");
@@ -91,13 +90,13 @@ void check_render() {
                    "Converted render distances must respect the schema range.");
     expect(settings.values.ao_radius == 1.25f, "Rejected render input must preserve the authored value.");
     expect(scene::edit_render_setting(settings, "ao_radius_m", std::nullopt) && settings.fields.none() &&
-           settings.values.ao_radius == scene::RenderSettings{}.ao_radius,
+               settings.values.ao_radius == scene::RenderSettings{}.ao_radius,
            "Reset must remove the authored value and restore its default storage value.");
 }
 
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         expect(argc == 2, "Pass the settings test directory.");
         const std::filesystem::path root(argv[1]);
@@ -106,7 +105,7 @@ int wmain(int argc, wchar_t **argv) {
         check_cache(root);
         check_render();
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

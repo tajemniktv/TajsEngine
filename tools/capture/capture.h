@@ -14,48 +14,47 @@ struct CaptureOptions {
     std::filesystem::path input;
     std::filesystem::path capture_directory;
     std::filesystem::path report_path{};
-    bool warp = false;
-    bool validation = false;
-    bool ambient_occlusion = true;
-    bool screen_reflections = false;
-    bool gpu_frustum_culling = true;
-    bool timings = false;
-    bool linear_capture = false;
-    bool all_levels = false;
+    bool                  warp = false;
+    bool                  validation = false;
+    bool                  ambient_occlusion = true;
+    bool                  screen_reflections = false;
+    bool                  gpu_frustum_culling = true;
+    bool                  timings = false;
+    bool                  linear_capture = false;
+    bool                  all_levels = false;
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
-    bool publish_ray_scene = true;
-    unsigned path_samples = 0;
-    unsigned width = 1280;
-    unsigned height = 720;
-    std::optional<renderer::Output> output;
+    bool                               publish_ray_scene = true;
+    unsigned                           path_samples = 0;
+    unsigned                           width = 1280;
+    unsigned                           height = 720;
+    std::optional<renderer::Output>    output;
     std::optional<renderer::Technique> technique;
 };
 
 struct FrameReport {
-    renderer::FramePlan plan;
-    renderer::PassTimings timings;
+    renderer::FramePlan     plan;
+    renderer::PassTimings   timings;
     std::optional<unsigned> samples_per_pixel;
-    std::filesystem::path display;
-    std::filesystem::path linear{};
+    std::filesystem::path   display;
+    std::filesystem::path   linear{};
 };
 
 struct SceneReport {
-    std::filesystem::path path;
-    std::size_t entities = 0;
-    renderer::SceneUploadStats uploads;
+    std::filesystem::path                      path;
+    std::size_t                                entities = 0;
+    renderer::SceneUploadStats                 uploads;
     std::optional<graphics::VideoMemoryBudget> local_memory;
-    graphics::UploadStagingStats staging;
-    std::vector<FrameReport> captures{};
+    graphics::UploadStagingStats               staging;
+    std::vector<FrameReport>                   captures{};
 };
 
 struct CaptureReport {
-    unsigned width;
-    unsigned height;
+    unsigned                 width;
+    unsigned                 height;
     std::vector<SceneReport> scenes{};
 };
 
-CaptureReport capture_batch(const CaptureOptions &options, const std::filesystem::path &assets,
-                            std::wostream *progress = nullptr);
-void write_capture_report(std::ostream &out, const CaptureReport &report);
+CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem::path& assets, std::wostream* progress = nullptr);
+void write_capture_report(std::ostream& out, const CaptureReport& report);
 
 } // namespace tajs::capture

@@ -4,160 +4,162 @@
 
 #include <array>
 
-namespace tajs::renderer
-    {
-    enum class FrameDestination { Offscreen, Window };
+namespace tajs::renderer {
+enum class FrameDestination { Offscreen, Window };
 
-    enum class Technique { Hard, Filtered, Soft, RayTraced };
+enum class Technique { Hard, Filtered, Soft, RayTraced };
 
-    enum class Output
-        {
-        ShadowMap, Visibility, Lighting, Occlusion, Depth, Normals, Reflections, BaseColor, Roughness, Metallic, Emission, ProbeDiffuse,
-        PathReference, MotionVectors, SurfaceId
-        };
+enum class Output {
+    ShadowMap,
+    Visibility,
+    Lighting,
+    Occlusion,
+    Depth,
+    Normals,
+    Reflections,
+    BaseColor,
+    Roughness,
+    Metallic,
+    Emission,
+    ProbeDiffuse,
+    PathReference,
+    MotionVectors,
+    SurfaceId
+};
 
-    enum class Stage : unsigned
-        {
-        Culling, Shadow, Surface, Visibility, Occlusion, Probes, Lighting, Reflections, Materials, Reference, Reconstruction, Preview, Count
-        };
+enum class Stage : unsigned {
+    Culling,
+    Shadow,
+    Surface,
+    Visibility,
+    Occlusion,
+    Probes,
+    Lighting,
+    Reflections,
+    Materials,
+    Reference,
+    Reconstruction,
+    Preview,
+    Count
+};
 
-    struct FrameOptions
-        {
-        Technique technique             = Technique::Hard;
-        Output    output                = Output::Lighting;
-        bool      ambient_occlusion     = true;
-        bool      ray_ambient_occlusion = false;
-        bool      screen_reflections    = false;
-        bool      hybrid_reflections    = false;
-        bool      temporal_antialiasing = false;
-        float     exposure_ev           = 0;
-        float     ao_radius             = 1.15F;
-        float     ao_intensity          = 2.4F;
-        float     reflection_range      = 28;
-        float     reflection_strength   = 0.35F;
-        float     shadow_filter_scale   = 1;
-        bool      gpu_frustum_culling   = true;
-        unsigned  reference_samples     = 32;
-        unsigned  reference_bounces     = 3;
-        bool      diffuse_probes        = false;
-        float     probe_spacing         = 1.25F;
-        float     probe_radius          = 12.0F;
-        float     probe_strength        = 1.0F;
-        };
+struct FrameOptions {
+    Technique technique = Technique::Hard;
+    Output    output = Output::Lighting;
+    bool      ambient_occlusion = true;
+    bool      ray_ambient_occlusion = false;
+    bool      screen_reflections = false;
+    bool      hybrid_reflections = false;
+    bool      temporal_antialiasing = false;
+    float     exposure_ev = 0;
+    float     ao_radius = 1.15F;
+    float     ao_intensity = 2.4F;
+    float     reflection_range = 28;
+    float     reflection_strength = 0.35F;
+    float     shadow_filter_scale = 1;
+    bool      gpu_frustum_culling = true;
+    unsigned  reference_samples = 32;
+    unsigned  reference_bounces = 3;
+    bool      diffuse_probes = false;
+    float     probe_spacing = 1.25F;
+    float     probe_radius = 12.0F;
+    float     probe_strength = 1.0F;
+};
 
-    FrameOptions frame_options(scene::RenderSettings const & settings);
+FrameOptions frame_options(scene::RenderSettings const& settings);
 
-    struct SceneUploadStats
-        {
-        unsigned    meshes_in_use     = 0;
-        unsigned    mesh_uploads      = 0;
-        unsigned    texture_uploads   = 0;
-        std::size_t instance_bytes    = 0;
-        bool        ray_tlas_rebuilt  = false;
-        bool        ray_blas_uploaded = false;
-        bool        ray_tlas_refitted = false;
-        };
+struct SceneUploadStats {
+    unsigned    meshes_in_use = 0;
+    unsigned    mesh_uploads = 0;
+    unsigned    texture_uploads = 0;
+    std::size_t instance_bytes = 0;
+    bool        ray_tlas_rebuilt = false;
+    bool        ray_blas_uploaded = false;
+    bool        ray_tlas_refitted = false;
+};
 
-    struct PassTimings
-        {
-        std::array <double, static_cast <unsigned>(Stage::Count)> milliseconds{};
-        std::array <bool, static_cast <unsigned>(Stage::Count)> available{};
-        [[nodiscard]] double stage(Stage stage) const { return milliseconds[static_cast <unsigned>(stage)]; }
-        [[nodiscard]] bool measured(Stage stage) const { return available[static_cast <unsigned>(stage)]; }
-        };
+struct PassTimings {
+    std::array<double, static_cast<unsigned>(Stage::Count)> milliseconds{};
+    std::array<bool, static_cast<unsigned>(Stage::Count)>   available{};
+    [[nodiscard]] double stage(Stage stage) const { return milliseconds[static_cast<unsigned>(stage)]; }
+    [[nodiscard]] bool measured(Stage stage) const { return available[static_cast<unsigned>(stage)]; }
+};
 
-    struct ShadowTechnique
-        {
-        wchar_t const * label;
-        wchar_t const * file_stem;
-        char const *    shader_file;
-        };
+struct ShadowTechnique {
+    wchar_t const* label;
+    wchar_t const* file_stem;
+    char const*    shader_file;
+};
 
-    inline constexpr std::array techniques{
-            ShadowTechnique{.label = L"Hard shadows", .file_stem = L"hard", .shader_file = "HardVisibility.dxil"},
-            ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
-            ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
-            ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"}
-            };
+inline constexpr std::array techniques{
+    ShadowTechnique{.label = L"Hard shadows", .file_stem = L"hard", .shader_file = "HardVisibility.dxil"},
+    ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
+    ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
+    ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"}};
 
-    struct PassOutput
-        {
-        wchar_t const * label;
-        wchar_t const * file_stem;
-        wchar_t const * name;
-        unsigned        preview_mode;
-        Stage           stage;
-        };
+struct PassOutput {
+    wchar_t const* label;
+    wchar_t const* file_stem;
+    wchar_t const* name;
+    unsigned       preview_mode;
+    Stage          stage;
+};
 
-    inline constexpr std::array outputs{
-            PassOutput{.label = L"Light depth", .file_stem = L"shadow-map", .name = L"Shadow map", .preview_mode = 1, .stage = Stage::Shadow},
-            PassOutput{
-                    .label = L"Direct-light visibility",
-                    .file_stem = L"visibility",
-                    .name = L"Visibility mask",
-                    .preview_mode = 1,
-                    .stage = Stage::Visibility
-                    },
-            PassOutput{.label = L"Composited scene", .file_stem = L"lighting", .name = L"Final lighting", .preview_mode = 0, .stage = Stage::Lighting},
-            PassOutput{.label = L"Ambient visibility", .file_stem = L"occlusion", .name = L"Ambient occlusion", .preview_mode = 1, .stage = Stage::Occlusion},
-            PassOutput{.label = L"Logarithmic camera depth", .file_stem = L"depth", .name = L"Camera depth", .preview_mode = 2, .stage = Stage::Surface},
-            PassOutput{.label = L"World-space surface normals", .file_stem = L"normals", .name = L"Surface normals", .preview_mode = 3, .stage = Stage::Surface},
-            PassOutput{
-                    .label = L"Reflected radiance and hit confidence",
-                    .file_stem = L"reflections",
-                    .name = L"Screen reflections",
-                    .preview_mode = 4,
-                    .stage = Stage::Reflections
-                    },
-            PassOutput{.label = L"Material base color", .file_stem = L"base-color", .name = L"Base color", .preview_mode = 5, .stage = Stage::Materials},
-            PassOutput{.label = L"Material roughness", .file_stem = L"roughness", .name = L"Roughness", .preview_mode = 1, .stage = Stage::Materials},
-            PassOutput{.label = L"Material metallic", .file_stem = L"metallic", .name = L"Metallic", .preview_mode = 1, .stage = Stage::Materials},
-            PassOutput{.label = L"Material emission", .file_stem = L"emission", .name = L"Emission", .preview_mode = 0, .stage = Stage::Materials},
-            PassOutput{
-                    .label = L"Diffuse lighting from world-space probes",
-                    .file_stem = L"probe-diffuse",
-                    .name = L"Probe diffuse",
-                    .preview_mode = 0,
-                    .stage = Stage::Probes
-                    },
-            PassOutput{
-                    .label = L"Progressive scene-linear software reference",
-                    .file_stem = L"path-reference",
-                    .name = L"Path reference",
-                    .preview_mode = 0,
-                    .stage = Stage::Reference
-                    },
-            PassOutput{
-                    .label = L"Current-to-previous surface motion",
-                    .file_stem = L"motion-vectors",
-                    .name = L"Motion vectors",
-                    .preview_mode = 6,
-                    .stage = Stage::Surface
-                    },
-            PassOutput{
-                    .label = L"Stable raster surface entity IDs",
-                    .file_stem = L"surface-id",
-                    .name = L"Surface ID",
-                    .preview_mode = 7,
-                    .stage = Stage::Surface
-                    }
-            };
+inline constexpr std::array outputs{
+    PassOutput{.label = L"Light depth", .file_stem = L"shadow-map", .name = L"Shadow map", .preview_mode = 1, .stage = Stage::Shadow},
+    PassOutput{.label = L"Direct-light visibility",
+               .file_stem = L"visibility",
+               .name = L"Visibility mask",
+               .preview_mode = 1,
+               .stage = Stage::Visibility},
+    PassOutput{
+        .label = L"Composited scene", .file_stem = L"lighting", .name = L"Final lighting", .preview_mode = 0, .stage = Stage::Lighting},
+    PassOutput{.label = L"Ambient visibility",
+               .file_stem = L"occlusion",
+               .name = L"Ambient occlusion",
+               .preview_mode = 1,
+               .stage = Stage::Occlusion},
+    PassOutput{
+        .label = L"Logarithmic camera depth", .file_stem = L"depth", .name = L"Camera depth", .preview_mode = 2, .stage = Stage::Surface},
+    PassOutput{.label = L"World-space surface normals",
+               .file_stem = L"normals",
+               .name = L"Surface normals",
+               .preview_mode = 3,
+               .stage = Stage::Surface},
+    PassOutput{.label = L"Reflected radiance and hit confidence",
+               .file_stem = L"reflections",
+               .name = L"Screen reflections",
+               .preview_mode = 4,
+               .stage = Stage::Reflections},
+    PassOutput{
+        .label = L"Material base color", .file_stem = L"base-color", .name = L"Base color", .preview_mode = 5, .stage = Stage::Materials},
+    PassOutput{
+        .label = L"Material roughness", .file_stem = L"roughness", .name = L"Roughness", .preview_mode = 1, .stage = Stage::Materials},
+    PassOutput{.label = L"Material metallic", .file_stem = L"metallic", .name = L"Metallic", .preview_mode = 1, .stage = Stage::Materials},
+    PassOutput{.label = L"Material emission", .file_stem = L"emission", .name = L"Emission", .preview_mode = 0, .stage = Stage::Materials},
+    PassOutput{.label = L"Diffuse lighting from world-space probes",
+               .file_stem = L"probe-diffuse",
+               .name = L"Probe diffuse",
+               .preview_mode = 0,
+               .stage = Stage::Probes},
+    PassOutput{.label = L"Progressive scene-linear software reference",
+               .file_stem = L"path-reference",
+               .name = L"Path reference",
+               .preview_mode = 0,
+               .stage = Stage::Reference},
+    PassOutput{.label = L"Current-to-previous surface motion",
+               .file_stem = L"motion-vectors",
+               .name = L"Motion vectors",
+               .preview_mode = 6,
+               .stage = Stage::Surface},
+    PassOutput{.label = L"Stable raster surface entity IDs",
+               .file_stem = L"surface-id",
+               .name = L"Surface ID",
+               .preview_mode = 7,
+               .stage = Stage::Surface}};
 
-    inline constexpr std::array viewport_outputs{
-            Output::Lighting,
-            Output::Depth,
-            Output::Normals,
-            Output::ShadowMap,
-            Output::Visibility,
-            Output::Occlusion,
-            Output::Reflections,
-            Output::BaseColor,
-            Output::Roughness,
-            Output::Metallic,
-            Output::Emission,
-            Output::ProbeDiffuse,
-            Output::PathReference,
-            Output::MotionVectors,
-            Output::SurfaceId
-            };
-    } // namespace tajs::renderer
+inline constexpr std::array viewport_outputs{Output::Lighting,      Output::Depth,         Output::Normals,     Output::ShadowMap,
+                                             Output::Visibility,    Output::Occlusion,     Output::Reflections, Output::BaseColor,
+                                             Output::Roughness,     Output::Metallic,      Output::Emission,    Output::ProbeDiffuse,
+                                             Output::PathReference, Output::MotionVectors, Output::SurfaceId};
+} // namespace tajs::renderer

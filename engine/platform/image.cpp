@@ -9,134 +9,97 @@
 #include <limits>
 #include <stdexcept>
 
-namespace tajs::platform
-    {
-    namespace
-        {
-        using Microsoft::WRL::ComPtr;
+namespace tajs::platform {
+namespace {
+using Microsoft::WRL::ComPtr;
 
-        constexpr std::array <std::uint8_t, 8U> png_signature{137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
-        constexpr std::array <std::uint8_t, 3U> jpeg_signature{255U, 216U, 255U};
-        constexpr unsigned                     max_texture_extent = 16'384U;
+constexpr std::array<std::uint8_t, 8U> png_signature{137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
+constexpr std::array<std::uint8_t, 3U> jpeg_signature{255U, 216U, 255U};
+constexpr unsigned                     max_texture_extent = 16'384U;
 
-        void check_decode(HRESULT const result, char const * message)
-            {
-            if (FAILED(result))
-                {
-                throw std::runtime_error(message);
-                }
-            }
+void check_decode(HRESULT const result, char const* message) {
+    if (FAILED(result)) {
+        throw std::runtime_error(message);
+    }
+}
 
-        GUID const & texture_container(std::span <std::uint8_t const> encoded)
-            {
-            if (encoded . size() > std::numeric_limits <DWORD>::max())
-                {
-                throw std::invalid_argument("The compressed texture exceeds the WIC stream size limit.");
-                }
-            if (std::ranges::starts_with(encoded, png_signature))
-                {
-                return GUID_ContainerFormatPng;
-                }
-            if (std::ranges::starts_with(encoded, jpeg_signature))
-                {
-                return GUID_ContainerFormatJpeg;
-                }
-            throw std::invalid_argument("A texture image must be PNG or JPEG.");
-            }
+GUID const& texture_container(std::span<std::uint8_t const> encoded) {
+    if (encoded.size() > std::numeric_limits<DWORD>::max()) {
+        throw std::invalid_argument("The compressed texture exceeds the WIC stream size limit.");
+    }
+    if (std::ranges::starts_with(encoded, png_signature)) {
+        return GUID_ContainerFormatPng;
+    }
+    if (std::ranges::starts_with(encoded, jpeg_signature)) {
+        return GUID_ContainerFormatJpeg;
+    }
+    throw std::invalid_argument("A texture image must be PNG or JPEG.");
+}
 
-        class TextureFrame
-            {
-            public:
-                explicit TextureFrame(std::span <std::uint8_t const> encoded)
-                    {
-                    auto const & container = texture_container(encoded);
-                    backing . assign(encoded . begin(), encoded . end());
-                    check_decode(
-                                 CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
-                                 "Could not open Windows Imaging Component."
-                                );
-                    check_decode(factory -> CreateStream(&stream), "Could not create a texture decode stream.");
-                    check_decode(
-                                 stream -> InitializeFromMemory(backing . data(), static_cast <DWORD>(backing . size())),
-                                 "Could not open the compressed texture stream."
-                                );
-                    check_decode(factory -> CreateDecoder(container, nullptr, &decoder), "Could not create the texture decoder.");
-                    check_decode(
-                                 decoder -> Initialize(stream . Get(), WICDecodeMetadataCacheOnDemand),
-                                 "Could not decode the texture image."
-                                );
-                    check_decode(decoder -> GetFrame(0U, &frame), "The texture image has no decodable frame.");
-                    }
+class TextureFrame {
+public:
+    explicit TextureFrame(std::span<std::uint8_t const> encoded) {
+        auto const& container = texture_container(encoded);
+        backing.assign(encoded.begin(), encoded.end());
+        check_decode(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
+                     "Could not open Windows Imaging Component.");
+        check_decode(factory->CreateStream(&stream), "Could not create a texture decode stream.");
+        check_decode(stream->InitializeFromMemory(backing.data(), static_cast<DWORD>(backing.size())),
+                     "Could not open the compressed texture stream.");
+        check_decode(factory->CreateDecoder(container, nullptr, &decoder), "Could not create the texture decoder.");
+        check_decode(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand), "Could not decode the texture image.");
+        check_decode(decoder->GetFrame(0U, &frame), "The texture image has no decodable frame.");
+    }
 
-                [[nodiscard]] IWICImagingFactory * imaging_factory() const noexcept { return factory . Get(); }
-                [[nodiscard]] IWICBitmapSource *   bitmap() const noexcept { return frame . Get(); }
+    [[nodiscard]] IWICImagingFactory* imaging_factory() const noexcept { return factory.Get(); }
+    [[nodiscard]] IWICBitmapSource* bitmap() const noexcept { return frame.Get(); }
 
-                [[nodiscard]] ImageExtent dimensions() const
-                    {
-                    ImageExtent result{};
-                    check_decode(frame -> GetSize(&result . width, &result . height), "Could not read the texture image size.");
-                    if (result . width == 0U || result . height == 0U || result . width > max_texture_extent || result . height >
-                        max_texture_extent)
-                        {
-                        throw std::invalid_argument("A texture image must have dimensions between 1 and 16384 pixels.");
-                        }
-                    return result;
-                    }
-
-            private:
-                WicApartment apartment{"Could not initialize COM for texture decoding."};
-                // IWICStream takes a writable backing buffer. Keep it separate from the immutable asset data.
-                std::vector <std::uint8_t>      backing;
-                ComPtr <IWICStream>            stream;
-                ComPtr <IWICBitmapDecoder>     decoder;
-                ComPtr <IWICImagingFactory>    factory;
-                ComPtr <IWICBitmapFrameDecode> frame;
-            };
-        } // namespace
-
-    ImageExtent texture_image_dimensions(std::span <std::uint8_t const> const encoded)
-        {
-        return TextureFrame(encoded) . dimensions();
+    [[nodiscard]] ImageExtent dimensions() const {
+        ImageExtent result{};
+        check_decode(frame->GetSize(&result.width, &result.height), "Could not read the texture image size.");
+        if (result.width == 0U || result.height == 0U || result.width > max_texture_extent || result.height > max_texture_extent) {
+            throw std::invalid_argument("A texture image must have dimensions between 1 and 16384 pixels.");
         }
+        return result;
+    }
 
-    RgbaImage decode_texture_image(std::span <std::uint8_t const> const encoded, unsigned const maximum_output_extent)
-        {
-        TextureFrame const        texture(encoded);
-        auto const [width, height] = texture . dimensions();
-        RgbaImage                 image{.width = width, .height = height, .pixels = {}};
-        auto *                    source = texture . bitmap();
-        auto * const              factory = texture . imaging_factory();
-        ComPtr <IWICBitmapScaler> scaler;
-        if (auto const longest = std::max(width, height); maximum_output_extent != 0U && maximum_output_extent < longest)
-            {
-            image . width  = std::max(1U, image . width * maximum_output_extent / longest);
-            image . height = std::max(1U, image . height * maximum_output_extent / longest);
-            check_decode(factory -> CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
-            check_decode(
-                         scaler -> Initialize(source, image . width, image . height, WICBitmapInterpolationModeFant),
-                         "Could not resize the texture preview."
-                        );
-            source = scaler . Get();
-            }
-        ComPtr <IWICFormatConverter> converter;
-        check_decode(factory -> CreateFormatConverter(&converter), "Could not create the texture pixel format converter.");
-        check_decode(
-                     converter -> Initialize(
-                                             source,
-                                             GUID_WICPixelFormat32bppRGBA,
-                                             WICBitmapDitherTypeNone,
-                                             nullptr,
-                                             0.0,
-                                             WICBitmapPaletteTypeCustom
-                                            ),
-                     "Could not extract RGBA pixels from the texture image."
-                    );
-        unsigned const stride = image . width * 4U;
-        image . pixels . resize(static_cast <std::size_t>(stride) * image . height);
-        check_decode(
-                     converter -> CopyPixels(nullptr, stride, static_cast <UINT>(image . pixels . size()), image . pixels . data()),
-                     "Could not read the decoded texture pixels."
-                    );
-        return image;
-        }
-    } // namespace tajs::platform
+private:
+    WicApartment apartment{"Could not initialize COM for texture decoding."};
+    // IWICStream takes a writable backing buffer. Keep it separate from the immutable asset data.
+    std::vector<std::uint8_t>     backing;
+    ComPtr<IWICStream>            stream;
+    ComPtr<IWICBitmapDecoder>     decoder;
+    ComPtr<IWICImagingFactory>    factory;
+    ComPtr<IWICBitmapFrameDecode> frame;
+};
+} // namespace
+
+ImageExtent texture_image_dimensions(std::span<std::uint8_t const> const encoded) { return TextureFrame(encoded).dimensions(); }
+
+RgbaImage decode_texture_image(std::span<std::uint8_t const> const encoded, unsigned const maximum_output_extent) {
+    TextureFrame const texture(encoded);
+    auto const [width, height] = texture.dimensions();
+    RgbaImage                image{.width = width, .height = height, .pixels = {}};
+    auto*                    source = texture.bitmap();
+    auto* const              factory = texture.imaging_factory();
+    ComPtr<IWICBitmapScaler> scaler;
+    if (auto const longest = std::max(width, height); maximum_output_extent != 0U && maximum_output_extent < longest) {
+        image.width = std::max(1U, image.width * maximum_output_extent / longest);
+        image.height = std::max(1U, image.height * maximum_output_extent / longest);
+        check_decode(factory->CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
+        check_decode(scaler->Initialize(source, image.width, image.height, WICBitmapInterpolationModeFant),
+                     "Could not resize the texture preview.");
+        source = scaler.Get();
+    }
+    ComPtr<IWICFormatConverter> converter;
+    check_decode(factory->CreateFormatConverter(&converter), "Could not create the texture pixel format converter.");
+    check_decode(
+        converter->Initialize(source, GUID_WICPixelFormat32bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom),
+        "Could not extract RGBA pixels from the texture image.");
+    unsigned const stride = image.width * 4U;
+    image.pixels.resize(static_cast<std::size_t>(stride) * image.height);
+    check_decode(converter->CopyPixels(nullptr, stride, static_cast<UINT>(image.pixels.size()), image.pixels.data()),
+                 "Could not read the decoded texture pixels.");
+    return image;
+}
+} // namespace tajs::platform

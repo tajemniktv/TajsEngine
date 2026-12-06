@@ -12,12 +12,12 @@ namespace {
 using namespace tajs;
 using namespace DirectX;
 
-constexpr unsigned width = 128;
-constexpr unsigned height = 96;
+constexpr unsigned        width = 128;
+constexpr unsigned        height = 96;
 constexpr scene::EntityId visible_id = 0xFEDC1234'83AB0012ull;
 constexpr scene::EntityId other_id = 0x12345678'83AB0012ull;
 
-void require(bool result, const char *message) {
+void require(bool result, const char* message) {
     if (!result) {
         throw std::runtime_error(message);
     }
@@ -29,32 +29,30 @@ struct Projection {
     float depth;
 };
 
-Projection project(XMFLOAT3 position, const scene::Camera &camera,
-                   unsigned viewport_width = width, unsigned viewport_height = height) {
+Projection project(XMFLOAT3 position, const scene::Camera& camera, unsigned viewport_width = width, unsigned viewport_height = height) {
     const auto matrix = camera.view() * camera.projection(static_cast<float>(viewport_width) / viewport_height);
-    XMFLOAT4 clip{};
+    XMFLOAT4   clip{};
     XMStoreFloat4(&clip, XMVector4Transform(XMVectorSet(position.x, position.y, position.z, 1.0f), matrix));
     return {0.5f + 0.5f * clip.x / clip.w, 0.5f - 0.5f * clip.y / clip.w, clip.z / clip.w};
 }
 
 std::size_t pixel(Projection position, unsigned viewport_width = width, unsigned viewport_height = height) {
-    return static_cast<unsigned>(position.y * viewport_height) * viewport_width +
-           static_cast<unsigned>(position.x * viewport_width);
+    return static_cast<unsigned>(position.y * viewport_height) * viewport_width + static_cast<unsigned>(position.x * viewport_width);
 }
 
-std::array<float, 4> sample(const platform::LinearImage &image, std::size_t pixel_index) {
-    const auto *value = image.pixels.data() + 4 * pixel_index;
+std::array<float, 4> sample(const platform::LinearImage& image, std::size_t pixel_index) {
+    const auto* value = image.pixels.data() + 4 * pixel_index;
     return {value[0], value[1], value[2], value[3]};
 }
 
 void check_motion(std::array<float, 4> value, float x, float y, float depth) {
-    require(value[3] == 1.0f && std::abs(value[0] - x) < 0.0001f &&
-                std::abs(value[1] - y) < 0.0001f && std::abs(value[2] - depth) < 0.0001f,
+    require(value[3] == 1.0f && std::abs(value[0] - x) < 0.0001f && std::abs(value[1] - y) < 0.0001f &&
+                std::abs(value[2] - depth) < 0.0001f,
             "Surface motion must match the previous camera and object projection of the same raster point.");
 }
 
-void run(const std::filesystem::path &assets, bool warp, bool validate) {
-    graphics::Device device(nullptr, warp, validate);
+void run(const std::filesystem::path& assets, bool warp, bool validate) {
+    graphics::Device   device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     auto document = test::world();
@@ -73,22 +71,20 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 
     renderer::FrameOptions frame;
     frame.output = renderer::Output::SurfaceId;
-    const auto render = [&] { viewer.draw(document.camera, frame); };
+    const auto     render = [&] { viewer.draw(document.camera, frame); };
     const XMFLOAT3 front{box.transform._41, box.transform._42, -0.5f * box.transform._33};
     const XMFLOAT3 other_front{other.transform._41, other.transform._42, -0.5f * other.transform._33};
-    const auto box_initial = project(front, document.camera);
-    const auto other_initial = project(other_front, document.camera);
+    const auto     box_initial = project(front, document.camera);
+    const auto     other_initial = project(other_front, document.camera);
     render();
     auto ids = viewer.capture_surface_ids();
     require(ids.width == width && ids.height == height && ids.pixels.size() == width * height,
             "Surface ID capture must retain the viewport extent.");
-    require(ids.pixels.front() == 0 && ids.pixels[pixel(box_initial)] == visible_id &&
-                ids.pixels[pixel(other_initial)] == other_id &&
+    require(ids.pixels.front() == 0 && ids.pixels[pixel(box_initial)] == visible_id && ids.pixels[pixel(other_initial)] == other_id &&
                 std::ranges::find(ids.pixels, offscreen.id) == ids.pixels.end(),
             "Surface IDs must preserve both words and follow the original row through culling.");
     const auto ids_preview = viewer.capture();
-    require(ids_preview[0] == 0 && ids_preview[1] == 0 && ids_preview[2] == 0 &&
-                ids_preview[4 * pixel(box_initial)] > 0,
+    require(ids_preview[0] == 0 && ids_preview[1] == 0 && ids_preview[2] == 0 && ids_preview[4 * pixel(box_initial)] > 0,
             "Surface ID preview should color covered IDs and keep the background black.");
     require(sample(viewer.capture_linear(renderer::Output::MotionVectors), pixel(box_initial))[3] == 0.0f,
             "A first raster frame has no previous correspondence.");
@@ -105,7 +101,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     document.sections[1].transform._41 += 0.29f;
     test::publish(viewer, document, false);
     const XMFLOAT3 moved_front{front.x + 0.4f, front.y, front.z};
-    const auto moved = project(moved_front, document.camera);
+    const auto     moved = project(moved_front, document.camera);
     render();
     const auto raster_move = viewer.capture_linear(frame.output);
     check_motion(sample(raster_move, pixel(moved)), box_initial.x - moved.x, 0, box_initial.depth);
@@ -168,7 +164,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     test::publish(viewer, cutout, false);
     viewer.draw(cutout.camera, frame);
     const auto opaque = viewer.capture_surface_ids();
-    bool saw_hole = false;
+    bool       saw_hole = false;
     for (std::size_t i = 0; i < opaque.pixels.size(); ++i) {
         saw_hole |= masked.pixels[i] == 0 && opaque.pixels[i] == cutout.sections.front().id;
     }
@@ -176,9 +172,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 
     scene::Camera hierarchy_camera;
     hierarchy_camera.position = {0, 0, -6};
-    auto hierarchy = scene::create_default_level(hierarchy_camera);
+    auto                  hierarchy = scene::create_default_level(hierarchy_camera);
     assets::AssetDatabase hierarchy_assets;
-    const auto mesh_id = scene::ensure_primitive_asset(hierarchy_assets, assets::PrimitiveKind::Box);
+    const auto            mesh_id = scene::ensure_primitive_asset(hierarchy_assets, assets::PrimitiveKind::Box);
     hierarchy.next_entity_id = 12;
     scene::SceneObject child;
     child.id = 10;
@@ -204,8 +200,8 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     const auto location = pixel(after_group_move);
     require(viewer.capture_surface_ids().pixels[location] == child.id,
             "A group transform must move its child without replacing the child's surface ID.");
-    check_motion(sample(viewer.capture_linear(frame.output), location),
-                 before_group_move.x - after_group_move.x, 0, before_group_move.depth);
+    check_motion(sample(viewer.capture_linear(frame.output), location), before_group_move.x - after_group_move.x, 0,
+                 before_group_move.depth);
 
     scene::remove_entity(hierarchy, group.id);
     viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
@@ -217,7 +213,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -235,7 +231,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         run(argv[1], warp, validate);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

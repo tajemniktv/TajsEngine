@@ -13,7 +13,7 @@
 namespace {
 using namespace tajs;
 
-void require(bool condition, const char *message) {
+void require(bool condition, const char* message) {
     if (!condition) {
         throw std::runtime_error(message);
     }
@@ -23,13 +23,11 @@ constexpr unsigned width = 360;
 constexpr unsigned height = 240;
 using Pixels = std::vector<std::uint8_t>;
 
-const std::uint8_t *pixel(const Pixels &image, unsigned x, unsigned y) {
-    return image.data() + (y * width + x) * 4;
-}
+const std::uint8_t* pixel(const Pixels& image, unsigned x, unsigned y) { return image.data() + (y * width + x) * 4; }
 
-bool half_matches(const Pixels &a, const Pixels &b, bool right) {
+bool half_matches(const Pixels& a, const Pixels& b, bool right) {
     for (unsigned y = 0; y < height; ++y) {
-        const auto *first = pixel(a, right ? width / 2 : 0, y);
+        const auto* first = pixel(a, right ? width / 2 : 0, y);
         if (!std::equal(first, first + 2 * width, pixel(b, right ? width / 2 : 0, y))) {
             return false;
         }
@@ -37,10 +35,10 @@ bool half_matches(const Pixels &a, const Pixels &b, bool right) {
     return true;
 }
 
-bool has_sample(const Pixels &image, unsigned from, unsigned to, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
+bool has_sample(const Pixels& image, unsigned from, unsigned to, std::uint8_t r, std::uint8_t g, std::uint8_t b) {
     for (unsigned y = 0; y < height; ++y) {
         for (unsigned x = from; x < to; ++x) {
-            const auto *p = pixel(image, x, y);
+            const auto* p = pixel(image, x, y);
             if (std::abs(int(p[0]) - r) <= 1 && std::abs(int(p[1]) - g) <= 1 && std::abs(int(p[2]) - b) <= 1) {
                 return true;
             }
@@ -52,36 +50,32 @@ bool has_sample(const Pixels &image, unsigned from, unsigned to, std::uint8_t r,
 std::shared_ptr<const assets::ImageAsset> solid_texture(bool visible) {
     // Keep distinct CPU asset identities even when multiple instances use the same tiny PNG.
     static constexpr std::uint8_t blue[]{
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
-        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x32, 0xbe, 0x0f,
-        0x00, 0x01, 0x7f, 0x01, 0x25, 0xde, 0x1d, 0xf0, 0xb2, 0x00, 0x00, 0x00,
-        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x10, 0x32, 0xbe, 0x0f, 0x00, 0x01, 0x7f, 0x01, 0x25, 0xde,
+        0x1d, 0xf0, 0xb2, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     static constexpr std::uint8_t red[]{
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01,
-        0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
-        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x78, 0xae, 0x25, 0x09,
-        0x00, 0x03, 0x26, 0x01, 0x2b, 0x54, 0xc3, 0x43, 0xd8, 0x00, 0x00, 0x00,
-        0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00,
+        0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x08, 0x02, 0x00, 0x00, 0x00, 0x90, 0x77, 0x53, 0xde, 0x00, 0x00, 0x00,
+        0x0c, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x78, 0xae, 0x25, 0x09, 0x00, 0x03, 0x26, 0x01, 0x2b, 0x54,
+        0xc3, 0x43, 0xd8, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     const auto bytes = visible ? std::span(red) : std::span(blue);
     return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
 }
 
-void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewer) {
+void check_extended_bindings(graphics::Device& device, renderer::Renderer& viewer) {
     auto document = test::world();
     document.camera.position = {0, 0, -6};
     constexpr unsigned texture_count = 260;
     for (unsigned index = 0; index < texture_count; ++index) {
-        auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
+        auto& object = document.sections.emplace_back(test::section(document.sections.size() + 1));
         object.transform._41 = 120;
         object.material.base_color = {1, 1, 1};
         object.material.base_color_texture.image = solid_texture(false);
     }
-    auto &visible = document.sections.back();
+    auto& visible = document.sections.back();
     visible.transform._41 = 0;
     visible.material.base_color_texture.image = solid_texture(true);
 
@@ -89,7 +83,7 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
         bool reported_limit = false;
         try {
             test::publish(viewer, document, false);
-        } catch (const std::length_error &) {
+        } catch (const std::length_error&) {
             reported_limit = true;
         }
         require(reported_limit, "Tier 1 should report when a scene exceeds its texture binding limit.");
@@ -107,8 +101,7 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
         return viewer.capture();
     };
     const auto many = capture();
-    require(has_sample(many, width / 2 - 1, width / 2 + 1, 231, 42, 25),
-            "A visible texture above slot 255 must sample its own SRV.");
+    require(has_sample(many, width / 2 - 1, width / 2 + 1, 231, 42, 25), "A visible texture above slot 255 must sample its own SRV.");
     viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
     // Keep the highest binding resident while freeing earlier slots used by a submitted frame.
     document.sections.erase(document.sections.begin(), document.sections.end() - 1);
@@ -118,32 +111,30 @@ void check_extended_bindings(graphics::Device &device, renderer::Renderer &viewe
     std::cout << "Verified 260 material views and sampling past slot 255.\n";
 }
 
-void check_textured_primitives(renderer::Renderer &viewer) {
+void check_textured_primitives(renderer::Renderer& viewer) {
     // Two red rows above two green rows. A constant UV cannot resolve both colors.
     static constexpr std::uint8_t stripes[]{
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02, 0x00, 0x00, 0x00, 0x04,
-        0x08, 0x02, 0x00, 0x00, 0x00, 0x2b, 0x8d, 0x79, 0x6e, 0x00, 0x00, 0x00,
-        0x15, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xfc, 0xcf, 0x00, 0x02,
-        0x4c, 0x60, 0x92, 0x81, 0x91, 0x01, 0xcc, 0x85, 0xf2, 0x00, 0x27, 0x57,
-        0x02, 0x05, 0x89, 0xd8, 0xce, 0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45,
-        0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x02,
+        0x00, 0x00, 0x00, 0x04, 0x08, 0x02, 0x00, 0x00, 0x00, 0x2b, 0x8d, 0x79, 0x6e, 0x00, 0x00, 0x00, 0x15, 0x49, 0x44, 0x41,
+        0x54, 0x78, 0x9c, 0x63, 0xfc, 0xcf, 0x00, 0x02, 0x4c, 0x60, 0x92, 0x81, 0x91, 0x01, 0xcc, 0x85, 0xf2, 0x00, 0x27, 0x57,
+        0x02, 0x05, 0x89, 0xd8, 0xce, 0x52, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     const auto preview = platform::decode_texture_image(stripes, 2);
-    require(preview.width == 1 && preview.height == 2 &&
-                preview.pixels == Pixels{255, 0, 0, 255, 0, 255, 0, 255},
+    require(preview.width == 1 && preview.height == 2 && preview.pixels == Pixels{255, 0, 0, 255, 0, 255, 0, 255},
             "Texture thumbnails must retain aspect ratio, RGBA channel order and top-down rows after scaling.");
     constexpr unsigned side = 80;
     viewer.resize(side, side);
     auto document = test::world();
     document.camera.position = {0, 0, -5};
     document.sun.illuminance = 0;
-    auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
+    auto& object = document.sections.emplace_back(test::section(document.sections.size() + 1));
     object.material.base_color = {0, 0, 0};
     object.material.emission = {4, 4, 4};
     object.material.emissive_texture = {
         std::make_shared<assets::ImageAsset>(assets::ImageAsset{{std::begin(stripes), std::end(stripes)}}),
-        0, assets::TextureAddress::Clamp, assets::TextureAddress::Clamp,
+        0,
+        assets::TextureAddress::Clamp,
+        assets::TextureAddress::Clamp,
     };
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
@@ -158,56 +149,49 @@ void check_textured_primitives(renderer::Renderer &viewer) {
         for (const auto output : {renderer::Output::Lighting, renderer::Output::PathReference}) {
             frame.output = output;
             viewer.draw(document.camera, frame);
-            const auto image = viewer.capture_linear(output);
-            const auto *upper = image.pixels.data() + (30 * side + side / 2) * 4;
-            const auto *lower = image.pixels.data() + (50 * side + side / 2) * 4;
+            const auto  image = viewer.capture_linear(output);
+            const auto* upper = image.pixels.data() + (30 * side + side / 2) * 4;
+            const auto* lower = image.pixels.data() + (50 * side + side / 2) * 4;
             require(upper[0] > 3.5f && upper[1] < 0.2f && lower[0] < 0.2f && lower[1] > 3.5f,
                     "Native primitives must resolve distinct UVs in raster lighting and the path reference.");
         }
     }
 }
 
-void check_block_compression(graphics::Device &device, renderer::Renderer &viewer) {
+void check_block_compression(graphics::Device& device, renderer::Renderer& viewer) {
     using assets::TextureCompression;
     using graphics::TextureColorSpace;
-    constexpr unsigned side = 80;
-    constexpr auto center = (side / 2 * side + side / 2) * 4;
+    constexpr unsigned  side = 80;
+    constexpr auto      center = (side / 2 * side + side / 2) * 4;
     platform::RgbaImage pixels{12, 8, std::vector<std::uint8_t>(12 * 8 * 4, 96)};
-    const std::array requests{
+    const std::array    requests{
         graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC1 test", TextureCompression::BC1, true},
         graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC3 test", TextureCompression::BC3, true},
         graphics::SampledTextureUpload{pixels, TextureColorSpace::Linear, L"BC5 test", TextureCompression::BC5, true},
         graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC7 test", TextureCompression::BC7, false},
     };
-    const auto textures = graphics::upload_sampled_textures(device, requests);
-    constexpr std::array formats{DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM_SRGB,
-                                 DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB};
+    const auto           textures = graphics::upload_sampled_textures(device, requests);
+    constexpr std::array formats{DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB};
     for (std::size_t i = 0; i < textures.size(); ++i) {
         const auto description = textures[i].resource->GetDesc();
-        require(description.Format == formats[i] && textures[i].srv_format == formats[i] &&
-                description.Width == 12 && description.Height == 8 && description.MipLevels == (i == 3 ? 1 : 4),
+        require(description.Format == formats[i] && textures[i].srv_format == formats[i] && description.Width == 12 &&
+                    description.Height == 8 && description.MipLevels == (i == 3 ? 1 : 4),
                 "The authored compression or mip policy did not reach the native texture.");
     }
 
     // Flat 12 x 8 tangent-space normal with an oblique positive-Z orientation.
     static constexpr std::uint8_t normal_image[]{
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x08,
-        0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00,
-        0x1a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0x3c, 0xd1, 0xf0, 0xe2,
-        0x3f, 0x03, 0x09, 0x80, 0x89, 0x14, 0xc5, 0x20, 0x30, 0xaa, 0x81, 0x81,
-        0x08, 0x00, 0x00, 0xe5, 0x80, 0x03, 0x3f, 0x5e, 0xe9, 0x43, 0x88, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00,
+        0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00, 0x1a, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9c, 0x63, 0x3c, 0xd1, 0xf0, 0xe2, 0x3f, 0x03, 0x09, 0x80, 0x89, 0x14, 0xc5, 0x20, 0x30, 0xaa, 0x81, 0x81, 0x08, 0x00, 0x00,
+        0xe5, 0x80, 0x03, 0x3f, 0x5e, 0xe9, 0x43, 0x88, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     // RGB and non-binary alpha for the BC3/BC7 versus BC1 coverage check.
     static constexpr std::uint8_t color_image[]{
-        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d,
-        0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00, 0x00, 0x00, 0x08,
-        0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00,
-        0x1a, 0x49, 0x44, 0x41, 0x54, 0x78, 0x9c, 0x63, 0xd4, 0x5c, 0xf5, 0x2e,
-        0x81, 0x81, 0x04, 0xc0, 0x44, 0x8a, 0x62, 0x10, 0x18, 0xd5, 0xc0, 0x40,
-        0x04, 0x00, 0x00, 0x4a, 0xb6, 0x02, 0x31, 0x27, 0x76, 0x91, 0xfc, 0x00,
-        0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
+        0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0x00, 0x00, 0x00, 0x0d, 0x49, 0x48, 0x44, 0x52, 0x00, 0x00, 0x00, 0x0c, 0x00,
+        0x00, 0x00, 0x08, 0x08, 0x06, 0x00, 0x00, 0x00, 0xcd, 0xe4, 0x1e, 0xf1, 0x00, 0x00, 0x00, 0x1a, 0x49, 0x44, 0x41, 0x54, 0x78,
+        0x9c, 0x63, 0xd4, 0x5c, 0xf5, 0x2e, 0x81, 0x81, 0x04, 0xc0, 0x44, 0x8a, 0x62, 0x10, 0x18, 0xd5, 0xc0, 0x40, 0x04, 0x00, 0x00,
+        0x4a, 0xb6, 0x02, 0x31, 0x27, 0x76, 0x91, 0xfc, 0x00, 0x00, 0x00, 0x00, 0x49, 0x45, 0x4e, 0x44, 0xae, 0x42, 0x60, 0x82,
     };
     const auto image = [](std::span<const std::uint8_t> bytes) {
         return std::make_shared<assets::ImageAsset>(assets::ImageAsset{{bytes.begin(), bytes.end()}});
@@ -218,7 +202,7 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
     document.sun.direction_to_light = {0, 0, -1};
     document.sun.color = {1, 1, 1};
     document.sun.illuminance = 10;
-    auto &object = document.sections.emplace_back(test::section(document.sections.size() + 1));
+    auto& object = document.sections.emplace_back(test::section(document.sections.size() + 1));
     test::set_scale(object, {2, 2, 1});
     object.material.base_color = {1, 1, 1};
     object.material.roughness = 1;
@@ -239,9 +223,10 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
         viewer.draw(document.camera, frame);
         return viewer.capture_linear(frame.output).pixels.at(center);
     };
-    const auto center_matches = [&](const Pixels &left, const Pixels &right, int tolerance) {
+    const auto center_matches = [&](const Pixels& left, const Pixels& right, int tolerance) {
         for (unsigned i = 0; i < 3; ++i) {
-            if (std::abs(int(left[center + i]) - int(right[center + i])) > tolerance) return false;
+            if (std::abs(int(left[center + i]) - int(right[center + i])) > tolerance)
+                return false;
         }
         return true;
     };
@@ -273,23 +258,22 @@ void check_block_compression(graphics::Device &device, renderer::Renderer &viewe
     }
 }
 
-void run(const std::filesystem::path &assets, bool warp, bool validate) {
+void run(const std::filesystem::path& assets, bool warp, bool validate) {
     auto imported = scene::open_level(test::lab_directory / "Sources" / "Textured.gltf");
     auto document = scene::evaluate_world(imported.document, imported.assets);
-    require(document.sections.size() == 2 && document.sections[0].mesh &&
-                document.sections[0].mesh == document.sections[1].mesh,
+    require(document.sections.size() == 2 && document.sections[0].mesh && document.sections[0].mesh == document.sections[1].mesh,
             "Two imported nodes should share one source mesh.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
 
-    graphics::Device device(nullptr, warp, validate);
+    graphics::Device   device(nullptr, warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
     const auto initial = test::publish(viewer, document, true);
-    require(initial.meshes_in_use == 1 && initial.mesh_uploads == 1 && initial.texture_uploads == 4 &&
-                initial.ray_tlas_rebuilt, "The imported instances must share mesh and typed texture GPU allocations.");
+    require(initial.meshes_in_use == 1 && initial.mesh_uploads == 1 && initial.texture_uploads == 4 && initial.ray_tlas_rebuilt,
+            "The imported instances must share mesh and typed texture GPU allocations.");
     const auto capture = [&](renderer::Output output) {
         frame.output = output;
         viewer.draw(document.camera, frame);
@@ -298,8 +282,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 
     const auto base_color = capture(renderer::Output::BaseColor);
     frame.gpu_frustum_culling = false;
-    require(capture(renderer::Output::BaseColor) == base_color,
-            "GPU indirect draws should preserve the raster material output.");
+    require(capture(renderer::Output::BaseColor) == base_color, "GPU indirect draws should preserve the raster material output.");
     frame.gpu_frustum_culling = true;
     require(base_color.size() == 4 * width * height, "Unexpected viewport image format.");
     for (unsigned from : {0U, width / 2}) {
@@ -319,8 +302,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     const auto alpha_edit = test::publish(viewer, document, true);
     require(!alpha_edit.ray_tlas_rebuilt && !alpha_edit.ray_blas_uploaded && !alpha_edit.ray_tlas_refitted,
             "Material coverage should update without rebuilding ray geometry.");
-    require(!half_matches(masked_depth, capture(renderer::Output::Depth), false),
-            "Opening the cutout should change camera coverage.");
+    require(!half_matches(masked_depth, capture(renderer::Output::Depth), false), "Opening the cutout should change camera coverage.");
     document.sections[0].material.alpha_cutoff = original_cutoff;
 
     // Angle the light so the left panel's hole projects onto a visible area of the receiver,
@@ -358,14 +340,14 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     require(!half_matches(roughness, after, false) && half_matches(roughness, after, true),
             "An authored roughness override must only change its own instance.");
     const auto unchanged = test::publish(viewer, document, true);
-    require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 &&
-                !unchanged.ray_tlas_rebuilt, "Unchanged material instances should reuse their GPU resources.");
+    require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 && !unchanged.ray_tlas_rebuilt,
+            "Unchanged material instances should reuse their GPU resources.");
 
     const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::SceneObject::id);
     require(first_entity != imported.document.objects.end() && first_entity->components.static_mesh,
             "The first evaluated surface must reference its authored placement.");
-    const auto mesh = imported.assets.find(first_entity->components.static_mesh->mesh)->get<assets::StaticMeshAsset>();
-    const auto &slot = mesh->slots.at(mesh->primitives.front().slot);
+    const auto                    mesh = imported.assets.find(first_entity->components.static_mesh->mesh)->get<assets::StaticMeshAsset>();
+    const auto&                   slot = mesh->slots.at(mesh->primitives.front().slot);
     assets::MaterialInstanceAsset painted;
     painted.parent = slot.material;
     painted.overrides.surface.roughness = .25f;
@@ -374,10 +356,9 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
     scene::set_material_slot(imported.document, first_entity->id, slot.identifier(), painted_id);
     const auto saved = scene::encode_native_level({assets::new_asset_id(), "Textured", 1, imported.document});
     const auto reopened = scene::decode_native_level(saved);
-    auto restored = scene::evaluate_world(reopened.document, imported.assets);
+    auto       restored = scene::evaluate_world(reopened.document, imported.assets);
     require(restored.sections.size() == 2 && restored.sections.front().id == document.sections.front().id &&
-                restored.sections[0].mesh == restored.sections[1].mesh &&
-                restored.sections.front().material.base_color_texture.image &&
+                restored.sections[0].mesh == restored.sections[1].mesh && restored.sections.front().material.base_color_texture.image &&
                 restored.sections.front().material.roughness == 0.25f,
             "Saving must preserve imported asset sharing, stable IDs, and material overrides.");
     test::publish(viewer, restored, true);
@@ -388,7 +369,7 @@ void run(const std::filesystem::path &assets, bool warp, bool validate) {
 }
 } // namespace
 
-int wmain(int argc, wchar_t **argv) {
+int wmain(int argc, wchar_t** argv) {
     try {
         if (argc < 2) {
             throw std::invalid_argument("Provide the staged asset directory.");
@@ -405,7 +386,7 @@ int wmain(int argc, wchar_t **argv) {
         }
         run(argv[1], warp, validate);
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }

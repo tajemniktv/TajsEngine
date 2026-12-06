@@ -12,13 +12,11 @@ namespace tajs::test {
 
 inline scene::EvaluatedWorld world() {
     scene::EvaluatedWorld world;
-    world.sun = {{-0.62f, 0.95f, -0.48f}, scene::default_directional_color,
-                 scene::default_directional_intensity, true};
+    world.sun = {{-0.62f, 0.95f, -0.48f}, scene::default_directional_color, scene::default_directional_intensity, true};
     return world;
 }
 
-inline scene::EvaluatedStaticMeshSection section(scene::EntityId id,
-                                                assets::PrimitiveKind kind = assets::PrimitiveKind::Box) {
+inline scene::EvaluatedStaticMeshSection section(scene::EntityId id, assets::PrimitiveKind kind = assets::PrimitiveKind::Box) {
     scene::EvaluatedStaticMeshSection section;
     section.id = id;
     section.mesh = assets::primitive_mesh(kind);
@@ -27,29 +25,30 @@ inline scene::EvaluatedStaticMeshSection section(scene::EntityId id,
     return section;
 }
 
-inline void set_translation(scene::EvaluatedStaticMeshSection &section, DirectX::XMFLOAT3 translation) {
+inline void set_translation(scene::EvaluatedStaticMeshSection& section, DirectX::XMFLOAT3 translation) {
     section.transform._41 = translation.x;
     section.transform._42 = translation.y;
     section.transform._43 = translation.z;
 }
 
-inline void set_scale(scene::EvaluatedStaticMeshSection &section, DirectX::XMFLOAT3 scale) {
+inline void set_scale(scene::EvaluatedStaticMeshSection& section, DirectX::XMFLOAT3 scale) {
     section.transform._11 = scale.x;
     section.transform._22 = scale.y;
     section.transform._33 = scale.z;
 }
 
-inline scene::Bounds bounds(const scene::EvaluatedStaticMeshSection &section) {
+inline scene::Bounds bounds(const scene::EvaluatedStaticMeshSection& section) {
     return scene::mesh_bounds(*section.mesh, DirectX::XMLoadFloat4x4(&section.transform));
 }
 
-inline auto publish(renderer::Renderer &renderer, scene::EvaluatedWorld world, bool rays) {
+inline auto publish(renderer::Renderer& renderer, scene::EvaluatedWorld world, bool rays) {
     using namespace DirectX;
     XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
-    for (auto &section : world.sections) section.bounds = bounds(section);
+    for (auto& section : world.sections)
+        section.bounds = bounds(section);
     if (!world.sections.empty()) {
         world.bounds = world.sections.front().bounds;
-        for (const auto &section : world.sections) {
+        for (const auto& section : world.sections) {
             XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), XMLoadFloat3(&section.bounds.min)));
             XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), XMLoadFloat3(&section.bounds.max)));
         }
@@ -57,7 +56,7 @@ inline auto publish(renderer::Renderer &renderer, scene::EvaluatedWorld world, b
     return renderer.set_world(std::move(world), rays);
 }
 
-inline auto open_world(const std::filesystem::path &path) {
+inline auto open_world(const std::filesystem::path& path) {
     auto level = scene::open_level(path);
     return scene::evaluate_world(level.document, level.assets);
 }

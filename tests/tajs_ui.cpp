@@ -12,7 +12,7 @@
 namespace {
 using namespace tajs::ui;
 
-void expect(bool accepted, const char *check) {
+void expect(bool accepted, const char* check) {
     if (!accepted) {
         throw std::runtime_error(check);
     }
@@ -41,9 +41,9 @@ void draw_list() {
     list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0), 9, stroke);
     const auto commands = list.commands();
     expect(commands.size() == 3, "only visible draw commands survive clipping");
-    expect(commands[0].type == DrawType::Image && commands[0].texture == 42 &&
-           commands[0].bounds == Rect{20, 40, 100, 100} && commands[0].clip == Rect{50, 60, 60, 50} &&
-           commands[0].uv == Rect{0.25f, 0, 0.5f, 1} && commands[0].radius == 8, "clip preserves rounded image mapping");
+    expect(commands[0].type == DrawType::Image && commands[0].texture == 42 && commands[0].bounds == Rect{20, 40, 100, 100} &&
+               commands[0].clip == Rect{50, 60, 60, 50} && commands[0].uv == Rect{0.25f, 0, 0.5f, 1} && commands[0].radius == 8,
+           "clip preserves rounded image mapping");
     expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold,
            "text owns the text run and weight");
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
@@ -52,12 +52,12 @@ void draw_list() {
 }
 
 void draw_list_rejects_invalid_geometry() {
-    DrawList list;
+    DrawList    list;
     const float nan = std::numeric_limits<float>::quiet_NaN();
     const float infinity = std::numeric_limits<float>::infinity();
     const float maximum = std::numeric_limits<float>::max();
-    const Rect bounds{10, 10, 20, 20};
-    const auto white = rgb(0xffffff);
+    const Rect  bounds{10, 10, 20, 20};
+    const auto  white = rgb(0xffffff);
     list.push_clip({0, 0, 100, 100});
     list.rectangle({nan, 10, 20, 20}, white);
     list.rectangle({maximum, 10, maximum, 20}, white);
@@ -70,14 +70,14 @@ void draw_list_rejects_invalid_geometry() {
     list.pop_clip();
     list.pop_clip();
     list.rectangle(bounds, white, nan);
-    expect(list.commands().size() == 1 && list.commands().front().radius == 0 &&
-           list.commands().front().clip == Rect{0, 0, 100, 100}, "popping an invalid clip restores the surrounding clip");
+    expect(list.commands().size() == 1 && list.commands().front().radius == 0 && list.commands().front().clip == Rect{0, 0, 100, 100},
+           "popping an invalid clip restores the surrounding clip");
 }
 
 void text_editing() {
     const TextLine proportional(L"Wi", 26);
-    const float wide = proportional.caret(1).x;
-    const float narrow = proportional.caret(2).x - wide;
+    const float    wide = proportional.caret(1).x;
+    const float    narrow = proportional.caret(2).x - wide;
     expect(wide > narrow * 2, "DirectWrite resolves proportional caret advances");
     expect(proportional.hit(wide * .8f, 13) == 1, "mouse position hits the trailing half of a wide glyph");
     const auto ranges = proportional.selection(0, 1);
@@ -96,23 +96,22 @@ void text_editing() {
     draft.replace(L"\u65e5\u672c");
     expect(draft.restore(false) && draft.text == L"wide selection", "one undo restores the committed selection");
     expect(draft.restore(true) && draft.text == L"\u65e5\u672c", "one redo reapplies the composed string");
-    TextEdit long_line(L"WWWWWWWWWWWWWWWW");
+    TextEdit   long_line(L"WWWWWWWWWWWWWWWW");
     const Rect field{0, 0, 60, 26};
     long_line.reveal(field);
-    expect(long_line.scroll > 0 && long_line.caret_bounds(field).x < field.right(),
-           "single-line scrolling keeps the caret in view");
+    expect(long_line.scroll > 0 && long_line.caret_bounds(field).x < field.right(), "single-line scrolling keeps the caret in view");
 }
 
 void text_layout_rejects_invalid_scale() {
-    GlyphAtlas atlas;
+    GlyphAtlas                         atlas;
     std::vector<GlyphAtlas::GlyphQuad> quads;
-    const DrawCommand text{.type = DrawType::Text, .bounds = {0, 0, 100, 30}, .clip = {0, 0, 100, 30},
-                           .color = rgb(0xffffff), .text = L"A", .font_size = 14};
+    const DrawCommand                  text{
+        .type = DrawType::Text, .bounds = {0, 0, 100, 30}, .clip = {0, 0, 100, 30}, .color = rgb(0xffffff), .text = L"A", .font_size = 14};
     for (const float invalid : {-1.0f, std::numeric_limits<float>::quiet_NaN(), -1.0f}) {
         bool rejected_font_size = false;
         try {
             text_layout(L"A", {100, 30}, invalid);
-        } catch (const std::invalid_argument &) {
+        } catch (const std::invalid_argument&) {
             rejected_font_size = true;
         }
         expect(rejected_font_size, "An invalid font size is rejected on every attempt");
@@ -120,7 +119,7 @@ void text_layout_rejects_invalid_scale() {
         bool rejected_dpi = false;
         try {
             atlas.shape(text, invalid, quads);
-        } catch (const std::invalid_argument &) {
+        } catch (const std::invalid_argument&) {
             rejected_dpi = true;
         }
         expect(rejected_dpi && atlas.glyph_count() == 0, "An invalid DPI cannot populate the glyph cache");
@@ -173,8 +172,7 @@ void layout_and_scroll() {
     expect(tree.find("row-1")->bounds.y == 38, "scroll offset shifts virtual content origin");
     expect(tree.perform("row-4", Action::ScrollIntoView), "semantic scroll request accepted");
     expect(tree.find("row-4")->bounds.bottom() == 116, "semantic scroll reveals previously clipped row");
-    expect(tree.perform("row-0", Action::Focus) && tree.find("row-0")->bounds.y == 40,
-           "focusing a clipped row reveals it");
+    expect(tree.perform("row-0", Action::Focus) && tree.find("row-0")->bounds.y == 40, "focusing a clipped row reveals it");
 
     const auto visible = visible_items(100000, 20, 401.0f, 46.0f, 1);
     expect(visible.begin == 19 && visible.end == 24, "overscan only realizes nearby rows");
@@ -183,9 +181,9 @@ void layout_and_scroll() {
 }
 
 void pointer_and_semantics() {
-    int edit_count = 0;
-    int cancel_count = 0;
-    int commit_count = 0;
+    int        edit_count = 0;
+    int        cancel_count = 0;
+    int        commit_count = 0;
     const auto workspace = [&](bool modal) {
         auto root = node("workspace");
         auto slider = node("selected-surface.roughness", {10, 10, 100, 30});
@@ -194,7 +192,7 @@ void pointer_and_semantics() {
         slider.value = L"0.6";
         slider.focusable = true;
         slider.actions = {Action::SetValue};
-        slider.on_input = [&](Widget &, const InputEvent &event) {
+        slider.on_input = [&](Widget&, const InputEvent& event) {
             if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
                 return InputReply::Capture;
             }
@@ -208,7 +206,7 @@ void pointer_and_semantics() {
             }
             return InputReply::Ignored;
         };
-        slider.on_action = [&](Widget &widget, Action action, std::wstring_view value) {
+        slider.on_action = [&](Widget& widget, Action action, std::wstring_view value) {
             if (action != Action::SetValue || value != L"0.3") {
                 return false;
             }
@@ -232,8 +230,9 @@ void pointer_and_semantics() {
     tree.replace(workspace(false));
     tree.arrange({0, 0, 200, 200});
     tree.clear_dirty(Dirty::Paint | Dirty::Present);
-    expect(tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left)) &&
-           tree.captured() && tree.focused() == tree.captured(), "pointer capture belongs to focused slider");
+    expect(tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left)) && tree.captured() &&
+               tree.focused() == tree.captured(),
+           "pointer capture belongs to focused slider");
     expect(!has(tree.dirty(), Dirty::Layout | Dirty::Scene | Dirty::View) && has(tree.dirty(), Dirty::Paint | Dirty::Present),
            "capture only invalidates paint and present");
     tree.replace(workspace(false));
@@ -254,7 +253,8 @@ void pointer_and_semantics() {
            "valid semantic action invokes the bound control exactly once");
     const auto nodes = tree.semantics();
     expect(nodes[1].role == Role::Slider && nodes[1].parent_id == "workspace" && nodes[1].value == L"0.3" &&
-           nodes[1].bounds == Rect{10, 10, 100, 30} && nodes[1].enabled, "semantic snapshot describes live control");
+               nodes[1].bounds == Rect{10, 10, 100, 30} && nodes[1].enabled,
+           "semantic snapshot describes live control");
     tree.replace(workspace(true));
     tree.arrange({0, 0, 200, 200});
     expect(tree.dispatch(mouse(InputType::PointerDown, 30, 20, PointerButton::Left)) && !tree.captured(),
@@ -300,7 +300,7 @@ void overlay_and_column() {
     auto column = node("column");
     column.layout = Layout::Column;
     auto label = node("label");
-    label.on_measure = [](const Widget &, Size) { return Size{90, 18}; };
+    label.on_measure = [](const Widget&, Size) { return Size{90, 18}; };
     column.add(std::move(label));
     auto fill = node("fill");
     fill.weight = 1;
@@ -327,7 +327,7 @@ int main() {
         splitter_and_grid();
         overlay_and_column();
         return 0;
-    } catch (const std::exception &error) {
+    } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
         return 1;
     }
