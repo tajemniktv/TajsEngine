@@ -19,8 +19,8 @@ namespace tajs::editor
     namespace
         {
         using namespace DirectX;
-        constexpr int         extent         = 96;
-        constexpr int         pitch          = 512;
+        constexpr unsigned    extent         = 96U;
+        constexpr unsigned    pitch          = 512U;
         constexpr std::size_t cache_capacity = 160;
         constexpr auto        native_begin   = 1ULL << 61;
         constexpr auto        native_end     = 1ULL << 62;
@@ -32,7 +32,7 @@ namespace tajs::editor
             XMFLOAT3                                  color;
             };
 
-        float edge(float x, float y, XMFLOAT3 a, XMFLOAT3 b)
+        float edge(float const x, float const y, XMFLOAT3 a, XMFLOAT3 b)
             {
             return (x - a . x) * (b . y - a . y) - (y - a . y) * (b . x - a . x);
             }
@@ -76,9 +76,9 @@ namespace tajs::editor
                 return std::nullopt;
                 }
             auto const          center = (maximum + minimum) * 0.5F;
-            auto const          scale  = static_cast <float>(extent - 12) / span;
+            auto const          scale  = static_cast <float>(extent - 12U) / span;
             constexpr auto      center_pixel = static_cast <float>(extent) * 0.5F;
-            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4)};
+            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4U)};
             std::vector <float> depth(extent * extent, INFINITY);
             std::size_t         triangles = 0ULL;
             for (auto const & instance : meshes)
@@ -92,9 +92,11 @@ namespace tajs::editor
                 {
                 auto const & mesh      = *instance . geometry;
                 auto const   transform = XMLoadFloat4x4(&instance . transform) * view;
-                for (std::size_t t = 0ULL; t + 2ULL < mesh . indices . size(); t += 3ULL, ++triangle)
+                for (std::size_t t = 0ULL; t + 2ULL < mesh . indices . size(); t += 3ULL)
                     {
-                    if (triangle % stride)
+                    auto const sampled = triangle % stride == 0ULL;
+                    ++triangle;
+                    if (!sampled)
                         {
                         continue;
                         }
@@ -117,7 +119,7 @@ namespace tajs::editor
                     auto const max_x = std::ceil(std::max({a . x, b . x, c . x}));
                     auto const min_y = std::floor(std::min({a . y, b . y, c . y}));
                     auto const max_y = std::ceil(std::max({a . y, b . y, c . y}));
-                    constexpr auto last_pixel = static_cast <float>(extent - 1);
+                    constexpr auto last_pixel = static_cast <float>(extent - 1U);
                     if (max_x < 0.0F || min_x > last_pixel || max_y < 0.0F || min_y > last_pixel)
                         {
                         continue;
@@ -170,7 +172,7 @@ namespace tajs::editor
                 {
                 throw std::invalid_argument("Invalid asset thumbnail image dimensions.");
                 }
-            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4)};
+            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4U)};
             auto const          source = std::span(image . pixels);
             auto const          x = (extent - image . width) / 2U;
             auto const          y = (extent - image . height) / 2U;
@@ -184,7 +186,7 @@ namespace tajs::editor
 
         platform::RgbaImage preview_material(assets::SurfaceMaterial const & material)
             {
-            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4)};
+            platform::RgbaImage result{.width = extent, .height = extent, .pixels = std::vector <std::uint8_t>(extent * extent * 4U)};
             auto const          light  = XMVector3Normalize(XMVectorSet(-.55F, .65F, .75F, 0.0F));
             auto const          half   = XMVector3Normalize(light + XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F));
             auto const          base   = XMLoadFloat3(&material . base_color);
@@ -301,7 +303,7 @@ namespace tajs::editor
                 platform::RgbaImage const & image
                 )
             {
-            constexpr std::size_t row_bytes = extent * 4;
+            constexpr std::size_t row_bytes = extent * 4U;
             auto const            pixels    = std::as_bytes(std::span(image . pixels));
             std::vector <std::byte> padded(extent * pitch);
             for (unsigned y = 0U; y < extent; ++y)

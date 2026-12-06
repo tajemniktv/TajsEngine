@@ -31,7 +31,7 @@ namespace
     namespace assets = tajs::assets;
     using namespace tajs::renderer;
 
-    void open_application_log(bool validation) noexcept
+    void open_application_log(bool const validation) noexcept
         {
         try
             {
@@ -113,7 +113,7 @@ namespace
         return number;
         }
 
-    unsigned positive_number(std::wstring_view value, unsigned maximum, char const * name)
+    unsigned positive_number(std::wstring_view const value, unsigned maximum, char const * name)
         {
         if (value . empty() || value . find_first_not_of(L"0123456789") != std::wstring_view::npos)
             {
@@ -128,7 +128,7 @@ namespace
         return static_cast <unsigned>(result);
         }
 
-    tajs::scene::EntityId entity_id(std::wstring_view value)
+    tajs::scene::EntityId entity_id(std::wstring_view const value)
         {
         auto const id = parse_ascii_number <tajs::scene::EntityId>(value, "Entity ID must be a nonzero decimal integer.");
         if (id == 0)
@@ -286,7 +286,7 @@ namespace
                     }
                 auto property = tajs::editor::utf8(argv[++index]);
                 auto value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-                options . render_edits . push_back({std::move(property), std::move(value)});
+                options . render_edits . push_back({.property = std::move(property), .value = std::move(value)});
                 }
             else if (flag == L"--place-asset")
                 {
@@ -496,7 +496,7 @@ namespace
         auto const &               document = opened . level . document;
         auto const                 settings = scene::resolve_render_settings(
                                                              project . descriptor() . render_settings,
-                                                             {document . render_settings, document . render_overrides}
+                                                             {.values = document . render_settings, .fields = document . render_overrides}
                                                             );
         auto const & schema = scene::render_setting_schema();
         std::cout << "setting\teffective_value\tscope\n" << std::boolalpha;
@@ -571,9 +571,9 @@ namespace
 
     void write_asset_row(
             assets::AssetId                   id,
-            std::string_view                  kind,
-            std::string_view                  name,
-            std::uint64_t                     revision,
+            std::string_view const            kind,
+            std::string_view const            name,
+            std::uint64_t const               revision,
             std::span <assets::AssetId const> dependencies
             )
         {
@@ -765,7 +765,7 @@ namespace
         }
     } // namespace
 
-int wmain(int argc, wchar_t ** argv)
+int wmain(int const argc, wchar_t ** argv)
     {
     bool interactive       = false;
     bool scripted          = false;

@@ -25,7 +25,7 @@ namespace tajs::editor
             float    limit;
             };
 
-        Ray viewport_ray(scene::Camera const & camera, float x, float y, float width, float height)
+        Ray viewport_ray(scene::Camera const & camera, float const x, float const y, float const width, float const height)
             {
             auto const  projection = camera . projection(width / height);
             float const screen_x   = ((x + 0.5F) / width) * 2.0F - 1.0F;
@@ -100,13 +100,13 @@ namespace tajs::editor
             }
         std::vector <OutlinerEntry> ordered, pending;
         ordered . reserve(document . objects . size());
-        auto const push_children = [&](scene::EntityId parent, unsigned depth)
+        auto const push_children = [&](scene::EntityId parent, unsigned const depth)
             {
             if (auto const found = children . find(parent); found != children . end())
                 {
                 for (auto const item : found -> second | std::views::reverse)
                     {
-                    pending . push_back({item, depth});
+                    pending . push_back({.object = item, .depth = depth});
                     }
                 }
             };
@@ -183,10 +183,10 @@ namespace tajs::editor
     scene::EntityId pick_object(
             scene::EvaluatedWorld const & world,
             scene::Camera const &         camera,
-            float                         x,
-            float                         y,
-            float                         width,
-            float                         height
+            float const                   x,
+            float const                   y,
+            float const                   width,
+            float const                   height
             )
         {
         if (width <= 0.0F || height <= 0.0F)
@@ -196,7 +196,7 @@ namespace tajs::editor
         auto const      ray      = viewport_ray(camera, x, y, width, height);
         scene::EntityId selected = 0ULL;
         float           nearest  = ray . limit;
-        auto const      consider = [&](scene::EntityId entity, float distance)
+        auto const      consider = [&](scene::EntityId entity, float const distance)
             {
             if (distance < nearest)
                 {
@@ -281,7 +281,7 @@ namespace tajs::editor
         return result;
         }
 
-    std::wstring wide(std::string_view text)
+    std::wstring wide(std::string_view const text)
         {
         if (text . empty())
             {
@@ -305,7 +305,7 @@ namespace tajs::editor
         return converted;
         }
 
-    std::string utf8(std::wstring_view text)
+    std::string utf8(std::wstring_view const text)
         {
         if (text . empty())
             {

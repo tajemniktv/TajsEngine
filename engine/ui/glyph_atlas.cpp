@@ -19,7 +19,7 @@ namespace tajs::ui
         float                     dpi;
         std::exception_ptr        error;
 
-        Sink(GlyphAtlas & owner, float scale, std::vector <GlyphQuad> & quads) : atlas(owner),
+        Sink(GlyphAtlas & owner, float const scale, std::vector <GlyphQuad> & quads) : atlas(owner),
                                                                                  output(quads),
                                                                                  dpi(scale) {}
 
@@ -113,7 +113,16 @@ namespace tajs::ui
             }
         fonts_ . try_emplace(font, font);
         Glyph glyph;
-        DWRITE_GLYPH_RUN const           single{font, em, 1U, &index, nullptr, nullptr, FALSE, 0U};
+        DWRITE_GLYPH_RUN const           single{
+                .fontFace = font,
+                .fontEmSize = em,
+                .glyphCount = 1U,
+                .glyphIndices = &index,
+                .glyphAdvances = nullptr,
+                .glyphOffsets = nullptr,
+                .isSideways = FALSE,
+                .bidiLevel = 0U
+                };
         ComPtr <IDWriteGlyphRunAnalysis> analysis;
         check(
               text_factory() . CreateGlyphRunAnalysis(
@@ -161,10 +170,10 @@ namespace tajs::ui
         glyph . page = static_cast <unsigned>(pages_ . size() - 1ULL);
         constexpr auto atlas_side = static_cast <float>(side);
         glyph . uv   = {
-                        static_cast <float>(page . x) / atlas_side,
-                        static_cast <float>(page . y) / atlas_side,
-                        static_cast <float>(width) / atlas_side,
-                        static_cast <float>(height) / atlas_side
+                        .x = static_cast <float>(page . x) / atlas_side,
+                        .y = static_cast <float>(page . y) / atlas_side,
+                        .width = static_cast <float>(width) / atlas_side,
+                        .height = static_cast <float>(height) / atlas_side
                         };
         for (unsigned y = 0U; y < height; ++y)
             {
@@ -183,7 +192,7 @@ namespace tajs::ui
         return glyphs_ . emplace(key, glyph) . first -> second;
         }
 
-    void GlyphAtlas::append_run(DWRITE_GLYPH_RUN const & run, float x, float y, float dpi, std::vector <GlyphQuad> & output)
+    void GlyphAtlas::append_run(DWRITE_GLYPH_RUN const & run, float x, float const y, float const dpi, std::vector <GlyphQuad> & output)
         {
         bool const rtl = (run . bidiLevel & 1U) != 0U;
         for (UINT32 i = 0U; i < run . glyphCount; ++i)
@@ -203,10 +212,10 @@ namespace tajs::ui
                                    {
                                    .page = entry . page,
                                    .bounds = {
-                                   (left + static_cast <float>(entry . offset . left)) / dpi,
-                                   (top + static_cast <float>(entry . offset . top)) / dpi,
-                                   entry . uv . width * static_cast <float>(side) / dpi,
-                                   entry . uv . height * static_cast <float>(side) / dpi
+                                   .x = (left + static_cast <float>(entry . offset . left)) / dpi,
+                                   .y = (top + static_cast <float>(entry . offset . top)) / dpi,
+                                   .width = entry . uv . width * static_cast <float>(side) / dpi,
+                                   .height = entry . uv . height * static_cast <float>(side) / dpi
                                    },
                                    .uv = entry . uv
                                    }
@@ -219,7 +228,7 @@ namespace tajs::ui
             }
         }
 
-    void GlyphAtlas::shape(DrawCommand const & text, float dpi, std::vector <GlyphQuad> & output)
+    void GlyphAtlas::shape(DrawCommand const & text, float const dpi, std::vector <GlyphQuad> & output)
         {
         output . clear();
         if (text . text . empty() || text . bounds . width <= 0.0F || text . bounds . height <= 0.0F)
@@ -232,7 +241,7 @@ namespace tajs::ui
             }
         auto const layout = text_layout(
                                         text . text,
-                                        {text . bounds . width, text . bounds . height},
+                                        {.width = text . bounds . width, .height = text . bounds . height},
                                         text . font_size,
                                         text . semibold,
                                         text . font

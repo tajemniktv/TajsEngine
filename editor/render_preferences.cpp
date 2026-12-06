@@ -23,7 +23,7 @@ namespace tajs::editor
     {
     namespace
         {
-        std::string_view trim(std::string_view value)
+        std::string_view trim(std::string_view const value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = value . find_first_not_of(whitespace);
@@ -34,7 +34,7 @@ namespace tajs::editor
             return value . substr(first, value . find_last_not_of(whitespace) - first + 1ULL);
             }
 
-        void read_boolean(std::string_view value, bool & result)
+        void read_boolean(std::string_view const value, bool & result)
             {
             if (value == "true" || value == "1")
                 {
@@ -46,7 +46,7 @@ namespace tajs::editor
                 }
             }
 
-        void read_layout_size(std::string_view value, int & size)
+        void read_layout_size(std::string_view const value, int & size)
             {
             if (value . empty())
                 {
@@ -63,7 +63,7 @@ namespace tajs::editor
 
         constexpr std::array <std::string_view, 3> dock_sides{"left", "right", "bottom"};
         constexpr std::array <std::string_view, 3> dock_panels{"outliner", "details", "content"};
-        constexpr core::SettingRange               layout_range{100.0L, 4096};
+        constexpr core::SettingRange               layout_range{.minimum = 100.0L, .maximum = 4096};
         constexpr auto                             editor_scope = static_cast <core::SettingScopeMask>(core::SettingScope::Editor);
         using PreferenceConstraint                              = decltype(core::SettingDefinition::constraint);
 
@@ -92,11 +92,11 @@ namespace tajs::editor
             }
 
         template <auto Member> EditorSetting editor_setting(
-                std::string_view     key,
-                std::string_view     label,
-                std::string_view     description,
+                std::string_view const key,
+                std::string_view const label,
+                std::string_view const description,
                 std::string_view     presentation_key = {},
-                std::string_view     unit             = {},
+                std::string_view const unit             = {},
                 PreferenceConstraint constraint       = {}
                 )
             {
@@ -164,7 +164,7 @@ namespace tajs::editor
                                                                  "Limits viewport refresh. Zero is unlimited.",
                                                                  "prefs.cap",
                                                                  "fps",
-                                                                 core::SettingRange{0.0L, EditorPreferences::max_frame_limit}
+                                                                 core::SettingRange{.minimum = 0.0L, .maximum = EditorPreferences::max_frame_limit}
                                                                 ),
                 editor_setting <&EditorPreferences::camera_speed_mps>(
                                                                       "camera_speed_mps",
@@ -466,7 +466,7 @@ namespace tajs::editor
 
     namespace
         {
-        bool store_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences, bool replace)
+        bool store_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences, bool const replace)
             {
             if (path . empty())
                 {

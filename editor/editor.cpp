@@ -109,7 +109,7 @@ namespace tajs::editor
             std::future <assets::NativeImportSource> result;
             };
 
-        float number_from(std::wstring_view text, float magnitude_limit = 10'000.0F)
+        float number_from(std::wstring_view const text, float magnitude_limit = 10'000.0F)
             {
             auto const value = utf8(text);
             auto const start = value . find_first_not_of(" \t");
@@ -144,9 +144,9 @@ namespace tajs::editor
                 Editor(
                         std::filesystem::path const & assets,
                         std::filesystem::path const & scene,
-                        bool                          warp,
-                        bool                          validation,
-                        bool                          ambient_occlusion
+                        bool const                    warp,
+                        bool const                    validation,
+                        bool const                    ambient_occlusion
                         )
                     : window_(nullptr),
                       workspace_(window_),
@@ -175,7 +175,7 @@ namespace tajs::editor
                                                   }
                                               if (message == WM_CLOSE)
                                                   {
-                                                  window_events_ . push_back({Action::Close});
+                                                  window_events_ . push_back({.action = Action::Close});
                                                   return 0;
                                                   }
                                               if (message == WM_COMMAND && HIWORD(wparam) == 1)
@@ -185,14 +185,14 @@ namespace tajs::editor
                                                   if (focus && focus -> role == ui::Role::TextField && (
                                                           action == Action::Undo || action == Action::Redo))
                                                       {
-                                                      ui::InputEvent edit_key{ui::InputType::KeyDown, {}};
+                                                      ui::InputEvent edit_key{.type = ui::InputType::KeyDown, .position = {}};
                                                       edit_key . key     = static_cast <std::uint32_t>(action == Action::Undo ? L'Z' : L'Y');
                                                       edit_key . control = true;
                                                       workspace_ . input(edit_key);
                                                       }
                                                   else
                                                       {
-                                                      window_events_ . push_back({action});
+                                                      window_events_ . push_back({.action = action});
                                                       }
                                                   return 0;
                                                   }
@@ -355,10 +355,10 @@ namespace tajs::editor
                         auto const viewport_bounds = workspace_ . viewport_rect();
                         window_ . set_scene_region(
                                                    {
-                                                   std::lround(viewport_bounds . x * dpi),
-                                                   std::lround(viewport_bounds . y * dpi),
-                                                   std::lround(viewport_bounds . right() * dpi),
-                                                   std::lround(viewport_bounds . bottom() * dpi)
+                                                   .left = std::lround(viewport_bounds . x * dpi),
+                                                   .top = std::lround(viewport_bounds . y * dpi),
+                                                   .right = std::lround(viewport_bounds . right() * dpi),
+                                                   .bottom = std::lround(viewport_bounds . bottom() * dpi)
                                                    }
                                                   );
                         SIZE const size = window_ . viewport_size();
@@ -604,7 +604,7 @@ namespace tajs::editor
                 ui::Point dip_point(POINT point) const
                     {
                     auto const dpi = window_ . dpi_scale();
-                    return {static_cast <float>(point . x) / dpi, static_cast <float>(point . y) / dpi};
+                    return {.x = static_cast <float>(point . x) / dpi, .y = static_cast <float>(point . y) / dpi};
                     }
 
                 static std::shared_ptr <assets::AssetDatabase const> load_asset_catalog(assets::NativeAssetStore const & store)
@@ -612,13 +612,13 @@ namespace tajs::editor
                     return std::make_shared <assets::AssetDatabase const>(store . load_catalog());
                     }
 
-                void set_asset_catalog(assets::AssetId selected = {}, bool reset_selection = false)
+                void set_asset_catalog(assets::AssetId selected = {}, bool const reset_selection = false)
                     {
                     workspace_ . set_native_assets(*current_ . database, selected, reset_selection);
                     refresh_asset_references(workspace_ . reference_target());
                     }
 
-                void refresh_asset_references(assets::AssetId asset, bool report = false)
+                void refresh_asset_references(assets::AssetId asset, bool const report = false)
                     {
                     if (!asset)
                         {
@@ -679,11 +679,11 @@ namespace tajs::editor
                 void list_native_levels()
                     {
                     native_levels_          = native_project_ -> levels();
-                    auto const append_draft = [&](assets::AssetId key, std::filesystem::path const & path, std::wstring_view name)
+                    auto const append_draft = [&](assets::AssetId key, std::filesystem::path const & path, std::wstring_view const name)
                         {
                         if (!path . empty() && !std::ranges::contains(native_levels_, path, &scene::NativeLevelEntry::path))
                             {
-                            native_levels_ . push_back({{.id = key, .name = utf8(name), .revision = 0ULL}, path});
+                            native_levels_ . push_back({.metadata = {.id = key, .name = utf8(name), .revision = 0ULL}, .path = path});
                             }
                         };
                     if (!native_level_)
@@ -922,7 +922,7 @@ namespace tajs::editor
                         return std::nullopt;
                         }
                     auto const & settings = project_render_settings();
-                    return PendingSettingsWrite{settings, native_project_ -> settings_write(settings)};
+                    return PendingSettingsWrite{.settings = settings, .document = native_project_ -> settings_write(settings)};
                     }
 
                 void accept_settings_write(std::optional <PendingSettingsWrite> write)
@@ -935,7 +935,7 @@ namespace tajs::editor
                     saved_project_settings_ = current_ . project_settings;
                     }
 
-                bool save_native_level(bool use_picker)
+                bool save_native_level(bool const use_picker)
                     {
                     if (!native_project_)
                         {
@@ -1114,7 +1114,7 @@ namespace tajs::editor
                                  );
                     }
 
-                bool save(bool use_picker)
+                bool save(bool const use_picker)
                     {
                     finish_move(false);
                     return save_native_level(use_picker);
@@ -1151,9 +1151,9 @@ namespace tajs::editor
                         std::filesystem::path const & source,
                         assets::AssetKind             kind,
                         assets::AssetId               existing           = {},
-                        bool                          use_as_environment = false,
-                        bool                          managed_source     = false,
-                        bool                          relink             = false
+                        bool const                    use_as_environment = false,
+                        bool const                    managed_source     = false,
+                        bool const                    relink             = false
                         )
                     {
                     if (source . empty() || import_pending())
@@ -1706,7 +1706,7 @@ namespace tajs::editor
                     scene_dirty_ = scene_dirty_ | ui::Dirty::View;
                     }
 
-                void toggle_object_visibility(int index)
+                void toggle_object_visibility(int const index)
                     {
                     if (index < 0 || static_cast <std::size_t>(index) >= current_ . document . objects . size())
                         {
@@ -1749,7 +1749,7 @@ namespace tajs::editor
                     workspace_ . set_inspector(current_ . document, index);
                     }
 
-                void sync_outline(int index)
+                void sync_outline(int const index)
                     {
                     selection_bounds_ . reset();
                     selection_world_ . reset();
@@ -1803,7 +1803,7 @@ namespace tajs::editor
                     overlay_dirty_ = true;
                     }
 
-                void change(LevelDocument document, Selection selection, bool update_geometry = true)
+                void change(LevelDocument document, Selection selection, bool const update_geometry = true)
                     {
                     auto const camera_changed = document . active_camera != current_ . document . active_camera;
                     auto const frame          = effective_frame(document);
@@ -1902,7 +1902,7 @@ namespace tajs::editor
                         }
                     }
 
-                void change_level_setting(std::size_t index, std::optional <std::wstring_view> value)
+                void change_level_setting(std::size_t const index, std::optional <std::wstring_view> value)
                     {
                     auto const & setting  = scene::render_setting_schema() . at(index);
                     auto         document = current_ . document;
@@ -2048,7 +2048,7 @@ namespace tajs::editor
                             name        = std::format(L"Untitled {}", suffix);
                             destination = directory / (name + L".tlevel");
                             }
-                        visit_level(assets::new_asset_id(), std::move(document), ParkedLevelFile{name, destination});
+                        visit_level(assets::new_asset_id(), std::move(document), ParkedLevelFile{.name = name, .path = destination});
                         }
                     else
                         {
@@ -2069,7 +2069,7 @@ namespace tajs::editor
                     change(std::move(document), {});
                     }
 
-                void parent_selection(int parent_index)
+                void parent_selection(int const parent_index)
                     {
                     int const    index  = selection_index();
                     auto const & source = current_ . document . objects;
@@ -2455,14 +2455,14 @@ namespace tajs::editor
                         {
                         if (window_ . take_key('1' + index))
                             {
-                            dispatch({Action::SetOutput, static_cast <int>(viewport_outputs[index])});
+                            dispatch({.action = Action::SetOutput, .index = static_cast <int>(viewport_outputs[index])});
                             }
                         }
                     for (auto const & command : viewport_shortcuts())
                         {
                         if (window_ . take_key(command . key))
                             {
-                            dispatch({command . action, command . action == Action::ToggleObjectVisibility ? selection_index() : 0});
+                            dispatch({.action = command . action, .index = command . action == Action::ToggleObjectVisibility ? selection_index() : 0});
                             }
                         }
                     if (window_ . take_key(VK_ESCAPE))
@@ -2471,7 +2471,7 @@ namespace tajs::editor
                         }
                     }
 
-                bool update_camera(float seconds)
+                bool update_camera(float const seconds)
                     {
                     auto const   mouse = window_ . take_mouse_delta();
                     auto const * focus = workspace_ . semantic_tree() . focused();
@@ -2479,7 +2479,7 @@ namespace tajs::editor
                         {
                         return false;
                         }
-                    auto const key_axis = [this](int positive, int negative)
+                    auto const key_axis = [this](int const positive, int const negative)
                         {
                         return (window_ . down(positive) ? 1.0F : 0.0F) - (window_ . down(negative) ? 1.0F : 0.0F);
                         };
@@ -2609,11 +2609,11 @@ namespace tajs::editor
 
                 std::optional <XMFLOAT3> drag_delta(Move const & move, XMFLOAT2 pixel, XMFLOAT2 viewport) const
                     {
-                    auto const snap = [&](float value, float step)
+                    auto const snap = [&](float const value, float const step)
                         {
                         return snap_transform_ ? std::round(value / step) * step : value;
                         };
-                    auto const scale_delta = [&](float factor_delta)
+                    auto const scale_delta = [&](float const factor_delta)
                         {
                         auto const min_delta = snap_transform_ ? -0.9F : -0.99F;
                         return XMFLOAT3{std::max(min_delta, snap(factor_delta, 0.1F)), 0.0F, 0.0F};
@@ -2710,7 +2710,7 @@ namespace tajs::editor
                                                     L"XYZ";
                         if (transform_tool_ == TransformTool::Move)
                             {
-                            auto const format = [&](float meters)
+                            auto const format = [&](float const meters)
                                 {
                                 return scene::format_distance_meters(meters, preferences_ . always_meters);
                                 };
@@ -2741,7 +2741,7 @@ namespace tajs::editor
                         }
                     }
 
-                void finish_move(bool cancel)
+                void finish_move(bool const cancel)
                     {
                     if (!move_)
                         {
@@ -2821,9 +2821,9 @@ namespace tajs::editor
     void run(
             std::filesystem::path const & assets,
             std::filesystem::path const & scene,
-            bool                          warp,
-            bool                          validation,
-            bool                          ambient_occlusion,
+            bool const                    warp,
+            bool const                    validation,
+            bool const                    ambient_occlusion,
             std::filesystem::path const & ui_script
             )
         {

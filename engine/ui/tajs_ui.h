@@ -57,10 +57,10 @@ namespace tajs::ui
     constexpr Color rgb(std::uint32_t packed, float alpha = 1)
         {
         return {
-                static_cast <float>((packed >> 16) & 255) / 255,
-                static_cast <float>((packed >> 8) & 255) / 255,
-                static_cast <float>(packed & 255) / 255,
-                alpha
+                .r = static_cast <float>((packed >> 16) & 255) / 255,
+                .g = static_cast <float>((packed >> 8) & 255) / 255,
+                .b = static_cast <float>(packed & 255) / 255,
+                .a = alpha
                 };
         }
 
@@ -77,12 +77,12 @@ namespace tajs::ui
         Rect         clip;
         Color        color;
         TextureId    texture = 0;
-        Rect         uv{0, 0, 1, 1};
+        Rect         uv{.x = 0, .y = 0, .width = 1, .height = 1};
         std::wstring text{};
         float        font_size = 0;
         bool         semibold  = false;
         float        radius    = 0;
-        Color        stroke{0, 0, 0, 0};
+        Color        stroke{.r = 0, .g = 0, .b = 0, .a = 0};
         Font         font = Font::Interface;
         };
 
@@ -93,8 +93,8 @@ namespace tajs::ui
             void clear();
             void push_clip(Rect bounds);
             void pop_clip();
-            void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {0, 0, 0, 0});
-            void image(Rect bounds, TextureId texture, Rect uv = {0, 0, 1, 1}, Color color = {1, 1, 1, 1}, float radius = 0);
+            void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {.r = 0, .g = 0, .b = 0, .a = 0});
+            void image(Rect bounds, TextureId texture, Rect uv = {.x = 0, .y = 0, .width = 1, .height = 1}, Color color = {.r = 1, .g = 1, .b = 1, .a = 1}, float radius = 0);
             void text(
                     Rect              bounds,
                     std::wstring_view text,
@@ -166,7 +166,7 @@ namespace tajs::ui
         float right  = 0;
         float bottom = 0;
 
-        static Insets all(float value) { return {value, value, value, value}; }
+        static Insets all(float value) { return {.left = value, .top = value, .right = value, .bottom = value}; }
         };
 
     enum class InputType
@@ -219,7 +219,7 @@ namespace tajs::ui
         Rect     bounds;
         Size     min_size;
         Size     preferred_size;
-        Size     max_size{std::numeric_limits <float>::infinity(), std::numeric_limits <float>::infinity()};
+        Size     max_size{.width = std::numeric_limits <float>::infinity(), .height = std::numeric_limits <float>::infinity()};
         Size     desired_size;
         Insets   padding;
         float    gap               = 0;

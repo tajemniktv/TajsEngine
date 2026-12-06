@@ -52,7 +52,7 @@ namespace tajs::ui
             return value;
             }
 
-        std::vector <DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout & layout, std::size_t maximum)
+        std::vector <DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout & layout, std::size_t const maximum)
             {
             if (!maximum)
                 {
@@ -69,7 +69,7 @@ namespace tajs::ui
     IDWriteFactory & text_factory() { return *cache() . factory . Get(); }
     TextLayoutStats  text_layout_stats() { return cache() . stats; }
 
-    ComPtr <IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size, bool semibold, Font font)
+    ComPtr <IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, float font_size, bool semibold, Font font)
         {
         if (!std::isfinite(font_size) || font_size <= 0.0F)
             {
@@ -157,21 +157,21 @@ namespace tajs::ui
         return data . layouts . emplace(std::move(key), std::move(layout)) . first -> second;
         }
 
-    TextLine::TextLine(std::wstring_view text, float height, float font)
-        : layout(text_layout(text, {65536.0F, height}, font)),
+    TextLine::TextLine(std::wstring_view const text, float const height, float const font)
+        : layout(text_layout(text, {.width = 65536.0F, .height = height}, font)),
           length(text . size()) {}
 
-    Rect TextLine::caret(std::size_t position) const
+    Rect TextLine::caret(std::size_t const position) const
         {
         DWRITE_HIT_TEST_METRICS metrics{};
         FLOAT                   x      = 0.0F, y = 0.0F;
         bool const              at_end = position >= length && length != 0ULL;
         auto const              index  = static_cast <UINT32>(at_end ? length - 1ULL : std::min(length, position));
         check(layout -> HitTestTextPosition(index, at_end, &x, &y, &metrics), "Locate text caret");
-        return {x, y, 1.0F, metrics . height};
+        return {.x = x, .y = y, .width = 1.0F, .height = metrics . height};
         }
 
-    std::size_t TextLine::hit(float x, float y) const
+    std::size_t TextLine::hit(float const x, float const y) const
         {
         BOOL                    trailing = FALSE, inside = FALSE;
         DWRITE_HIT_TEST_METRICS metrics{};
@@ -179,7 +179,7 @@ namespace tajs::ui
         return std::min(length, static_cast <std::size_t>(metrics . textPosition) + (trailing ? metrics . length : 0U));
         }
 
-    std::size_t TextLine::previous(std::size_t position) const
+    std::size_t TextLine::previous(std::size_t const position) const
         {
         std::size_t start = 0ULL;
         for (auto const & cluster : clusters(*layout . Get(), length))
@@ -193,7 +193,7 @@ namespace tajs::ui
         return start;
         }
 
-    std::size_t TextLine::next(std::size_t position) const
+    std::size_t TextLine::next(std::size_t const position) const
         {
         std::size_t end = 0ULL;
         for (auto const & cluster : clusters(*layout . Get(), length))
@@ -207,7 +207,7 @@ namespace tajs::ui
         return length;
         }
 
-    std::vector <Rect> TextLine::selection(std::size_t first, std::size_t last) const
+    std::vector <Rect> TextLine::selection(std::size_t const first, std::size_t const last) const
         {
         if (last <= first)
             {
@@ -231,7 +231,7 @@ namespace tajs::ui
         std::vector <Rect> result;
         for (auto const & metric : metrics)
             {
-            result . push_back({metric . left, metric . top, metric . width, metric . height});
+            result . push_back({.x = metric . left, .y = metric . top, .width = metric . width, .height = metric . height});
             }
         return result;
         }

@@ -7,7 +7,7 @@ namespace tajs::ui
     {
     namespace
         {
-        Rect place(Rect local, Rect interior, float scroll)
+        Rect place(Rect local, Rect interior, float const scroll)
             {
             local . x += interior . x - scroll;
             local . y += interior . y;
@@ -28,14 +28,14 @@ namespace tajs::ui
         redo_ . clear();
         }
 
-    void TextEdit::replace(std::wstring_view value)
+    void TextEdit::replace(std::wstring_view const value)
         {
         auto const start = first();
         text . replace(start, last() - start, value);
         anchor = caret = start + value . size();
         }
 
-    bool TextEdit::restore(bool forward)
+    bool TextEdit::restore(bool const forward)
         {
         auto & from = forward ? redo_ : undo_;
         auto & to   = forward ? undo_ : redo_;
@@ -103,7 +103,7 @@ namespace tajs::ui
                 out . rectangle(place(box, interior, scroll), highlight, 2.0F);
                 }
             }
-        out . text({interior . x - scroll, interior . y, 65536.0F, interior . height}, shown, 13.0F, color);
+        out . text({.x = interior . x - scroll, .y = interior . y, .width = 65536.0F, .height = interior . height}, shown, 13.0F, color);
         if (!composition . empty())
             {
             for (auto const box : line . selection(first(), first() + composition . size()))

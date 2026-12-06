@@ -11,10 +11,10 @@ namespace tajs::ui
     namespace
         {
         constexpr float         infinity = std::numeric_limits <float>::infinity();
-        constexpr Rect          unbounded{-1.0e9F, -1.0e9F, 2.0e9F, 2.0e9F};
+        constexpr Rect          unbounded{.x = -1.0e9F, .y = -1.0e9F, .width = 2.0e9F, .height = 2.0e9F};
         constexpr std::uint32_t tab_key     = 0x09U;
         constexpr std::uint32_t escape_key  = 0x1b;
-        constexpr float         scroll_step = 42;
+        constexpr float         scroll_step = 42.0F;
 
         bool finite_rect(Rect bounds)
             {
@@ -29,7 +29,7 @@ namespace tajs::ui
 
         float extent(Rect bounds, Axis axis)
             {
-            return extent(Size{bounds . width, bounds . height}, axis);
+            return extent(Size{.width = bounds . width, .height = bounds . height}, axis);
             }
 
         float start(Rect bounds, Axis axis)
@@ -47,7 +47,7 @@ namespace tajs::ui
             return std::max(widget . gap, widget . layout == Layout::Splitter ? 4.0F : 0.0F);
             }
 
-        Rect segment(Rect bounds, Axis axis, float offset, float length)
+        Rect segment(Rect bounds, Axis axis, float const offset, float const length)
             {
             if (axis == Axis::Horizontal)
                 {
@@ -65,10 +65,10 @@ namespace tajs::ui
         Rect inset(Rect bounds, Insets padding)
             {
             return {
-                    bounds . x + padding . left,
-                    bounds . y + padding . top,
-                    std::max(0.0F, bounds . width - padding . left - padding . right),
-                    std::max(0.0F, bounds . height - padding . top - padding . bottom)
+                    .x = bounds . x + padding . left,
+                    .y = bounds . y + padding . top,
+                    .width = std::max(0.0F, bounds . width - padding . left - padding . right),
+                    .height = std::max(0.0F, bounds . height - padding . top - padding . bottom)
                     };
             }
 
@@ -99,8 +99,8 @@ namespace tajs::ui
 
         Size measure(Widget & widget, Size available)
             {
-            auto const inner = inset({0.0F, 0.0F, available . width, available . height}, widget . padding);
-            Size       limit{inner . width, inner . height};
+            auto const inner = inset({.x = 0.0F, .y = 0.0F, .width = available . width, .height = available . height}, widget . padding);
+            Size       limit{.width = inner . width, .height = inner . height};
             if (widget . layout == Layout::ScrollView)
                 {
                 if (widget . orientation == Axis::Horizontal)
@@ -202,19 +202,19 @@ namespace tajs::ui
                 content . height     = std::max(content . height, intrinsic . height);
                 }
             auto const desired_extent = [](
-                    float proposed,
-                    float preferred,
-                    float placed,
-                    float minimum,
-                    float maximum,
-                    float available_extent
+                    float const proposed,
+                    float const preferred,
+                    float const placed,
+                    float const minimum,
+                    float const maximum,
+                    float const available_extent
                     )
                 {
                 float const target = placed > 0.0F ? placed : preferred > 0.0F ? preferred : proposed;
                 return std::clamp(target, minimum, std::max(minimum, std::min(available_extent, maximum)));
                 };
             widget . desired_size = {
-                    desired_extent(
+                    .width = desired_extent(
                                    content . width + widget . padding . left + widget . padding . right,
                                    widget . preferred_size . width,
                                    widget . placement . width,
@@ -222,7 +222,7 @@ namespace tajs::ui
                                    widget . max_size . width,
                                    available . width
                                   ),
-                    desired_extent(
+                    .height = desired_extent(
                                    content . height + widget . padding . top + widget . padding . bottom,
                                    widget . preferred_size . height,
                                    widget . placement . height,
@@ -387,10 +387,10 @@ namespace tajs::ui
                         arrange_widget(
                                        *children[i],
                                        {
-                                       bounds . x + static_cast <float>(column) * (width + gap),
-                                       bounds . y + static_cast <float>(row) * (height + gap),
-                                       width,
-                                       height
+                                       .x = bounds . x + static_cast <float>(column) * (width + gap),
+                                       .y = bounds . y + static_cast <float>(row) * (height + gap),
+                                       .width = width,
+                                       .height = height
                                        }
                                       );
                         }
@@ -485,7 +485,7 @@ namespace tajs::ui
 
         using Route = std::vector <Widget *>;
 
-        bool find_route(Widget & widget, std::string_view id, Route & route)
+        bool find_route(Widget & widget, std::string_view const id, Route & route)
             {
             if (id . empty() || !widget . visible || !widget . enabled)
                 {
@@ -620,10 +620,10 @@ namespace tajs::ui
         float const x = std::max(first . x, second . x);
         float const y = std::max(first . y, second . y);
         return {
-                x,
-                y,
-                std::max(0.0F, std::min(first . right(), second . right()) - x),
-                std::max(0.0F, std::min(first . bottom(), second . bottom()) - y)
+                .x = x,
+                .y = y,
+                .width = std::max(0.0F, std::min(first . right(), second . right()) - x),
+                .height = std::max(0.0F, std::min(first . bottom(), second . bottom()) - y)
                 };
         }
 
@@ -656,7 +656,7 @@ namespace tajs::ui
         return color . a > 0.0F && finite_rect(bounds) && !intersect(bounds, clip()) . empty();
         }
 
-    void DrawList::rectangle(Rect bounds, Color color, float radius, Color stroke)
+    void DrawList::rectangle(Rect bounds, Color color, float const radius, Color stroke)
         {
         if (visible(bounds, color) || visible(bounds, stroke))
             {
@@ -674,7 +674,7 @@ namespace tajs::ui
             }
         }
 
-    void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float radius)
+    void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float const radius)
         {
         if (texture && finite_rect(uv) && visible(bounds, color))
             {
@@ -693,7 +693,7 @@ namespace tajs::ui
             }
         }
 
-    void DrawList::text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold, Font font)
+    void DrawList::text(Rect bounds, std::wstring_view const text, float const size, Color color, bool const semibold, Font font)
         {
         if (!text . empty() && std::isfinite(size) && size > 0.0F && visible(bounds, color))
             {
@@ -755,12 +755,12 @@ namespace tajs::ui
         invalidate(Dirty::Layout);
         }
 
-    Widget * Tree::find(std::string_view id)
+    Widget * Tree::find(std::string_view const id)
         {
         return id . empty() ? nullptr : find_widget(root_, id);
         }
 
-    Widget const * Tree::find(std::string_view id) const
+    Widget const * Tree::find(std::string_view const id) const
         {
         return id . empty() ? nullptr : find_widget(root_, id);
         }
@@ -781,7 +781,7 @@ namespace tajs::ui
 
     void Tree::arrange(Rect viewport)
         {
-        measure(root_, {viewport . width, viewport . height});
+        measure(root_, {.width = viewport . width, .height = viewport . height});
         arrange_widget(root_, viewport);
         clear_dirty(Dirty::Layout);
         invalidate(Dirty::Paint);
@@ -835,7 +835,7 @@ namespace tajs::ui
         invalidate(Dirty::Paint);
         }
 
-    bool Tree::focus(std::string_view id)
+    bool Tree::focus(std::string_view const id)
         {
         if (id == focus_id_)
             {
@@ -862,7 +862,7 @@ namespace tajs::ui
         return true;
         }
 
-    bool Tree::move_focus(bool reverse)
+    bool Tree::move_focus(bool const reverse)
         {
         Route widgets;
         focusable_widgets(root_, widgets);
@@ -1101,7 +1101,7 @@ namespace tajs::ui
             };
         }
 
-    bool Tree::perform(std::string_view id, Action action, std::wstring_view value)
+    bool Tree::perform(std::string_view const id, Action action, std::wstring_view const value)
         {
         Route route;
         if (!find_route(root_, id, route))
@@ -1134,20 +1134,20 @@ namespace tajs::ui
         return false;
         }
 
-    IndexRange visible_items(std::size_t count, float item_extent, float offset, float viewport_extent, std::size_t overscan)
+    IndexRange visible_items(std::size_t count, float const item_extent, float const offset, float const viewport_extent, std::size_t const overscan)
         {
         if (count == 0ULL || !std::isfinite(item_extent) || item_extent <= 0.0F ||
             !std::isfinite(offset) || !std::isfinite(viewport_extent) || viewport_extent <= 0.0F)
             {
             return {};
             }
-        auto const index = [count](double row)
+        auto const index = [count](double const row)
             {
             return row < static_cast <double>(count) ? static_cast <std::size_t>(row) : count;
             };
         double const start = std::max(0.0, static_cast <double>(offset));
         auto const   first = index(std::floor(start / item_extent));
         auto const   last  = index(std::ceil((start + viewport_extent) / item_extent));
-        return {first - std::min(first, overscan), last + std::min(count - last, overscan)};
+        return {.begin = first - std::min(first, overscan), .end = last + std::min(count - last, overscan)};
         }
     } // namespace tajs::ui

@@ -60,7 +60,7 @@ namespace tajs::editor
         std::string_view role_name(ui::Role role) { return role_names[static_cast <std::size_t>(role)]; }
         std::string_view action_name(ui::Action action) { return action_names[static_cast <std::size_t>(action)]; }
 
-        std::optional <ui::Action> action_from_name(std::string_view name)
+        std::optional <ui::Action> action_from_name(std::string_view const name)
             {
             auto const item = std::ranges::find(action_names, name);
             return item == action_names . end() ?
@@ -68,7 +68,7 @@ namespace tajs::editor
                        std::optional{static_cast <ui::Action>(item - action_names . begin())};
             }
 
-        std::wstring wide_text(std::string_view utf8)
+        std::wstring wide_text(std::string_view const utf8)
             {
             if (utf8 . empty())
                 {
@@ -92,7 +92,7 @@ namespace tajs::editor
             return text;
             }
 
-        std::string utf8_text(std::wstring_view wide)
+        std::string utf8_text(std::wstring_view const wide)
             {
             if (wide . empty())
                 {
@@ -116,7 +116,7 @@ namespace tajs::editor
             return text;
             }
 
-        std::string json_quote(std::string_view value)
+        std::string json_quote(std::string_view const value)
             {
             std::string result = "\"";
             for (unsigned char const ch : value)
@@ -144,7 +144,7 @@ namespace tajs::editor
             return std::isfinite(value) ? std::format("{}", value) : "null";
             }
 
-        constexpr std::string_view json_bool(bool value) { return value ? "true" : "false"; }
+        constexpr std::string_view json_bool(bool const value) { return value ? "true" : "false"; }
 
         void append_semantic_node(std::string & output, ui::SemanticNode const & node)
             {
@@ -175,7 +175,7 @@ namespace tajs::editor
             output += "]}";
             }
 
-        std::optional <std::uint64_t> counter(UiScriptState const & state, std::string_view name)
+        std::optional <std::uint64_t> counter(UiScriptState const & state, std::string_view const name)
             {
             if (name == "presented")
                 {
@@ -192,7 +192,7 @@ namespace tajs::editor
             return std::nullopt;
             }
 
-        std::optional <std::string> field_value(ui::SemanticNode const & node, std::string_view field)
+        std::optional <std::string> field_value(ui::SemanticNode const & node, std::string_view const field)
             {
             if (field == "role")
                 {
@@ -217,14 +217,14 @@ namespace tajs::editor
             return std::nullopt;
             }
 
-        std::optional <std::uint64_t> unsigned_number(std::string_view text)
+        std::optional <std::uint64_t> unsigned_number(std::string_view const text)
             {
             std::uint64_t value  = 0ULL;
             auto const    result = std::from_chars(text . data(), text . data() + text . size(), value);
             return result . ec == std::errc{} && result . ptr == text . data() + text . size() ? std::optional{value} : std::nullopt;
             }
 
-        std::optional <bool> compare(std::uint64_t actual, std::string_view operation, std::uint64_t expected)
+        std::optional <bool> compare(std::uint64_t const actual, std::string_view const operation, std::uint64_t const expected)
             {
             if (operation == "eq")
                 {
@@ -525,7 +525,7 @@ namespace tajs::editor
         }
 
     void UiScript::report(
-            std::string_view      operation,
+            std::string_view const operation,
             Command const &       command,
             UiScriptState const & state,
             std::string_view      extra

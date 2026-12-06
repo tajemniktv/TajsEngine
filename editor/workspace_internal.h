@@ -132,10 +132,10 @@ namespace tajs::editor
         static Box box(RECT r)
             {
             return {
-                    static_cast <float>(r . left),
-                    static_cast <float>(r . top),
-                    static_cast <float>(r . right - r . left),
-                    static_cast <float>(r . bottom - r . top)
+                    .x = static_cast <float>(r . left),
+                    .y = static_cast <float>(r . top),
+                    .width = static_cast <float>(r . right - r . left),
+                    .height = static_cast <float>(r . bottom - r . top)
                     };
             }
 

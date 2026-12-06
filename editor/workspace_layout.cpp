@@ -109,7 +109,7 @@ namespace tajs::editor
         int const  right          = static_cast <int>(client . right) - Layout::gap;
         int        viewport_left  = left;
         int        viewport_right = right;
-        auto const dock           = [&](int width, bool on_right, DockColumn & column)
+        auto const dock           = [&](int const width, bool const on_right, DockColumn & column)
             {
             if (width == 0)
                 {
@@ -119,18 +119,18 @@ namespace tajs::editor
             if (on_right)
                 {
                 viewport_right    -= width;
-                pane              = {viewport_right + Layout::gap, top, right, bottom};
-                column . splitter = {viewport_right, top, pane . left, bottom};
+                pane              = {.left = viewport_right + Layout::gap, .top = top, .right = right, .bottom = bottom};
+                column . splitter = {.left = viewport_right, .top = top, .right = pane . left, .bottom = bottom};
                 }
             else
                 {
                 viewport_left     += width;
-                pane              = {left, top, viewport_left - Layout::gap, bottom};
-                column . splitter = {pane . right, top, viewport_left, bottom};
+                pane              = {.left = left, .top = top, .right = viewport_left - Layout::gap, .bottom = bottom};
+                column . splitter = {.left = pane . right, .top = top, .right = viewport_left, .bottom = bottom};
                 }
             if (column . count > 1U)
                 {
-                column . tabs = {pane . left, pane . top, pane . right, pane . top + Layout::dock_tabs_height};
+                column . tabs = {.left = pane . left, .top = pane . top, .right = pane . right, .bottom = pane . top + Layout::dock_tabs_height};
                 pane . top    = column . tabs . bottom;
                 }
             };
@@ -155,10 +155,15 @@ namespace tajs::editor
                                          );
             auto &     drawer         = log ? result . output_log : diagnostics ? result . diagnostics : result . assets;
             bool const under_outliner = !IsRectEmpty(&result . outliner) && result . outliner . right < viewport_left;
-            drawer                    = {under_outliner ? left : viewport_left, bottom - height, viewport_right, bottom};
-            result . drawer_tabs      = {drawer . left, drawer . top - Layout::drawer_tab_height, viewport_right, drawer . top};
+            drawer                    = {.left = under_outliner ? left : viewport_left, .top = bottom - height, .right = viewport_right, .bottom = bottom};
+            result . drawer_tabs      = {
+                    .left = drawer . left,
+                    .top = drawer . top - Layout::drawer_tab_height,
+                    .right = viewport_right,
+                    .bottom = drawer . top
+                    };
             view_end                  = result . drawer_tabs . top - Layout::gap;
-            result . drawer_splitter  = {drawer . left, view_end, viewport_right, result . drawer_tabs . top};
+            result . drawer_splitter  = {.left = drawer . left, .top = view_end, .right = viewport_right, .bottom = result . drawer_tabs . top};
             if (under_outliner)
                 {
                 result . outliner . bottom             = view_end;
@@ -167,15 +172,15 @@ namespace tajs::editor
             }
         else if (!focus_viewport)
             {
-            result . drawer_tabs = {viewport_left, bottom - Layout::drawer_tab_height, viewport_right, bottom};
+            result . drawer_tabs = {.left = viewport_left, .top = bottom - Layout::drawer_tab_height, .right = viewport_right, .bottom = bottom};
             view_end             = result . drawer_tabs . top - Layout::gap;
             }
-        result . viewport_frame = {viewport_left, top, viewport_right, view_end};
+        result . viewport_frame = {.left = viewport_left, .top = top, .right = viewport_right, .bottom = view_end};
         result . viewport       = {
-                viewport_left + Layout::viewport_inset,
-                top + Layout::viewport_inset,
-                viewport_right - Layout::viewport_inset,
-                view_end - Layout::viewport_inset
+                .left = viewport_left + Layout::viewport_inset,
+                .top = top + Layout::viewport_inset,
+                .right = viewport_right - Layout::viewport_inset,
+                .bottom = view_end - Layout::viewport_inset
                 };
         return result;
         }

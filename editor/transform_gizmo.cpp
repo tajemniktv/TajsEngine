@@ -11,18 +11,18 @@ namespace tajs::editor
         {
         using namespace DirectX;
 
-        constexpr float axis_pixels         = 74;
-        constexpr float minimum_axis_pixels = 20;
-        constexpr float center_radius       = 9;
-        constexpr float hit_radius          = 8;
-        constexpr float label_offset        = 11;
+        constexpr float axis_pixels         = 74.0F;
+        constexpr float minimum_axis_pixels = 20.0F;
+        constexpr float center_radius       = 9.0F;
+        constexpr float hit_radius          = 8.0F;
+        constexpr float label_offset        = 11.0F;
 
         constexpr auto       outline      = 0xff342623U;
         constexpr auto       center_color = 0xfff5d0c6U;
         constexpr auto       highlight    = 0xff8ce5e5U;
         constexpr std::array axis_colors{0xff8482e7U, 0xff89d1a6U, 0xffeeaa8cU};
 
-        XMFLOAT2 offset(XMFLOAT2 point, XMFLOAT2 direction, float length)
+        XMFLOAT2 offset(XMFLOAT2 point, XMFLOAT2 direction, float const length)
             {
             return {point . x + direction . x * length, point . y + direction . y * length};
             }
@@ -54,16 +54,16 @@ namespace tajs::editor
                     : viewport_(viewport),
                       triangles_(triangles) {}
 
-                void triangle(XMFLOAT2 a, XMFLOAT2 b, XMFLOAT2 c, std::uint32_t color)
+                void triangle(XMFLOAT2 a, XMFLOAT2 b, XMFLOAT2 c, std::uint32_t const color)
                     {
                     auto const clip = [&](XMFLOAT2 p)
                         {
                         return XMFLOAT2{2.0F * (p . x + 0.5F) / viewport_ . x - 1.0F, 1.0F - 2.0F * (p . y + 0.5F) / viewport_ . y};
                         };
-                    triangles_ . push_back({{clip(a), clip(b), clip(c)}, color});
+                    triangles_ . push_back({.corners = {clip(a), clip(b), clip(c)}, .rgba = color});
                     }
 
-                void stroke(XMFLOAT2 from, XMFLOAT2 to, float radius, std::uint32_t color)
+                void stroke(XMFLOAT2 from, XMFLOAT2 to, float const radius, std::uint32_t const color)
                     {
                     auto const  line   = difference(to, from);
                     float const length = std::hypot(line . x, line . y);
@@ -80,14 +80,14 @@ namespace tajs::editor
                     triangle(c, b, d, color);
                     }
 
-                void diamond(XMFLOAT2 center, float radius, std::uint32_t color)
+                void diamond(XMFLOAT2 center, float const radius, std::uint32_t const color)
                     {
                     XMFLOAT2 const top{center . x, center . y - radius}, bottom{center . x, center . y + radius};
                     triangle(top, {center . x - radius, center . y}, bottom, color);
                     triangle(top, bottom, {center . x + radius, center . y}, color);
                     }
 
-                void axis_label(unsigned axis, XMFLOAT2 center, float radius, std::uint32_t color)
+                void axis_label(unsigned const axis, XMFLOAT2 center, float const radius, std::uint32_t const color)
                     {
                     float const x = center . x, y = center . y;
                     switch (axis)
@@ -150,7 +150,7 @@ namespace tajs::editor
             FXMMATRIX             world,
             XMFLOAT2              viewport,
             TransformTool         tool,
-            bool                  use_local_axes
+            bool const            use_local_axes
             )
         {
         if (viewport . x <= 0.0F || viewport . y <= 0.0F)
@@ -435,7 +435,7 @@ namespace tajs::editor
             return;
             }
         constexpr std::array     colors{0xffa197efU, 0xffacdcb1U, 0xffe9bbabU};
-        constexpr float          extent = 26;
+        constexpr float          extent = 26.0F;
         XMFLOAT2 const           center{41.0F, viewport . y - 41.0F};
         auto const               orientation = camera . view();
         GizmoDrawing             shape(viewport, triangles);
