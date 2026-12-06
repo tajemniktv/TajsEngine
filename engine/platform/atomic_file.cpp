@@ -1,4 +1,5 @@
 #include "engine/platform/atomic_file.h"
+#include "engine/core/log.h"
 
 #include <windows.h>
 
@@ -26,8 +27,7 @@ namespace tajs::platform
                 {
                 break;
                 }
-            std::error_code error;
-            if (!std::filesystem::exists(temporary, error))
+            if (std::error_code error; !exists(temporary, error))
                 {
                 break;
                 }
@@ -52,9 +52,9 @@ namespace tajs::platform
                     {
                     return;
                     }
-                DWORD const reason = GetLastError();
                 // Another process can briefly hold the destination open during a concurrent replacement.
-                if (attempt == max_publish_attempts || (reason != ERROR_ACCESS_DENIED && reason != ERROR_SHARING_VIOLATION))
+                if (DWORD const reason = GetLastError();
+                    attempt == max_publish_attempts || (reason != ERROR_ACCESS_DENIED && reason != ERROR_SHARING_VIOLATION))
                     {
                     std::error_code const error(static_cast <int>(reason), std::system_category());
                     throw std::filesystem::filesystem_error("Could not replace the selected file", path, error);
@@ -69,8 +69,11 @@ namespace tajs::platform
                 target . exceptions(std::ios::goodbit);
                 target . close();
                 }
-            std::error_code ignored;
-            std::filesystem::remove(temporary, ignored);
+            std::error_code cleanup_error;
+            if (!remove(temporary, cleanup_error) && cleanup_error)
+                {
+                log_format(core::LogLevel::Debug, "files", "Could not clean up an atomic write (error {})", cleanup_error . value());
+                }
             throw;
             }
         }

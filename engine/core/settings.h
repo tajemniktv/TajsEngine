@@ -29,7 +29,7 @@ namespace tajs::core
         return static_cast <unsigned>(left) | static_cast <unsigned>(right);
         }
 
-    constexpr SettingScopeMask operator|(SettingScopeMask left, SettingScope right)
+    constexpr SettingScopeMask operator|(SettingScopeMask const left, SettingScope right)
         {
         return left | static_cast <unsigned>(right);
         }
@@ -59,8 +59,8 @@ namespace tajs::core
         bool                                                                         restart_required = false;
         };
 
-    SettingValue     parse_setting_value(SettingDefinition const & definition, std::string_view text);
     void             validate_setting_value(SettingDefinition const & definition, SettingValue const & value);
+    SettingValue     parse_setting_value(SettingDefinition const & definition, std::string_view text);
     std::string      format_setting_value(SettingValue const & value);
     std::string      format_setting_constraint(SettingDefinition const & definition);
     std::string      format_setting_scopes(SettingScopeMask scopes);

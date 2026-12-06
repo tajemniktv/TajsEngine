@@ -40,10 +40,8 @@ namespace tajs::platform
             void                       use_client_caption(PointTest draggable, PointTest maximize_button);
             void                       set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
             void                       set_ui_capture(bool capture);
-            void                       set_scene_region(RECT region) { scene_region_ = region; }
+            void                       set_scene_region(RECT const region) { scene_region_ = region; }
             void                       focus_scene() { scene_focused_ = true; }
-            [[nodiscard]] SIZE         client_size() const;
-            [[nodiscard]] float        dpi_scale() const;
             void                       set_shortcuts(std::span <ACCEL> shortcuts);
             [[nodiscard]] bool         poll() const;
             bool                       take_key(unsigned key);
@@ -52,6 +50,8 @@ namespace tajs::platform
             POINT                      take_mouse_delta();
             std::vector <PointerEvent> take_pointer_events();
             [[nodiscard]] SIZE         viewport_size() const;
+            [[nodiscard]] SIZE         client_size() const;
+            [[nodiscard]] float        dpi_scale() const;
             void                       title(std::wstring const & text) const;
             [[nodiscard]] std::filesystem::path select_scene() const;
             [[nodiscard]] std::filesystem::path select_mesh_asset() const;
@@ -63,20 +63,20 @@ namespace tajs::platform
             [[nodiscard]] std::filesystem::path select_capture(std::wstring const & filename) const;
 
         private:
-            static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
-            LRESULT                 on_message(UINT message, WPARAM wparam, LPARAM lparam);
-            std::optional <LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
-            void                    begin_mouse_look(POINT position);
-            void                    end_mouse_look();
-            void                    read_raw_mouse(HRAWINPUT handle);
-            void                    add_mouse_delta(POINT delta);
-            void                    cancel_pointer_interaction();
             std::filesystem::path   file_dialog(
                     bool                 save,
                     wchar_t const *      filter,
                     wchar_t const *      extension,
                     std::wstring const & filename
                     ) const;
+            static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
+            LRESULT                 on_message(UINT message, WPARAM wparam, LPARAM lparam);
+            void                    begin_mouse_look(POINT position);
+            void                    end_mouse_look();
+            void                    read_raw_mouse(HRAWINPUT handle);
+            void                    add_mouse_delta(POINT delta);
+            void                    cancel_pointer_interaction();
+            std::optional <LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
 
             HWND                       window_ = nullptr;
             PointTest                  caption_drag_;

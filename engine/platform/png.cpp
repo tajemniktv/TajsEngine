@@ -12,7 +12,7 @@ namespace tajs::platform
     {
     namespace
         {
-        void check(HRESULT result, char const * message)
+        void check(HRESULT const result, char const * message)
             {
             if (FAILED(result))
                 {
@@ -24,8 +24,8 @@ namespace tajs::platform
 
     void write_png(
             std::filesystem::path const & path,
-            unsigned                      width,
-            unsigned                      height,
+            unsigned const                width,
+            unsigned const                height,
             std::vector <std::uint8_t>    rgba
             )
         {

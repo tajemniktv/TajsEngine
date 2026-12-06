@@ -14,7 +14,7 @@ namespace tajs::core
     {
     namespace
         {
-        std::string_view trim(std::string_view value)
+        std::string_view trim(std::string_view const value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = value . find_first_not_of(whitespace);
@@ -59,9 +59,8 @@ namespace tajs::core
         if (auto const * range = std::get_if <SettingRange>(&definition . constraint))
             {
             auto const numeric = std::visit(
-                                            [](auto const & field) -> long double
+                                            []<typename T>(T const & field) -> long double
                                                 {
-                                                using T = std::remove_cvref_t <decltype(field)>;
                                                 if constexpr (std::is_arithmetic_v <T> && !std::is_same_v <T, bool>)
                                                     {
                                                     return static_cast <long double>(field);
@@ -99,7 +98,7 @@ namespace tajs::core
         else if (std::holds_alternative <SettingPathRule>(definition . constraint))
             {
             if (auto const & path = std::get <std::filesystem::path>(value);
-                !path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t c) { return c < L' '; })))
+                !path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t const c) { return c < L' '; })))
                 {
                 throw std::invalid_argument(std::format("{} must be an absolute directory path or empty.", definition . label));
                 }
@@ -167,9 +166,8 @@ namespace tajs::core
     std::string format_setting_value(SettingValue const & value)
         {
         return std::visit(
-                          [](auto const & field) -> std::string
+                          []<typename T>(T const & field) -> std::string
                               {
-                              using T = std::remove_cvref_t <decltype(field)>;
                               if constexpr (std::is_same_v <T, std::filesystem::path>)
                                   {
                                   auto const utf8 = field . generic_u8string();
@@ -210,7 +208,7 @@ namespace tajs::core
         return std::holds_alternative <SettingPathRule>(definition . constraint) ? "absolute or empty" : "";
         }
 
-    std::string format_setting_scopes(SettingScopeMask scopes)
+    std::string format_setting_scopes(SettingScopeMask const scopes)
         {
         constexpr std::array names{
                 std::pair{SettingScope::Editor, "editor"},

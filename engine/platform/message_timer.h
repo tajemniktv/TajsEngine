@@ -9,12 +9,12 @@
 
 namespace tajs::platform
     {
-    inline DWORD wait_for_messages_or_event(HANDLE event, DWORD timeout = INFINITE)
+    inline DWORD wait_for_messages_or_event(HANDLE const event, DWORD const timeout = INFINITE)
         {
         return MsgWaitForMultipleObjectsEx(1, &event, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
 
-    inline void wait_for_window_messages(DWORD timeout)
+    inline void wait_for_window_messages(DWORD const timeout)
         {
         if (MsgWaitForMultipleObjectsEx(0U, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
             {
@@ -48,7 +48,7 @@ namespace tajs::platform
             MessageTimer(MessageTimer const &)             = delete;
             MessageTimer & operator=(MessageTimer const &) = delete;
 
-            void wait_until(Clock::time_point deadline) const
+            void wait_until(Clock::time_point const deadline) const
                 {
                 auto const remaining = deadline - Clock::now();
                 if (remaining <= Clock::duration::zero())

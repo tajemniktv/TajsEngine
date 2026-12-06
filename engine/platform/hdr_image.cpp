@@ -61,28 +61,28 @@ namespace tajs::platform
             bool     horizontal;
             bool     reverse;
 
-            [[nodiscard]] unsigned coordinate(unsigned index) const { return reverse ? extent - index - 1U : index; }
+            [[nodiscard]] unsigned coordinate(unsigned const index) const { return reverse ? extent - index - 1U : index; }
             };
 
-        ScanAxis parse_axis(std::string_view axis, std::string_view dimension)
+        ScanAxis parse_axis(std::string_view const axis, std::string_view const dimension)
             {
             if (axis . size() != 2U || (axis[0U] != '+' && axis[0U] != '-') || (axis[1U] != 'X' && axis[1U] != 'Y'))
                 {
                 throw std::runtime_error("Invalid axis in the Radiance HDR resolution line.");
                 }
-            unsigned   extent          = 0U;
-            auto const end             = dimension . data() + dimension . size();
-            auto const [parsed, error] = std::from_chars(dimension . data(), end, extent);
-            if (error != std::errc{} || parsed != end || extent == 0U || extent > max_extent)
+            unsigned   extent = 0U;
+            auto const end    = dimension . data() + dimension . size();
+            if (auto const [parsed, error] = std::from_chars(dimension . data(), end, extent);
+                error != std::errc{} || parsed != end || extent == 0U || extent > max_extent)
                 {
                 throw std::runtime_error("Radiance HDR dimensions must be between 1 and 16384 pixels.");
                 }
             // Canonical storage increases X to the right and rows downward, opposite to Radiance's Y axis.
             bool const horizontal = axis[1U] == 'X';
-            return {extent, horizontal, horizontal ? axis[0U] == '-' : axis[0U] == '+'};
+            return {.extent = extent, .horizontal = horizontal, .reverse = horizontal ? axis[0U] == '-' : axis[0U] == '+'};
             }
 
-        std::array <ScanAxis, 2U> parse_resolution(std::string_view line)
+        std::array <ScanAxis, 2U> parse_resolution(std::string_view const line)
             {
             std::istringstream fields{std::string(line)};
             fields . imbue(std::locale::classic());
@@ -100,7 +100,7 @@ namespace tajs::platform
             return {major, minor};
             }
 
-        Bytes consume(Bytes & data, std::size_t length)
+        Bytes consume(Bytes & data, std::size_t const length)
             {
             if (length > data . size())
                 {
@@ -117,7 +117,7 @@ namespace tajs::platform
             return {pixel[0U], pixel[1U], pixel[2U], pixel[3U]};
             }
 
-        void decode_legacy(Bytes & data, std::span <RgbePixel> scanline, RgbePixel first)
+        void decode_legacy(Bytes & data, std::span <RgbePixel> scanline, RgbePixel const first)
             {
             std::size_t filled       = 0U;
             unsigned    repeat_shift = 0U;
@@ -228,9 +228,9 @@ namespace tajs::platform
             }
 
         LinearImage image{
-                major . horizontal ? major . extent : minor . extent,
-                major . horizontal ? minor . extent : major . extent,
-                std::vector <float>(pixels * rgba_components)
+                .width  = major . horizontal ? major . extent : minor . extent,
+                .height = major . horizontal ? minor . extent : major . extent,
+                .pixels = std::vector <float>(pixels * rgba_components)
                 };
         std::vector <RgbePixel> scanline(minor . extent);
         for (unsigned row = 0U; row < major . extent; ++row)

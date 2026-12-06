@@ -19,7 +19,7 @@ namespace tajs::platform
         constexpr std::array <std::uint8_t, 3U> jpeg_signature{255U, 216U, 255U};
         constexpr unsigned                     max_texture_extent = 16'384U;
 
-        void check_decode(HRESULT result, char const * message)
+        void check_decode(HRESULT const result, char const * message)
             {
             if (FAILED(result))
                 {
@@ -91,16 +91,16 @@ namespace tajs::platform
             };
         } // namespace
 
-    ImageExtent texture_image_dimensions(std::span <std::uint8_t const> encoded)
+    ImageExtent texture_image_dimensions(std::span <std::uint8_t const> const encoded)
         {
         return TextureFrame(encoded) . dimensions();
         }
 
-    RgbaImage decode_texture_image(std::span <std::uint8_t const> encoded, unsigned maximum_output_extent)
+    RgbaImage decode_texture_image(std::span <std::uint8_t const> const encoded, unsigned const maximum_output_extent)
         {
         TextureFrame const        texture(encoded);
         auto const [width, height] = texture . dimensions();
-        RgbaImage                 image{width, height, {}};
+        RgbaImage                 image{.width = width, .height = height, .pixels = {}};
         auto *                    source = static_cast <IWICBitmapSource *>(texture . frame . Get());
         ComPtr <IWICBitmapScaler> scaler;
         if (auto const longest = std::max(width, height); maximum_output_extent != 0U && maximum_output_extent < longest)

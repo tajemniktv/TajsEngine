@@ -19,7 +19,7 @@ namespace tajs::platform
         {
         public:
             explicit   SystemUtilization(std::optional <LUID> adapter);
-            SystemLoad latest() const { return {cpu_ . load(), gpu_ . load()}; }
+            SystemLoad latest() const { return {.cpu = cpu_ . load(), .gpu = gpu_ . load()}; }
 
         private:
             std::atomic <int> cpu_{-1}, gpu_{-1};

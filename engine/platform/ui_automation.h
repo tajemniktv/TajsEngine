@@ -20,7 +20,7 @@ namespace tajs::platform
             UiAutomation & operator=(UiAutomation const &) = delete;
 
             [[nodiscard]] bool requested() const;
-            LRESULT object(WPARAM wparam, LPARAM lparam, ui::Tree & tree);
+            LRESULT object(WPARAM wparam, LPARAM lparam, ui::Tree const & tree);
             void    publish(ui::Tree const & tree);
             void    perform_pending(ui::Tree & tree);
             void    detach();

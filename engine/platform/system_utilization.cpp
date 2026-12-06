@@ -45,18 +45,18 @@ namespace tajs::platform
                    std::isfinite(value . doubleValue) && value . doubleValue >= 0.0;
             }
 
-        PDH_HCOUNTER add_counter(PDH_HQUERY query, wchar_t const * path)
+        PDH_HCOUNTER add_counter(PDH_HQUERY const query, wchar_t const * path)
             {
             PDH_HCOUNTER counter = nullptr;
             return PdhAddEnglishCounterW(query, path, 0U, &counter) == ERROR_SUCCESS ? counter : nullptr;
             }
 
-        int percent(double value)
+        int percent(double const value)
             {
             return static_cast <int>(std::lround(std::clamp(value, 0.0, 100.0)));
             }
 
-        int cpu_load(PDH_HCOUNTER counter)
+        int cpu_load(PDH_HCOUNTER const counter)
             {
             PDH_FMT_COUNTERVALUE value{};
             return counter != nullptr && PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, nullptr, &value) == ERROR_SUCCESS &&
@@ -65,7 +65,7 @@ namespace tajs::platform
                        -1;
             }
 
-        int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity) try
+        int gpu_load(PDH_HCOUNTER const counter, std::wstring_view const adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity) try
             {
             DWORD size  = 0U;
             DWORD count = 0U;
@@ -92,12 +92,12 @@ namespace tajs::platform
             std::map <std::wstring_view, double> engines;
             for (DWORD i = 0U; i < count; ++i)
                 {
-                auto const &            item  = values[i];
-                if (item . szName == nullptr || !valid(item . FmtValue))
+                auto const & [instance_name, sample] = values[i];
+                if (instance_name == nullptr || !valid(sample))
                     {
                     continue;
                     }
-                std::wstring_view const name  = item . szName;
+                std::wstring_view const name  = instance_name;
                 auto const              match = name . find(L"_luid_");
                 if (match == std::wstring_view::npos || name . size() - match < adapter . size() ||
                     CompareStringOrdinal(
@@ -113,7 +113,7 @@ namespace tajs::platform
                 auto const start = match + adapter . size();
                 if (auto const type = name . find(L"_engtype_", start); type != std::wstring_view::npos)
                     {
-                    engines[name . substr(start, type - start)] += item . FmtValue . doubleValue;
+                    engines[name . substr(start, type - start)] += sample . doubleValue;
                     }
                 }
             double busiest = -1.0;

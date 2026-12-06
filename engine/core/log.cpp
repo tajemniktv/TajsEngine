@@ -17,8 +17,8 @@ namespace tajs::core
             std::deque <LogRecord> history;
             };
 
-        std::atomic <LogLevel>      file_minimum     = LogLevel::Off;
-        std::atomic <LogLevel>      history_minimum  = LogLevel::Off;
+        std::atomic                 file_minimum{LogLevel::Off};
+        std::atomic                 history_minimum{LogLevel::Off};
         std::atomic <std::uint64_t> history_sequence = 0U;
         constexpr std::size_t       history_capacity = 2048U;
 
@@ -28,7 +28,7 @@ namespace tajs::core
             return active;
             }
 
-        constexpr std::string_view level_name(LogLevel level)
+        constexpr std::string_view level_name(LogLevel const level)
             {
             switch (level)
                 {
@@ -46,12 +46,12 @@ namespace tajs::core
             return "UNKNOWN";
             }
 
-        bool accepts(LogLevel level, std::atomic <LogLevel> const & minimum)
+        bool accepts(LogLevel const level, std::atomic <LogLevel> const & minimum)
             {
             return level != LogLevel::Off && level >= minimum . load(std::memory_order_relaxed);
             }
 
-        std::string limited_text(std::string_view value, std::size_t limit)
+        std::string limited_text(std::string_view const value, std::size_t limit)
             {
             if (value . size() <= limit)
                 {
@@ -65,17 +65,23 @@ namespace tajs::core
             }
 
         void retain(
-                LogSink &                             active,
-                std::chrono::system_clock::time_point time,
-                LogLevel                              level,
-                std::string_view                      subsystem,
-                std::string_view                      message
+                LogSink &                                   active,
+                std::chrono::system_clock::time_point const time,
+                LogLevel const                              level,
+                std::string_view const                      subsystem,
+                std::string_view const                      message
                 ) noexcept
             {
             try
                 {
                 auto const sequence = history_sequence . load(std::memory_order_relaxed) + 1U;
-                active . history . push_back({sequence, time, level, limited_text(subsystem, 96U), limited_text(message, 4096U)});
+                active . history . push_back({
+                        .sequence  = sequence,
+                        .time      = time,
+                        .level     = level,
+                        .subsystem = limited_text(subsystem, 96U),
+                        .message   = limited_text(message, 4096U)
+                        });
                 if (active . history . size() > history_capacity)
                     {
                     active . history . pop_front();
@@ -89,7 +95,7 @@ namespace tajs::core
             }
         } // namespace
 
-    bool open_log(std::filesystem::path const & path, LogLevel minimum) noexcept
+    bool open_log(std::filesystem::path const & path, LogLevel const minimum) noexcept
         {
         try
             {
@@ -97,7 +103,7 @@ namespace tajs::core
             std::scoped_lock const lock(active . mutex);
             if (auto const parent = path . parent_path(); !parent . empty())
                 {
-                std::filesystem::create_directories(parent);
+                static_cast <void>(create_directories(parent));
                 }
             std::ofstream stream(path, std::ios::binary | std::ios::app);
             if (!stream)
@@ -114,12 +120,12 @@ namespace tajs::core
             }
         }
 
-    void enable_log_history(LogLevel minimum) noexcept
+    void enable_log_history(LogLevel const minimum) noexcept
         {
         history_minimum . store(minimum, std::memory_order_relaxed);
         }
 
-    std::optional <LogHistory> read_log_history(std::uint64_t last_sequence)
+    std::optional <LogHistory> read_log_history(std::uint64_t const last_sequence)
         {
         if (history_sequence . load(std::memory_order_relaxed) == last_sequence)
             {
@@ -128,15 +134,18 @@ namespace tajs::core
         auto &                 active = sink();
         std::scoped_lock const lock(active . mutex);
         auto const             sequence = history_sequence . load(std::memory_order_relaxed);
-        return LogHistory{sequence, std::vector <LogRecord>(active . history . begin(), active . history . end())};
+        return LogHistory{
+                .sequence = sequence,
+                .records  = std::vector(active . history . begin(), active . history . end())
+                };
         }
 
-    bool log_enabled(LogLevel level) noexcept
+    bool log_enabled(LogLevel const level) noexcept
         {
         return accepts(level, file_minimum) || accepts(level, history_minimum);
         }
 
-    void log(LogLevel level, std::string_view subsystem, std::string_view message) noexcept
+    void log(LogLevel const level, std::string_view subsystem, std::string_view message) noexcept
         {
         if (!log_enabled(level))
             {
@@ -171,8 +180,7 @@ namespace tajs::core
                     }
                 message . remove_prefix(end + 1U);
                 }
-            active . stream . flush();
-            if (!active . stream)
+            if (!active . stream . flush())
                 {
                 file_minimum . store(LogLevel::Off, std::memory_order_relaxed);
                 }
@@ -184,8 +192,8 @@ namespace tajs::core
         }
 
     void log_path(
-            LogLevel                      level,
-            std::string_view              subsystem,
+            LogLevel const                level,
+            std::string_view const        subsystem,
             std::string_view              message,
             std::filesystem::path const & path,
             std::string_view              detail

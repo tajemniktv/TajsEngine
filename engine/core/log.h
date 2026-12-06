@@ -45,8 +45,8 @@ namespace tajs::core
             ) noexcept;
 
     template <typename... Args> void log_format(
-            LogLevel                     level,
-            std::string_view             subsystem,
+            LogLevel const               level,
+            std::string_view const       subsystem,
             std::format_string <Args...> format,
             Args &&...                   args
             ) noexcept
