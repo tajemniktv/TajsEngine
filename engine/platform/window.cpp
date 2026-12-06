@@ -1,5 +1,6 @@
 #include "engine/platform/window.h"
 #include "engine/core/log.h"
+#include "engine/platform/message_timer.h"
 #include "engine/platform/window_appearance.h"
 
 #include <commdlg.h>
@@ -36,6 +37,14 @@ namespace tajs::platform
             {
             SetCapture(window);
             return GetCapture() == window;
+            }
+
+        void release_pointer_capture(HWND window)
+            {
+            if (window != nullptr && GetCapture() == window && ReleaseCapture() == FALSE)
+                {
+                core::log_format(core::LogLevel::Debug, "window", "Pointer capture release failed (error {})", GetLastError());
+                }
             }
 
         DWORD set_window_long(HWND window, int index, LONG_PTR value)
@@ -178,9 +187,9 @@ namespace tajs::platform
             return;
             }
         ui_capture_ = capture;
-        if (!capture && !looking_ && !dragging_ && GetCapture() == window_)
+        if (!capture && !looking_ && !dragging_)
             {
-            ReleaseCapture();
+            release_pointer_capture(window_);
             }
         }
 
@@ -298,8 +307,7 @@ namespace tajs::platform
 
     void Window::wait_for_events(DWORD timeout) const
         {
-        if (MsgWaitForMultipleObjectsEx(0, nullptr, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE) == WAIT_FAILED)
-            throw std::system_error(static_cast <int>(GetLastError()), std::system_category(), "Could not wait for viewer window messages");
+        wait_for_window_messages(timeout);
         }
 
     std::filesystem::path Window::select_scene_destination(std::wstring const & filename) const
@@ -601,10 +609,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             {
             ui_input_({ui::InputType::PointerCancel, {}});
             }
-        if (window_ && GetCapture() == window_)
-        {
-            ReleaseCapture();
-        }
+        release_pointer_capture(window_);
         }
 
     std::optional <LRESULT> Window::input_message(UINT message, WPARAM wparam, LPARAM lparam)
@@ -807,10 +812,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 if (looking_)
                     {
                     end_mouse_look();
-                    if (GetCapture() == window_)
-                        {
-                        ReleaseCapture();
-                        }
+                    release_pointer_capture(window_);
                     }
                 else
                     route(PointerUp, Right);
@@ -838,8 +840,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 if (std::exchange(dragging_, false))
                     {
                     pointer_events_ . push_back({PointerPhase::Release, point});
-                    if (GetCapture() == window_)
-                        ReleaseCapture();
+                    release_pointer_capture(window_);
                     }
                 else
                     route(PointerUp, Left);

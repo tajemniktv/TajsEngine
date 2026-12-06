@@ -39,7 +39,7 @@ namespace tajs::platform
                 }
             };
 
-        bool supports(const SemanticNode & node, Action action)
+        bool supports(SemanticNode const & node, Action action)
             {
             return std::ranges::find(node . actions, action) != node . actions . end();
             }
@@ -141,16 +141,16 @@ namespace tajs::platform
         std::mutex                       mutex;
         std::atomic <HWND>               window;
         bool                             requested = false;
-        std::shared_ptr <const Snapshot> tree      = std::make_shared <Snapshot>();
+        std::shared_ptr <Snapshot const> tree      = std::make_shared <Snapshot>();
         std::vector <Pending>            pending;
 
-        std::shared_ptr <const Snapshot> snapshot()
+        std::shared_ptr <Snapshot const> snapshot()
             {
             auto const lock = std::scoped_lock(mutex);
             return tree;
             }
 
-        HRESULT post(const std::string & id, Action action, std::wstring_view value = {}) noexcept try
+        HRESULT post(std::string const & id, Action action, std::wstring_view value = {}) noexcept try
             {
             auto const   lock = std::scoped_lock(mutex);
             auto const * node = tree -> find(id);
@@ -173,7 +173,7 @@ namespace tajs::platform
                 }
             return S_OK;
             }
-        catch (const std::bad_alloc &)
+        catch (std::bad_alloc const &)
             {
             return E_OUTOFMEMORY;
             }
@@ -193,7 +193,7 @@ namespace tajs::platform
             {
             public:
                 template <typename Interface>
-                static HRESULT create(const std::shared_ptr <UiAutomation::State> & state, std::string_view id,
+                static HRESULT create(std::shared_ptr <UiAutomation::State> const & state, std::string_view id,
                                       Interface ** result) noexcept
                     {
                     *result = nullptr;
@@ -202,7 +202,7 @@ namespace tajs::platform
                         *result = new Provider(state, id);
                         return S_OK;
                         }
-                    catch (const std::bad_alloc &)
+                    catch (std::bad_alloc const &)
                         {
                         return E_OUTOFMEMORY;
                         }
@@ -377,7 +377,7 @@ namespace tajs::platform
                         }
                     else if (direction == NavigateDirection_FirstChild || direction == NavigateDirection_LastChild)
                         {
-                        for (const auto & child : tree -> nodes)
+                        for (auto const & child : tree -> nodes)
                             {
                             if (child . parent_id != node -> id)
                                 {
@@ -394,7 +394,7 @@ namespace tajs::platform
                         {
                         SemanticNode const * previous = nullptr;
                         bool                 seen     = false;
-                        for (const auto & sibling : tree -> nodes)
+                        for (auto const & sibling : tree -> nodes)
                             {
                             if (sibling . parent_id != node -> parent_id)
                                 {
@@ -434,7 +434,7 @@ namespace tajs::platform
                     std::uint64_t id = 14695981039346656037ULL;
                     for (char ch : id_)
                         id = (id ^ static_cast <unsigned char>(ch)) * 1099511628211ULL;
-                    const std::array <LONG, 3> values{
+                    std::array <LONG, 3> const values{
                             UiaAppendRuntimeId,
                             std::bit_cast <LONG>(static_cast <std::uint32_t>(id >> 32)),
                             std::bit_cast <LONG>(static_cast <std::uint32_t>(id))
@@ -449,7 +449,7 @@ namespace tajs::platform
                         {
                         auto index = static_cast <LONG>(i);
                         auto value = values[i];
-                        if (const auto status = SafeArrayPutElement(array . get(), &index, &value); FAILED(status))
+                        if (auto const status = SafeArrayPutElement(array . get(), &index, &value); FAILED(status))
                             return status;
                         }
                     *result = array . release();
@@ -497,7 +497,7 @@ namespace tajs::platform
                     constexpr auto coordinate_limit = static_cast <double>(std::numeric_limits <float>::max());
                     if (!(std::abs(local_x) <= coordinate_limit && std::abs(local_y) <= coordinate_limit))
                         return S_OK;
-                    const ui::Point location{static_cast <float>(local_x), static_cast <float>(local_y)};
+                    ui::Point const location{static_cast <float>(local_x), static_cast <float>(local_y)};
                     for (auto it = tree -> nodes . rbegin(); it != tree -> nodes . rend(); ++it)
                         {
                         if (it -> bounds . contains(location))
@@ -546,10 +546,10 @@ namespace tajs::platform
                     }
 
             private:
-                Provider(const std::shared_ptr <UiAutomation::State> & state, std::string_view id)
+                Provider(std::shared_ptr <UiAutomation::State> const & state, std::string_view id)
                     : state_(state), id_(id) {}
 
-                SemanticNode const * element(const Snapshot & tree) const
+                SemanticNode const * element(Snapshot const & tree) const
                     {
                     if (!state_ -> window || tree . nodes . empty())
                         {
@@ -558,9 +558,9 @@ namespace tajs::platform
                     return id_ . empty() ? &tree . nodes . front() : tree . find(id_);
                     }
 
-                HRESULT fragment(const Snapshot & tree, const SemanticNode & node, IRawElementProviderFragment ** result) const
+                HRESULT fragment(Snapshot const & tree, SemanticNode const & node, IRawElementProviderFragment ** result) const
                     {
-                    const std::string_view id = node . id;
+                    std::string_view const id = node . id;
                     return create(state_, id == tree . nodes . front() . id ? std::string_view{} : id, result);
                     }
 
@@ -589,7 +589,7 @@ namespace tajs::platform
         return UiaReturnRawElementProvider(state_ -> window . load(), wparam, lparam, provider . Get());
         }
 
-    void UiAutomation::publish(const ui::Tree & tree)
+    void UiAutomation::publish(ui::Tree const & tree)
         {
         auto next       = std::make_shared <Snapshot>();
         next -> nodes   = tree . semantics();
@@ -602,7 +602,7 @@ namespace tajs::platform
             return;
             }
         next -> dpi_scale = static_cast <double>(dpi) / static_cast <double>(USER_DEFAULT_SCREEN_DPI);
-        auto const focused = [](const Snapshot & snapshot) -> std::string
+        auto const focused = [](Snapshot const & snapshot) -> std::string
             {
             auto const match = std::ranges::find(snapshot . nodes, true, &SemanticNode::focused);
             return match != snapshot . nodes . end() ? match -> id : std::string{};
@@ -632,7 +632,7 @@ namespace tajs::platform
             auto const lock = std::scoped_lock(state_ -> mutex);
             pending . swap(state_ -> pending);
         }
-        for (const auto & command : pending)
+        for (auto const & command : pending)
             {
             tree . perform(command . id, command . action, command . value);
             }

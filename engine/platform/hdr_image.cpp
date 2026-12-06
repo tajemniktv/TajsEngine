@@ -269,8 +269,7 @@ namespace tajs::platform
             throw std::invalid_argument("The Radiance HDR file is empty or exceeds the supported encoded size.");
             }
         std::vector <std::uint8_t> encoded(static_cast <std::size_t>(length));
-        input . seekg(0);
-        if (!input . read(reinterpret_cast <char *>(encoded . data()), static_cast <std::streamsize>(encoded . size())))
+        if (!input . seekg(0) || !input . read(reinterpret_cast <char *>(encoded . data()), static_cast <std::streamsize>(encoded . size())))
             {
             throw std::runtime_error("Could not read the Radiance HDR image.");
             }

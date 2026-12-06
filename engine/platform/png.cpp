@@ -4,8 +4,9 @@
 #include <wincodec.h>
 #include <wrl/client.h>
 
-#include <algorithm>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 namespace tajs::platform
     {
@@ -36,6 +37,17 @@ namespace tajs::platform
             std::vector <std::uint8_t>    rgba
             )
         {
+        constexpr UINT channels = 4U;
+        constexpr UINT buffer_limit = std::numeric_limits <UINT>::max();
+        if (width == 0U || height == 0U || width > buffer_limit / channels)
+            {
+            throw std::invalid_argument("PNG dimensions are invalid or exceed the WIC stride limit.");
+            }
+        UINT const stride = width * channels;
+        if (height > buffer_limit / stride || rgba . size() != static_cast <std::size_t>(stride) * height)
+            {
+            throw std::invalid_argument("PNG pixel data does not match the dimensions or exceeds the WIC buffer limit.");
+            }
         ComApartment const apartment;
         using Microsoft::WRL::ComPtr;
         ComPtr <IWICImagingFactory> factory;
@@ -59,11 +71,11 @@ namespace tajs::platform
             {
             throw std::runtime_error("The PNG encoder did not accept BGRA pixels.");
             }
-        for (std::size_t offset = 0U; offset < rgba . size(); offset += 4U)
+        for (std::size_t offset = 0U; offset < rgba . size(); offset += channels)
             {
             std::swap(rgba[offset], rgba[offset + 2U]);
             }
-        check(frame -> WritePixels(height, width * 4U, static_cast <UINT>(rgba . size()), rgba . data()), "Could not write PNG pixels.");
+        check(frame -> WritePixels(height, stride, static_cast <UINT>(rgba . size()), rgba . data()), "Could not write PNG pixels.");
         check(frame -> Commit(), "Could not commit the PNG frame.");
         check(encoder -> Commit(), "Could not finish the PNG.");
         }

@@ -1,9 +1,13 @@
 #include "tools/capture/capture.h"
+#include "engine/platform/png.h"
 #include "lab_fixture.h"
 
 #include <fstream>
 #include <iostream>
+#include <iterator>
+#include <limits>
 #include <stdexcept>
+#include <utility>
 
 int wmain(int argc, wchar_t **argv) {
     using namespace tajs;
@@ -41,6 +45,24 @@ int wmain(int argc, wchar_t **argv) {
         if (std::filesystem::file_size(frame.display) == 0 || std::filesystem::file_size(frame.linear) == 0) {
             throw std::runtime_error("Expected readable display and linear artifacts.");
         }
+        const auto display_contents = [&] {
+            std::ifstream image(frame.display, std::ios::binary);
+            return std::string(std::istreambuf_iterator<char>(image), std::istreambuf_iterator<char>{});
+        };
+        const auto original_png = display_contents();
+        const auto require_invalid_png = [&](unsigned width, unsigned height, std::vector<std::uint8_t> rgba) {
+            try {
+                platform::write_png(frame.display, width, height, std::move(rgba));
+            } catch (const std::invalid_argument &) {
+                if (display_contents() != original_png) {
+                    throw std::runtime_error("An invalid PNG write changed the existing capture.");
+                }
+                return;
+            }
+            throw std::runtime_error("The PNG writer accepted invalid dimensions or pixels.");
+        };
+        require_invalid_png(1, 1, {1, 2, 3});
+        require_invalid_png(std::numeric_limits<unsigned>::max(), 1, {1, 2, 3, 4});
         std::ofstream json(output / "capture.json", std::ios::binary | std::ios::trunc);
         json.exceptions(std::ios::failbit | std::ios::badbit);
         capture::write_capture_report(json, report);
