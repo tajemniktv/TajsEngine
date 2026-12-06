@@ -17,16 +17,16 @@ namespace tajs::ui
         std::size_t  composition_caret = 0;
         float        scroll            = 0;
 
-        std::size_t  first() const { return std::min(caret, anchor); }
-        std::size_t  last() const { return std::max(caret, anchor); }
+        [[nodiscard]] std::size_t first() const { return std::min(caret, anchor); }
+        [[nodiscard]] std::size_t last() const { return std::max(caret, anchor); }
         void         checkpoint();
         void         replace(std::wstring_view value);
         bool         restore(bool forward);
-        std::wstring display() const;
-        std::size_t  display_caret() const;
+        [[nodiscard]] std::wstring display() const;
+        [[nodiscard]] std::size_t display_caret() const;
         void         reveal(Rect interior);
-        Rect         paint(DrawList & out, Rect interior, Color text, Color highlight, Color cursor) const;
-        Rect         caret_bounds(Rect interior) const;
+        Rect         paint(DrawList & out, Rect interior, Color color, Color highlight, Color cursor) const;
+        [[nodiscard]] Rect caret_bounds(Rect interior) const;
 
         private:
             struct Revision

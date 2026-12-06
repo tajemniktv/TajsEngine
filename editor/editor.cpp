@@ -81,7 +81,7 @@ namespace tajs::editor
             XMFLOAT3        last_delta{};
             bool            changed = false;
 
-            std::optional <unsigned> active_axis() const
+            [[nodiscard]] std::optional <unsigned> active_axis() const
                 {
                 if (auto const * axis = std::get_if <AxisDrag>(&constraint))
                     {
@@ -111,7 +111,7 @@ namespace tajs::editor
 
         float number_from(std::wstring_view text, float magnitude_limit = 10'000.0F)
             {
-            auto       value = utf8(text);
+            auto const value = utf8(text);
             auto const start = value . find_first_not_of(" \t");
             auto const end   = value . find_last_not_of(" \t");
             if (start == std::string::npos)
@@ -124,9 +124,9 @@ namespace tajs::editor
                 {
                 ++first;
                 }
-            float      result = 0.0f;
-            auto const [parsed, error] = std::from_chars(first, last, result);
-            if (error != std::errc{} || parsed != last || !std::isfinite(result))
+            float      result = 0.0F;
+            if (auto const parsed = std::from_chars(first, last, result);
+                parsed . ec != std::errc{} || parsed . ptr != last || !std::isfinite(result))
                 {
                 throw std::runtime_error("Enter a finite number for this field.");
                 }
@@ -148,14 +148,13 @@ namespace tajs::editor
                         bool                          validation,
                         bool                          ambient_occlusion
                         )
-                    : assets_(assets),
-                      window_(nullptr),
+                    : window_(nullptr),
                       workspace_(window_),
                       automation_(window_ . handle()),
                       graphics_(window_ . handle(), warp, validation),
                       utilization_(warp ? std::nullopt : std::optional{graphics_ . native() . GetAdapterLuid()}),
-                      renderer_(graphics_, assets_),
-                      compositor_(graphics_, assets_),
+                      renderer_(graphics_, assets),
+                      compositor_(graphics_, assets),
                       no_ao_override_(!ambient_occlusion)
                     {
                     window_ . set_handler(
@@ -505,8 +504,7 @@ namespace tajs::editor
                             }
                         if (render_scene && last_frame != Clock::time_point{})
                             {
-                            auto const since_last = std::chrono::duration <double>(frame_start - last_frame) . count();
-                            if (since_last > 0.0)
+                            if (auto const since_last = std::chrono::duration <double>(frame_start - last_frame) . count(); since_last > 0.0)
                                 {
                                 displayed_frame_seconds = displayed_frame_seconds > 0.0 ?
                                                               std::lerp(displayed_frame_seconds, since_last, 0.15) :
@@ -558,7 +556,11 @@ namespace tajs::editor
                             overlay_dirty_ = false;
                             }
                         auto const                     preview = renderer_ . preview_texture();
-                        std::vector <ui::ImageBinding> images{{Workspace::viewport_texture, preview . resource, PreviewTexture::format}};
+                        std::vector <ui::ImageBinding> images{{
+                                .id = Workspace::viewport_texture,
+                                .resource = preview . resource,
+                                .format = PreviewTexture::format
+                                }};
                         auto const &                   draw = workspace_ . draw_list();
                         thumbnails_ . append(graphics_, *commands, draw, *current_ . database, workspace_, images);
                         auto const destination = graphics_ . begin_back_buffer();
@@ -647,18 +649,27 @@ namespace tajs::editor
                         }
                     }
 
+                scene::LevelDraft const & parked_level(assets::AssetId id) const
+                    {
+                    auto const * draft = history_ . parked_level(id);
+                    if (draft == nullptr)
+                        {
+                        throw std::logic_error("Missing in-memory draft for parked level.");
+                        }
+                    return *draft;
+                    }
+
                 std::vector <scene::ProjectLevelDraft> inactive_level_drafts() const
                     {
                     std::vector <scene::ProjectLevelDraft> drafts;
                     for (auto const & [id, file] : parked_files_)
                         {
-                        auto const * level = history_ . parked_level(id);
                         drafts . push_back(
                                            {
-                                           file . saved ? file . saved -> level . id : id,
-                                           utf8(file . name),
-                                           file . path,
-                                           &level -> document
+                                           .id = file . saved ? file . saved -> level . id : id,
+                                           .name = utf8(file . name),
+                                           .path = file . path,
+                                           .document = &parked_level(id) . document
                                            }
                                           );
                         }
@@ -672,7 +683,7 @@ namespace tajs::editor
                         {
                         if (!path . empty() && !std::ranges::contains(native_levels_, path, &scene::NativeLevelEntry::path))
                             {
-                            native_levels_ . push_back({{key, utf8(name), 0ULL}, path});
+                            native_levels_ . push_back({{.id = key, .name = utf8(name), .revision = 0ULL}, path});
                             }
                         };
                     if (!native_level_)
@@ -730,7 +741,7 @@ namespace tajs::editor
                                 visit_level(
                                             assets::new_asset_id(),
                                             std::move(document),
-                                            ParkedLevelFile{level_name, destination, std::move(level)}
+                                            ParkedLevelFile{.name = level_name, .path = destination, .saved = std::move(level)}
                                            );
                                 }
                             }
@@ -861,10 +872,10 @@ namespace tajs::editor
                     parked_files_ . insert_or_assign(
                                                      previous,
                                                      ParkedLevelFile{
-                                                     std::move(name_),
-                                                     std::move(path_),
-                                                     std::move(native_level_),
-                                                     saved_revision_
+                                                     .name = std::move(name_),
+                                                     .path = std::move(path_),
+                                                     .saved = std::move(native_level_),
+                                                     .saved_revision = saved_revision_
                                                      }
                                                     );
                     if (new_file)
@@ -990,15 +1001,15 @@ namespace tajs::editor
                             }
                         for (auto const & [id, file] : parked_files_)
                             {
-                            auto const * draft = history_ . parked_level(id);
-                            if (draft -> revision == file . saved_revision)
+                            auto const & draft = parked_level(id);
+                            if (draft . revision == file . saved_revision)
                                 {
                                 continue;
                                 }
                             auto prepared = scene::prepare_level_save(
                                                                       *native_project_,
                                                                       file . path,
-                                                                      draft -> document,
+                                                                      draft . document,
                                                                       file . saved ? &*file . saved : nullptr
                                                                      );
                             documents . push_back(prepared . write);
@@ -1022,7 +1033,7 @@ namespace tajs::editor
                             {
                             auto & file           = parked_files_ . at(id);
                             file . saved          = prepared . take_snapshot();
-                            file . saved_revision = history_ . parked_level(id) -> revision;
+                            file . saved_revision = parked_level(id) . revision;
                             }
                         list_native_levels();
                         set_asset_catalog();
@@ -1116,7 +1127,7 @@ namespace tajs::editor
                                                                         parked_files_,
                                                                         [&](auto const & entry)
                                                                             {
-                                                                            return history_ . parked_level(entry . first) -> revision !=
+                                                                            return parked_level(entry . first) . revision !=
                                                                                    entry . second . saved_revision;
                                                                             }
                                                                        );
@@ -1161,17 +1172,17 @@ namespace tajs::editor
                                                }
                                           );
                     pending_native_import_ = PendingNativeImport{
-                            path,
-                            {
+                            .source = path,
+                            .options = {
                             .project_root = native_project_ ? native_project_ -> path() . parent_path() : std::filesystem::path{},
                             .existing     = existing,
                             .mode         = managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
                             .refresh      = static_cast <bool>(existing),
                             .relink       = relink,
                             },
-                            scene_session_,
-                            use_as_environment,
-                            std::move(task)
+                            .scene_session = scene_session_,
+                            .use_as_environment = use_as_environment,
+                            .result = std::move(task)
                             };
                     workspace_ . set_assets_busy(true);
                     workspace_ . set_status((existing ? L"Reimporting " : L"Importing ") + path . filename() . wstring());
@@ -1372,7 +1383,7 @@ namespace tajs::editor
                         auto const text     = event . value ? std::optional(utf8(*event . value)) : std::nullopt;
                         try
                             {
-                            if (scene::apply_property_edit(document, {event . entity, event . property, text}))
+                            if (scene::apply_property_edit(document, {.entity = event . entity, .property = event . property, .value = text}))
                                 {
                                 change(std::move(document), current_ . selection);
                                 }
@@ -1553,16 +1564,16 @@ namespace tajs::editor
                                                                   document,
                                                                   database,
                                                                   {
-                                                                  operation,
-                                                                  event . asset,
-                                                                  event . reference,
-                                                                  event . kind,
-                                                                  event . property,
-                                                                  event . value ? std::optional(utf8(*event . value)) : std::nullopt,
-                                                                  event . slot,
-                                                                  event . entity,
-                                                                  event . texture_binding,
-                                                                  event . composition_role
+                                                                  .operation = operation,
+                                                                  .asset = event . asset,
+                                                                  .reference = event . reference,
+                                                                  .kind = event . kind,
+                                                                  .property = event . property,
+                                                                  .value = event . value ? std::optional(utf8(*event . value)) : std::nullopt,
+                                                                  .slot = event . slot,
+                                                                  .entity = event . entity,
+                                                                  .texture = event . texture_binding,
+                                                                  .role = event . composition_role
                                                                   }
                                                                  );
                     if (!result . changed)
@@ -1603,7 +1614,7 @@ namespace tajs::editor
                     project_ . dirty_scenes . clear();
                     for (auto const & [id, file] : parked_files_)
                         {
-                        if (history_ . parked_level(id) -> revision != file . saved_revision)
+                        if (parked_level(id) . revision != file . saved_revision)
                             {
                             project_ . dirty_scenes . push_back(file . path);
                             }
@@ -1778,7 +1789,7 @@ namespace tajs::editor
                     float const radius     = std::max(0.15F, XMVectorGetX(XMVector3Length(max - min)) * 0.5F);
                     auto const  projection = camera_ . projection(static_cast <float>(size . cx) / static_cast <float>(size . cy));
                     float const scale      = std::max(XMVectorGetX(projection . r[0]), XMVectorGetY(projection . r[1]));
-                    float const distance   = radius * std::sqrt(1.0F + scale * scale) * 1.1f + camera_ . near_distance_m;
+                    float const distance   = radius * std::sqrt(1.0F + scale * scale) * 1.1F + camera_ . near_distance_m;
                     XMStoreFloat3(&camera_ . position, center - camera_ . forward() * distance);
                     renderer_ . reset_surface_history();
                     scene_dirty_ = scene_dirty_ | ui::Dirty::View;
@@ -1868,10 +1879,10 @@ namespace tajs::editor
                         parked_files_ . insert_or_assign(
                                                          prior_level,
                                                          ParkedLevelFile{
-                                                         std::move(name_),
-                                                         std::move(path_),
-                                                         std::move(native_level_),
-                                                         saved_revision_
+                                                         .name = std::move(name_),
+                                                         .path = std::move(path_),
+                                                         .saved = std::move(native_level_),
+                                                         .saved_revision = saved_revision_
                                                          }
                                                         );
                         activate_level_file(std::move(parked_files_ . extract(current_ . level) . mapped()));
@@ -1969,11 +1980,11 @@ namespace tajs::editor
                     workspace_ . set_status(L"Set the level camera.");
                     }
 
-                void change_environment(scene::Environment environment)
+                void change_environment(scene::Environment const & environment)
                     {
                     auto         document = current_ . document;
-                    auto const * current  = scene::authored_environment(document);
-                    if ((current ? *current : scene::Environment{}) == environment)
+                    if (auto const * current = scene::authored_environment(document);
+                        (current != nullptr ? *current : scene::Environment{}) == environment)
                         {
                         return;
                         }
@@ -2470,7 +2481,7 @@ namespace tajs::editor
                         }
                     auto const key_axis = [this](int positive, int negative)
                         {
-                        return (window_ . down(positive) ? 1.0f : 0.0f) - (window_ . down(negative) ? 1.0f : 0.0f);
+                        return (window_ . down(positive) ? 1.0F : 0.0F) - (window_ . down(negative) ? 1.0F : 0.0F);
                         };
                     float const forward = key_axis('W', 'S');
                     float const right   = key_axis('D', 'A');
@@ -2544,12 +2555,12 @@ namespace tajs::editor
                 void start_drag(TransformGizmo const & gizmo, DragConstraint constraint)
                     {
                     move_ = Move{
-                            current_,
-                            current_ . selection . id,
-                            constraint,
-                            gizmo . origin,
-                            *selection_world_,
-                            gizmo . span_m
+                            .before = current_,
+                            .entity = current_ . selection . id,
+                            .constraint = constraint,
+                            .object_start = gizmo . origin,
+                            .world_start = *selection_world_,
+                            .span_m = gizmo . span_m
                             };
                     overlay_dirty_ = true;
                     }
@@ -2559,7 +2570,7 @@ namespace tajs::editor
                     auto const & normal = gizmo . axes[1ULL] . direction;
                     if (auto const start = viewport_plane_point(camera_, pixel, viewport, gizmo . origin, normal))
                         {
-                        start_drag(gizmo, PlaneDrag{*start, normal, gizmo . axes[0ULL] . direction, gizmo . axes[2ULL] . direction});
+                        start_drag(gizmo, PlaneDrag{.start = *start, .normal = normal, .x = gizmo . axes[0ULL] . direction, .z = gizmo . axes[2ULL] . direction});
                         }
                     }
 
@@ -2605,7 +2616,7 @@ namespace tajs::editor
                     auto const scale_delta = [&](float factor_delta)
                         {
                         auto const min_delta = snap_transform_ ? -0.9F : -0.99F;
-                        return XMFLOAT3{std::max(min_delta, snap(factor_delta, 0.1f)), 0.0F, 0.0F};
+                        return XMFLOAT3{std::max(min_delta, snap(factor_delta, 0.1F)), 0.0F, 0.0F};
                         };
                     if (auto const * rotation = std::get_if <RotationDrag>(&move . constraint))
                         {
@@ -2616,7 +2627,12 @@ namespace tajs::editor
                         {
                         return scale_delta((uniform -> start_y - pixel . y) / 74.0F);
                         }
-                    XMVECTOR delta = XMVectorZero();
+                    auto const stored_delta = [](FXMVECTOR delta)
+                        {
+                        XMFLOAT3 result{};
+                        XMStoreFloat3(&result, delta);
+                        return result;
+                        };
                     if (auto const * axis = std::get_if <AxisDrag>(&move . constraint))
                         {
                         auto const distance = axis_drag_distance(*axis, move . object_start, camera_, pixel, viewport);
@@ -2628,25 +2644,19 @@ namespace tajs::editor
                             {
                             return scale_delta(*distance / move . span_m);
                             }
-                        delta = XMLoadFloat3(&axis -> direction) * snap(*distance, 0.25F);
+                        return stored_delta(XMLoadFloat3(&axis -> direction) * snap(*distance, 0.25F));
                         }
-                    else
+                    auto const & plane = std::get <PlaneDrag>(move . constraint);
+                    auto const   hit   = viewport_plane_point(camera_, pixel, viewport, move . object_start, plane . normal);
+                    if (!hit)
                         {
-                        auto const & plane = std::get <PlaneDrag>(move . constraint);
-                        auto const   hit   = viewport_plane_point(camera_, pixel, viewport, move . object_start, plane . normal);
-                        if (!hit)
-                            {
-                            return std::nullopt;
-                            }
-                        auto const offset = XMLoadFloat3(&*hit) - XMLoadFloat3(&plane . start);
-                        auto const x      = XMLoadFloat3(&plane . x);
-                        auto const z      = XMLoadFloat3(&plane . z);
-                        auto const step   = [&](FXMVECTOR axis) { return snap(XMVectorGetX(XMVector3Dot(offset, axis)), .25F); };
-                        delta             = x * step(x) + z * step(z);
+                        return std::nullopt;
                         }
-                    XMFLOAT3 result{};
-                    XMStoreFloat3(&result, delta);
-                    return result;
+                    auto const offset = XMLoadFloat3(&*hit) - XMLoadFloat3(&plane . start);
+                    auto const x      = XMLoadFloat3(&plane . x);
+                    auto const z      = XMLoadFloat3(&plane . z);
+                    auto const step   = [&](FXMVECTOR axis) { return snap(XMVectorGetX(XMVector3Dot(offset, axis)), .25F); };
+                    return stored_delta(x * step(x) + z * step(z));
                     }
 
                 void update_move(XMFLOAT3 delta)
@@ -2756,7 +2766,6 @@ namespace tajs::editor
                     overlay_dirty_ = true;
                     }
 
-                std::filesystem::path assets_;
                 platform::Window window_;
                 Workspace workspace_;
                 platform::UiAutomation automation_;

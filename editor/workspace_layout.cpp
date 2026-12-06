@@ -18,25 +18,25 @@ namespace tajs::editor
 
         constexpr std::array dock_panels{
                 DockPanelInfo{
-                DockPanel::Outliner,
-                &WorkspacePreferences::outliner_visible,
-                &WorkspacePreferences::outliner_dock,
-                WorkspaceLayout::minimum_outliner,
-                &WorkspaceLayout::outliner
+                .panel = DockPanel::Outliner,
+                .visible = &WorkspacePreferences::outliner_visible,
+                .side = &WorkspacePreferences::outliner_dock,
+                .minimum_width = WorkspaceLayout::minimum_outliner,
+                .region = &WorkspaceLayout::outliner
                 },
                 DockPanelInfo{
-                DockPanel::Details,
-                &WorkspacePreferences::details_visible,
-                &WorkspacePreferences::details_dock,
-                WorkspaceLayout::minimum_details,
-                &WorkspaceLayout::details
+                .panel = DockPanel::Details,
+                .visible = &WorkspacePreferences::details_visible,
+                .side = &WorkspacePreferences::details_dock,
+                .minimum_width = WorkspaceLayout::minimum_details,
+                .region = &WorkspaceLayout::details
                 },
                 DockPanelInfo{
-                DockPanel::Content,
-                &WorkspacePreferences::assets_visible,
-                &WorkspacePreferences::content_dock,
-                WorkspaceLayout::minimum_content,
-                &WorkspaceLayout::assets
+                .panel = DockPanel::Content,
+                .visible = &WorkspacePreferences::assets_visible,
+                .side = &WorkspacePreferences::content_dock,
+                .minimum_width = WorkspaceLayout::minimum_content,
+                .region = &WorkspaceLayout::assets
                 },
                 };
 

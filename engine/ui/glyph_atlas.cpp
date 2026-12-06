@@ -51,7 +51,7 @@ namespace tajs::ui
 
     HRESULT STDMETHODCALLTYPE GetCurrentTransform(void *, DWRITE_MATRIX * transform) noexcept override
             {
-            *transform = {1.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F};
+            *transform = {.m11 = 1.0F, .m12 = 0.0F, .m21 = 0.0F, .m22 = 1.0F, .dx = 0.0F, .dy = 0.0F};
             return S_OK;
             }
 
@@ -113,7 +113,7 @@ namespace tajs::ui
             }
         fonts_ . try_emplace(font, font);
         Glyph glyph;
-        DWRITE_GLYPH_RUN                 single{font, em, 1U, &index, nullptr, nullptr, FALSE, 0U};
+        DWRITE_GLYPH_RUN const           single{font, em, 1U, &index, nullptr, nullptr, FALSE, 0U};
         ComPtr <IDWriteGlyphRunAnalysis> analysis;
         check(
               text_factory() . CreateGlyphRunAnalysis(
@@ -170,9 +170,10 @@ namespace tajs::ui
             {
             for (unsigned x = 0U; x < width; ++x)
                 {
-                auto const pixel                                      = (y * width + x) * 3U;
+                auto const pixel    = (y * width + x) * 3U;
+                auto const coverage = (rgb[pixel] + rgb[pixel + 1U] + rgb[pixel + 2U] + 1) / 3;
                 page . coverage[(page . y + y) * side + page . x + x] =
-                        static_cast <std::uint8_t>((unsigned(rgb[pixel]) + rgb[pixel + 1U] + rgb[pixel + 2U] + 1U) / 3U);
+                        static_cast <std::uint8_t>(coverage);
                 }
             }
         page . bottom = std::max(page . bottom, page . y + height + 1U);
@@ -200,14 +201,14 @@ namespace tajs::ui
                 float const top    = std::round((y - offset . ascenderOffset) * dpi);
                 output . push_back(
                                    {
-                                   entry . page,
-                                   {
+                                   .page = entry . page,
+                                   .bounds = {
                                    (left + static_cast <float>(entry . offset . left)) / dpi,
                                    (top + static_cast <float>(entry . offset . top)) / dpi,
                                    entry . uv . width * static_cast <float>(side) / dpi,
                                    entry . uv . height * static_cast <float>(side) / dpi
                                    },
-                                   entry . uv
+                                   .uv = entry . uv
                                    }
                                   );
                 }

@@ -54,7 +54,7 @@ namespace tajs::ui
                     std::span <ImageBinding const> images
                     );
             void             enable_profiling();
-            CompositionStats stats() const;
+            [[nodiscard]] CompositionStats stats() const;
 
         private:
             struct Impl;

@@ -20,7 +20,7 @@ namespace tajs::editor
         {
         public:
             bool poll();
-            bool pending() const { return pending_ . has_value(); }
+            [[nodiscard]] bool pending() const { return pending_ . has_value(); }
             void clear();
             void append(
                     graphics::Device &               device,

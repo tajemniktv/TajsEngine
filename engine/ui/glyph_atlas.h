@@ -33,8 +33,8 @@ namespace tajs::ui
 
             GlyphAtlas();
             void                   shape(DrawCommand const & text, float dpi, std::vector <GlyphQuad> & output);
-            std::span <Page const> pages() const { return pages_; }
-            std::size_t            glyph_count() const { return glyphs_ . size(); }
+            [[nodiscard]] std::span <Page const> pages() const { return pages_; }
+            [[nodiscard]] std::size_t glyph_count() const { return glyphs_ . size(); }
 
         private:
             struct Sink;

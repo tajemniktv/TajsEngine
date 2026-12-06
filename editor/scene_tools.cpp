@@ -28,8 +28,8 @@ namespace tajs::editor
         Ray viewport_ray(scene::Camera const & camera, float x, float y, float width, float height)
             {
             auto const  projection = camera . projection(width / height);
-            float const screen_x   = ((x + 0.5f) / width) * 2.0F - 1.0F;
-            float const screen_y   = 1.0F - ((y + 0.5f) / height) * 2.0F;
+            float const screen_x   = ((x + 0.5F) / width) * 2.0F - 1.0F;
+            float const screen_y   = 1.0F - ((y + 0.5F) / height) * 2.0F;
             auto const  forward    = camera . forward();
             auto const  right      = XMVector3Normalize(XMVector3Cross(XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F), forward));
             auto const  up         = XMVector3Cross(forward, right);
@@ -54,7 +54,7 @@ namespace tajs::editor
             BoundingBox box;
             XMStoreFloat3(&box . Center, (min + max) * 0.5F);
             XMStoreFloat3(&box . Extents, (max - min) * 0.5F);
-            float distance = 0.0f;
+            float distance = 0.0F;
             if (!box . Intersects(origin, direction, distance))
                 {
                 return std::numeric_limits <float>::infinity();
@@ -104,7 +104,7 @@ namespace tajs::editor
             {
             if (auto const found = children . find(parent); found != children . end())
                 {
-                for (auto item : found -> second | std::views::reverse)
+                for (auto const item : found -> second | std::views::reverse)
                     {
                     pending . push_back({item, depth});
                     }
@@ -211,7 +211,7 @@ namespace tajs::editor
         for (auto const & light : world . local_lights)
             {
             BoundingSphere const marker{light . position, scene::local_light_marker_radius};
-            float                distance = 0.0f;
+            float                distance = 0.0F;
             if (marker . Intersects(XMLoadFloat3(&ray . origin), XMLoadFloat3(&ray . direction), distance))
                 {
                 consider(light . entity, std::max(distance, 0.0F));

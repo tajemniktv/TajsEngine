@@ -220,18 +220,18 @@ namespace tajs::editor
                 }
             extra . push_back(
                               {
-                              "asset.choice." + assets::asset_id_string(record . id),
-                              wide(record . name),
-                              [choose, id = record . id] { choose(id); }
+                              .id = "asset.choice." + assets::asset_id_string(record . id),
+                              .label = wide(record . name),
+                              .choose = [choose, id = record . id] { choose(id); }
                               }
                              );
             }
         if (extra . empty())
             {
-            extra . push_back({"asset.choice.empty", L"No compatible assets", {}, false});
+            extra . push_back({.id = "asset.choice.empty", .label = L"No compatible assets", .choose = {}, .enabled = false});
             }
         auto const * item = tree . find(anchor);
-        open_menu(std::move(popup_id), item ? item -> bounds : Box{width * .5f, height * .25f, 0.0F, 0.0F}, std::move(extra), true);
+        open_menu(std::move(popup_id), item ? item -> bounds : Box{width * .5F, height * .25F, 0.0F, 0.0F}, std::move(extra), true);
         }
 
     void Workspace::State::open_asset_actions(AssetRecord const & record, Box at)
@@ -246,9 +246,9 @@ namespace tajs::editor
             {
             items . push_back(
                               {
-                              "asset.place",
-                              kind == AssetKind::Composition ? L"Place editable copy" : L"Place in level",
-                              [send_intent] { send_intent(AssetAction::Place); }
+                              .id = "asset.place",
+                              .label = kind == AssetKind::Composition ? L"Place editable copy" : L"Place in level",
+                              .choose = [send_intent] { send_intent(AssetAction::Place); }
                               }
                              );
             }
@@ -257,13 +257,13 @@ namespace tajs::editor
             auto const entity = object ? object -> id : 0ULL;
             items . push_back(
                               {
-                              "asset.update_prefab",
-                              L"Update from selected hierarchy",
-                              [this, id, entity]
+                              .id = "asset.update_prefab",
+                              .label = L"Update from selected hierarchy",
+                              .choose = [this, id, entity]
                                   {
                                   send_asset({.action = AssetAction::UpdateComposition, .asset = id, .entity = entity});
                                   },
-                              entity != 0ULL
+                              .enabled = entity != 0ULL
                               }
                              );
             }
@@ -271,9 +271,9 @@ namespace tajs::editor
             {
             items . push_back(
                               {
-                              "asset.environment",
-                              L"Use as level environment",
-                              [send_intent] { send_intent(AssetAction::SetEnvironment); }
+                              .id = "asset.environment",
+                              .label = L"Use as level environment",
+                              .choose = [send_intent] { send_intent(AssetAction::SetEnvironment); }
                               }
                              );
             }
@@ -281,9 +281,9 @@ namespace tajs::editor
             {
             items . push_back(
                               {
-                              "asset.instance",
-                              L"Create material instance",
-                              [this, id, name]
+                              .id = "asset.instance",
+                              .label = L"Create material instance",
+                              .choose = [this, id, name]
                                   {
                                   ask_asset_text(
                                                  L"Create material instance",
@@ -317,9 +317,9 @@ namespace tajs::editor
             };
         items . push_back(
                           {
-                          "asset.duplicate",
-                          L"Duplicate",
-                          [prompt_value, name]
+                          .id = "asset.duplicate",
+                          .label = L"Duplicate",
+                          .choose = [prompt_value, name]
                               {
                               prompt_value(AssetAction::Duplicate, L"Duplicate asset", name + L" Copy");
                               }
@@ -327,9 +327,9 @@ namespace tajs::editor
                          );
         items . push_back(
                           {
-                          "asset.rename",
-                          L"Rename",
-                          [prompt_value, name]
+                          .id = "asset.rename",
+                          .label = L"Rename",
+                          .choose = [prompt_value, name]
                               {
                               prompt_value(AssetAction::Rename, L"Rename asset", name);
                               }
@@ -337,9 +337,9 @@ namespace tajs::editor
                          );
         items . push_back(
                           {
-                          "asset.move",
-                          L"Move to folder",
-                          [prompt_value, folder]
+                          .id = "asset.move",
+                          .label = L"Move to folder",
+                          .choose = [prompt_value, folder]
                               {
                               prompt_value(AssetAction::Move, L"Project folder (blank for root)", folder);
                               }
@@ -347,14 +347,24 @@ namespace tajs::editor
                          );
         if (!record . source . empty())
             {
-            items . push_back({"asset.reimport", L"Reimport", [send_intent] { send_intent(AssetAction::Reimport); }, !assets_busy});
-            items . push_back({"asset.relink", L"Relink source", [send_intent] { send_intent(AssetAction::Relink); }, !assets_busy});
+            items . push_back({
+                    .id = "asset.reimport",
+                    .label = L"Reimport",
+                    .choose = [send_intent] { send_intent(AssetAction::Reimport); },
+                    .enabled = !assets_busy
+                    });
+            items . push_back({
+                    .id = "asset.relink",
+                    .label = L"Relink source",
+                    .choose = [send_intent] { send_intent(AssetAction::Relink); },
+                    .enabled = !assets_busy
+                    });
             }
         items . push_back(
                           {
-                          "asset.references",
-                          L"Find references",
-                          [this, id]
+                          .id = "asset.references",
+                          .label = L"Find references",
+                          .choose = [this, id]
                               {
                               inspect_asset(id);
                               show_asset_references = true;
@@ -366,9 +376,9 @@ namespace tajs::editor
                          );
         items . push_back(
                           {
-                          "asset.delete",
-                          L"Delete asset",
-                          [this, name, send_intent]
+                          .id = "asset.delete",
+                          .label = L"Delete asset",
+                          .choose = [this, name, send_intent]
                               {
                               auto & prompt           = modal . emplace();
                               prompt . title          = L"Delete asset";
@@ -395,7 +405,7 @@ namespace tajs::editor
         bool const           grid          = asset_grid . value_or(docked_below);
         float const          toolbar_y     = docked_below ? 7.F : 35.F;
         bool const           sidebar       = b . width >= 560.0F && b . height - toolbar_y >= 155.0F;
-        float const          sidebar_width = sidebar ? 130.f : 0.0F;
+        float const          sidebar_width = sidebar ? 130.F : 0.0F;
         float const          start         = sidebar_width + 9.0F;
         constexpr std::array categories{L"All assets", L"Meshes", L"Materials", L"Textures", L"Scenes & Blueprints", L"Levels"};
         constexpr std::array category_icons{Icon::Folder, Icon::Box, Icon::Material, Icon::Image, Icon::Hierarchy, Icon::Log};
@@ -452,9 +462,9 @@ namespace tajs::editor
                                         {
                                         items . push_back(
                                                           {
-                                                          key("content.asset_type", i),
-                                                          categories[i],
-                                                          [select_category, i] { select_category(i); }
+                                                          .id = key("content.asset_type", i),
+                                                          .label = categories[i],
+                                                          .choose = [select_category, i] { select_category(i); }
                                                           }
                                                          );
                                         }
@@ -536,72 +546,72 @@ namespace tajs::editor
                                    );
                      };
                  std::vector <MenuItem> items{
-                         {"content.asset_new.material", L"New material", [create] { create(AssetKind::Material, L"Material"); }},
+                         {.id = "content.asset_new.material", .label = L"New material", .choose = [create] { create(AssetKind::Material, L"Material"); }},
                          {
-                         "content.asset_new.composition",
-                         L"Blueprint from selected hierarchy",
-                         [create] { create(AssetKind::Composition, L"Blueprint"); },
-                         entity != 0ULL
+                         .id = "content.asset_new.composition",
+                         .label = L"Blueprint from selected hierarchy",
+                         .choose = [create] { create(AssetKind::Composition, L"Blueprint"); },
+                         .enabled = entity != 0ULL
                          },
                          {
-                         "content.asset_new.scene",
-                         L"Scene from selected hierarchy",
-                         [create]
+                         .id = "content.asset_new.scene",
+                         .label = L"Scene from selected hierarchy",
+                         .choose = [create]
                              {
                              create(AssetKind::Composition, L"Scene", assets::CompositionRole::Scene);
                              },
-                         entity != 0ULL && active_scene . extension() == L".tlevel"
+                         .enabled = entity != 0ULL && active_scene . extension() == L".tlevel"
                          },
                          {
-                         "content.asset_import.mesh",
-                         L"Import glTF / GLB",
-                         [this] { send_asset({.action = AssetAction::Import}); },
-                         !assets_busy
+                         .id = "content.asset_import.mesh",
+                         .label = L"Import glTF / GLB",
+                         .choose = [this] { send_asset({.action = AssetAction::Import}); },
+                         .enabled = !assets_busy
                          },
                          {
-                         "content.asset_import.image",
-                         L"Import texture",
-                         [this]
+                         .id = "content.asset_import.image",
+                         .label = L"Import texture",
+                         .choose = [this]
                              {
                              send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D});
                              },
-                         !assets_busy
+                         .enabled = !assets_busy
                          },
                          {
-                         "content.asset_import.hdr",
-                         L"Import environment map",
-                         [this]
+                         .id = "content.asset_import.hdr",
+                         .label = L"Import environment map",
+                         .choose = [this]
                              {
                              send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture});
                              },
-                         !assets_busy
+                         .enabled = !assets_busy
                          },
                          {
-                         "content.asset_import.managed_mesh",
-                         L"Import glTF / GLB with managed source",
-                         [this]
+                         .id = "content.asset_import.managed_mesh",
+                         .label = L"Import glTF / GLB with managed source",
+                         .choose = [this]
                              {
                              send_asset({.action = AssetAction::Import, .managed_source = true});
                              },
-                         project_open && !assets_busy
+                         .enabled = project_open && !assets_busy
                          },
                          {
-                         "content.asset_import.managed_image",
-                         L"Import texture with managed source",
-                         [this]
+                         .id = "content.asset_import.managed_image",
+                         .label = L"Import texture with managed source",
+                         .choose = [this]
                              {
                              send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .managed_source = true});
                              },
-                         project_open && !assets_busy
+                         .enabled = project_open && !assets_busy
                          },
                          {
-                         "content.asset_import.managed_hdr",
-                         L"Import environment map with managed source",
-                         [this]
+                         .id = "content.asset_import.managed_hdr",
+                         .label = L"Import environment map with managed source",
+                         .choose = [this]
                              {
                              send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .managed_source = true});
                              },
-                         project_open && !assets_busy
+                         .enabled = project_open && !assets_busy
                          },
                          };
                  open_menu("menu.content.asset_create", {b . x + controls_x, b . y + search_y, 26.0F, 25.0F}, std::move(items));
@@ -637,7 +647,7 @@ namespace tajs::editor
 
         if (native_asset_filter == AssetFilter::Levels)
             {
-            Box const area{start, search_y + 31.0F, b . width - start - 15.0F, std::max(0.f, b . height - search_y - 38.0F)};
+            Box const area{start, search_y + 31.0F, b . width - start - 15.0F, std::max(0.F, b . height - search_y - 38.0F)};
             std::vector <scene::NativeLevelEntry const *> matching;
             for (auto const & entry : project_levels)
                 {
@@ -647,8 +657,8 @@ namespace tajs::editor
                     }
                 }
             constexpr float row  = 28;
-            auto const      height = static_cast <float>(matching . size()) * row;
-            auto &          list   = scroll(dock, "content.levels", area, L"Project levels", assets_y, height);
+            auto const      content_height = static_cast <float>(matching . size()) * row;
+            auto &          list   = scroll(dock, "content.levels", area, L"Project levels", assets_y, content_height);
             if (matching . empty())
                 {
                 label(list, "content.levels.empty", {4.0F, 0.0F, area . width - 8.0F, row}, L"No matching levels", muted);
@@ -715,8 +725,8 @@ namespace tajs::editor
                               return left -> name < right -> name;
                               }
                          );
-        Box const   area{start, search_y + 31.0F, b . width - start - 15.0F, std::max(0.f, b . height - search_y - 38.0F)};
-        auto const  columns = grid ? std::max(1U, static_cast <unsigned>(std::max(0.f, area . width) / 132.0F)) : 1U;
+        Box const   area{start, search_y + 31.0F, b . width - start - 15.0F, std::max(0.F, b . height - search_y - 38.0F)};
+        auto const  columns = grid ? std::max(1U, static_cast <unsigned>(std::max(0.F, area . width) / 132.0F)) : 1U;
         float const row     = grid ? 89.F : 28.F;
         auto const  rows    = (matching . size() + columns - 1ULL) / columns;
         auto const  extent  = static_cast <float>(rows) * row;
@@ -797,7 +807,7 @@ namespace tajs::editor
                     }
                 if (grid)
                     {
-                    Box const thumb{tile . x + tile . width * .5f - 24.0F, tile . y + 5.0F, 48.0F, 44.0F};
+                    Box const thumb{tile . x + tile . width * .5F - 24.0F, tile . y + 5.0F, 48.0F, 44.0F};
                     draw_icon(out, thumb, icon, muted, 24.0F);
                     if (preview)
                         {
@@ -809,8 +819,8 @@ namespace tajs::editor
                 else
                     {
                     draw_icon(out, {tile . x + 4.0F, tile . y, 24.0F, tile . height}, icon, muted, 15.0F);
-                    caption(out, {tile . x + 35.0F, tile . y, tile . width * .65f - 40.0F, tile . height}, item . label);
-                    caption(out, {tile . x + tile . width * .65f, tile . y, tile . width * .35f - 7.0F, tile . height}, item . value, muted);
+                    caption(out, {tile . x + 35.0F, tile . y, tile . width * .65F - 40.0F, tile . height}, item . label);
+                    caption(out, {tile . x + tile . width * .65F, tile . y, tile . width * .35F - 7.0F, tile . height}, item . value, muted);
                     }
                 };
             }
@@ -858,9 +868,9 @@ namespace tajs::editor
                                           anchor -> bounds,
                                           {
                                           {
-                                          "component.add.static-mesh",
-                                          components . static_mesh ? L"Replace static mesh asset" : L"Static Mesh Component",
-                                          [this, entity]
+                                          .id = "component.add.static-mesh",
+                                          .label = components . static_mesh ? L"Replace static mesh asset" : L"Static Mesh Component",
+                                          .choose = [this, entity]
                                               {
                                               open_asset_choices(
                                                                  "menu.entity.mesh_asset",
@@ -882,7 +892,7 @@ namespace tajs::editor
                                                                      }
                                                                 );
                                               },
-                                          std::ranges::any_of(
+                                          .enabled = std::ranges::any_of(
                                                               native_assets . records(),
                                                               [](AssetRecord const & record)
                                                                   {
@@ -890,26 +900,46 @@ namespace tajs::editor
                                                                   }
                                                              )
                                           },
-                                          {"component.add.point-light", L"Point light", [add] { add("point-light"); }, !components . light},
-                                          {"component.add.spot-light", L"Spot light", [add] { add("spot-light"); }, !components . light},
                                           {
-                                          "component.add.directional-light",
-                                          L"Directional light",
-                                          [add] { add("directional-light"); },
-                                          !components . light
+                                          .id = "component.add.point-light",
+                                          .label = L"Point light",
+                                          .choose = [add] { add("point-light"); },
+                                          .enabled = !components . light
                                           },
-                                          {"component.add.camera", L"Camera", [add] { add("camera"); }, !components . camera},
                                           {
-                                          "component.add.environment",
-                                          L"Environment",
-                                          [add] { add("environment"); },
-                                          !components . environment
+                                          .id = "component.add.spot-light",
+                                          .label = L"Spot light",
+                                          .choose = [add] { add("spot-light"); },
+                                          .enabled = !components . light
                                           },
-                                          {"component.add.collider", L"Collider", [add] { add("collider"); }, !components . collider},
                                           {
-                                          "component.add.script",
-                                          L"Script reference",
-                                          [this, entity]
+                                          .id = "component.add.directional-light",
+                                          .label = L"Directional light",
+                                          .choose = [add] { add("directional-light"); },
+                                          .enabled = !components . light
+                                          },
+                                          {
+                                          .id = "component.add.camera",
+                                          .label = L"Camera",
+                                          .choose = [add] { add("camera"); },
+                                          .enabled = !components . camera
+                                          },
+                                          {
+                                          .id = "component.add.environment",
+                                          .label = L"Environment",
+                                          .choose = [add] { add("environment"); },
+                                          .enabled = !components . environment
+                                          },
+                                          {
+                                          .id = "component.add.collider",
+                                          .label = L"Collider",
+                                          .choose = [add] { add("collider"); },
+                                          .enabled = !components . collider
+                                          },
+                                          {
+                                          .id = "component.add.script",
+                                          .label = L"Script reference",
+                                          .choose = [this, entity]
                                               {
                                               ask_asset_text(
                                                              L"Script source path",
@@ -927,7 +957,7 @@ namespace tajs::editor
                                                                  }
                                                             );
                                               },
-                                          !components . script
+                                          .enabled = !components . script
                                           }
                                           }
                                          );
@@ -1116,15 +1146,15 @@ namespace tajs::editor
                                                           assign,
                                                           {
                                                           {
-                                                          "asset.choice.inspect_material",
-                                                          L"Open assigned material",
-                                                          [this, material] { inspect_asset(material); },
-                                                          static_cast <bool>(material)
+                                                          .id = "asset.choice.inspect_material",
+                                                          .label = L"Open assigned material",
+                                                          .choose = [this, material] { inspect_asset(material); },
+                                                          .enabled = static_cast <bool>(material)
                                                           },
                                                           {
-                                                          "asset.choice.create_slot_instance",
-                                                          L"Create and assign Material Instance",
-                                                          [this, entity, slot_id, material]
+                                                          .id = "asset.choice.create_slot_instance",
+                                                          .label = L"Create and assign Material Instance",
+                                                          .choose = [this, entity, slot_id, material]
                                                               {
                                                               ask_asset_text(
                                                                              L"Create Material Instance",
@@ -1144,9 +1174,9 @@ namespace tajs::editor
                                                                                  }
                                                                             );
                                                               },
-                                                          static_cast <bool>(material)
+                                                          .enabled = static_cast <bool>(material)
                                                           },
-                                                          {"asset.choice.mesh_default", L"Use mesh default", [assign] { assign({}); }}
+                                                          {.id = "asset.choice.mesh_default", .label = L"Use mesh default", .choose = [assign] { assign({}); }}
                                                           }
                                                          );
                                        },
@@ -1351,7 +1381,7 @@ namespace tajs::editor
         auto const readout = [&](std::string key, std::wstring title, std::wstring value)
             {
             label(list, key + ".title", {5.0F, y, w * .43f - 8.0F, 25.0F}, std::move(title));
-            auto & entry         = label(list, std::move(key), {w * .43f, y, w * .57f - 4.0F, 25.0F}, std::move(value), muted);
+            auto const & entry   = label(list, std::move(key), {w * .43f, y, w * .57f - 4.0F, 25.0F}, std::move(value), muted);
             tooltips[entry . id] = entry . label;
             y                    += row;
             };
@@ -1510,9 +1540,9 @@ namespace tajs::editor
                                         {
                                         choices . push_back(
                                                             {
-                                                            key("asset.mesh.collision", mode),
-                                                            collision_modes[mode],
-                                                            [this, id, mode]
+                                                            .id = key("asset.mesh.collision", mode),
+                                                            .label = collision_modes[mode],
+                                                            .choose = [this, id, mode]
                                                                 {
                                                                 send_asset(
                                                                            {
@@ -1611,7 +1641,7 @@ namespace tajs::editor
                                                            widget_id,
                                                            [](AssetRecord const & candidate) { return material_kind(candidate . kind()); },
                                                            choose,
-                                                           {{"asset.choice.clear", L"None", [choose] { choose({}); }}}
+                                                           {{.id = "asset.choice.clear", .label = L"None", .choose = [choose] { choose({}); }}}
                                                           );
                                         }
                                    ),
@@ -1731,11 +1761,11 @@ namespace tajs::editor
                                                               );
                                                     };
                                                 std::vector <MenuItem> options{
-                                                        {"asset.binding.clear", L"Clear texture", [apply] { apply({}); }},
+                                                        {.id = "asset.binding.clear", .label = L"Clear texture", .choose = [apply] { apply({}); }},
                                                         {
-                                                        "asset.binding.reset",
-                                                        L"Reset texture binding",
-                                                        [this, id, property]
+                                                        .id = "asset.binding.reset",
+                                                        .label = L"Reset texture binding",
+                                                        .choose = [this, id, property]
                                                             {
                                                             send_asset(
                                                                        {
@@ -1745,7 +1775,7 @@ namespace tajs::editor
                                                                        }
                                                                       );
                                                             },
-                                                        !inherited
+                                                        .enabled = !inherited
                                                         },
                                                         };
                                                 if (binding . texture)
@@ -1756,10 +1786,10 @@ namespace tajs::editor
                                                         mapped . texcoord = channel;
                                                         options . push_back(
                                                                             {
-                                                                            key("asset.binding.uv", channel),
-                                                                            L"Use UV " + std::to_wstring(channel),
-                                                                            [apply, mapped] { apply(mapped); },
-                                                                            binding . texcoord != channel
+                                                                            .id = key("asset.binding.uv", channel),
+                                                                            .label = L"Use UV " + std::to_wstring(channel),
+                                                                            .choose = [apply, mapped] { apply(mapped); },
+                                                                            .enabled = binding . texcoord != channel
                                                                             }
                                                                            );
                                                         }
@@ -1773,18 +1803,18 @@ namespace tajs::editor
                                                         v . address_v      = address;
                                                         options . push_back(
                                                                             {
-                                                                            key("asset.binding.u", mode),
-                                                                            std::wstring(L"U wrap: ") + address_modes[mode],
-                                                                            [apply, u] { apply(u); },
-                                                                            address != binding . address_u
+                                                                            .id = key("asset.binding.u", mode),
+                                                                            .label = std::wstring(L"U wrap: ") + address_modes[mode],
+                                                                            .choose = [apply, u] { apply(u); },
+                                                                            .enabled = address != binding . address_u
                                                                             }
                                                                            );
                                                         options . push_back(
                                                                             {
-                                                                            key("asset.binding.v", mode),
-                                                                            std::wstring(L"V wrap: ") + address_modes[mode],
-                                                                            [apply, v] { apply(v); },
-                                                                            address != binding . address_v
+                                                                            .id = key("asset.binding.v", mode),
+                                                                            .label = std::wstring(L"V wrap: ") + address_modes[mode],
+                                                                            .choose = [apply, v] { apply(v); },
+                                                                            .enabled = address != binding . address_v
                                                                             }
                                                                            );
                                                         }
@@ -2034,38 +2064,42 @@ namespace tajs::editor
                                               "menu.asset.texture_compression",
                                               anchor -> bounds,
                                               {
-                                              {"asset.compression.none", L"None (RGBA8)", [set_compression] { set_compression(L"none"); }},
                                               {
-                                              "asset.compression.bc1",
-                                              L"BC1",
-                                              [set_compression] { set_compression(L"bc1"); },
-                                              supports_blocks,
-                                              {},
-                                              L"Requires dimensions that are multiples of four"
+                                              .id = "asset.compression.none",
+                                              .label = L"None (RGBA8)",
+                                              .choose = [set_compression] { set_compression(L"none"); }
                                               },
                                               {
-                                              "asset.compression.bc3",
-                                              L"BC3",
-                                              [set_compression] { set_compression(L"bc3"); },
-                                              supports_blocks,
-                                              {},
-                                              L"Requires dimensions that are multiples of four"
+                                              .id = "asset.compression.bc1",
+                                              .label = L"BC1",
+                                              .choose = [set_compression] { set_compression(L"bc1"); },
+                                              .enabled = supports_blocks,
+                                              .keywords = {},
+                                              .tooltip = L"Requires dimensions that are multiples of four"
                                               },
                                               {
-                                              "asset.compression.bc5",
-                                              L"BC5 (linear normal maps)",
-                                              [set_compression] { set_compression(L"bc5"); },
-                                              supports_blocks && linear,
-                                              {},
-                                              L"Requires linear color space and dimensions that are multiples of four"
+                                              .id = "asset.compression.bc3",
+                                              .label = L"BC3",
+                                              .choose = [set_compression] { set_compression(L"bc3"); },
+                                              .enabled = supports_blocks,
+                                              .keywords = {},
+                                              .tooltip = L"Requires dimensions that are multiples of four"
                                               },
                                               {
-                                              "asset.compression.bc7",
-                                              L"BC7",
-                                              [set_compression] { set_compression(L"bc7"); },
-                                              supports_blocks,
-                                              {},
-                                              L"Requires dimensions that are multiples of four"
+                                              .id = "asset.compression.bc5",
+                                              .label = L"BC5 (linear normal maps)",
+                                              .choose = [set_compression] { set_compression(L"bc5"); },
+                                              .enabled = supports_blocks && linear,
+                                              .keywords = {},
+                                              .tooltip = L"Requires linear color space and dimensions that are multiples of four"
+                                              },
+                                              {
+                                              .id = "asset.compression.bc7",
+                                              .label = L"BC7",
+                                              .choose = [set_compression] { set_compression(L"bc7"); },
+                                              .enabled = supports_blocks,
+                                              .keywords = {},
+                                              .tooltip = L"Requires dimensions that are multiples of four"
                                               },
                                               }
                                              );

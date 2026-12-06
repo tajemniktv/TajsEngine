@@ -21,9 +21,9 @@ namespace tajs::editor
         std::optional <scene::LevelDocument> preview;
         std::vector <std::uint8_t>           hidden;
 
-        bool is_hidden(std::size_t object) const { return !hidden . empty() && hidden[object] != 0; }
+        [[nodiscard]] bool is_hidden(std::size_t object) const { return !hidden . empty() && hidden[object] != 0; }
 
-        scene::LevelDocument const & document(scene::LevelDocument const & authored) const
+        [[nodiscard]] scene::LevelDocument const & document(scene::LevelDocument const & authored) const
             {
             return preview ? *preview : authored;
             }

@@ -34,9 +34,9 @@ namespace tajs::editor
             using Clock = std::chrono::steady_clock;
 
             explicit                  UiScript(std::filesystem::path const & path, std::ostream & output = std::cout);
-            bool                      done() const { return position_ == commands_ . size(); }
-            bool                      waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
-            std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
+            [[nodiscard]] bool done() const { return position_ == commands_ . size(); }
+            [[nodiscard]] bool waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
+            [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
             bool                      step(ui::Tree & tree, UiScriptState const & state, Clock::time_point now = Clock::now());
 
         private:

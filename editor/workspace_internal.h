@@ -125,7 +125,7 @@ namespace tajs::editor
         explicit State(platform::Window & window) : window(window) {}
         Profile  profile;
 
-        inline static Color const canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel    = ui::rgb(0x242637U),
+        static constexpr Color canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel    = ui::rgb(0x242637U),
                                   field  = ui::rgb(0x2e3044U), border = ui::rgb(0x3c3e55U), selected = ui::rgb(0x4a3c65U), text    = ui::rgb(0xe2e7faU),
                                   muted  = ui::rgb(0xaeb7d5U), accent = ui::rgb(0xca9ee6U), live     = ui::rgb(0xa6d189U), warning = ui::rgb(0xef9f76U);
 
@@ -159,35 +159,35 @@ namespace tajs::editor
                 );
         static void        caption(ui::DrawList & out, Box b, std::wstring_view value, Color color = text, bool heading = false);
         static std::string key(std::string_view group, std::size_t id);
-        static Item &      region(Item & parent, std::string id, ui::Role role, Box b, std::wstring label = {}, Color fill = panel);
+        static Item &      region(Item & parent, std::string id, ui::Role role, Box b, std::wstring name = {}, Color color = panel);
         static Item &      label(Item & parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false);
         Item &             button(
                 Item &                 parent,
                 std::string            id,
                 Box                    b,
-                std::wstring           label,
+                std::wstring           title,
                 std::function <void()> activate,
                 bool                   enabled = true,
                 bool                   active  = false,
                 ui::Role               role    = ui::Role::Button,
                 std::wstring           value   = {}
                 );
-        Item & command(Item & parent, Box b, std::wstring label, Action action, bool enabled = true, bool active = false);
+        Item & command(Item & parent, Box b, std::wstring title, Action action, bool enabled = true, bool active = false);
         Item & edit_field(
                 Item &                             parent,
                 std::string                        id,
                 Box                                b,
-                std::wstring                       label,
+                std::wstring                       title,
                 std::wstring                       value,
                 std::function <void(std::wstring)> commit,
                 bool                               enabled = true,
-                bool                               live    = false
+                bool                               live_edit = false
                 );
         void slider(
                 Item &                      parent,
                 std::string                 id,
                 Box                         b,
-                std::wstring                label,
+                std::wstring                title,
                 float                       value,
                 std::function <void(float)> commit,
                 bool                        enabled
@@ -196,7 +196,7 @@ namespace tajs::editor
         void   scrollbar(Item & parent, std::string id, Box b, float & offset, float content_height);
         void   splitter(Item & parent, Box b, Splitter kind);
 
-        void send(Event event, bool scene = false);
+        void send(Event event, bool scoped = false);
         void send_asset(AssetEvent event);
         void update_title() const;
         void request(bool layout = true);
@@ -235,22 +235,22 @@ namespace tajs::editor
         void         open_asset_actions(assets::AssetRecord const & record, Box at);
         void         ask_asset_text(std::wstring title, std::wstring initial, std::function <void(std::wstring)> apply);
         void         open_asset_choices(
-                std::string                                       menu,
+                std::string                                       popup_id,
                 std::string_view                                  anchor,
                 std::function <bool(assets::AssetRecord const &)> const & filter,
                 std::function <void(assets::AssetId)> const &     choose,
                 std::vector <MenuItem>                            extra = {}
                 );
-        ui::TextureId asset_thumbnail(assets::AssetId id) const;
+        [[nodiscard]] ui::TextureId asset_thumbnail(assets::AssetId id) const;
         void          build_log(Item & root, Box b);
         void          build_diagnostics(Item & root, Box b);
         void          refresh_outliner();
         void          refresh_log();
         void          copy_log();
-        bool          write_clipboard(std::wstring_view text) const;
-        std::wstring  read_clipboard() const;
+        [[nodiscard]] bool write_clipboard(std::wstring_view contents) const;
+        [[nodiscard]] std::wstring read_clipboard() const;
         void          commit_edit(bool discard);
-        bool          menu_matches(MenuItem const & item) const;
+        [[nodiscard]] bool menu_matches(MenuItem const & item) const;
 
         platform::Window & window;
         ui::Tree tree;
@@ -277,7 +277,7 @@ namespace tajs::editor
         Category category = Category::Lighting;
         std::array <bool, 6> sections{true, false, true, true, false, true};
         std::array <std::wstring, static_cast <unsigned>(Field::Count)> fields;
-        void set_transform_fields(scene::SceneObject const & object);
+        void set_transform_fields(scene::SceneObject const & value);
         std::optional <scene::SceneObject> object;
         int selection = no_selection;
         std::uint64_t session = 0;

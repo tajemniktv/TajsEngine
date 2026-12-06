@@ -41,8 +41,8 @@ namespace tajs::editor
                 return std::nullopt;
                 }
             XMFLOAT2 const pixel{
-                    (clip . x / clip . w + 1.0F) * viewport . x * 0.5f - 0.5f,
-                    (1.0F - clip . y / clip . w) * viewport . y * 0.5f - 0.5f
+                    (clip . x / clip . w + 1.0F) * viewport . x * 0.5F - 0.5F,
+                    (1.0F - clip . y / clip . w) * viewport . y * 0.5F - 0.5F
                     };
             return std::isfinite(pixel . x) && std::isfinite(pixel . y) ? std::optional{pixel} : std::nullopt;
             }
@@ -58,7 +58,7 @@ namespace tajs::editor
                     {
                     auto const clip = [&](XMFLOAT2 p)
                         {
-                        return XMFLOAT2{2.0F * (p . x + 0.5f) / viewport_ . x - 1.0F, 1.0F - 2.0F * (p . y + 0.5f) / viewport_ . y};
+                        return XMFLOAT2{2.0F * (p . x + 0.5F) / viewport_ . x - 1.0F, 1.0F - 2.0F * (p . y + 0.5F) / viewport_ . y};
                         };
                     triangles_ . push_back({{clip(a), clip(b), clip(c)}, color});
                     }
@@ -106,6 +106,8 @@ namespace tajs::editor
                             stroke({x + 3.0F, y - 4.0F}, {x - 3.0F, y + 4.0F}, radius, color);
                             stroke({x - 3.0F, y + 4.0F}, {x + 3.0F, y + 4.0F}, radius, color);
                             break;
+                        default:
+                            return;
                         }
                     }
 
@@ -250,7 +252,7 @@ namespace tajs::editor
         XMStoreFloat3(&normal, XMVector3Normalize(from_origin - axis * XMVector3Dot(from_origin, axis)));
         if (auto const start = viewport_plane_point(camera, pixel, viewport, gizmo . origin, normal))
             {
-            return AxisDrag{*picked, direction, normal, distance_to_axis(gizmo . origin, *start, direction)};
+            return AxisDrag{.axis = *picked, .direction = direction, .normal = normal, .start_distance = distance_to_axis(gizmo . origin, *start, direction)};
             }
         return std::nullopt;
         }
@@ -311,15 +313,20 @@ namespace tajs::editor
                     continue;
                     }
                 nearest = distance;
-                closest = RotationDrag{axis, handle . direction, std::nullopt, pixel, tangent};
+                closest = RotationDrag{
+                        .axis = axis,
+                        .normal = handle . direction,
+                        .start_direction = std::nullopt,
+                        .start_pixel = pixel,
+                        .screen_tangent = tangent
+                        };
                 }
             }
         if (closest)
             {
             auto const from_camera = XMVector3Normalize(XMLoadFloat3(&gizmo . origin) - XMLoadFloat3(&camera . position));
-            auto const face        = XMVectorGetX(XMVector3Dot(from_camera, XMLoadFloat3(&closest -> normal)));
             // An edge-on ring uses the screen tangent because its plane is poorly conditioned.
-            if (std::abs(face) > 0.18F)
+            if (auto const face = XMVectorGetX(XMVector3Dot(from_camera, XMLoadFloat3(&closest -> normal))); std::abs(face) > 0.18F)
                 {
                 closest -> start_direction = direction_in_plane(camera, pixel, viewport, gizmo . origin, closest -> normal);
                 }

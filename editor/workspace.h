@@ -108,20 +108,20 @@ namespace tajs::editor
                     EditorPreferences const &    preferences,
                     scene::LevelDocument const & document
                     );
-            void set_status(std::wstring message);
+            void set_status(std::wstring value);
             void set_render_settings(
                     scene::LevelDocument const &         document,
                     scene::ProjectRenderSettings const & project,
                     bool                                 project_open
                     );
-            void set_system_load(platform::SystemLoad load);
+            void set_system_load(platform::SystemLoad value);
             void set_timings(renderer::PassTimings const & timings, renderer::FramePlan const & plan, unsigned path_samples, float fps);
 
             enum class Panel { Inspector, SceneSettings, AssetInspector };
 
             void show_panel(Panel page);
             void show_project_scenes(ProjectLevels const & project, std::filesystem::path const & active_scene, bool from_tabs);
-            void set_project_scene_tabs(ProjectLevels const & project, std::filesystem::path const & active_scene);
+            void set_project_scene_tabs(ProjectLevels const & project, std::filesystem::path const & path);
             void hide_project_scene_tab(std::filesystem::path const & scene);
             void show_asset_browser(bool visible);
             void toggle_asset_browser();
@@ -133,12 +133,12 @@ namespace tajs::editor
             void toggle_viewport_focus();
             void search_outliner();
             void restore_layout(WorkspacePreferences preferences);
-            WorkspacePreferences const & layout_preferences() const;
+            [[nodiscard]] WorkspacePreferences const & layout_preferences() const;
             void set_project_levels(std::span <scene::NativeLevelEntry const> levels);
-            assets::AssetId reference_target() const;
+            [[nodiscard]] assets::AssetId reference_target() const;
             void set_project_references(assets::AssetId target, std::optional <std::vector <scene::ProjectReference>> references);
             void set_native_assets(assets::AssetDatabase const & database, assets::AssetId selected = {}, bool reset_selection = false);
-            ui::TextureId native_asset_thumbnail(assets::AssetId asset) const;
+            [[nodiscard]] ui::TextureId native_asset_thumbnail(assets::AssetId id) const;
             void set_assets_busy(bool busy);
             void show_open_menu();
             void show_prompt(
@@ -162,14 +162,14 @@ namespace tajs::editor
             void                           resize(float width_dip, float height_dip);
             ui::Rect                       viewport_rect();
             bool                           viewport_interactive(ui::Point point);
-            bool                           caption_interactive(ui::Point point) const;
-            bool                           caption_maximize(ui::Point point) const;
-            std::optional <ui::Rect>       text_caret() const;
+            [[nodiscard]] bool caption_interactive(ui::Point point) const;
+            [[nodiscard]] bool caption_maximize(ui::Point point) const;
+            [[nodiscard]] std::optional <ui::Rect> text_caret() const;
             ui::DrawList const &           draw_list();
-            Profile                        profile() const;
+            [[nodiscard]] Profile profile() const;
             bool                           consume_present_dirty();
             bool                           input(ui::InputEvent const & event);
-            bool                           input_captured() const;
+            [[nodiscard]] bool input_captured() const;
             void                           cancel_input();
             ui::Tree &                     semantic_tree();
             void                           poll();

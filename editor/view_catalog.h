@@ -22,109 +22,109 @@ namespace tajs::editor::view_catalog
 
     constexpr std::array tips{
             ViewHint{
-            Output::Lighting,
-            Group::Scene,
-            L"Composited scene lighting.",
-            L"Composited scene lighting, materials and shadows.",
-            L"lit final beauty raster"
+            .output = Output::Lighting,
+            .group = Group::Scene,
+            .summary = L"Composited scene lighting.",
+            .legend = L"Composited scene lighting, materials and shadows.",
+            .keywords = L"lit final beauty raster"
             },
             ViewHint{
-            Output::PathReference,
-            Group::Scene,
-            L"Progressive reference lighting.",
-            L"Progressive reference lighting. Samples accumulate while the camera is still.",
-            L"path tracing pathtraced pt ground truth"
+            .output = Output::PathReference,
+            .group = Group::Scene,
+            .summary = L"Progressive reference lighting.",
+            .legend = L"Progressive reference lighting. Samples accumulate while the camera is still.",
+            .keywords = L"path tracing pathtraced pt ground truth"
             },
             ViewHint{
-            Output::ShadowMap,
-            Group::Lighting,
-            L"Light depth. Near is dark.",
-            L"Directional light depth. Dark is nearer to the light.",
-            L"shadow depth sun"
+            .output = Output::ShadowMap,
+            .group = Group::Lighting,
+            .summary = L"Light depth. Near is dark.",
+            .legend = L"Directional light depth. Dark is nearer to the light.",
+            .keywords = L"shadow depth sun"
             },
             ViewHint{
-            Output::Visibility,
-            Group::Lighting,
-            L"White lit, black occluded.",
-            L"Direct-light visibility. White is lit, black is occluded.",
-            L"visibility mask shadow direct"
+            .output = Output::Visibility,
+            .group = Group::Lighting,
+            .summary = L"White lit, black occluded.",
+            .legend = L"Direct-light visibility. White is lit, black is occluded.",
+            .keywords = L"visibility mask shadow direct"
             },
             ViewHint{
-            Output::Occlusion,
-            Group::Lighting,
-            L"White exposed, black occluded.",
-            L"Ambient visibility. White is exposed, black is occluded.",
-            L"ao ssao gtao rtao ambient occlusion"
+            .output = Output::Occlusion,
+            .group = Group::Lighting,
+            .summary = L"White exposed, black occluded.",
+            .legend = L"Ambient visibility. White is exposed, black is occluded.",
+            .keywords = L"ao ssao gtao rtao ambient occlusion"
             },
             ViewHint{
-            Output::Reflections,
-            Group::Lighting,
-            L"Reflections weighted by hit confidence.",
-            L"Reflected light weighted by hit confidence.",
-            L"ssr screen hybrid specular reflections"
+            .output = Output::Reflections,
+            .group = Group::Lighting,
+            .summary = L"Reflections weighted by hit confidence.",
+            .legend = L"Reflected light weighted by hit confidence.",
+            .keywords = L"ssr screen hybrid specular reflections"
             },
             ViewHint{
-            Output::ProbeDiffuse,
-            Group::Lighting,
-            L"Diffuse from world-space probes.",
-            L"Diffuse lighting reconstructed from the world-space probe cache.",
-            L"gi indirect diffuse probes irradiance"
+            .output = Output::ProbeDiffuse,
+            .group = Group::Lighting,
+            .summary = L"Diffuse from world-space probes.",
+            .legend = L"Diffuse lighting reconstructed from the world-space probe cache.",
+            .keywords = L"gi indirect diffuse probes irradiance"
             },
             ViewHint{
-            Output::Depth,
-            Group::Geometry,
-            L"Near bright, far dark (log depth).",
-            L"Logarithmic camera depth. Near is bright, far is dark.",
-            L"depth z buffer distance near far"
+            .output = Output::Depth,
+            .group = Group::Geometry,
+            .summary = L"Near bright, far dark (log depth).",
+            .legend = L"Logarithmic camera depth. Near is bright, far is dark.",
+            .keywords = L"depth z buffer distance near far"
             },
             ViewHint{
-            Output::Normals,
-            Group::Geometry,
-            L"RGB encodes world normals.",
-            L"World-space normal XYZ is encoded in red, green and blue.",
-            L"normal xyz gbuffer surface"
+            .output = Output::Normals,
+            .group = Group::Geometry,
+            .summary = L"RGB encodes world normals.",
+            .legend = L"World-space normal XYZ is encoded in red, green and blue.",
+            .keywords = L"normal xyz gbuffer surface"
             },
             ViewHint{
-            Output::MotionVectors,
-            Group::Geometry,
-            L"RG: motion. Black: no history.",
-            L"Red/green show X/Y motion. Neutral gray is still, black has no history.",
-            L"motion vectors velocity reprojection temporal"
+            .output = Output::MotionVectors,
+            .group = Group::Geometry,
+            .summary = L"RG: motion. Black: no history.",
+            .legend = L"Red/green show X/Y motion. Neutral gray is still, black has no history.",
+            .keywords = L"motion vectors velocity reprojection temporal"
             },
             ViewHint{
-            Output::SurfaceId,
-            Group::Geometry,
-            L"Color from ID. Black: background.",
-            L"Colors are hashed from entity IDs. Black is background.",
-            L"object id entity id surface mesh segmentation"
+            .output = Output::SurfaceId,
+            .group = Group::Geometry,
+            .summary = L"Color from ID. Black: background.",
+            .legend = L"Colors are hashed from entity IDs. Black is background.",
+            .keywords = L"object id entity id surface mesh segmentation"
             },
             ViewHint{
-            Output::BaseColor,
-            Group::Materials,
-            L"Base color without lighting.",
-            L"Material base color shown without lighting.",
-            L"albedo diffuse color basecolor unlit"
+            .output = Output::BaseColor,
+            .group = Group::Materials,
+            .summary = L"Base color without lighting.",
+            .legend = L"Material base color shown without lighting.",
+            .keywords = L"albedo diffuse color basecolor unlit"
             },
             ViewHint{
-            Output::Roughness,
-            Group::Materials,
-            L"Black smooth, white rough.",
-            L"Black is smooth, white is rough.",
-            L"roughness gloss material"
+            .output = Output::Roughness,
+            .group = Group::Materials,
+            .summary = L"Black smooth, white rough.",
+            .legend = L"Black is smooth, white is rough.",
+            .keywords = L"roughness gloss material"
             },
             ViewHint{
-            Output::Metallic,
-            Group::Materials,
-            L"Black dielectric, white metallic.",
-            L"Black is dielectric, white is metallic.",
-            L"metal metallic metalness dielectric material"
+            .output = Output::Metallic,
+            .group = Group::Materials,
+            .summary = L"Black dielectric, white metallic.",
+            .legend = L"Black is dielectric, white is metallic.",
+            .keywords = L"metal metallic metalness dielectric material"
             },
             ViewHint{
-            Output::Emission,
-            Group::Materials,
-            L"Emitted light with exposure.",
-            L"Light emitted by surfaces, shown with display exposure.",
-            L"emissive emission self illumination material"
+            .output = Output::Emission,
+            .group = Group::Materials,
+            .summary = L"Emitted light with exposure.",
+            .legend = L"Light emitted by surfaces, shown with display exposure.",
+            .keywords = L"emissive emission self illumination material"
             }
             };
 

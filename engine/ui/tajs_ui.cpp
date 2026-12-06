@@ -236,7 +236,7 @@ namespace tajs::ui
 
         void arrange_widget(Widget & widget, Rect bounds);
 
-        void arrange_linear(Widget & widget, Rect bounds, std::vector <Widget *> const & children, Axis axis)
+        void arrange_linear(Widget const & widget, Rect bounds, std::vector <Widget *> const & children, Axis axis)
             {
             struct Track
                 {
@@ -258,7 +258,7 @@ namespace tajs::ui
                 {
                 float const length  = extent(child -> desired_size, axis);
                 float const minimum = extent(child -> min_size, axis);
-                tracks . push_back({length, minimum, extent(child -> max_size, axis), std::max(child -> weight, 0.0F)});
+                tracks . push_back({.length = length, .minimum = minimum, .maximum = extent(child -> max_size, axis), .weight = std::max(child -> weight, 0.0F)});
                 spare      -= length;
                 shrinkable += length - minimum;
                 }
@@ -306,7 +306,7 @@ namespace tajs::ui
                 }
             }
 
-        void arrange_docked(Widget & widget, Rect bounds, std::vector <Widget *> const & children)
+        void arrange_docked(Widget const & widget, Rect bounds, std::vector <Widget *> const & children)
             {
             float const gap = layout_gap(widget);
             for (auto * child : children)
@@ -568,15 +568,15 @@ namespace tajs::ui
                     }
                 output . push_back(
                                    {
-                                   widget . id,
-                                   std::string(parent),
-                                   widget . role,
-                                   widget . label,
-                                   widget . value,
-                                   intersect(widget . bounds, clip),
-                                   enabled,
-                                   widget . focused,
-                                   std::move(actions)
+                                   .id = widget . id,
+                                   .parent_id = std::string(parent),
+                                   .role = widget . role,
+                                   .label = widget . label,
+                                   .value = widget . value,
+                                   .bounds = intersect(widget . bounds, clip),
+                                   .enabled = enabled,
+                                   .focused = widget . focused,
+                                   .actions = std::move(actions)
                                    }
                                   );
                 parent = widget . id;
@@ -653,7 +653,7 @@ namespace tajs::ui
 
     bool DrawList::visible(Rect bounds, Color color) const
         {
-        return color . a > 0 && finite_rect(bounds) && !intersect(bounds, clip()) . empty();
+        return color . a > 0.0F && finite_rect(bounds) && !intersect(bounds, clip()) . empty();
         }
 
     void DrawList::rectangle(Rect bounds, Color color, float radius, Color stroke)
@@ -667,7 +667,7 @@ namespace tajs::ui
                                   .bounds = bounds,
                                   .clip   = clip(),
                                   .color  = color,
-                                  .radius = std::isnan(radius) ? 0.0f : std::clamp(radius, 0.0f, maximum),
+                                  .radius = std::isnan(radius) ? 0.0F : std::clamp(radius, 0.0F, maximum),
                                   .stroke = stroke
                                   }
                                  );
@@ -687,7 +687,7 @@ namespace tajs::ui
                                   .color   = color,
                                   .texture = texture,
                                   .uv      = uv,
-                                  .radius  = std::isnan(radius) ? 0.0f : std::clamp(radius, 0.0f, maximum)
+                                  .radius  = std::isnan(radius) ? 0.0F : std::clamp(radius, 0.0F, maximum)
                                   }
                                  );
             }
@@ -695,7 +695,7 @@ namespace tajs::ui
 
     void DrawList::text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold, Font font)
         {
-        if (!text . empty() && std::isfinite(size) && size > 0 && visible(bounds, color))
+        if (!text . empty() && std::isfinite(size) && size > 0.0F && visible(bounds, color))
             {
             commands_ . push_back(
                                   {
@@ -943,8 +943,7 @@ namespace tajs::ui
                 }
             if (widget -> layout == Layout::Splitter && !widget -> id . empty())
                 {
-                auto const children = active_children(*widget);
-                if (children . size() == 2ULL)
+                if (auto const children = active_children(*widget); children . size() == 2ULL)
                     {
                     auto const  axis     = widget -> orientation;
                     auto const  bounds   = inset(widget -> bounds, widget -> padding);
@@ -959,10 +958,10 @@ namespace tajs::ui
                         splitter_origin_ = widget -> splitter_fraction;
                         return true;
                         }
-                    float const available = extent(bounds, axis) - gap;
-                    if (event . type == InputType::PointerMove && widget == captured() && available > 0.0F)
+                    if (float const available = extent(bounds, axis) - gap;
+                        event . type == InputType::PointerMove && widget == captured() && available > 0.0F)
                         {
-                        widget -> splitter_fraction = std::clamp((offset - gap / 2.0F) / available, 0.0f, 1.0f);
+                        widget -> splitter_fraction = std::clamp((offset - gap / 2.0F) / available, 0.0F, 1.0F);
                         invalidate(Dirty::Layout);
                         return true;
                         }

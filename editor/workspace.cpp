@@ -51,27 +51,27 @@ namespace tajs::editor
 
         WorkspacePreferences & show_dock(WorkspacePreferences & layout, DockPanel panel, std::optional <DockSide> side = {})
             {
-            bool *     visible = nullptr;
-            DockSide * dock    = nullptr;
-            switch (panel)
+            auto * dock = [&]() -> DockSide *
                 {
-                case DockPanel::Outliner:
-                    visible = &layout . outliner_visible;
-                    dock = &layout . outliner_dock;
-                    break;
-                case DockPanel::Details:
-                    visible = &layout . details_visible;
-                    dock = &layout . details_dock;
-                    break;
-                case DockPanel::Content:
-                    visible = &layout . assets_visible;
-                    dock = &layout . content_dock;
-                    break;
-                default:
-                    return layout;
+                switch (panel)
+                    {
+                    case DockPanel::Outliner:
+                        layout . outliner_visible = true;
+                        return &layout . outliner_dock;
+                    case DockPanel::Details:
+                        layout . details_visible = true;
+                        return &layout . details_dock;
+                    case DockPanel::Content:
+                        layout . assets_visible = true;
+                        return &layout . content_dock;
+                    }
+                return nullptr;
+                }();
+            if (dock == nullptr)
+                {
+                return layout;
                 }
-            *visible = true;
-            *dock    = side . value_or(*dock);
+            *dock = side . value_or(*dock);
             switch (*dock)
                 {
                 case DockSide::Left:
@@ -94,13 +94,11 @@ namespace tajs::editor
 
     bool Workspace::State::matches(std::wstring_view value, std::wstring_view query)
         {
-        return query . empty() || std::search(
-                                              value . begin(),
-                                              value . end(),
-                                              query . begin(),
-                                              query . end(),
-                                              [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }
-                                             ) != value . end();
+        return query . empty() || !std::ranges::search(
+                                                       value,
+                                                       query,
+                                                       [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }
+                                                      ) . empty();
         }
 
     std::string Workspace::State::key(std::string_view group, std::size_t id) { return std::format("{}.{}", group, id); }
@@ -171,7 +169,7 @@ namespace tajs::editor
                 bool const checked = self . value == L"On";
                 Box const  track{b . right() - 37.0F, b . y + (b . height - 13.0F) / 2.0F, 27.0F, 13.0F};
                 out . rectangle(track, checked && self . enabled ? selected : canvas, 6.0F, checked && self . enabled ? accent : border);
-                out . rectangle({track . x + (checked ? 14.f : 3.f), track . y + 2.0F, 9.0F, 9.0F}, foreground, 5.0F);
+                out . rectangle({track . x + (checked ? 14.F : 3.F), track . y + 2.0F, 9.0F, 9.0F}, foreground, 5.0F);
                 }
             auto const trailing = dropdown ? 24.F : toggle ? 43.F : 6.F;
             caption(out, {b . x + left, b . y, b . width - left - trailing, b . height}, self . label, foreground);
@@ -611,7 +609,7 @@ namespace tajs::editor
             auto const relative = [&]
                 {
                 auto const b = self . bounds;
-                return std::round(std::clamp((event . position . x - b . x - 5.0F) / std::max(1.0f, b . width - 10.0F), 0.0f, 1.0f) * 100.0F) * .01f;
+                return std::round(std::clamp((event . position . x - b . x - 5.0F) / std::max(1.0F, b . width - 10.0F), 0.0F, 1.0F) * 100.0F) * .01F;
                 };
             if (event . type == InputType::PointerDown && event . button == PointerButton::Left)
                 {
@@ -663,7 +661,7 @@ namespace tajs::editor
                 {
                 return false;
                 }
-            auto       str    = std::wstring(input);
+            auto const str    = std::wstring(input);
             wchar_t *  end    = nullptr;
             auto const amount = std::wcstof(str . c_str(), &end);
             if (end == str . c_str() || *end || !std::isfinite(amount) || amount < 0.0F || amount > 1.0F)
@@ -695,7 +693,7 @@ namespace tajs::editor
                 {
                 return InputReply::Ignored;
                 }
-            offset = std::clamp(offset - event . wheel * 42.0F, 0.0f, maximum);
+            offset = std::clamp(offset - event . wheel * 42.0F, 0.0F, maximum);
             request();
             return InputReply::Handled;
             };
@@ -728,7 +726,7 @@ namespace tajs::editor
             auto const track = [&]
                 {
                 auto const b = self . bounds;
-                offset = maximum * std::clamp((event . position . y - b . y - thumb / 2.0F) / std::max(1.0f, b . height - thumb), 0.0f, 1.0f);
+                offset = maximum * std::clamp((event . position . y - b . y - thumb / 2.0F) / std::max(1.0F, b . height - thumb), 0.0F, 1.0F);
                 request();
                 };
             if (event . type == InputType::PointerDown && event . button == PointerButton::Left)
@@ -747,7 +745,7 @@ namespace tajs::editor
                 }
             if (event . type == InputType::Wheel)
                 {
-                offset = std::clamp(offset - event . wheel * 42.0F, 0.0f, maximum);
+                offset = std::clamp(offset - event . wheel * 42.0F, 0.0F, maximum);
                 request();
                 return InputReply::Handled;
                 }
@@ -921,7 +919,7 @@ namespace tajs::editor
             }
         float const controls   = title_tools_start(width);
         auto const  name_width = TextLine(project_name, 27.0F) . width() + 4.0F;
-        float const label_x    = std::max(width >= full_toolbar_width ? 507.f : 254.f, (width - name_width) / 2.0F);
+        float const label_x    = std::max(width >= full_toolbar_width ? 507.F : 254.F, (width - name_width) / 2.0F);
         if (controls > label_x + 70.0F)
             {
             label(title, "title.project", {label_x, 0.0F, controls - label_x - 8.0F, 44.0F}, project_name, muted);
@@ -931,7 +929,7 @@ namespace tajs::editor
         style_button(
                      command(
                              title,
-                             {controls + 80.0F, 8.0F, compact ? 46.f : 105.f, 28.0F},
+                             {controls + 80.0F, 8.0F, compact ? 46.F : 105.F, 28.0F},
                              L"Focus view",
                              Action::ToggleViewportFocus,
                              true,
@@ -970,13 +968,13 @@ namespace tajs::editor
                                               "menu.preferences",
                                               anchor -> bounds,
                                               {
-                                              {"preferences.editor", L"Editor preferences", [this] { send({Action::EditorSettings}); }},
-                                              {"preferences.engine", L"Engine preferences", [this] { send({Action::EngineSettings}); }},
+                                              {.id = "preferences.editor", .label = L"Editor preferences", .choose = [this] { send({Action::EditorSettings}); }},
+                                              {.id = "preferences.engine", .label = L"Engine preferences", .choose = [this] { send({Action::EngineSettings}); }},
                                               {
-                                              "preferences.project",
-                                              L"Project settings",
-                                              [this] { send({Action::ProjectSettings}); },
-                                              project_open
+                                              .id = "preferences.project",
+                                              .label = L"Project settings",
+                                              .choose = [this] { send({Action::ProjectSettings}); },
+                                              .enabled = project_open
                                               }
                                               }
                                              );
@@ -1077,7 +1075,7 @@ namespace tajs::editor
                 {
                 name += L" *";
                 }
-            float const text_width = std::clamp(22.f + TextLine(name, 27.0F) . width(), 72.f, 152.f);
+            float const text_width = std::clamp(22.F + TextLine(name, 27.0F) . width(), 72.F, 152.F);
             float const tab_width  = text_width + (active ? 24.F : 0.F);
             float const reserved   = active || active_found ? 0.F : 154.F;
             if (x + tab_width > width - 93.0F - reserved)
@@ -1277,7 +1275,7 @@ namespace tajs::editor
         if (transforming)
             {
             float const x     = stacked_tools ? 3.0F : 138.0F;
-            float const y     = stacked_tools ? band + 3.0F : 3.0f;
+            float const y     = stacked_tools ? band + 3.0F : 3.0F;
             auto &      space = command(tools, {x, y, 74.0F, 29.0F}, local ? L"Local" : L"World", Action::ToggleTransformSpace);
             style_button(space, Icon::Globe, false, false, true);
             tooltips[space . id] = L"Switch between local and world transform axes (L)";
@@ -1458,7 +1456,7 @@ namespace tajs::editor
             out . rectangle(self . bounds, header);
             out . rectangle({0.0F, self . bounds . y, self . bounds . width, 1.0F}, border);
             };
-        label(footer, "status.message", {14.0F, 0.0F, std::max(0.0f, width - 230.0F), 27.0F}, status, muted);
+        label(footer, "status.message", {14.0F, 0.0F, std::max(0.0F, width - 230.0F), 27.0F}, status, muted);
         label(
               footer,
               "status.utilization",
@@ -1551,14 +1549,14 @@ namespace tajs::editor
                 visible . push_back(i);
                 }
             }
-        auto const menu_width    = std::min(330.0f, width - 14.0F);
+        auto const menu_width    = std::min(330.0F, width - 14.0F);
         auto const filter_height = search_menu ? 31.0F : 0.0F;
-        auto const row_height    = 28.0F;
+        constexpr auto row_height = 28.0F;
         auto const content       = std::max(row_height, static_cast <float>(visible . size()) * row_height);
         auto const shown         = std::min(360.0F, content);
         auto const full_height   = shown + filter_height + 10.0F;
-        auto const x             = std::clamp(menu_anchor . x, 7.0f, std::max(7.0f, width - menu_width - 7.0F));
-        auto const y             = std::clamp(menu_anchor . y + menu_anchor . height, 7.0f, std::max(7.0f, height - full_height - 7.0F));
+        auto const x             = std::clamp(menu_anchor . x, 7.0F, std::max(7.0F, width - menu_width - 7.0F));
+        auto const y             = std::clamp(menu_anchor . y + menu_anchor . height, 7.0F, std::max(7.0F, height - full_height - 7.0F));
         auto &     popup         = region(root, menu_id, Role::Menu, {x, y, menu_width, full_height}, L"Commands");
         popup . block_input      = true;
         if (search_menu)
@@ -1700,7 +1698,7 @@ namespace tajs::editor
 
     bool Workspace::viewport_interactive(Point point)
         {
-        auto &     s = *state_;
+        auto const & s = *state_;
         auto const v = viewport_rect();
         return !s . modal && s . menu_id . empty() && State::inside(v, point);
         }
@@ -1709,7 +1707,7 @@ namespace tajs::editor
         {
         return !state_ -> modal && state_ -> menu_id . empty() && p . y >= 0.0F && p . y < 44.0F &&
                !(p . y >= 7.0F && p . y < 37.0F &&
-                 ((p . x >= 170.0F && p . x < (state_ -> width >= full_toolbar_width ? 487.f : 244.f)) ||
+                 ((p . x >= 170.0F && p . x < (state_ -> width >= full_toolbar_width ? 487.F : 244.F)) ||
                   p . x >= title_tools_start(state_ -> width)));
         }
 
@@ -1744,9 +1742,9 @@ namespace tajs::editor
                 {
                 if (auto const tip = s . tooltips . find(hover -> id); tip != s . tooltips . end())
                     {
-                    float const      width = std::min(s . width - 8.0F, std::clamp(TextLine(tip -> second, 27.0F) . width() + 14.0F, 80.0f, 450.0f));
+                    float const      width = std::min(s . width - 8.0F, std::clamp(TextLine(tip -> second, 27.0F) . width() + 14.0F, 80.0F, 450.0F));
                     State::Box const b{
-                            std::clamp(hover -> bounds . x, 4.0f, std::max(4.0f, s . width - width - 4.0F)),
+                            std::clamp(hover -> bounds . x, 4.0F, std::max(4.0F, s . width - width - 4.0F)),
                             std::min(hover -> bounds . bottom() + 4.0F, s . height - 35.0F),
                             width,
                             28.0F
@@ -1850,7 +1848,7 @@ namespace tajs::editor
                                                    );
             if (entry != s . menu . end())
                 {
-                auto choose = entry -> choose;
+                auto const choose = entry -> choose;
                 s . close_menu();
                 if (choose)
                     {
@@ -1862,10 +1860,9 @@ namespace tajs::editor
         if (event . type == InputType::KeyDown && event . key >= '1' && event . key <= '9' && s . menu_id == "menu.viewport" &&
             !event . control && !event . alt && !event . shift && s . menu_search . empty())
             {
-            auto const entry = std::ranges::find(s . menu, event . key - '0', &State::MenuItem::shortcut);
-            if (entry != s . menu . end())
+            if (auto const entry = std::ranges::find(s . menu, event . key - '0', &State::MenuItem::shortcut); entry != s . menu . end())
                 {
-                auto choose = entry -> choose;
+                auto const choose = entry -> choose;
                 s . close_menu();
                 choose();
                 }
@@ -2055,8 +2052,7 @@ namespace tajs::editor
             }
         if (plan . available() && s . gpu_timings)
             {
-            auto const ms = std::accumulate(timings . milliseconds . begin(), timings . milliseconds . end(), 0.0);
-            if (ms > 0.0)
+            if (auto const ms = std::accumulate(timings . milliseconds . begin(), timings . milliseconds . end(), 0.0); ms > 0.0)
                 {
                 gpu_timing = std::format(L"GPU {:.2f} ms", ms);
                 }
@@ -2212,7 +2208,12 @@ namespace tajs::editor
                 {
                 name = command_menu_label(action);
                 }
-            return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s . send({action}); }, enabled};
+            return State::MenuItem{
+                    .id = action_id(action) + ".menu",
+                    .label = std::move(name),
+                    .choose = [&s, action] { s . send({action}); },
+                    .enabled = enabled
+                    };
             };
         s . open_menu(
                       "menu.file",
@@ -2239,7 +2240,12 @@ namespace tajs::editor
         auto &     s     = *state_;
         auto const entry = [&s](Action action, std::wstring name, bool enabled = true)
             {
-            return State::MenuItem{action_id(action) + ".menu", std::move(name), [&s, action] { s . send({action}); }, enabled};
+            return State::MenuItem{
+                    .id = action_id(action) + ".menu",
+                    .label = std::move(name),
+                    .choose = [&s, action] { s . send({action}); },
+                    .enabled = enabled
+                    };
             };
         auto anchor = Rect{171.0F, 8.0F, 72.0F, 28.0F};
         if (auto const * add = s . tree . find("title.add"))
@@ -2256,10 +2262,10 @@ namespace tajs::editor
                       entry(Action::AddPointLight, L"Point light"),
                       entry(Action::AddSpotLight, L"Spotlight"),
                       {
-                      "add.import_mesh",
-                      L"Import glTF / GLB\u2026",
-                      [&s] { s . send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
-                      !s . assets_busy
+                      .id = "add.import_mesh",
+                      .label = L"Import glTF / GLB\u2026",
+                      .choose = [&s] { s . send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
+                      .enabled = !s . assets_busy
                       }
                       }
                      );
@@ -2281,14 +2287,14 @@ namespace tajs::editor
             s . diagnostics_visible = false;
             s . apply_layout(next);
             };
-        menu . push_back({"menu.layout.edit", L"Scene editing layout", [preset] { preset(false); }});
-        menu . push_back({"menu.layout.render", L"Rendering layout", [preset] { preset(true); }});
-        menu . push_back({"menu.layout.log", L"Toggle Output Log", [this] { toggle_output_log(); }});
+        menu . push_back({.id = "menu.layout.edit", .label = L"Scene editing layout", .choose = [preset] { preset(false); }});
+        menu . push_back({.id = "menu.layout.render", .label = L"Rendering layout", .choose = [preset] { preset(true); }});
+        menu . push_back({.id = "menu.layout.log", .label = L"Toggle Output Log", .choose = [this] { toggle_output_log(); }});
         menu . push_back(
                          {
-                         "menu.layout.reset",
-                         L"Reset layout",
-                         [&s]
+                         .id = "menu.layout.reset",
+                         .label = L"Reset layout",
+                         .choose = [&s]
                              {
                              s . focus_viewport      = false;
                              s . diagnostics_visible = false;
@@ -2306,9 +2312,9 @@ namespace tajs::editor
                                          s . layout . assets_visible;
             menu . push_back(
                              {
-                             State::key("menu.layout.toggle", static_cast <unsigned>(panel)),
-                             (visible ? L"Hide " : L"Show ") + name,
-                             [&s, panel, visible]
+                             .id = State::key("menu.layout.toggle", static_cast <unsigned>(panel)),
+                             .label = (visible ? L"Hide " : L"Show ") + name,
+                             .choose = [&s, panel, visible]
                                  {
                                  auto next = s . layout;
                                  if (!visible)
@@ -2348,9 +2354,9 @@ namespace tajs::editor
                 auto const suffix = side == DockSide::Left ? L" left" : side == DockSide::Right ? L" right" : L" bottom";
                 menu . push_back(
                                  {
-                                 State::key("menu.layout.dock", 3U * static_cast <unsigned>(panel) + static_cast <unsigned>(side)),
-                                 L"Dock " + name + suffix,
-                                 [&s, panel, side]
+                                 .id = State::key("menu.layout.dock", 3U * static_cast <unsigned>(panel) + static_cast <unsigned>(side)),
+                                 .label = L"Dock " + name + suffix,
+                                 .choose = [&s, panel, side]
                                      {
                                      auto next = s . layout;
                                      show_dock(next, panel, side);
@@ -2379,13 +2385,13 @@ namespace tajs::editor
             auto const & info  = view_catalog::hint(value);
             items . push_back(
                               {
-                              State::key("output", index),
-                              renderer::outputs[index] . name,
-                              [&s, index] { s . send({Action::SetOutput, index}); },
-                              true,
-                              info . keywords,
-                              info . legend,
-                              shortcut <= 9U ? shortcut : 0U
+                              .id = State::key("output", index),
+                              .label = renderer::outputs[index] . name,
+                              .choose = [&s, index] { s . send({Action::SetOutput, index}); },
+                              .enabled = true,
+                              .keywords = info . keywords,
+                              .tooltip = info . legend,
+                              .shortcut = shortcut <= 9U ? shortcut : 0U
                               }
                              );
             ++shortcut;
@@ -2449,15 +2455,15 @@ namespace tajs::editor
                 }
             items . push_back(
                               {
-                              State::key("menu.scene", i),
-                              std::move(title),
-                              [&s, i] { s . send({Action::OpenProjectScene, static_cast <int>(i)}); }
+                              .id = State::key("menu.scene", i),
+                              .label = std::move(title),
+                              .choose = [&s, i] { s . send({Action::OpenProjectScene, static_cast <int>(i)}); }
                               }
                              );
             }
         if (items . empty())
             {
-            items . push_back({"menu.scenes.empty", L"No levels in this project", {}, false});
+            items . push_back({.id = "menu.scenes.empty", .label = L"No levels in this project", .choose = {}, .enabled = false});
             }
         auto const * browse = from_tabs ? s . tree . find("scene.browse") : nullptr;
         s . open_menu("menu.scenes", browse ? browse -> bounds : State::Box{171.0F, 8.0F, 72.0F, 28.0F}, std::move(items));
@@ -2481,7 +2487,7 @@ namespace tajs::editor
                                               hierarchy . end(),
                                               [&](auto const & entry) { return entry . depth <= row -> depth; }
                                              );
-        std::vector <State::MenuItem> menu{{"parent.root", L"Level root", [&s] { s . send({Action::SetParent, no_selection}); }}};
+        std::vector <State::MenuItem> menu{{.id = "parent.root", .label = L"Level root", .choose = [&s] { s . send({Action::SetParent, no_selection}); }}};
         for (auto it = hierarchy . begin(); it != hierarchy . end(); ++it)
             {
             if (it >= row && it < subtree_end)
@@ -2491,7 +2497,11 @@ namespace tajs::editor
             auto const   i      = static_cast <int>(it -> object);
             auto const & object = document . objects[i];
             auto         label  = std::wstring(std::min(it -> depth, 8U) * 2U, L' ') + wide(object . name);
-            menu . push_back({State::key("parent.entity", object . id), std::move(label), [&s, i] { s . send({Action::SetParent, i}); }});
+            menu . push_back({
+                    .id = State::key("parent.entity", object . id),
+                    .label = std::move(label),
+                    .choose = [&s, i] { s . send({Action::SetParent, i}); }
+                    });
             }
         auto const b = State::box(s . regions_ . outliner);
         s . open_menu("menu.parent", {b . x + 12.0F, b . y + b . height - 34.0F, 92.0F, 29.0F}, std::move(menu));

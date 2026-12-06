@@ -172,7 +172,11 @@ namespace tajs::editor
                                                                       "Sets the base speed of the editor fly camera.",
                                                                       "prefs.speed",
                                                                       "m/s",
-                                                                      core::SettingRange{0.0L, std::numeric_limits <float>::max(), false}
+                                                                      core::SettingRange{
+                                                                              .minimum = 0.0L,
+                                                                              .maximum = std::numeric_limits <float>::max(),
+                                                                              .include_minimum = false
+                                                                              }
                                                                      ),
                 editor_setting <&WorkspacePreferences::left_dock_width>(
                                                                         "left_dock_width",
@@ -321,14 +325,16 @@ namespace tajs::editor
 
     EditorPreferences load_or_migrate_editor_preferences()
         {
-        auto const path   = editor_preferences_path();
-        auto const legacy = local_app_data() / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
-        if (!std::filesystem::exists(path) && std::filesystem::exists(legacy))
+        auto const path = editor_preferences_path();
+        if (!std::filesystem::exists(path))
             {
-            auto preferences = load_editor_preferences(legacy);
-            if (store_editor_preferences(path, preferences, false))
+            auto const legacy = local_app_data() / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
+            if (std::filesystem::exists(legacy))
                 {
-                return preferences;
+                if (auto preferences = load_editor_preferences(legacy); store_editor_preferences(path, preferences, false))
+                    {
+                    return preferences;
+                    }
                 }
             }
         return load_editor_preferences(path);
@@ -385,8 +391,7 @@ namespace tajs::editor
                 {
                 auto const key     = trim(entry . substr(0ULL, separator));
                 auto const value   = trim(entry . substr(separator + 1ULL));
-                auto const setting = std::ranges::find(schema, key, &EditorSetting::key);
-                if (setting != schema . end())
+                if (auto const setting = std::ranges::find(schema, key, &EditorSetting::key); setting != schema . end())
                     {
                     auto input = value;
                     if (std::holds_alternative <bool>(setting -> default_value))
@@ -534,8 +539,8 @@ namespace tajs::editor
                     {
                     throw_file_error("Close temporary editor preferences", temporary, GetLastError());
                     }
-                DWORD const move_flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
-                if (!MoveFileExW(temporary . c_str(), path . c_str(), move_flags))
+                if (DWORD const move_flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0UL);
+                    MoveFileExW(temporary . c_str(), path . c_str(), move_flags) == FALSE)
                     {
                     DWORD const error = GetLastError();
                     if (!replace && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS))

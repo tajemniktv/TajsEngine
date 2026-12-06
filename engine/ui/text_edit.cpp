@@ -24,7 +24,7 @@ namespace tajs::ui
             {
             undo_ . erase(undo_ . begin());
             }
-        undo_ . push_back({text, caret, anchor});
+        undo_ . push_back({.text = text, .caret = caret, .anchor = anchor});
         redo_ . clear();
         }
 
@@ -43,7 +43,7 @@ namespace tajs::ui
             {
             return false;
             }
-        to . push_back({text, caret, anchor});
+        to . push_back({.text = text, .caret = caret, .anchor = anchor});
         auto previous = std::move(from . back());
         from . pop_back();
         text   = std::move(previous . text);
@@ -73,7 +73,7 @@ namespace tajs::ui
             {
             return;
             }
-        TextLine   line(display(), interior . height);
+        TextLine const line(display(), interior . height);
         auto const x = line . caret(display_caret()) . x;
         if (x < scroll)
             {
@@ -83,7 +83,7 @@ namespace tajs::ui
             {
             scroll = x - interior . width + 2.0F;
             }
-        scroll = std::clamp(scroll, 0.f, std::max(0.f, line . width() - interior . width + 2.0F));
+        scroll = std::clamp(scroll, 0.F, std::max(0.F, line . width() - interior . width + 2.0F));
         }
 
     Rect TextEdit::caret_bounds(Rect interior) const

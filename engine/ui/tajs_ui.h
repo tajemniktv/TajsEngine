@@ -34,10 +34,10 @@ namespace tajs::ui
         float width  = 0;
         float height = 0;
 
-        float right() const { return x + width; }
-        float bottom() const { return y + height; }
-        bool  empty() const { return width <= 0 || height <= 0; }
-        bool  contains(Point point) const;
+        [[nodiscard]] float right() const { return x + width; }
+        [[nodiscard]] float bottom() const { return y + height; }
+        [[nodiscard]] bool empty() const { return width <= 0.0F || height <= 0.0F; }
+        [[nodiscard]] bool contains(Point point) const;
         bool  operator==(Rect const &) const = default;
         };
 
@@ -103,11 +103,11 @@ namespace tajs::ui
                     bool              semibold = false,
                     Font              font     = Font::Interface
                     );
-            std::span <DrawCommand const> commands() const { return commands_; }
+            [[nodiscard]] std::span <DrawCommand const> commands() const { return commands_; }
 
         private:
-            Rect clip() const;
-            bool visible(Rect bounds, Color color) const;
+            [[nodiscard]] Rect clip() const;
+            [[nodiscard]] bool visible(Rect bounds, Color color) const;
 
             std::vector <DrawCommand> commands_;
             std::vector <Rect>        clips_;
@@ -227,7 +227,7 @@ namespace tajs::ui
         unsigned columns           = 1;
         float    scroll_offset     = 0;
         float    content_extent    = 0;
-        float    splitter_fraction = 0.5f;
+        float    splitter_fraction = 0.5F;
 
         std::function <Size(Widget const &, Size)>                on_measure;
         std::function <void(Widget const &, DrawList &)>          on_paint;
@@ -262,11 +262,11 @@ namespace tajs::ui
         public:
             Tree();
 
-            Widget &       root() { return root_; }
-            Widget const & root() const { return root_; }
-            void           replace(Widget root);
-            Widget *       find(std::string_view id);
-            Widget const * find(std::string_view id) const;
+            [[nodiscard]] Widget & root() { return root_; }
+            [[nodiscard]] Widget const & root() const { return root_; }
+            void replace(Widget root);
+            [[nodiscard]] Widget * find(std::string_view id);
+            [[nodiscard]] Widget const * find(std::string_view id) const;
 
             void arrange(Rect viewport);
             void draw(DrawList & list) const;
@@ -274,16 +274,16 @@ namespace tajs::ui
             bool focus(std::string_view id);
             void cancel();
 
-            Widget *                   focused() { return find(focus_id_); }
-            Widget const *             focused() const { return find(focus_id_); }
-            Widget *                   captured() { return find(capture_id_); }
-            Widget const *             captured() const { return find(capture_id_); }
-            Widget *                   hovered() { return find(hover_id_); }
-            Widget const *             hovered() const { return find(hover_id_); }
-            std::vector <SemanticNode> semantics() const;
-            bool                       perform(std::string_view id, Action action, std::wstring_view value = {});
+            [[nodiscard]] Widget * focused() { return find(focus_id_); }
+            [[nodiscard]] Widget const * focused() const { return find(focus_id_); }
+            [[nodiscard]] Widget * captured() { return find(capture_id_); }
+            [[nodiscard]] Widget const * captured() const { return find(capture_id_); }
+            [[nodiscard]] Widget * hovered() { return find(hover_id_); }
+            [[nodiscard]] Widget const * hovered() const { return find(hover_id_); }
+            [[nodiscard]] std::vector <SemanticNode> semantics() const;
+            bool perform(std::string_view id, Action action, std::wstring_view value = {});
 
-            Dirty dirty() const { return dirty_; }
+            [[nodiscard]] Dirty dirty() const { return dirty_; }
             void  invalidate(Dirty flags);
             void  clear_dirty(Dirty flags);
 

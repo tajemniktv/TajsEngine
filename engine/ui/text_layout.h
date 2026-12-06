@@ -30,11 +30,11 @@ namespace tajs::ui
         std::size_t                                length;
 
         TextLine(std::wstring_view text, float height, float font = 13);
-        Rect               caret(std::size_t position) const;
-        std::size_t        hit(float x, float y) const;
-        std::size_t        previous(std::size_t position) const;
-        std::size_t        next(std::size_t position) const;
-        std::vector <Rect> selection(std::size_t first, std::size_t last) const;
-        float              width() const;
+        [[nodiscard]] Rect caret(std::size_t position) const;
+        [[nodiscard]] std::size_t hit(float x, float y) const;
+        [[nodiscard]] std::size_t previous(std::size_t position) const;
+        [[nodiscard]] std::size_t next(std::size_t position) const;
+        [[nodiscard]] std::vector <Rect> selection(std::size_t first, std::size_t last) const;
+        [[nodiscard]] float width() const;
         };
     } // namespace tajs::ui

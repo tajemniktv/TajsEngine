@@ -245,12 +245,12 @@ namespace tajs::editor
                 }
             s . outliner . push_back(
                                      {
-                                     object . id,
-                                     static_cast <int>(entry . object),
-                                     entry . depth,
-                                     std::move(title),
-                                     glyph,
-                                     entry . object < hidden . size() && hidden[entry . object] != 0
+                                     .entity = object . id,
+                                     .object = static_cast <int>(entry . object),
+                                     .depth  = entry . depth,
+                                     .name   = std::move(title),
+                                     .glyph  = glyph,
+                                     .hidden = entry . object < hidden . size() && hidden[entry . object] != 0U
                                      }
                                     );
             }
@@ -278,8 +278,12 @@ namespace tajs::editor
                                            "menu.outliner.actions",
                                            {b . right() - 36.0F, b . y + 6.0F, 26.0F, 26.0F},
                                            {
-                                           {"outliner.action.add", L"Add object", [this] { send({Action::AddMenu}); }},
-                                           {"outliner.action.show_all", L"Show all objects", [this] { send({Action::ShowAllObjects}); }},
+                                           {.id = "outliner.action.add", .label = L"Add object", .choose = [this] { send({Action::AddMenu}); }},
+                                           {
+                                           .id = "outliner.action.show_all",
+                                           .label = L"Show all objects",
+                                           .choose = [this] { send({Action::ShowAllObjects}); }
+                                           },
                                            }
                                           );
                                  }
@@ -319,9 +323,9 @@ namespace tajs::editor
                                        auto const choice = static_cast <OutlinerFilter>(i);
                                        items . push_back(
                                                          {
-                                                         key("outliner.filter", i),
-                                                         names[i],
-                                                         [this, choice]
+                                                         .id = key("outliner.filter", i),
+                                                         .label = names[i],
+                                                         .choose = [this, choice]
                                                              {
                                                              outliner_filter = choice;
                                                              outliner_y      = 0.0F;
@@ -383,7 +387,7 @@ namespace tajs::editor
                                std::format(L"{} of {} objects", shown, outliner . size());
         label(dock, "outliner.count", {74.0F, 72.0F, b . width - 86.0F, 27.0F}, std::move(count), muted);
         constexpr float row_height = 28;
-        Box const       view{6.0F, 102.0F, b . width - 17.0F, std::max(0.0f, b . height - 145.0F)};
+        Box const       view{6.0F, 102.0F, b . width - 17.0F, std::max(0.0F, b . height - 145.0F)};
         auto const      count_rows = expand_objects ? shown : 0ULL;
         float const     content    = static_cast <float>(count_rows) * row_height;
         auto &          list       = scroll(dock, "outliner.entities", view, L"Entity hierarchy", outliner_y, content);
@@ -430,9 +434,9 @@ namespace tajs::editor
                         {
                         items . push_back(
                                           {
-                                          "outliner.context.frame",
-                                          L"Frame selection",
-                                          [select]
+                                          .id = "outliner.context.frame",
+                                          .label = L"Frame selection",
+                                          .choose = [select]
                                               {
                                               select(Action::SelectObject);
                                               select(Action::FrameSelection);
@@ -442,19 +446,19 @@ namespace tajs::editor
                         }
                     items . push_back(
                                       {
-                                      "outliner.context.visibility",
-                                      row . hidden ? L"Show in viewport" : L"Hide in viewport",
-                                      [select] { select(Action::ToggleObjectVisibility); }
+                                      .id = "outliner.context.visibility",
+                                      .label = row . hidden ? L"Show in viewport" : L"Hide in viewport",
+                                      .choose = [select] { select(Action::ToggleObjectVisibility); }
                                       }
                                      );
-                    items . push_back({"outliner.context.all", L"Show all objects", [this] { send({Action::ShowAllObjects}); }});
+                    items . push_back({.id = "outliner.context.all", .label = L"Show all objects", .choose = [this] { send({Action::ShowAllObjects}); }});
                     if (row . object >= 0)
                         {
                         items . push_back(
                                           {
-                                          "outliner.context.parent",
-                                          L"Set parent\u2026",
-                                          [select]
+                                          .id = "outliner.context.parent",
+                                          .label = L"Set parent\u2026",
+                                          .choose = [select]
                                               {
                                               select(Action::SelectObject);
                                               select(Action::ChooseParent);
@@ -463,9 +467,9 @@ namespace tajs::editor
                                          );
                         items . push_back(
                                           {
-                                          "outliner.context.delete",
-                                          L"Delete object",
-                                          [select]
+                                          .id = "outliner.context.delete",
+                                          .label = L"Delete object",
+                                          .choose = [select]
                                               {
                                               select(Action::SelectObject);
                                               select(Action::DeleteObject);
@@ -535,7 +539,7 @@ namespace tajs::editor
         s . fields . fill({});
         auto const put      = [&s](Field field, std::wstring value) { s . fields[static_cast <unsigned>(field)] = std::move(value); };
         auto const distance = [&s](float value) { return scene::format_distance_meters(value, s . meters); };
-        auto const n        = State::number;
+        constexpr auto n    = State::number;
         if (object)
             {
             put(Field::Name, wide(object -> name));
@@ -637,7 +641,7 @@ namespace tajs::editor
         constexpr float row = 28;
         constexpr float disclosure = 33;
         constexpr float identity = 32;
-        auto const light_rows = 2 + int(local_light) + int(light != nullptr) + int(directional || spot) + 2 * int(spot);
+        auto const light_rows = 2 + (local_light ? 1 : 0) + (light != nullptr ? 1 : 0) + (directional || spot ? 1 : 0) + (spot ? 2 : 0);
         constexpr float transform_header = 18;
         std::array <float, 3> const body{transform_header + 3.0F * row, row, row * static_cast <float>(light_rows)};
         auto const section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0F); };
@@ -659,7 +663,7 @@ namespace tajs::editor
             {
             extent += section_height(2U);
             }
-        Box const   view{10.0F, 42.0F, b . width - 22.0F, std::max(0.0f, b . height - 48.0F)};
+        Box const   view{10.0F, 42.0F, b . width - 22.0F, std::max(0.0F, b . height - 48.0F)};
         auto &      list           = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
         float const w              = view . width - 8.0F;
         float       y              = -details_y;
@@ -692,7 +696,7 @@ namespace tajs::editor
             };
         if (object)
             {
-            float const tag_width = std::clamp(TextLine(tag, 24.0F) . width() + 14.0f, 48.0f, w * .50f);
+            float const tag_width = std::clamp(TextLine(tag, 24.0F) . width() + 14.0F, 48.0F, w * .50F);
             property_field(Field::Name, {1.0F, y, w - tag_width - 7.0F, 25.0F});
             auto & type_label     = label(list, "details.kind", {w - tag_width, y, tag_width, 25.0F}, tag, muted);
             type_label . on_paint = [](Item const & self, DrawList & out)
@@ -753,7 +757,7 @@ namespace tajs::editor
         auto const three_fields = [&](std::array <Field, 3> ids, std::wstring_view prefix, bool third = true)
             {
             auto const       third_width = (w - 12.0F) / 3.0F;
-            std::array const axes{L"X", L"Y", L"Z"};
+            constexpr std::array axes{L"X", L"Y", L"Z"};
             for (unsigned i = 0U; i < (third ? 3U : 2U); ++i)
                 {
                 property_field(ids[i], {3.0F + static_cast <float>(i) * third_width, y, third_width - 4.0F, 24.0F}, std::wstring(prefix) + L" " + axes[i]);
@@ -807,8 +811,8 @@ namespace tajs::editor
             {
             auto const light_row = [&](Field id, std::wstring const & title)
                 {
-                label(list, key("light.label", static_cast <unsigned>(id)), {3.0F, y, w * .56f, 25.0F}, title);
-                property_field(id, {w * .57f, y, w * .42f, 25.0F}, title);
+                label(list, key("light.label", static_cast <unsigned>(id)), {3.0F, y, w * .56F, 25.0F}, title);
+                property_field(id, {w * .57F, y, w * .42F, 25.0F}, title);
                 y += row;
                 };
             three_fields({Field::LightRed, Field::LightGreen, Field::LightBlue}, L"Color");
@@ -941,9 +945,9 @@ namespace tajs::editor
                        {
                        items . push_back(
                                          {
-                                         key("log.severity", i),
-                                         i == 0U ? L"All severity" : level_label(static_cast <core::LogLevel>(i - 1U)),
-                                         [this, update, i]
+                                         .id = key("log.severity", i),
+                                         .label = i == 0U ? L"All severity" : level_label(static_cast <core::LogLevel>(i - 1U)),
+                                         .choose = [this, update, i]
                                              {
                                              severity = static_cast <LogLevel>(i);
                                              update();
@@ -967,12 +971,13 @@ namespace tajs::editor
                        values . push_back(wide(r . subsystem));
                        }
                    std::ranges::sort(values);
-                   values . erase(std::unique(values . begin(), values . end()), values . end());
+                   auto const duplicates = std::ranges::unique(values);
+                   values . erase(duplicates . begin(), duplicates . end());
                    std::vector <MenuItem> items{
                            {
-                           "log.subsystem.all",
-                           L"All subsystems",
-                           [this, update]
+                           .id = "log.subsystem.all",
+                           .label = L"All subsystems",
+                           .choose = [this, update]
                                {
                                log_subsystem . clear();
                                update();
@@ -983,9 +988,9 @@ namespace tajs::editor
                        {
                        items . push_back(
                                          {
-                                         key("log.subsystem", i),
-                                         values[i],
-                                         [this, id = values[i], update]
+                                         .id = key("log.subsystem", i),
+                                         .label = values[i],
+                                         .choose = [this, id = values[i], update]
                                              {
                                              log_subsystem = id;
                                              update();
@@ -1045,7 +1050,7 @@ namespace tajs::editor
                !visible_logs . empty()
               );
         label(dock, "log.columns", {13.0F, 35.0F, b . width - 26.0F, 21.0F}, L"Time (UTC)     Severity      Subsystem       Message", muted);
-        Box const       bounds{8.0F, 56.0F, b . width - 21.0F, std::max(0.0f, b . height - 63.0F)};
+        Box const       bounds{8.0F, 56.0F, b . width - 21.0F, std::max(0.0F, b . height - 63.0F)};
         constexpr float row     = 23;
         float const     content = static_cast <float>(visible_logs . size()) * row;
         auto &          list    = scroll(dock, "log.records", bounds, L"Engine log records", log_y, content);
@@ -1130,7 +1135,7 @@ namespace tajs::editor
             label(dock, "diagnostics.empty", {12.0F, 61.0F, b . width - 24.0F, 25.0F}, L"Waiting for a completed render frame", muted);
             return;
             }
-        auto const rows    = static_cast <unsigned>(std::max(1.0f, std::floor((b . height - 65.0F) / 23.0F)));
+        auto const rows    = static_cast <unsigned>(std::max(1.0F, std::floor((b . height - 65.0F) / 23.0F)));
         auto const columns = (measured . size() + rows - 1ULL) / rows;
         auto const w       = (b . width - 24.0F) / static_cast <float>(columns);
         for (unsigned i = 0U; i < measured . size(); ++i)
@@ -1221,9 +1226,9 @@ namespace tajs::editor
                                                  {
                                                  choices . push_back(
                                                                      {
-                                                                     id + ".technique." + std::to_string(i),
-                                                                     renderer::techniques[i] . label,
-                                                                     [commit, i] { commit(std::to_wstring(i)); }
+                                                                     .id = id + ".technique." + std::to_string(i),
+                                                                     .label = renderer::techniques[i] . label,
+                                                                     .choose = [commit, i] { commit(std::to_wstring(i)); }
                                                                      }
                                                                     );
                                                  }
@@ -1277,9 +1282,9 @@ namespace tajs::editor
                        {
                        items . push_back(
                                          {
-                                         key("settings.category", i),
-                                         category_names[i],
-                                         [this, i]
+                                         .id = key("settings.category", i),
+                                         .label = category_names[i],
+                                         .choose = [this, i]
                                              {
                                              category  = static_cast <Category>(i);
                                              details_y = 0.0F;
@@ -1301,7 +1306,7 @@ namespace tajs::editor
                                                                return static_cast <unsigned>(setting . group) == group;
                                                                }
                                                           );
-        Box const  bounds{10.0F, 80.0F, b . width - 22.0F, std::max(0.0f, b . height - 118.0F)};
+        Box const  bounds{10.0F, 80.0F, b . width - 22.0F, std::max(0.0F, b . height - 118.0F)};
         auto const extent = render_row * static_cast <float>(count) +
                             (category == Category::Lighting ? 4.0F * component_row : category == Category::Camera ? 3.0F * component_row : 0.0F);
         auto &     list = scroll(dock, "scene.settings.properties", bounds, L"Level rendering properties", details_y, extent);
@@ -1324,7 +1329,7 @@ namespace tajs::editor
                                [this, i](std::optional <std::wstring> value)
                                    {
                                    auto const action = value ? Action::EditLevelSetting : Action::ResetLevelSetting;
-                                   send({action, static_cast <int>(i), value ? std::move(*value) : std::wstring{}}, true);
+                                   send({.action = action, .index = static_cast <int>(i), .value = value ? std::move(*value) : std::wstring{}}, true);
                                    }
                               );
             y += render_row;
@@ -1341,7 +1346,7 @@ namespace tajs::editor
                        units ? scene::format_distance_meters(value, meters) : number(value),
                        [this, index](std::wstring value)
                            {
-                           send({Action::CommitRenderParameter, static_cast <int>(index), std::move(value)}, true);
+                           send({.action = Action::CommitRenderParameter, .index = static_cast <int>(index), .value = std::move(value)}, true);
                            },
                        enabled
                       );
@@ -1489,7 +1494,7 @@ namespace tajs::editor
                     throw std::invalid_argument("Choose an available directory for the cache.");
                     }
                 assets::save_derived_data_preferences(form . draft);
-                assets::set_derived_data_options(std::move(effective));
+                assets::set_derived_data_options(effective);
                 }
             catch (std::exception const & error)
                 {
@@ -1531,7 +1536,7 @@ namespace tajs::editor
 
     void Workspace::State::build_cache_preferences(Item & dialog, float w)
         {
-        auto &       form                         = *modal -> cache_preferences;
+        auto const & form                         = *modal -> cache_preferences;
         auto const & [enabled, directory, budget] = assets::derived_data_setting_schema();
         auto const   effective                    = assets::derived_data_options();
         bool const   usable                       = assets::derived_data_directory_usable(effective);
@@ -1700,16 +1705,16 @@ namespace tajs::editor
                                              request();
                                              };
                                          std::vector <MenuItem> layers{
-                                                 {"project.settings.layer.default", L"Project defaults", [select] { select({}); }}
+                                                 {.id = "project.settings.layer.default", .label = L"Project defaults", .choose = [select] { select({}); }}
                                                  };
                                          for (auto const & [name, values] : modal -> project_settings -> draft . profiles)
                                              {
                                              static_cast <void>(values);
                                              layers . push_back(
                                                                 {
-                                                                key("project.settings.layer.profile", layers . size()),
-                                                                wide(name),
-                                                                [select, name] { select(name); }
+                                                                .id = key("project.settings.layer.profile", layers . size()),
+                                                                .label = wide(name),
+                                                                .choose = [select, name] { select(name); }
                                                                 }
                                                                );
                                              }
@@ -1829,9 +1834,9 @@ namespace tajs::editor
                                              {
                                              groups . push_back(
                                                                 {
-                                                                key("project.settings.group", i),
-                                                                category_names[i],
-                                                                [this, i]
+                                                                .id = key("project.settings.group", i),
+                                                                .label = category_names[i],
+                                                                .choose = [this, i]
                                                                     {
                                                                     modal -> project_settings -> group    = i;
                                                                     modal -> project_settings -> scroll_y = 0.0F;
@@ -1855,7 +1860,7 @@ namespace tajs::editor
                                                    );
         constexpr float row = 54;
         auto const      extent = static_cast <float>(count) * row;
-        Box const       bounds{16.0F, 184.0F, w - 43.0F, std::max(0.f, h - 252.0F)};
+        Box const       bounds{16.0F, 184.0F, w - 43.0F, std::max(0.F, h - 252.0F)};
         auto &          list = scroll(dialog, "project.settings.render", bounds, L"Project render settings", form . scroll_y, extent);
         auto            displayed = form . draft;
         displayed . selected_profile = form . layer;
@@ -1941,9 +1946,9 @@ namespace tajs::editor
         bool const pick              = static_cast <bool>(modal -> apply_color);
         bool const text_prompt       = static_cast <bool>(modal -> apply_text);
         bool const confirm           = !modal -> confirm_button . empty();
-        auto const w                 = std::min(project_settings ? 560.f : 490.f, width - 24.0F);
+        auto const w                 = std::min(project_settings ? 560.F : 490.F, width - 24.0F);
         auto const h                 = project_settings ?
-                                           std::min(555.f, height - 24.0F) :
+                                           std::min(555.F, height - 24.0F) :
                                            cache_preferences ?
                                                400.F :
                                                options ?

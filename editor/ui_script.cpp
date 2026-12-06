@@ -281,13 +281,13 @@ namespace tajs::editor
             std::size_t      max_fields;
             };
         constexpr std::array syntax{
-                Syntax{"snapshot", Operation::Snapshot, 1ULL, 2ULL},
-                Syntax{"perform", Operation::Perform, 3ULL, 4ULL},
-                Syntax{"assert", Operation::Assert, 4ULL, 4ULL},
-                Syntax{"assert-missing", Operation::AssertMissing, 2ULL, 2ULL},
-                Syntax{"remember", Operation::Remember, 3ULL, 3ULL},
-                Syntax{"assert-state", Operation::AssertState, 4ULL, 4ULL},
-                Syntax{"wait", Operation::Wait, 2ULL, 2ULL}
+                Syntax{.name = "snapshot", .operation = Operation::Snapshot, .min_fields = 1ULL, .max_fields = 2ULL},
+                Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
+                Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
+                Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
+                Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
+                Syntax{.name = "assert-state", .operation = Operation::AssertState, .min_fields = 4ULL, .max_fields = 4ULL},
+                Syntax{.name = "wait", .operation = Operation::Wait, .min_fields = 2ULL, .max_fields = 2ULL}
                 };
         std::ifstream input(path, std::ios::binary);
         if (!input)
@@ -329,7 +329,7 @@ namespace tajs::editor
                 {
                 fail(line_number, std::format("Wrong number of tab-separated fields for {}.", spec -> name));
                 }
-            commands_ . push_back({spec -> operation, line_number, std::move(fields)});
+            commands_ . push_back({.operation = spec -> operation, .line = line_number, .fields = std::move(fields)});
             }
         if (!input . eof())
             {
@@ -477,8 +477,7 @@ namespace tajs::editor
                 auto       expected = unsigned_number(fields[3ULL]);
                 if (fields[3ULL] . starts_with('$'))
                     {
-                    auto const variable = variables_ . find(std::string_view(fields[3ULL]) . substr(1ULL));
-                    if (variable != variables_ . end())
+                    if (auto const variable = variables_ . find(std::string_view(fields[3ULL]) . substr(1ULL)); variable != variables_ . end())
                         {
                         expected = variable -> second;
                         }
@@ -513,8 +512,8 @@ namespace tajs::editor
             case Operation::Wait:
                 {
                 auto const amount  = unsigned_number(fields[1ULL]);
-                auto const maximum = std::chrono::duration_cast <std::chrono::milliseconds>(Clock::time_point::max() - now) . count();
-                if (!amount || maximum < 0 || *amount > static_cast <std::uint64_t>(maximum))
+                if (auto const maximum = std::chrono::duration_cast <std::chrono::milliseconds>(Clock::time_point::max() - now) . count();
+                    !amount . has_value() || maximum < 0 || *amount > static_cast <std::uint64_t>(maximum))
                     {
                     fail(command . line, "Expected a representable delay in milliseconds.");
                     }

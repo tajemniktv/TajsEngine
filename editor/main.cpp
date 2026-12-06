@@ -263,7 +263,7 @@ namespace
                 auto const entity   = entity_id(argv[++index]);
                 auto       property = tajs::editor::utf8(argv[++index]);
                 auto       value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-                options . edits . push_back({entity, std::move(property), std::move(value)});
+                options . edits . push_back({.entity = entity, .property = std::move(property), .value = std::move(value)});
                 }
             else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property")
                 {
@@ -275,7 +275,7 @@ namespace
                 auto const id       = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
                 auto       property = tajs::editor::utf8(argv[++index]);
                 auto       value    = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-                options . asset_edits . push_back({id, std::move(property), std::move(value)});
+                options . asset_edits . push_back({.id = id, .property = std::move(property), .value = std::move(value)});
                 }
             else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting")
                 {
@@ -371,7 +371,7 @@ namespace
                         {
                         throw std::runtime_error("Capture size must use WIDTHxHEIGHT.");
                         }
-                    auto const limit = D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION;
+                    constexpr unsigned limit{D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION};
                     capture . width  = positive_number(value . substr(0, separator), limit, "Width");
                     capture . height = positive_number(value . substr(separator + 1), limit, "Height");
                     }
@@ -620,12 +620,23 @@ namespace
         if (importing)
             {
             auto const * target = options . import_target ? database . find(*options . import_target) : nullptr;
-            if (options . import_target && (!target || target -> source . empty()))
+            auto const * source = &options . import_asset;
+            if (target != nullptr)
+                {
+                if (target -> source . empty())
+                    {
+                    throw std::invalid_argument("Select an asset with an import source.");
+                    }
+                if (source -> empty())
+                    {
+                    source = &target -> source;
+                    }
+                }
+            else if (options . import_target . has_value())
                 {
                 throw std::invalid_argument("Select an asset with an import source.");
                 }
-            auto const & source = options . import_asset . empty() && target != nullptr ? target -> source : options . import_asset;
-            auto const path    = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
+            auto const path = std::filesystem::weakly_canonical(std::filesystem::absolute(*source));
             bool const managed = options . managed_source || std::ranges::any_of(
                                                                                  database . records(),
                                                                                  [&](auto const & record)
@@ -648,7 +659,7 @@ namespace
             imported = assets::apply_native_import(
                                                    database,
                                                    assets::read_native_import(
-                                                                              source,
+                                                                              *source,
                                                                               target ? target -> kind() : assets::AssetKind::StaticMesh,
                                                                               managed
                                                                              ),
