@@ -3,6 +3,7 @@
 #include "engine/ui/tajs_ui.h"
 
 #include <windows.h>
+
 #include <memory>
 
 namespace tajs::platform
@@ -18,7 +19,7 @@ namespace tajs::platform
             UiAutomation(UiAutomation const &)             = delete;
             UiAutomation & operator=(UiAutomation const &) = delete;
 
-            bool    requested() const;
+            [[nodiscard]] bool requested() const;
             LRESULT object(WPARAM wparam, LPARAM lparam, ui::Tree & tree);
             void    publish(ui::Tree const & tree);
             void    perform_pending(ui::Tree & tree);

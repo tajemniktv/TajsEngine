@@ -15,6 +15,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <ranges>
 #include <string_view>
 
 namespace tajs::platform
@@ -28,11 +29,13 @@ namespace tajs::platform
             ~Query()
                 {
                 if (handle != nullptr)
+                    {
+                    if (auto const status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
                         {
-                        if (auto const status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
-                            core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
-                                             static_cast <DWORD>(status));
+                        core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
+                                         static_cast <DWORD>(status));
                         }
+                    }
                 }
             };
 
@@ -62,7 +65,7 @@ namespace tajs::platform
                        -1;
             }
 
-        int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity)
+        int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity) try
             {
             DWORD size  = 0U;
             DWORD count = 0U;
@@ -74,14 +77,7 @@ namespace tajs::platform
             if (size > capacity)
                 {
                 // PDH packs its records and their instance names into one byte buffer.
-                try
-                    {
-                    buffer = std::make_unique_for_overwrite <std::byte[]>(size);
-                    }
-                catch (std::bad_alloc const &)
-                    {
-                    return -1;
-                    }
+                buffer = std::make_unique_for_overwrite <std::byte[]>(size);
                 capacity = size;
                 }
             size = capacity;
@@ -98,10 +94,12 @@ namespace tajs::platform
                 {
                 auto const &            item  = values[i];
                 if (item . szName == nullptr || !valid(item . FmtValue))
+                    {
                     continue;
+                    }
                 std::wstring_view const name  = item . szName;
                 auto const              match = name . find(L"_luid_");
-                if (match == name . npos || name . size() - match < adapter . size() ||
+                if (match == std::wstring_view::npos || name . size() - match < adapter . size() ||
                     CompareStringOrdinal(
                                          name . data() + match,
                                          static_cast <int>(adapter . size()),
@@ -113,23 +111,27 @@ namespace tajs::platform
                     continue;
                     }
                 auto const start = match + adapter . size();
-                if (auto const type = name . find(L"_engtype_", start); type != name . npos)
+                if (auto const type = name . find(L"_engtype_", start); type != std::wstring_view::npos)
                     {
                     engines[name . substr(start, type - start)] += item . FmtValue . doubleValue;
                     }
                 }
             double busiest = -1.0;
-            for (auto const & [engine, utilization] : engines)
+            for (auto const utilization : std::views::values(engines))
                 {
                 busiest = std::max(busiest, utilization);
                 }
             return busiest < 0.0 ? -1 : percent(busiest);
             }
+        catch (std::bad_alloc const &)
+            {
+            return -1;
+            }
         } // namespace
 
     SystemUtilization::SystemUtilization(std::optional <LUID> adapter)
         : worker_(
-                  [this, adapter](std::stop_token stop)
+                  [this, adapter](std::stop_token const & stop)
                       {
                       Query query;
                       if (PdhOpenQueryW(nullptr, 0U, &query . handle) != ERROR_SUCCESS)
@@ -139,7 +141,9 @@ namespace tajs::platform
                       auto const cpu = add_counter(query . handle, L"\\Processor Information(_Total)\\% Processor Time");
                       auto const gpu = adapter ? add_counter(query . handle, L"\\GPU Engine(*)\\Utilization Percentage") : nullptr;
                       if (cpu == nullptr && gpu == nullptr)
+                          {
                           return;
+                          }
                       std::wstring adapter_name;
                       if (adapter)
                           {

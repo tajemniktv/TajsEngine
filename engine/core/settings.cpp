@@ -18,7 +18,7 @@ namespace tajs::core
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = value . find_first_not_of(whitespace);
-            return first == value . npos ? std::string_view{} : value . substr(first, value . find_last_not_of(whitespace) - first + 1U);
+            return first == std::string_view::npos ? std::string_view{} : value . substr(first, value . find_last_not_of(whitespace) - first + 1U);
             }
 
         std::string_view choice_text(SettingValue const & value)
@@ -31,7 +31,7 @@ namespace tajs::core
             return *choice;
             }
 
-        std::string range_text(SettingDefinition const & definition, SettingRange range)
+        std::string range_text(SettingDefinition const & definition, SettingRange const & range)
             {
             auto const format_bound = [&](long double bound)
                 {
@@ -98,8 +98,8 @@ namespace tajs::core
             }
         else if (std::holds_alternative <SettingPathRule>(definition . constraint))
             {
-            auto const & path = std::get <std::filesystem::path>(value);
-                if (!path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t c) { return c < L' '; })))
+            if (auto const & path = std::get <std::filesystem::path>(value);
+                !path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t c) { return c < L' '; })))
                 {
                 throw std::invalid_argument(std::format("{} must be an absolute directory path or empty.", definition . label));
                 }
@@ -109,9 +109,8 @@ namespace tajs::core
     SettingValue parse_setting_value(SettingDefinition const & definition, std::string_view text)
         {
         auto const value = std::visit(
-                                      [&](auto const & default_value) -> SettingValue
+                                      [&]<typename T>(T const &) -> SettingValue
                                           {
-                                          using T = std::remove_cvref_t <decltype(default_value)>;
                                           if constexpr (std::is_same_v <T, std::filesystem::path>)
                                               {
                                               return T(std::u8string(text . begin(), text . end()));
@@ -192,7 +191,9 @@ namespace tajs::core
     std::string format_setting_constraint(SettingDefinition const & definition)
         {
         if (auto const * range = std::get_if <SettingRange>(&definition . constraint))
+            {
             return range_text(definition, *range);
+            }
         if (auto const * choices = std::get_if <SettingChoices>(&definition . constraint))
             {
             std::string result;
@@ -225,7 +226,9 @@ namespace tajs::core
         for (auto const & [scope, name] : names)
             {
             if ((scopes & static_cast <SettingScopeMask>(scope)) == 0U)
+                {
                 continue;
+                }
             if (!result . empty())
                 {
                 result += ',';

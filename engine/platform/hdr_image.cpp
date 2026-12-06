@@ -61,7 +61,7 @@ namespace tajs::platform
             bool     horizontal;
             bool     reverse;
 
-            unsigned coordinate(unsigned index) const { return reverse ? extent - index - 1U : index; }
+            [[nodiscard]] unsigned coordinate(unsigned index) const { return reverse ? extent - index - 1U : index; }
             };
 
         ScanAxis parse_axis(std::string_view axis, std::string_view dimension)
@@ -86,8 +86,8 @@ namespace tajs::platform
             {
             std::istringstream fields{std::string(line)};
             fields . imbue(std::locale::classic());
-            std::string major_axis, major_size, minor_axis, minor_size, extra;
-            if (!(fields >> major_axis >> major_size >> minor_axis >> minor_size) || fields >> extra)
+            std::string major_axis, major_size, minor_axis, minor_size;
+            if (std::string extra; !(fields >> major_axis >> major_size >> minor_axis >> minor_size) || fields >> extra)
                 {
                 throw std::runtime_error("Invalid Radiance HDR resolution line.");
                 }
@@ -136,8 +136,8 @@ namespace tajs::platform
                         throw std::runtime_error("Legacy Radiance HDR run extends beyond the scanline.");
                         }
                     auto const previous = scanline[filled - 1U];
-                    std::fill_n(scanline . data() + filled, static_cast <std::size_t>(repeat), previous);
-                    filled       += static_cast <std::size_t>(repeat);
+                    std::fill_n(scanline . data() + filled, repeat, previous);
+                    filled       += repeat;
                     repeat_shift += 8U;
                     }
                 else
@@ -162,8 +162,8 @@ namespace tajs::platform
                 return;
                 }
 
-            auto const length = (static_cast <unsigned>(first[2U]) << 8U) | static_cast <unsigned>(first[3U]);
-            if (length != scanline . size())
+            if (auto const length = (static_cast <unsigned>(first[2U]) << 8U) | static_cast <unsigned>(first[3U]);
+                length != scanline . size())
                 {
                 throw std::runtime_error("Radiance HDR scanline length does not match the resolution.");
                 }
@@ -195,9 +195,8 @@ namespace tajs::platform
             {
             throw std::invalid_argument("The Radiance HDR file exceeds the supported encoded size.");
             }
-        auto       header_budget = max_header_bytes;
-        auto const magic         = header_line(encoded, header_budget);
-        if (magic != "#?RADIANCE" && magic != "#?RGBE")
+        auto header_budget = max_header_bytes;
+        if (auto const magic = header_line(encoded, header_budget); magic != "#?RADIANCE" && magic != "#?RGBE")
             {
             throw std::invalid_argument("Expected a Radiance RGBE .hdr file.");
             }
@@ -269,7 +268,8 @@ namespace tajs::platform
             throw std::invalid_argument("The Radiance HDR file is empty or exceeds the supported encoded size.");
             }
         std::vector <std::uint8_t> encoded(static_cast <std::size_t>(length));
-        if (!input . seekg(0) || !input . read(reinterpret_cast <char *>(encoded . data()), static_cast <std::streamsize>(encoded . size())))
+        if (!input . seekg(0) || !input . read(reinterpret_cast <char *>(encoded . data()), static_cast <std::streamsize>(encoded . size())) ||
+            input . peek() != std::char_traits <char>::eof() || input . bad())
             {
             throw std::runtime_error("Could not read the Radiance HDR image.");
             }
@@ -286,8 +286,8 @@ namespace tajs::platform
     void write_pfm(std::filesystem::path const & path, LinearImage const & image)
         {
         static_assert(std::endian::native == std::endian::little && sizeof(float) == 4U && std::numeric_limits <float>::is_iec559);
-        auto const pixels = static_cast <std::size_t>(image . width) * image . height;
-        if (pixels == 0U || image . pixels . size() % rgba_components != 0U || image . pixels . size() / rgba_components != pixels)
+        if (auto const pixels = static_cast <std::size_t>(image . width) * image . height;
+            pixels == 0U || image . pixels . size() % rgba_components != 0U || image . pixels . size() / rgba_components != pixels)
             {
             throw std::invalid_argument("PFM image dimensions do not match the number of RGBA float samples.");
             }

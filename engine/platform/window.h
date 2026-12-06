@@ -30,7 +30,7 @@ namespace tajs::platform
             Window(Window const &)             = delete;
             Window & operator=(Window const &) = delete;
 
-            HWND handle() const { return window_; }
+            [[nodiscard]] HWND handle() const { return window_; }
             void show(bool activate = true) const;
             using Handler = std::function <std::optional <LRESULT>(UINT, WPARAM, LPARAM)>;
             void set_handler(Handler handler);
@@ -42,25 +42,25 @@ namespace tajs::platform
             void                       set_ui_capture(bool capture);
             void                       set_scene_region(RECT region) { scene_region_ = region; }
             void                       focus_scene() { scene_focused_ = true; }
-            SIZE                       client_size() const;
-            float                      dpi_scale() const;
+            [[nodiscard]] SIZE         client_size() const;
+            [[nodiscard]] float        dpi_scale() const;
             void                       set_shortcuts(std::span <ACCEL> shortcuts);
-            bool                       poll() const;
+            [[nodiscard]] bool         poll() const;
             bool                       take_key(unsigned key);
             bool                       take_redraw();
-            bool                       down(int key) const;
+            [[nodiscard]] bool         down(int key) const;
             POINT                      take_mouse_delta();
             std::vector <PointerEvent> take_pointer_events();
-            SIZE                       viewport_size() const;
+            [[nodiscard]] SIZE         viewport_size() const;
             void                       title(std::wstring const & text) const;
-            std::filesystem::path      select_scene() const;
-            std::filesystem::path      select_mesh_asset() const;
-            std::filesystem::path      select_material_texture() const;
-            void                       wait_for_events(DWORD timeout = INFINITE) const;
-            std::filesystem::path      select_scene_destination(std::wstring const & filename) const;
-            std::filesystem::path      select_project_destination(std::wstring const & filename) const;
-            std::filesystem::path      select_environment() const;
-            std::filesystem::path      select_capture(std::wstring const & filename) const;
+            [[nodiscard]] std::filesystem::path select_scene() const;
+            [[nodiscard]] std::filesystem::path select_mesh_asset() const;
+            [[nodiscard]] std::filesystem::path select_material_texture() const;
+            static void                         wait_for_events(DWORD timeout = INFINITE);
+            [[nodiscard]] std::filesystem::path select_scene_destination(std::wstring const & filename) const;
+            [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const & filename) const;
+            [[nodiscard]] std::filesystem::path select_environment() const;
+            [[nodiscard]] std::filesystem::path select_capture(std::wstring const & filename) const;
 
         private:
             static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -68,7 +68,7 @@ namespace tajs::platform
             std::optional <LRESULT> input_message(UINT message, WPARAM wparam, LPARAM lparam);
             void                    begin_mouse_look(POINT position);
             void                    end_mouse_look();
-            void                    read_raw_mouse(HRAWINPUT input);
+            void                    read_raw_mouse(HRAWINPUT handle);
             void                    add_mouse_delta(POINT delta);
             void                    cancel_pointer_interaction();
             std::filesystem::path   file_dialog(

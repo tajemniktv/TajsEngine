@@ -64,8 +64,7 @@ namespace tajs::platform
                     return;
                     }
 
-                auto const fallback = deadline - Clock::now();
-                if (fallback > Clock::duration::zero())
+                if (auto const fallback = deadline - Clock::now(); fallback > Clock::duration::zero())
                     {
                     auto const timeout = std::chrono::ceil <std::chrono::milliseconds>(fallback);
                     constexpr std::chrono::milliseconds maximum{INFINITE - 1UL};

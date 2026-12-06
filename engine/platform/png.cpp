@@ -1,6 +1,6 @@
 #include "engine/platform/png.h"
+#include "engine/platform/wic_apartment.h"
 
-#include <objbase.h>
 #include <wincodec.h>
 #include <wrl/client.h>
 
@@ -20,14 +20,6 @@ namespace tajs::platform
                 }
             }
 
-        class ComApartment
-            {
-            public:
-                ComApartment() { check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "Could not initialize COM for PNG export."); }
-                ~ComApartment() { CoUninitialize(); }
-                ComApartment(ComApartment const &)             = delete;
-                ComApartment & operator=(ComApartment const &) = delete;
-            };
         } // namespace
 
     void write_png(
@@ -37,7 +29,7 @@ namespace tajs::platform
             std::vector <std::uint8_t>    rgba
             )
         {
-        constexpr UINT channels = 4U;
+        constexpr UINT channels     = 4U;
         constexpr UINT buffer_limit = std::numeric_limits <UINT>::max();
         if (width == 0U || height == 0U || width > buffer_limit / channels)
             {
@@ -48,7 +40,7 @@ namespace tajs::platform
             {
             throw std::invalid_argument("PNG pixel data does not match the dimensions or exceeds the WIC buffer limit.");
             }
-        ComApartment const apartment;
+        WicApartment const apartment{"Could not initialize COM for PNG export."};
         using Microsoft::WRL::ComPtr;
         ComPtr <IWICImagingFactory> factory;
         check(

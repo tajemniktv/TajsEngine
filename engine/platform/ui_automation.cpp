@@ -32,7 +32,7 @@ namespace tajs::platform
             POINT                      origin{};
             double                     dpi_scale = 1.0;
 
-            SemanticNode const * find(std::string_view key) const
+            [[nodiscard]] SemanticNode const * find(std::string_view key) const
                 {
                 auto const element = std::ranges::find(nodes, key, &SemanticNode::id);
                 return element == nodes . end() ? nullptr : &*element;
@@ -105,7 +105,9 @@ namespace tajs::platform
                 return result ? S_OK : E_OUTOFMEMORY;
                 }
             if (utf8 . size() > static_cast <std::size_t>(std::numeric_limits <int>::max()))
+                {
                 return E_INVALIDARG;
+                }
             auto const bytes = static_cast <int>(utf8 . size());
             int const length = MultiByteToWideChar(CP_UTF8, 0U, utf8 . data(), bytes, nullptr, 0);
             if (length == 0)
@@ -156,7 +158,9 @@ namespace tajs::platform
             auto const * node = tree -> find(id);
             auto const   hwnd = window . load();
             if (hwnd == nullptr || node == nullptr)
+                {
                 return UIA_E_ELEMENTNOTAVAILABLE;
+                }
             if (!node -> enabled)
                 {
                 return UIA_E_ELEMENTNOTENABLED;
@@ -253,7 +257,9 @@ namespace tajs::platform
                     {
                     auto const remaining = --references_;
                     if (remaining == 0U)
+                        {
                         delete this;
+                        }
                     return remaining;
                     }
 
@@ -292,7 +298,9 @@ namespace tajs::platform
                         *result = static_cast <IValueProvider *>(this);
                         }
                     if (*result)
+                        {
                         AddRef();
+                        }
                     return S_OK;
                     }
 
@@ -432,7 +440,7 @@ namespace tajs::platform
                         return S_OK;
                         }
                     std::uint64_t id = 14695981039346656037ULL;
-                    for (char ch : id_)
+                    for (char const ch : id_)
                         id = (id ^ static_cast <unsigned char>(ch)) * 1099511628211ULL;
                     std::array <LONG, 3> const values{
                             UiaAppendRuntimeId,
@@ -450,7 +458,9 @@ namespace tajs::platform
                         auto index = static_cast <LONG>(i);
                         auto value = values[i];
                         if (auto const status = SafeArrayPutElement(array . get(), &index, &value); FAILED(status))
+                            {
                             return status;
+                            }
                         }
                     *result = array . release();
                     return S_OK;
@@ -496,12 +506,16 @@ namespace tajs::platform
                     auto const local_y = (y - static_cast <double>(tree -> origin . y)) / tree -> dpi_scale;
                     constexpr auto coordinate_limit = static_cast <double>(std::numeric_limits <float>::max());
                     if (!(std::abs(local_x) <= coordinate_limit && std::abs(local_y) <= coordinate_limit))
+                        {
                         return S_OK;
+                        }
                     ui::Point const location{static_cast <float>(local_x), static_cast <float>(local_y)};
                     for (auto it = tree -> nodes . rbegin(); it != tree -> nodes . rend(); ++it)
                         {
                         if (it -> bounds . contains(location))
+                            {
                             return fragment(*tree, *it, result);
+                            }
                         }
                     return S_OK;
                     }
@@ -585,7 +599,9 @@ namespace tajs::platform
         publish(tree);
         ComPtr <Provider> provider;
         if (FAILED(Provider::create(state_, {}, provider . GetAddressOf())))
+            {
             return 0;
+            }
         return UiaReturnRawElementProvider(state_ -> window . load(), wparam, lparam, provider . Get());
         }
 
@@ -595,7 +611,9 @@ namespace tajs::platform
         next -> nodes   = tree . semantics();
         auto const hwnd = state_ -> window . load();
         if (hwnd == nullptr || ClientToScreen(hwnd, &next -> origin) == FALSE)
+            {
             return;
+            }
         auto const dpi = GetDpiForWindow(hwnd);
         if (dpi == 0U)
             {
@@ -618,10 +636,14 @@ namespace tajs::platform
             ComPtr <Provider> provider;
             auto status = Provider::create(state_, focus, provider . GetAddressOf());
             if (SUCCEEDED(status))
+                {
                 status = UiaRaiseAutomationEvent(provider . Get(), UIA_AutomationFocusChangedEventId);
+                }
             if (FAILED(status))
+                {
                 core::log_format(core::LogLevel::Debug, "accessibility", "Focus notification failed (HRESULT 0x{:08X})",
                                  static_cast <std::uint32_t>(status));
+                }
             }
         }
 
@@ -647,6 +669,8 @@ namespace tajs::platform
             state_ -> pending . clear();
         }
         if (window != nullptr && requested())
+            {
             UiaReturnRawElementProvider(window, 0U, 0, nullptr);
+            }
         }
     } // namespace tajs::platform

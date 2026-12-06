@@ -1,6 +1,9 @@
 #include "tools/capture/capture.h"
+#include "engine/platform/image.h"
 #include "engine/platform/png.h"
 #include "lab_fixture.h"
+
+#include <objbase.h>
 
 #include <fstream>
 #include <iostream>
@@ -8,6 +11,31 @@
 #include <limits>
 #include <stdexcept>
 #include <utility>
+
+namespace {
+void verify_png_in_mta(const std::filesystem::path &target) {
+    if (FAILED(CoInitializeEx(nullptr, COINIT_MULTITHREADED))) {
+        throw std::runtime_error("Could not initialize the capture test's multithreaded COM apartment.");
+    }
+    struct Uninitialize {
+        ~Uninitialize() { CoUninitialize(); }
+    } com;
+
+    const std::vector<std::uint8_t> pixel{23, 71, 119, 255};
+    tajs::platform::write_png(target, 1, 1, pixel);
+    APTTYPE apartment{};
+    APTTYPEQUALIFIER qualifier{};
+    if (FAILED(CoGetApartmentType(&apartment, &qualifier)) || apartment != APTTYPE_MTA) {
+        throw std::runtime_error("PNG export must leave the caller's COM apartment active.");
+    }
+    std::ifstream input(target, std::ios::binary);
+    const std::vector<std::uint8_t> encoded(std::istreambuf_iterator<char>(input), {});
+    const auto decoded = tajs::platform::decode_texture_image(encoded);
+    if (decoded.width != 1 || decoded.height != 1 || decoded.pixels != pixel) {
+        throw std::runtime_error("A PNG exported from a multithreaded COM apartment must round-trip its pixels.");
+    }
+}
+}
 
 int wmain(int argc, wchar_t **argv) {
     using namespace tajs;
@@ -63,6 +91,7 @@ int wmain(int argc, wchar_t **argv) {
         };
         require_invalid_png(1, 1, {1, 2, 3});
         require_invalid_png(std::numeric_limits<unsigned>::max(), 1, {1, 2, 3, 4});
+        verify_png_in_mta(output / "mta.png");
         std::ofstream json(output / "capture.json", std::ios::binary | std::ios::trunc);
         json.exceptions(std::ios::failbit | std::ios::badbit);
         capture::write_capture_report(json, report);
