@@ -26,12 +26,12 @@ namespace tajs::assets
     namespace
         {
         using Bytes  = std::span <const std::uint8_t>;
-        using Digest = std::array <std::uint8_t, 32>;
+        using Digest = std::array <std::uint8_t, 32U>;
 
-        constexpr std::array <char, 8> magic{'T', 'A', 'J', 'S', 'D', 'D', 'C', '2'};
+        constexpr std::array <char, 8U> magic{'T', 'A', 'J', 'S', 'D', 'D', 'C', '2'};
         constexpr std::uint64_t        header_size      = magic . size() + Digest{} . size();
         constexpr auto                 stream_limit     = static_cast <std::uint64_t>((std::numeric_limits <std::streamsize>::max)());
-        constexpr std::uint64_t        per_image_budget = 64ull * 1024 * 1024;
+        constexpr std::uint64_t        per_image_budget = 64ull * 1024U * 1024U;
         constexpr auto                 touch_interval   = std::chrono::minutes(10);
         constexpr std::wstring_view    prefix           = L"tajs-ddc-v2-";
         constexpr std::wstring_view    suffix           = L".product";
@@ -53,16 +53,16 @@ namespace tajs::assets
         template <class UInt> std::array <std::uint8_t, sizeof(UInt)> little_endian(UInt value)
             {
             std::array <std::uint8_t, sizeof(UInt)> bytes{};
-            for (std::size_t i = 0; i < bytes . size(); ++i)
-                bytes[i] = static_cast <std::uint8_t>(value >> (i * 8));
+            for (std::size_t i = 0U; i < bytes . size(); ++i)
+                bytes[i] = static_cast <std::uint8_t>(value >> (i * 8U));
             return bytes;
             }
 
-        std::uint32_t read_uint32(std::span <const std::uint8_t, 4> bytes)
+        std::uint32_t read_uint32(std::span <const std::uint8_t, 4U> bytes)
             {
-            std::uint32_t result = 0;
-            for (std::size_t i = 0; i < bytes . size(); ++i)
-                result |= std::uint32_t(bytes[i]) << (i * 8);
+            std::uint32_t result = 0U;
+            for (std::size_t i = 0U; i < bytes . size(); ++i)
+                result |= std::uint32_t(bytes[i]) << (i * 8U);
             return result;
             }
 
@@ -81,18 +81,18 @@ namespace tajs::assets
                         BCRYPT_ALG_HANDLE handle{};
                         Algorithm()
                             {
-                            if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                            if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0U) < 0)
                                 handle = nullptr;
                             }
 
                         ~Algorithm()
                             {
                             if (handle)
-                                static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0));
+                                static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0U));
                             }
                         };
                     static const Algorithm algorithm;
-                    valid_ = algorithm . handle && BCryptCreateHash(algorithm . handle, &handle_, nullptr, 0, nullptr, 0, 0) >= 0;
+                    valid_ = algorithm . handle && BCryptCreateHash(algorithm . handle, &handle_, nullptr, 0U, nullptr, 0U, 0U) >= 0;
                     if (!valid_)
                         handle_ = nullptr;
                     }
@@ -114,7 +114,7 @@ namespace tajs::assets
                                                                           bytes . size(),
                                                                           std::size_t((std::numeric_limits <ULONG>::max)())
                                                                          ));
-                        valid_ = BCryptHashData(handle_, const_cast <PUCHAR>(bytes . data()), count, 0) >= 0;
+                        valid_ = BCryptHashData(handle_, const_cast <PUCHAR>(bytes . data()), count, 0U) >= 0;
                         bytes  = bytes . subspan(count);
                         }
                     }
@@ -128,7 +128,7 @@ namespace tajs::assets
                 std::optional <Digest> finish() const
                     {
                     Digest result{};
-                    if (!valid_ || BCryptFinishHash(handle_, result . data(), static_cast <ULONG>(result . size()), 0) < 0)
+                    if (!valid_ || BCryptFinishHash(handle_, result . data(), static_cast <ULONG>(result . size()), 0U) < 0)
                         return std::nullopt;
                     return result;
                     }
@@ -165,10 +165,10 @@ namespace tajs::assets
         std::wstring product_name(const Digest & digest)
             {
             std::wstring result(prefix);
-            for (const auto byte : digest)
+            for (const unsigned byte : digest)
                 {
-                result . push_back(hex[byte >> 4]);
-                result . push_back(hex[byte & 15]);
+                result . push_back(hex[byte >> 4U]);
+                result . push_back(hex[byte & 15U]);
                 }
             return result . append(suffix);
             }
@@ -178,8 +178,8 @@ namespace tajs::assets
             if (name . starts_with(prefix))
                 {
                 name . remove_prefix(prefix . size());
-                constexpr auto hash_length = Digest{} . size() * 2;
-                if (name . size() < hash_length || name . substr(0, hash_length) . find_first_not_of(hex) != name . npos)
+                constexpr auto hash_length = Digest{} . size() * 2U;
+                if (name . size() < hash_length || name . substr(0U, hash_length) . find_first_not_of(hex) != name . npos)
                     return false;
                 name . remove_prefix(hash_length);
                 if (name == suffix)
@@ -187,12 +187,12 @@ namespace tajs::assets
                 // An interrupted atomic write can leave a file with a process ID and sequence suffix.
                 if (!name . starts_with(L".product.") || !name . ends_with(L".tmp"))
                     return false;
-                name . remove_prefix(suffix . size() + 1);
-                name . remove_suffix(4);
+                name . remove_prefix(suffix . size() + 1U);
+                name . remove_suffix(4U);
                 const auto dot = name . find(L'.');
-                return dot != name . npos && dot > 0 && dot + 1 < name . size() &&
-                       name . substr(0, dot) . find_first_not_of(digits) == name . npos &&
-                       name . substr(dot + 1) . find_first_not_of(digits) == name . npos;
+                return dot != name . npos && dot > 0U && dot + 1U < name . size() &&
+                       name . substr(0U, dot) . find_first_not_of(digits) == name . npos &&
+                       name . substr(dot + 1U) . find_first_not_of(digits) == name . npos;
                 }
             constexpr std::wstring_view legacy_prefix = L"rgba8-v1-";
             constexpr std::wstring_view legacy_suffix = L".rgba8";
@@ -200,8 +200,8 @@ namespace tajs::assets
                 return false;
             name . remove_prefix(legacy_prefix . size());
             name . remove_suffix(legacy_suffix . size());
-            return name . size() > 65 && name[64] == L'-' &&
-                   name . substr(0, 64) . find_first_not_of(hex) == name . npos && name . substr(65) . find_first_not_of(digits) == name .
+            return name . size() > 65U && name[64U] == L'-' &&
+                   name . substr(0U, 64U) . find_first_not_of(hex) == name . npos && name . substr(65U) . find_first_not_of(digits) == name .
                    npos;
             }
 
@@ -212,8 +212,8 @@ namespace tajs::assets
                                        [](const std::filesystem::path & component)
                                            {
                                            std::wstring_view name = component . native();
-                                           while (!name . empty() && (name . back() == L'.' || name . back() == L' '))
-                                               name . remove_suffix(1);
+                                           while (name . ends_with(L'.') || name . ends_with(L' '))
+                                               name . remove_suffix(1U);
                                            const auto same = [&](std::wstring_view reserved)
                                                {
                                                return name . size() == reserved . size() && _wcsnicmp(
@@ -245,7 +245,7 @@ namespace tajs::assets
                     if (reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)
                         return {};
                     }
-                else if ((flags & FILE_ATTRIBUTE_REPARSE_POINT) || !(flags & FILE_ATTRIBUTE_DIRECTORY))
+                else if ((flags & FILE_ATTRIBUTE_REPARSE_POINT) != 0U || (flags & FILE_ATTRIBUTE_DIRECTORY) == 0U)
                     {
                     return {};
                     }
@@ -259,12 +259,12 @@ namespace tajs::assets
             // Windows short names can omit the reserved directory spelling.
             if (first_existing . native() . contains(L'~'))
                 {
-                const auto length = GetLongPathNameW(first_existing . c_str(), nullptr, 0);
-                if (!length)
+                const auto length = GetLongPathNameW(first_existing . c_str(), nullptr, 0U);
+                if (length == 0U)
                     return {};
                 std::wstring long_path(length, L'\0');
                 const auto   written = GetLongPathNameW(first_existing . c_str(), long_path . data(), length);
-                if (!written || written >= length || contains_bulk_directory(long_path . substr(0, written)))
+                if (written == 0U || written >= length || contains_bulk_directory(long_path . substr(0U, written)))
                     return {};
                 }
             return directory;
@@ -273,7 +273,7 @@ namespace tajs::assets
         bool regular_cache_file(const std::filesystem::path & path)
             {
             const auto flags = GetFileAttributesW(path . c_str());
-            return flags != INVALID_FILE_ATTRIBUTES && !(flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY));
+            return flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) == 0U;
             }
 
         class DirectoryLock
@@ -285,7 +285,7 @@ namespace tajs::assets
                     handle_         = CreateFileW(
                                                   path . c_str(),
                                                   GENERIC_READ | GENERIC_WRITE,
-                                                  0,
+                                                  0U,
                                                   nullptr,
                                                   OPEN_ALWAYS,
                                                   FILE_ATTRIBUTE_NORMAL | FILE_FLAG_OPEN_REPARSE_POINT,
@@ -294,7 +294,7 @@ namespace tajs::assets
                     if (handle_ == INVALID_HANDLE_VALUE)
                         return;
                     BY_HANDLE_FILE_INFORMATION info{};
-                    if (!GetFileInformationByHandle(handle_, &info) || (info . dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                    if (GetFileInformationByHandle(handle_, &info) == FALSE || (info . dwFileAttributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                         {
                         CloseHandle(handle_);
                         handle_ = INVALID_HANDLE_VALUE;
@@ -360,7 +360,7 @@ namespace tajs::assets
             if (!entries)
                 return false;
             std::erase_if(*entries, [&](const auto & entry) { return entry . path == replacement; });
-            std::uint64_t used = 0;
+            std::uint64_t used = 0U;
             for (const auto & entry : *entries)
                 used += entry . bytes;
             if (used <= available)
@@ -541,7 +541,7 @@ namespace tajs::assets
                 if (!lock || !make_space(location . directory, path, location . budget - bytes))
                     return;
                 const auto flags = GetFileAttributesW(path . c_str());
-                if (flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)))
+                if (flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U)
                     return;
                 platform::write_atomic_file(
                                             path,
@@ -572,7 +572,7 @@ namespace tajs::assets
         std::filesystem::path environment_path(const wchar_t * name)
             {
             wchar_t *   value  = nullptr;
-            std::size_t length = 0;
+            std::size_t length = 0U;
             const auto status = _wdupenv_s(&value, &length, name);
             std::unique_ptr <wchar_t, decltype(&std::free)> storage(value, &std::free);
             return status == 0 && storage ? std::filesystem::path(storage . get()) : std::filesystem::path{};
@@ -580,7 +580,7 @@ namespace tajs::assets
 
         void trim_cache(const DerivedDataOptions & options)
             {
-            if (!options . enabled || !options . budget_bytes)
+            if (!options . enabled || options . budget_bytes == 0U)
                 return;
             const auto directory = safe_directory(options . directory);
             if (directory . empty() || GetFileAttributesW(directory . c_str()) == INVALID_FILE_ATTRIBUTES)
@@ -655,8 +655,8 @@ namespace tajs::assets
         {
         const auto entries = cache_entries(safe_directory(options . directory));
         if (!entries)
-            return 0;
-        std::uint64_t size = 0;
+            return 0U;
+        std::uint64_t size = 0U;
         for (const auto & entry : *entries)
             size += entry . bytes;
         return size;
@@ -671,14 +671,14 @@ namespace tajs::assets
         {
         const auto directory = safe_directory(options . directory);
         if (directory . empty() || GetFileAttributesW(directory . c_str()) == INVALID_FILE_ATTRIBUTES)
-            return 0;
+            return 0U;
         const DirectoryLock lock(directory);
         if (!lock)
-            return 0;
+            return 0U;
         const auto entries = cache_entries(directory);
         if (!entries)
-            return 0;
-        std::uint64_t removed = 0;
+            return 0U;
+        std::uint64_t removed = 0U;
         for (const auto & entry : *entries)
             {
             if (remove_product(entry . path))
@@ -715,13 +715,13 @@ namespace tajs::assets
                                                       *product,
                                                       [&]() -> platform::RgbaImage
                                                           {
-                                                          std::array <std::uint8_t, 8> extent{};
+                                                          std::array <std::uint8_t, 8U> extent{};
                                                           if (auto pixels = read_product(*product, extent, per_image_budget))
                                                               {
                                                               const auto width  = read_uint32(std::span(extent) . first <4>());
                                                               const auto height = read_uint32(std::span(extent) . last <4>());
-                                                              const auto limit  = maximum_extent ? maximum_extent : 16'384u;
-                                                              if (width && height && (std::max)(width, height) <= limit && 4ull * width *
+                                                              const auto limit  = maximum_extent != 0U ? maximum_extent : 16'384u;
+                                                              if (width != 0U && height != 0U && (std::max)(width, height) <= limit && 4ull * width *
                                                                   height == pixels -> size())
                                                                   {
                                                                   return {width, height, std::move(*pixels)};

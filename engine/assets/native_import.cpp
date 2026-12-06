@@ -71,7 +71,7 @@ namespace tajs::assets
             {
             for (auto & character : name)
                 {
-                if (static_cast <unsigned char>(character) < 32 || std::string_view(R"(<>:"/\|?*)") . contains(character))
+                if (static_cast <unsigned char>(character) < 32U || std::string_view(R"(<>:"/\|?*)") . contains(character))
                     character = '_';
                 }
             return name . empty() ? "Imported" : name;
@@ -102,7 +102,7 @@ namespace tajs::assets
                 }
             name                  = clean_import_name(std::move(name));
             std::string candidate = name;
-            for (unsigned suffix = 2; std::ranges::any_of(
+            for (unsigned suffix = 2U; std::ranges::any_of(
                                                           database . records(),
                                                           [&](const auto & entry)
                                                               {
@@ -135,7 +135,7 @@ namespace tajs::assets
                     texture . generate_mips = previous -> generate_mips;
                     }
                 }
-            if (!texture . extent . width)
+            if (texture . extent . width == 0U)
                 {
                 const auto extent = platform::texture_image_dimensions(texture . image -> encoded);
                 texture . extent  = {extent . width, extent . height};
@@ -145,7 +145,7 @@ namespace tajs::assets
 
         std::vector <std::uint8_t> read_texture_bytes(const std::filesystem::path & source)
             {
-            constexpr std::uint64_t maximum = 256ull * 1024 * 1024;
+            constexpr std::uint64_t maximum = 256ull * 1024U * 1024U;
             std::ifstream           file(source, std::ios::binary | std::ios::ate);
             const auto              length = file . tellg();
             if (length <= 0 || static_cast <std::uint64_t>(length) > maximum)
@@ -195,7 +195,7 @@ namespace tajs::assets
                 if (!identity . surface)
                     throw std::invalid_argument("The imported primitive is missing its material data.");
                 MaterialAsset material{.surface = *identity . surface, .textures = {}};
-                for (std::size_t slot = 0; slot < material . textures . size(); ++slot)
+                for (std::size_t slot = 0U; slot < material . textures . size(); ++slot)
                     {
                     const auto property = static_cast <scene::MaterialProperty>(
                         static_cast <unsigned>(scene::MaterialProperty::BaseColorTexture) + slot);
@@ -215,7 +215,7 @@ namespace tajs::assets
                 };
 
             std::vector <AssetId> imported(gltf . mesh_sources . size());
-            for (std::size_t i = 0; i < imported . size(); ++i)
+            for (std::size_t i = 0U; i < imported . size(); ++i)
                 {
                 const auto & entry = gltf . mesh_sources[i];
                 if (entry . primitives . empty())
@@ -228,11 +228,11 @@ namespace tajs::assets
                     continue;
                     }
                 // Retain the old payload while dependent material insertion can grow the registry.
-                const auto   old_payload     = previous ? previous -> payload_data() : nullptr;
+                const auto   old_payload     = previous != nullptr ? previous -> payload_data() : nullptr;
                 const auto * old_mesh        = old_payload ? std::get_if <StaticMeshAsset>(old_payload . get()) : nullptr;
-                const auto   previous_import = previous ? previous -> import_provenance : std::nullopt;
+                const auto   previous_import = previous != nullptr ? previous -> import_provenance : std::nullopt;
                 // Reimport replaces source geometry while retaining native slot edits and collision policy.
-                auto         mesh            = old_mesh ? *old_mesh : StaticMeshAsset{};
+                auto         mesh            = old_mesh != nullptr ? *old_mesh : StaticMeshAsset{};
                 mesh . primitives . clear();
                 mesh . primitives . reserve(entry . primitives . size());
                 std::unordered_map <std::string_view, unsigned> slots;
@@ -268,7 +268,7 @@ namespace tajs::assets
                         else
                             {
                             const auto base_name = name;
-                            for (unsigned suffix = 2; std::ranges::find(mesh . slots, name, &MaterialSlot::name) != mesh . slots . end(); ++
+                            for (unsigned suffix = 2U; std::ranges::find(mesh . slots, name, &MaterialSlot::name) != mesh . slots . end(); ++
                                  suffix)
                                 {
                                 name = base_name + " " + std::to_string(suffix);
@@ -299,7 +299,7 @@ namespace tajs::assets
             root . id          = scene::allocate_entity_id(definition);
             const auto root_id = root . id;
             definition . objects . push_back(std::move(root));
-            definition . objects . reserve(gltf . nodes . size() + 1);
+            definition . objects . reserve(gltf . nodes . size() + 1U);
             std::vector <scene::EntityId> ids;
             ids . reserve(gltf . nodes . size());
             for (const auto & node : gltf . nodes)
@@ -322,7 +322,7 @@ namespace tajs::assets
                 entity . parent            = parent;
                 entity . local_basis       = node . transform;
                 entity . position          = {node . transform . _41, node . transform . _42, node . transform . _43};
-                entity . local_basis . _41 = entity . local_basis . _42 = entity . local_basis . _43 = 0;
+                entity . local_basis . _41 = entity . local_basis . _42 = entity . local_basis . _43 = 0.0f;
                 }
             return scene::capture_composition(definition, root_id);
             }
@@ -378,7 +378,7 @@ namespace tajs::assets
                 }
             if (kind != AssetKind::Texture2D)
                 throw std::invalid_argument("Expected a texture asset kind.");
-            static_cast <void>(platform::decode_texture_image(bytes, 1));
+            static_cast <void>(platform::decode_texture_image(bytes, 1U));
             const auto extent = platform::texture_image_dimensions(bytes);
             return Texture2DAsset{
                     .image  = std::make_shared <const ImageAsset>(ImageAsset{std::move(bytes)}),
@@ -421,7 +421,7 @@ namespace tajs::assets
             const auto status = GetFileAttributesW(directory . c_str());
             if (status != INVALID_FILE_ATTRIBUTES)
                 {
-                if (!(status & FILE_ATTRIBUTE_DIRECTORY) || (status & FILE_ATTRIBUTE_REPARSE_POINT))
+                if ((status & FILE_ATTRIBUTE_DIRECTORY) == 0U || (status & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                     {
                     throw std::runtime_error("A managed source directory is a link or a file: " + path_text(directory));
                     }
@@ -441,10 +441,10 @@ namespace tajs::assets
 
         fs::path managed_import_parent(const NativeImportSource & source, fs::path location)
             {
-            std::size_t depth = 0;
+            std::size_t depth = 0U;
             for (const auto & file : source . files)
                 {
-                std::size_t parents = 0;
+                std::size_t parents = 0U;
                 for (const auto & part : file . path)
                     {
                     if (part != L"..")
@@ -454,7 +454,7 @@ namespace tajs::assets
                 depth = (std::max)(depth, parents);
                 }
             // Relative references can traverse a parent's directories. Give them room inside the snapshot.
-            for (std::size_t i = 0; i < depth; ++i)
+            for (std::size_t i = 0U; i < depth; ++i)
                 location /= L"Source";
             return location;
             }
@@ -486,7 +486,7 @@ namespace tajs::assets
                 const auto status = GetFileAttributesW(target . c_str());
                 if (status != INVALID_FILE_ATTRIBUTES)
                     {
-                    if ((status & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) ||
+                    if ((status & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U ||
                         hash_asset_bytes(read_source_snapshot_file(target)) != file . fingerprint)
                         {
                         throw std::runtime_error("Existing managed source snapshot has different data: " + path_text(target));
@@ -584,18 +584,18 @@ namespace tajs::assets
     NativeImportResult apply_native_import(AssetDatabase & database, NativeImportSource source, const NativeImportOptions & options)
         {
         const auto * selected = options . existing ? database . find(options . existing) : nullptr;
-        if (options . existing && (!selected || selected -> source . empty()))
+        if (options . existing && (selected == nullptr || selected -> source . empty()))
             {
             throw std::invalid_argument("Select an asset with an import source.");
             }
         const auto * gltf               = std::get_if <GltfAsset>(&source . payload);
-        const auto   importer           = gltf ? gltf_importer : image_importer;
+        const auto   importer           = gltf != nullptr ? gltf_importer : image_importer;
         const auto   assets_from_source = [&](const AssetRecord & record)
             {
             return same_path(record . source, source . path) ||
                    (record . import_provenance && same_path(record . import_provenance -> original_source, source . path));
             };
-        if (!selected)
+        if (selected == nullptr)
             {
             const auto assets = database . records();
             const auto found  = std::ranges::find_if(assets, assets_from_source);
@@ -610,14 +610,14 @@ namespace tajs::assets
             {
             const auto selected_is_gltf = selected -> kind() == AssetKind::StaticMesh || selected -> kind() == AssetKind::Material ||
                                           selected -> kind() == AssetKind::Composition || selected -> source_key . starts_with("texture:");
-            if (selected_is_gltf != static_cast <bool>(gltf))
+            if (selected_is_gltf != (gltf != nullptr))
                 throw std::invalid_argument("The new source must use the original importer.");
-            if (!gltf && std::get <AssetPayload>(source . payload) . index() != static_cast <std::size_t>(selected -> kind()))
+            if (gltf == nullptr && std::get <AssetPayload>(source . payload) . index() != static_cast <std::size_t>(selected -> kind()))
                 {
                 throw std::invalid_argument("The new source must match the imported texture type.");
                 }
             }
-        const auto old           = selected ? selected -> import_provenance : std::nullopt;
+        const auto old           = selected != nullptr ? selected -> import_provenance : std::nullopt;
         const auto group         = old ? old -> group : new_asset_id();
         const auto mode          = options . mode . value_or(old ? old -> mode : ImportSourceMode::Standalone);
         const auto original      = selected && old && !options . relink ? old -> original_source : source . path;
@@ -660,7 +660,7 @@ namespace tajs::assets
 
         auto               staged = database;
         NativeImportResult result;
-        const auto         keys = gltf ?
+        const auto         keys = gltf != nullptr ?
                               source_objects(*gltf) :
                               std::unordered_set <std::string>{
                               std::holds_alternative <Texture2DAsset>(std::get <AssetPayload>(source . payload)) ?
@@ -705,7 +705,7 @@ namespace tajs::assets
             if (const auto * record = staged . find(effective, "prefab"))
                 {
                 const auto * current = record -> get <CompositionAsset>();
-                if (!current)
+                if (current == nullptr)
                     throw std::runtime_error("The model import group has an invalid Blueprint.");
                 const auto prior_hash   = record -> import_provenance ? record -> import_provenance -> imported_graph : std::string{};
                 auto       next         = *run . provenance;
@@ -773,10 +773,10 @@ namespace tajs::assets
     void replace_imported_hierarchy(AssetDatabase & database, ImportHierarchyReplacement replacement)
         {
         const auto * record = database . find(replacement . asset);
-        if (!record || !record -> import_provenance)
+        if (record == nullptr || !record -> import_provenance)
             throw std::invalid_argument("The imported Blueprint is unavailable.");
         const auto * composition = record -> get <CompositionAsset>();
-        if (!composition || graph_fingerprint(composition -> graph) != replacement . expected_graph ||
+        if (composition == nullptr || graph_fingerprint(composition -> graph) != replacement . expected_graph ||
             record -> import_provenance -> fingerprint != replacement . expected_source)
             {
             throw std::invalid_argument("The Blueprint changed after the replacement was prepared.");

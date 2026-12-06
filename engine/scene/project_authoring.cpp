@@ -36,7 +36,7 @@ namespace tajs::scene
                 {
                 throw std::overflow_error("Saved revision exhausted.");
                 }
-            return revision + 1;
+            return revision + 1U;
             }
         } // namespace
 
@@ -54,19 +54,19 @@ namespace tajs::scene
             return result;
         const auto index = [&]
             {
-            const auto * store = project ? &project -> asset_store() : nullptr;
+            const auto * store = project != nullptr ? &project -> asset_store() : nullptr;
             if (draft_assets)
                 {
                 for (const auto owner : draft_assets -> references_to(target))
                     {
                     const auto & record = *draft_assets -> find(owner);
-                    const auto * saved  = store ? store -> find(owner) : nullptr;
+                    const auto * saved  = store != nullptr ? store -> find(owner) : nullptr;
                     result . push_back(
                                        {
                                        ProjectReferenceKind::Asset,
                                        owner,
                                        record . name,
-                                       saved ? saved -> path : std::filesystem::path{}
+                                       saved != nullptr ? saved -> path : std::filesystem::path{}
                                        }
                                       );
                     }
@@ -150,9 +150,9 @@ namespace tajs::scene
         const auto * expected = opened && opened -> path == path ? opened : nullptr;
         const auto   stem     = path . stem() . u8string();
         NativeLevel  level{
-                expected ? expected -> level . id : assets::new_asset_id(),
-                expected ? expected -> level . name : std::string(stem . begin(), stem . end()),
-                expected ? next_revision(expected -> level . revision) : 1,
+                expected != nullptr ? expected -> level . id : assets::new_asset_id(),
+                expected != nullptr ? expected -> level . name : std::string(stem . begin(), stem . end()),
+                expected != nullptr ? next_revision(expected -> level . revision) : 1U,
                 std::move(document)
                 };
         auto write = project . level_write(path, level, expected);
@@ -173,7 +173,7 @@ namespace tajs::scene
         auto prepared = prepare_level_save(project, destination, std::move(document), opened);
         if (extra_documents . empty())
             {
-            write_project_changes(project, before, draft, revisions, std::span(&prepared . write, 1));
+            write_project_changes(project, before, draft, revisions, std::span(&prepared . write, 1U));
             }
         else
             {
@@ -204,7 +204,7 @@ namespace tajs::scene
                     continue;
 
                 auto       record   = asset;
-                const auto expected = saved ? std::optional(revisions . at(asset . id)) : std::nullopt;
+                const auto expected = saved != nullptr ? std::optional(revisions . at(asset . id)) : std::nullopt;
                 if (const auto prior = revisions . find(asset . id); prior != revisions . end())
                     {
                     record . revision = std::max(record . revision, next_revision(prior -> second));
@@ -218,7 +218,7 @@ namespace tajs::scene
                 }
             for (const auto & asset : before . records())
                 {
-                if (!draft . find(asset . id))
+                if (draft . find(asset . id) == nullptr)
                     deletions . push_back({asset . id, revisions . at(asset . id)});
                 }
             }

@@ -31,8 +31,8 @@ namespace tajs::scene
             {
             const auto & component = *entity . components . static_mesh;
             const auto * record    = database . find(component . mesh);
-            const auto * mesh      = record ? record -> get <assets::StaticMeshAsset>() : nullptr;
-            if (!mesh)
+            const auto * mesh      = record != nullptr ? record -> get <assets::StaticMeshAsset>() : nullptr;
+            if (mesh == nullptr)
                 {
                 throw std::invalid_argument(
                                             std::format(
@@ -110,7 +110,7 @@ namespace tajs::scene
             const auto transform = geometry_transform(component, node_transform);
             XMFLOAT4X4 placement;
             XMStoreFloat4x4(&placement, transform);
-            unsigned section = 0;
+            unsigned section = 0U;
             for (const auto & resolved : primitives)
                 {
                 const auto & primitive = *resolved . primitive;
@@ -143,7 +143,7 @@ namespace tajs::scene
                 const auto  transformed     = XMVector3TransformNormal(local_direction, transforms . world(index));
                 const auto  absolute        = XMVectorAbs(transformed);
                 const float maximum         = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
-                if (!std::isfinite(maximum) || maximum == 0)
+                if (!std::isfinite(maximum) || maximum == 0.0f)
                     {
                     throw std::invalid_argument("A spotlight's world direction must be finite and nonzero.");
                     }
@@ -163,8 +163,8 @@ namespace tajs::scene
         if (active_environment . texture)
             {
             const auto * record  = database . find(active_environment . texture);
-            const auto * texture = record ? record -> get <assets::EnvironmentTextureAsset>() : nullptr;
-            if (!texture)
+            const auto * texture = record != nullptr ? record -> get <assets::EnvironmentTextureAsset>() : nullptr;
+            if (texture == nullptr)
                 throw std::invalid_argument("An environment needs an Environment Texture asset.");
             world . environment . encoded = {record -> payload_data(), &texture -> encoded};
             }
@@ -173,7 +173,7 @@ namespace tajs::scene
         world . sections . reserve(document . objects . size());
         ResolvedMaterials                                                                          materials;
         std::unordered_map <assets::AssetId, std::vector <ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
-        for (std::size_t index = 0; index < document . objects . size(); ++index)
+        for (std::size_t index = 0U; index < document . objects . size(); ++index)
             {
             const auto & object = document . objects[index];
             if (const auto & component = object . components . static_mesh)
@@ -194,7 +194,7 @@ namespace tajs::scene
                                                                               object . id != document . active_environment)
                 {
                 const auto * record = database . find(environment -> texture);
-                if (!record || record -> kind() != assets::AssetKind::EnvironmentTexture)
+                if (record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
                     {
                     throw std::invalid_argument("An environment needs an Environment Texture asset.");
                     }
@@ -202,7 +202,7 @@ namespace tajs::scene
             if (const auto & collider = object . components . collider; collider && collider -> mesh)
                 {
                 const auto * record = database . find(collider -> mesh);
-                if (!record || record -> kind() != assets::AssetKind::StaticMesh)
+                if (record == nullptr || record -> kind() != assets::AssetKind::StaticMesh)
                     {
                     throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
                     }

@@ -29,19 +29,19 @@ namespace tajs::scene
         XMMATRIX local_transform(const SceneObject & object)
             {
             const auto & basis = object . local_basis;
-            if (basis . _14 != 0 || basis . _24 != 0 || basis . _34 != 0 ||
-                basis . _41 != 0 || basis . _42 != 0 || basis . _43 != 0 || basis . _44 != 1)
+            if (basis . _14 != 0.0f || basis . _24 != 0.0f || basis . _34 != 0.0f ||
+                basis . _41 != 0.0f || basis . _42 != 0.0f || basis . _43 != 0.0f || basis . _44 != 1.0f)
                 {
                 throw std::invalid_argument(std::format("Entity {} must have an affine local basis without translation.", object . id));
                 }
             auto transform   = XMLoadFloat4x4(&basis);
-            transform . r[3] = XMVectorSetW(XMLoadFloat3(&object . position), 1);
+            transform . r[3] = XMVectorSetW(XMLoadFloat3(&object . position), 1.0f);
             return transform;
             }
 
         XMMATRIX parent_world(const SceneTransforms & transforms, EntityId parent)
             {
-            if (parent == 0)
+            if (parent == 0U)
                 {
                 return XMMatrixIdentity();
                 }
@@ -57,10 +57,10 @@ namespace tajs::scene
             {
             XMStoreFloat3(&object . position, local . r[3]);
             auto basis   = local;
-            basis . r[0] = XMVectorSetW(basis . r[0], 0);
-            basis . r[1] = XMVectorSetW(basis . r[1], 0);
-            basis . r[2] = XMVectorSetW(basis . r[2], 0);
-            basis . r[3] = XMVectorSet(0, 0, 0, 1);
+            basis . r[0] = XMVectorSetW(basis . r[0], 0.0f);
+            basis . r[1] = XMVectorSetW(basis . r[1], 0.0f);
+            basis . r[2] = XMVectorSetW(basis . r[2], 0.0f);
+            basis . r[3] = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
             XMStoreFloat4x4(&object . local_basis, basis);
             }
 
@@ -77,10 +77,10 @@ namespace tajs::scene
         XMMATRIX without_position(FXMMATRIX transform)
             {
             auto basis   = transform;
-            basis . r[0] = XMVectorSetW(basis . r[0], 0);
-            basis . r[1] = XMVectorSetW(basis . r[1], 0);
-            basis . r[2] = XMVectorSetW(basis . r[2], 0);
-            basis . r[3] = XMVectorSet(0, 0, 0, 1);
+            basis . r[0] = XMVectorSetW(basis . r[0], 0.0f);
+            basis . r[1] = XMVectorSetW(basis . r[1], 0.0f);
+            basis . r[2] = XMVectorSetW(basis . r[2], 0.0f);
+            basis . r[3] = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
             return basis;
             }
 
@@ -96,7 +96,7 @@ namespace tajs::scene
                                               static_cast <float>(a . x / length_a),
                                               static_cast <float>(a . y / length_a),
                                               static_cast <float>(a . z / length_a),
-                                              0
+                                              0.0f
                                              );
             const auto zx       = static_cast <double>(a . y) * b . z - static_cast <double>(a . z) * b . y;
             const auto zy       = static_cast <double>(a . z) * b . x - static_cast <double>(a . x) * b . z;
@@ -106,10 +106,10 @@ namespace tajs::scene
                                               static_cast <float>(zx / length_z),
                                               static_cast <float>(zy / length_z),
                                               static_cast <float>(zz / length_z),
-                                              0
+                                              0.0f
                                              );
             const auto y = XMVector3Cross(z, x);
-            return {x, y, z, XMVectorSet(0, 0, 0, 1)};
+            return {x, y, z, XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f)};
             }
 
         XMFLOAT3 degrees_from_rotation(FXMMATRIX rotation)
@@ -120,7 +120,7 @@ namespace tajs::scene
             const auto y     = std::atan2(-rows . _13, cos_y);
             if (cos_y < 0.000001f)
                 {
-                return {XMConvertToDegrees(std::atan2(-rows . _32, rows . _22)), XMConvertToDegrees(y), 0};
+                return {XMConvertToDegrees(std::atan2(-rows . _32, rows . _22)), XMConvertToDegrees(y), 0.0f};
                 }
             return {
                     XMConvertToDegrees(std::atan2(rows . _23, rows . _33)),
@@ -138,7 +138,7 @@ namespace tajs::scene
 
         XMMATRIX axis_rotation(unsigned axis, float degrees)
             {
-            if (axis > 2 || !std::isfinite(degrees))
+            if (axis > 2U || !std::isfinite(degrees))
                 throw std::invalid_argument("A rotation needs a valid axis and finite angle.");
             const auto basis = XMMatrixIdentity();
             return XMMatrixRotationNormal(basis . r[axis], XMConvertToRadians(degrees));
@@ -175,18 +175,18 @@ namespace tajs::scene
         {
         const auto & objects = document . objects;
         indices_ . reserve(objects . size());
-        for (std::size_t row = 0; row < objects . size(); ++row)
+        for (std::size_t row = 0U; row < objects . size(); ++row)
             {
             const auto id = objects[row] . id;
-            if (id != 0 && !indices_ . emplace(id, row) . second)
+            if (id != 0U && !indices_ . emplace(id, row) . second)
                 {
                 throw std::invalid_argument(std::format("Duplicate entity ID {}.", id));
                 }
             }
         std::vector <std::size_t> parents(objects . size(), root_node);
-        for (std::size_t row = 0; row < objects . size(); ++row)
+        for (std::size_t row = 0U; row < objects . size(); ++row)
             {
-            if (const auto parent = objects[row] . parent; parent != 0)
+            if (const auto parent = objects[row] . parent; parent != 0U)
                 {
                 const auto found = index(parent);
                 if (!found)
@@ -201,7 +201,7 @@ namespace tajs::scene
         enum class State : unsigned char { Pending, Visiting, Evaluated };
         std::vector <State>       states(objects . size(), State::Pending);
         std::vector <std::size_t> chain;
-        for (std::size_t row = 0; row < objects . size(); ++row)
+        for (std::size_t row = 0U; row < objects . size(); ++row)
             {
             auto cursor = row;
             while (cursor != root_node && states[cursor] == State::Pending)
@@ -263,7 +263,7 @@ namespace tajs::scene
             {
             return;
             }
-        for (auto cursor = parent; cursor != 0;)
+        for (auto cursor = parent; cursor != 0U;)
             {
             if (cursor == entity)
                 {
@@ -288,7 +288,7 @@ namespace tajs::scene
         const auto                                        parent  = document . objects[row] . parent;
         const auto                                        removed = local_transform(document . objects[row]);
         std::vector <std::pair <std::size_t, XMFLOAT4X4>> children;
-        for (std::size_t index = 0; index < document . objects . size(); ++index)
+        for (std::size_t index = 0U; index < document . objects . size(); ++index)
             {
             const auto & object = document . objects[index];
             if (object . parent == entity)
@@ -309,11 +309,11 @@ namespace tajs::scene
             }
         document . objects . erase(document . objects . begin() + static_cast <std::ptrdiff_t>(row));
         if (document . active_camera == entity)
-            document . active_camera = 0;
+            document . active_camera = 0U;
         if (document . active_environment == entity)
-            document . active_environment = 0;
+            document . active_environment = 0U;
         if (document . active_sun == entity)
-            document . active_sun = 0;
+            document . active_sun = 0U;
         }
 
     void set_world_position(LevelDocument & document, EntityId entity, XMFLOAT3 position)
@@ -341,19 +341,19 @@ namespace tajs::scene
             {
             return XMVectorGetX(XMVector3Dot(local . r[row], rotation . r[row]));
             };
-        return {degrees_from_rotation(rotation), {length(0), length(1), length(2)}};
+        return {degrees_from_rotation(rotation), {length(0U), length(1U), length(2U)}};
         }
 
     bool set_local_rotation_axis(LevelDocument & document, EntityId entity, unsigned axis, float degrees)
         {
-        if (axis > 2 || !std::isfinite(degrees))
+        if (axis > 2U || !std::isfinite(degrees))
             throw std::invalid_argument("Enter a finite angle in degrees.");
         const SceneTransforms transforms(document);
         const auto            row       = entity_index(transforms, entity);
         const auto            basis     = XMLoadFloat4x4(&document . objects[row] . local_basis);
         const auto            rotation  = orientation(basis);
         auto                  [x, y, z] = degrees_from_rotation(rotation);
-        auto &                angle     = axis == 0 ? x : axis == 1 ? y : z;
+        auto &                angle     = axis == 0U ? x : axis == 1U ? y : z;
         const auto            delta     = std::remainder(degrees - angle, 360.f);
         if (std::abs(delta) < 0.00001f)
             return false;
@@ -365,7 +365,7 @@ namespace tajs::scene
 
     bool set_local_scale_axis(LevelDocument & document, EntityId entity, unsigned axis, float scale)
         {
-        if (axis > 2 || !std::isfinite(scale) || scale == 0 || (axis < 2 && scale < 0))
+        if (axis > 2U || !std::isfinite(scale) || scale == 0.0f || (axis < 2U && scale < 0.0f))
             {
             throw std::invalid_argument("Scale must be nonzero. Use negative Z scale to mirror the entity.");
             }

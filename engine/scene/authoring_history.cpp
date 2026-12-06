@@ -122,7 +122,7 @@ namespace tajs::scene
         auto         staged    = entry . snapshot;
         const bool   switching = staged . level != current . level;
         const auto * other     = switching ? parked_level(staged . level) : nullptr;
-        if (switching && !other)
+        if (switching && other == nullptr)
             throw std::logic_error("The history entry needs a parked Level.");
         const auto & present               = switching ? other -> document : current . document;
         staged . document . next_entity_id = std::max(present . next_entity_id, staged . document . next_entity_id);
@@ -180,7 +180,7 @@ namespace tajs::scene
 
     void AuthoringHistory::finish_commit()
         {
-        constexpr std::size_t history_limit = 64;
+        constexpr std::size_t history_limit = 64U;
         if (undo_ . size() > history_limit)
             undo_ . pop_front();
         redo_ . clear();

@@ -94,19 +94,19 @@ namespace tajs::scene
                 case MaterialPropertyRange::NotNumeric:
                     return;
                 case MaterialPropertyRange::IndexOfRefraction:
-                    if (amount != 0 && amount < 1)
+                    if (amount != 0.0f && amount < 1.0f)
                         {
                         throw std::runtime_error("Index of refraction must be at least 1, or 0 for the glTF compatibility mode.");
                         }
                     return;
                 case MaterialPropertyRange::Nonnegative:
-                    if (amount < 0)
+                    if (amount < 0.0f)
                         {
                         throw std::runtime_error("This material factor must be nonnegative.");
                         }
                     return;
                 case MaterialPropertyRange::UnitInterval:
-                    if (amount < 0 || amount > 1)
+                    if (amount < 0.0f || amount > 1.0f)
                         {
                         throw std::runtime_error("This material factor must be between 0 and 1.");
                         }
@@ -118,7 +118,7 @@ namespace tajs::scene
             const bool allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
             for (float channel : {color . x, color . y, color . z})
                 {
-                if (!std::isfinite(channel) || channel < 0 || (!allow_hdr && channel > 1))
+                if (!std::isfinite(channel) || channel < 0.0f || (!allow_hdr && channel > 1.0f))
                     {
                     throw std::runtime_error(
                                              allow_hdr ?
@@ -139,7 +139,7 @@ namespace tajs::scene
                 }
             const auto texcoords  = mesh . texcoord_mask;
             const auto tangent_uv = mesh . tangent_texcoord;
-            if (binding . texcoord > 1 || !(texcoords & (1U << binding . texcoord)) ||
+            if (binding . texcoord > 1U || (texcoords & (1U << binding . texcoord)) == 0U ||
                 (property == MaterialProperty::NormalTexture && binding . texcoord != tangent_uv))
                 {
                 throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");

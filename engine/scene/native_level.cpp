@@ -21,7 +21,7 @@ namespace tajs::scene
         using DirectX::XMFLOAT3;
         using DirectX::XMFLOAT4X4;
 
-        constexpr unsigned         schema_version = 1;
+        constexpr unsigned         schema_version = 1U;
         constexpr std::string_view level_format   = "tajs-level";
 
         void require_object(const Json & value)
@@ -89,9 +89,9 @@ namespace tajs::scene
 
         XMFLOAT3 read_point(const Json & value)
             {
-            if (!value . is_array() || value . size() != 3)
+            if (!value . is_array() || value . size() != 3U)
                 throw std::invalid_argument("Expected three coordinates.");
-            return {read_number(value[0]), read_number(value[1]), read_number(value[2])};
+            return {read_number(value[0U]), read_number(value[1U]), read_number(value[2U])};
             }
 
         void read_point_field(const Json & object, std::string_view key, XMFLOAT3 & target)
@@ -120,14 +120,14 @@ namespace tajs::scene
             const auto value = object . find(key);
             if (value == object . end())
                 return;
-            if (!value -> is_array() || value -> size() != 3)
+            if (!value -> is_array() || value -> size() != 3U)
                 throw std::invalid_argument("Expected a three-row affine basis.");
-            for (unsigned row = 0; row < 3; ++row)
+            for (unsigned row = 0U; row < 3U; ++row)
                 {
                 const auto point = read_point((*value)[row]);
-                basis(row, 0)    = point . x;
-                basis(row, 1)    = point . y;
-                basis(row, 2)    = point . z;
+                basis(row, 0U)    = point . x;
+                basis(row, 1U)    = point . y;
+                basis(row, 2U)    = point . z;
                 }
             }
 
@@ -300,7 +300,7 @@ namespace tajs::scene
         Json write_entity(const SceneObject & entity)
             {
             Json value = {{"id", entity . id}, {"name", entity . name}, {"position", write_point(entity . position)}};
-            if (entity . parent)
+            if (entity . parent != 0U)
                 value["parent"] = entity . parent;
             write_basis(value, "basis", entity . local_basis);
             Json         components = Json::object();
@@ -368,7 +368,7 @@ namespace tajs::scene
             {
             const auto & schema = render_setting_schema();
             Json         value  = Json::object();
-            for (std::size_t index = 0; index < schema . size(); ++index)
+            for (std::size_t index = 0U; index < schema . size(); ++index)
                 {
                 if (!settings . fields . test(index))
                     continue;
@@ -436,11 +436,11 @@ namespace tajs::scene
                                          )
                     }
                     };
-            if (document . active_camera)
+            if (document . active_camera != 0U)
                 value["active_camera"] = document . active_camera;
-            if (document . active_sun)
+            if (document . active_sun != 0U)
                 value["active_sun"] = document . active_sun;
-            if (document . active_environment)
+            if (document . active_environment != 0U)
                 value["active_environment"] = document . active_environment;
             return value;
             }
@@ -517,7 +517,7 @@ namespace tajs::scene
                 throw std::invalid_argument("Expected a TajsEngine level document.");
                 }
             const auto revision = read_unsigned(level . at("revision"));
-            if (!revision)
+            if (revision == 0U)
                 throw std::invalid_argument("A native level needs a positive revision.");
             return {read_id(level . at("id")), level . at("name") . get <std::string>(), revision, {}, {}};
             }
@@ -545,7 +545,7 @@ namespace tajs::scene
         {
         validate_render_settings(values);
         const auto & schema = render_setting_schema();
-        for (std::size_t index = 0; index < schema . size(); ++index)
+        for (std::size_t index = 0U; index < schema . size(); ++index)
             {
             const bool changed = std::visit(
                                             [&](auto field)
@@ -562,7 +562,7 @@ namespace tajs::scene
 
     std::string encode_native_level(const NativeLevel & level)
         {
-        if (!level . id || !level . revision)
+        if (!level . id || level . revision == 0U)
             throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");
         validate_scene_metadata(level . document);
         const Json value = {

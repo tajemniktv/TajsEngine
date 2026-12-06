@@ -66,8 +66,8 @@ namespace tajs::scene
                       Group::Lighting,
                       &Settings::shadow_technique,
                       {},
-                      0,
-                      Settings::max_shadow_technique,
+                      0.0L,
+                      static_cast <long double>(Settings::max_shadow_technique),
                       true
                      ),
                 field(
@@ -161,8 +161,8 @@ namespace tajs::scene
                       Group::Reference,
                       &Settings::reference_samples,
                       {},
-                      1,
-                      Settings::max_reference_samples,
+                      1.0L,
+                      static_cast <long double>(Settings::max_reference_samples),
                       true
                      ),
                 field(
@@ -172,8 +172,8 @@ namespace tajs::scene
                       Group::Reference,
                       &Settings::reference_bounces,
                       {},
-                      1,
-                      Settings::max_reference_bounces
+                      1.0L,
+                      static_cast <long double>(Settings::max_reference_bounces)
                      ),
                 field(
                       "ray_ambient_occlusion",
@@ -240,13 +240,13 @@ namespace tajs::scene
             {
             constexpr std::string_view whitespace = " \t\r\n";
             const auto                 first      = text . find_first_not_of(whitespace);
-            return first == text . npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1);
+            return first == text . npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
             }
 
         void resolve_layer(EffectiveRenderSettings & settings, const RenderSettingsLayer & layer, RenderSettingScope scope)
             {
             settings . values = apply_render_settings_layer(settings . values, layer);
-            for (std::size_t i = 0; i < schema . size(); ++i)
+            for (std::size_t i = 0U; i < schema . size(); ++i)
                 {
                 if (layer . fields . test(i))
                     settings . scopes[i] = scope;
@@ -260,7 +260,7 @@ namespace tajs::scene
         {
         if (fields != other . fields)
             return false;
-        for (std::size_t i = 0; i < schema . size(); ++i)
+        for (std::size_t i = 0U; i < schema . size(); ++i)
             {
             if (fields . test(i) && render_setting_value(values, i) != render_setting_value(other . values, i))
                 return false;
@@ -281,7 +281,7 @@ namespace tajs::scene
 
     RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer & layer)
         {
-        for (std::size_t i = 0; i < schema . size(); ++i)
+        for (std::size_t i = 0U; i < schema . size(); ++i)
             {
             if (layer . fields . test(i))
                 std::visit([&](auto field) { base .* field = layer . values .* field; }, schema[i] . member);

@@ -29,11 +29,11 @@ namespace tajs::assets
         using scene::MaterialProperty;
         using scene::MaterialPropertyKind;
 
-        constexpr std::uint64_t                    schema_version          = 2;
-        constexpr std::uint64_t                    mesh_bulk_version       = 1;
+        constexpr std::uint64_t                    schema_version          = 2U;
+        constexpr std::uint64_t                    mesh_bulk_version       = 1U;
         constexpr std::size_t                      first_texture           = static_cast <std::size_t>(MaterialProperty::BaseColorTexture);
         const auto                                 all_material_properties = ~MaterialMask{};
-        constexpr std::array <std::string_view, 6> asset_kinds{
+        constexpr std::array <std::string_view, 6U> asset_kinds{
                 "static_mesh",
                 "material",
                 "material_instance",
@@ -41,12 +41,12 @@ namespace tajs::assets
                 "environment_texture",
                 "composition"
                 };
-        constexpr std::array <std::string_view, 2> composition_roles{"blueprint", "scene"};
-        constexpr std::array <std::string_view, 3> color_spaces{"automatic", "srgb", "linear"};
-        constexpr std::array <std::string_view, 5> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
-        constexpr std::array <std::string_view, 3> addresses{"repeat", "clamp", "mirror"};
-        constexpr std::array <std::string_view, 3> collisions{"none", "bounds", "mesh_triangles"};
-        constexpr std::array <std::string_view, 2> import_source_modes{"standalone", "managed"};
+        constexpr std::array <std::string_view, 2U> composition_roles{"blueprint", "scene"};
+        constexpr std::array <std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
+        constexpr std::array <std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
+        constexpr std::array <std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
+        constexpr std::array <std::string_view, 3U> collisions{"none", "bounds", "mesh_triangles"};
+        constexpr std::array <std::string_view, 2U> import_source_modes{"standalone", "managed"};
         constexpr std::string_view                 hex_digits = "0123456789abcdef";
 
         template <class Enum, std::size_t Count> Enum read_enum(const Json & value, const std::array <std::string_view, Count> & options)
@@ -115,7 +115,7 @@ namespace tajs::assets
 
         NativeAssetMetadata read_metadata(const Json & document)
             {
-            if (!read_unsigned(document . at("schema_version"), schema_version))
+            if (read_unsigned(document . at("schema_version"), schema_version) == 0U)
                 {
                 throw std::runtime_error("Unsupported native asset schema version.");
                 }
@@ -124,7 +124,7 @@ namespace tajs::assets
             metadata . kind     = read_enum <AssetKind>(document . at("kind"), asset_kinds);
             metadata . name     = document . at("name") . get <std::string>();
             metadata . revision = read_unsigned(document . at("revision"));
-            if (!metadata . revision || metadata . name . find_first_not_of(" \t") == metadata . name . npos ||
+            if (metadata . revision == 0U || metadata . name . find_first_not_of(" \t") == metadata . name . npos ||
                 metadata . name . find_first_of("\r\n/\\") != metadata . name . npos || metadata . name . find('\0') != metadata . name .
                 npos)
                 {
@@ -151,9 +151,9 @@ namespace tajs::assets
                             };
                     const auto is_hash = [](std::string_view value)
                         {
-                        return value . size() == 64 && value . find_first_not_of(hex_digits) == value . npos;
+                        return value . size() == 64U && value . find_first_not_of(hex_digits) == value . npos;
                         };
-                    if (!provenance . importer_version || provenance . importer . empty() || provenance . original_source . empty() ||
+                    if (provenance . importer_version == 0U || provenance . importer . empty() || provenance . original_source . empty() ||
                         (!provenance . fingerprint . empty() && !is_hash(provenance . fingerprint)) ||
                         (!provenance . imported_graph . empty() && !is_hash(provenance . imported_graph)))
                         {
@@ -170,11 +170,11 @@ namespace tajs::assets
                 {
                 if (const auto extent = payload -> find("extent"); extent != payload -> end())
                     {
-                    if (!extent -> is_array() || extent -> size() != 2)
+                    if (!extent -> is_array() || extent -> size() != 2U)
                         throw std::runtime_error("A texture extent needs width and height.");
-                    const auto width  = read_unsigned(extent -> at(0), 16'384);
-                    const auto height = read_unsigned(extent -> at(1), 16'384);
-                    if (!width || !height)
+                    const auto width  = read_unsigned(extent -> at(0U), 16'384U);
+                    const auto height = read_unsigned(extent -> at(1U), 16'384U);
+                    if (width == 0U || height == 0U)
                         throw std::runtime_error("A texture extent must be positive.");
                     metadata . texture_extent = {static_cast <unsigned>(width), static_cast <unsigned>(height)};
                     }
@@ -189,24 +189,24 @@ namespace tajs::assets
                 BCRYPT_ALG_HANDLE handle{};
                 Algorithm()
                     {
-                    if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0) < 0)
+                    if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0U) < 0)
                         handle = nullptr;
                     }
 
                 ~Algorithm()
                     {
                     if (handle)
-                        static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0));
+                        static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0U));
                     }
                 };
             static const Algorithm        sha256;
-            std::array <std::uint8_t, 32> hash{};
+            std::array <std::uint8_t, 32U> hash{};
             if (bytes . size() > (std::numeric_limits <ULONG>::max)())
                 throw std::length_error("Native asset bulk exceeds the supported size.");
-            if (!sha256 . handle || BCryptHash(
+            if (sha256 . handle == nullptr || BCryptHash(
                                                sha256 . handle,
                                                nullptr,
-                                               0,
+                                               0U,
                                                const_cast <PUCHAR>(bytes . data()),
                                                static_cast <ULONG>(bytes . size()),
                                                hash . data(),
@@ -216,11 +216,11 @@ namespace tajs::assets
                 throw std::runtime_error("Could not hash native asset bulk.");
                 }
             std::string result;
-            result . reserve(hash . size() * 2);
-            for (const auto byte : hash)
+            result . reserve(hash . size() * 2U);
+            for (const unsigned byte : hash)
                 {
-                result . push_back(hex_digits[byte >> 4]);
-                result . push_back(hex_digits[byte & 15]);
+                result . push_back(hex_digits[byte >> 4U]);
+                result . push_back(hex_digits[byte & 15U]);
                 }
             return result;
             }
@@ -230,7 +230,7 @@ namespace tajs::assets
             const auto result = GetFileAttributesW(path . c_str());
             if (result != INVALID_FILE_ATTRIBUTES)
                 {
-                if (result & FILE_ATTRIBUTE_REPARSE_POINT)
+                if ((result & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                     {
                     throw std::runtime_error("Native asset bulk cannot use a filesystem link or junction.");
                     }
@@ -248,7 +248,7 @@ namespace tajs::assets
 
         std::filesystem::path bulk_path(const std::filesystem::path & project_root, std::string_view hash, bool create_directory)
             {
-            if (project_root . empty() || hash . size() != 64 || hash . find_first_not_of(hex_digits) != hash . npos)
+            if (project_root . empty() || hash . size() != 64U || hash . find_first_not_of(hex_digits) != hash . npos)
                 {
                 throw std::runtime_error("Invalid native asset bulk location or digest.");
                 }
@@ -259,7 +259,7 @@ namespace tajs::assets
                 std::filesystem::create_directory(directory);
                 type = attributes(directory);
                 }
-            if (!type || !(*type & FILE_ATTRIBUTE_DIRECTORY))
+            if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) == 0U)
                 {
                 throw std::runtime_error("The project native asset bulk directory is missing or invalid.");
                 }
@@ -272,7 +272,7 @@ namespace tajs::assets
             const auto size = read_unsigned(reference . at("bytes"), (std::numeric_limits <ULONG>::max)());
             const auto path = bulk_path(project_root, hash, false);
             const auto type = attributes(path);
-            if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) || !size)
+            if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || size == 0U)
                 {
                 throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
                 }
@@ -295,7 +295,7 @@ namespace tajs::assets
             std::ifstream source(path, std::ios::binary | std::ios::ate);
             if (!source || source . tellg() != static_cast <std::streamoff>(bytes . size()) || !source . seekg(0))
                 return false;
-            std::array <std::uint8_t, 64 * 1024> buffer;
+            std::array <std::uint8_t, 64U * 1024U> buffer;
             while (!bytes . empty())
                 {
                 const auto count = (std::min)(bytes . size(), buffer . size());
@@ -315,7 +315,7 @@ namespace tajs::assets
             const auto path = bulk_path(project_root, hash, true);
             if (const auto type = attributes(path))
                 {
-                if ((*type & FILE_ATTRIBUTE_DIRECTORY) || !matching_bulk(path, bytes))
+                if ((*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || !matching_bulk(path, bytes))
                     {
                     throw std::runtime_error("Existing native asset bulk is damaged '" + hash + "'.");
                     }
@@ -354,7 +354,7 @@ namespace tajs::assets
                 return {};
             return {
                     read_id(serialized . at("texture")),
-                    static_cast <unsigned>(read_unsigned(serialized . at("texcoord"), 1)),
+                    static_cast <unsigned>(read_unsigned(serialized . at("texcoord"), 1U)),
                     read_enum <TextureAddress>(serialized . at("address_u"), addresses),
                     read_enum <TextureAddress>(serialized . at("address_v"), addresses)
                     };
@@ -363,7 +363,7 @@ namespace tajs::assets
         Json write_material(const MaterialAsset & asset, const MaterialMask & active, bool include_cleared_bindings)
             {
             auto result = Json::object();
-            for (std::size_t index = 0; index < scene::material_properties . size(); ++index)
+            for (std::size_t index = 0U; index < scene::material_properties . size(); ++index)
                 {
                 if (!active . test(index))
                     continue;
@@ -408,15 +408,15 @@ namespace tajs::assets
                         scene::material_detail::set_value(result . surface, property, read_number(value));
                         break;
                     case MaterialPropertyKind::Color:
-                        if (read_array(value) . size() != 3)
+                        if (read_array(value) . size() != 3U)
                             throw std::runtime_error("A native material color needs three values.");
                         scene::material_detail::set_value(
                                                           result . surface,
                                                           property,
                                                           DirectX::XMFLOAT3{
-                                                          read_number(value[0]),
-                                                          read_number(value[1]),
-                                                          read_number(value[2])
+                                                          read_number(value[0U]),
+                                                          read_number(value[1U]),
+                                                          read_number(value[2U])
                                                           }
                                                          );
                         break;
@@ -539,7 +539,7 @@ namespace tajs::assets
                     };
             if (asset . weld_vertices)
                 payload["geometry_settings"] = {{"weld_vertices", true}};
-            if (asset . collision_padding_m != 0)
+            if (asset . collision_padding_m != 0.0f)
                 payload["collision_settings"] = {{"bounds_padding_m", asset . collision_padding_m}};
             return payload;
             }
@@ -573,12 +573,12 @@ namespace tajs::assets
             auto             geometry = read_static_mesh_bulk(input, bytes . size());
             if (geometry . size() != section_data . size())
                 throw std::runtime_error("Native mesh geometry and section counts disagree.");
-            for (std::size_t index = 0; index < geometry . size(); ++index)
+            for (std::size_t index = 0U; index < geometry . size(); ++index)
                 {
                 const auto & section = section_data[index];
                 if (sections == payload . end())
                     {
-                    const auto slot = static_cast <unsigned>(read_unsigned(section, asset . slots . size() - 1));
+                    const auto slot = static_cast <unsigned>(read_unsigned(section, asset . slots . size() - 1U));
                     asset . primitives . push_back({std::move(geometry[index]), slot});
                     }
                 else
@@ -635,7 +635,7 @@ namespace tajs::assets
                     {
                     auto       encoded = load_bulk(root, payload . at("image"));
                     const auto extent  = metadata . texture_extent;
-                    if (extent . width)
+                    if (extent . width != 0U)
                         {
                         const auto actual = platform::texture_image_dimensions(encoded);
                         if (extent != TextureExtent{actual . width, actual . height})
@@ -748,7 +748,7 @@ namespace tajs::assets
 
     std::string encode_native_asset(const AssetRecord & record, const std::filesystem::path & project_root)
         {
-        if (!record . id || !record . has_payload() || !record . revision)
+        if (!record . id || !record . has_payload() || record . revision == 0U)
             throw std::invalid_argument("Invalid native asset record identity.");
         Json document{
                 {"schema_version", schema_version},

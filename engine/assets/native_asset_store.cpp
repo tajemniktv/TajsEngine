@@ -103,15 +103,15 @@ namespace tajs::assets
         bool reserved_filename(const fs::path & part)
             {
             const auto &   filename = part . native();
-            const fs::path stem(filename . substr(0, filename . find(L'.')));
+            const fs::path stem(filename . substr(0U, filename . find(L'.')));
             for (const auto reserved : {L"CON", L"PRN", L"AUX", L"NUL", L"CONIN$", L"CONOUT$"})
                 {
                 if (same_path(stem, reserved))
                     return true;
                 }
             const auto & name = stem . native();
-            return name . size() == 4 && std::wstring_view(L"123456789\u00b9\u00b2\u00b3") . contains(name . back()) &&
-                   (same_path(name . substr(0, 3), L"COM") || same_path(name . substr(0, 3), L"LPT"));
+            return name . size() == 4U && std::wstring_view(L"123456789\u00b9\u00b2\u00b3") . contains(name . back()) &&
+                   (same_path(name . substr(0U, 3U), L"COM") || same_path(name . substr(0U, 3U), L"LPT"));
             }
 
         void check_project_path_components(const fs::path & root, const fs::path & relative)
@@ -120,14 +120,14 @@ namespace tajs::assets
             for (const auto & part : relative)
                 {
                 const auto & name = part . native();
-                if (name . empty() || name . back() == L'.' || name . back() == L' ' ||
+                if (name . empty() || name . ends_with(L'.') || name . ends_with(L' ') ||
                     std::ranges::any_of(name, invalid_filename_character) || reserved_filename(part))
                     {
                     throw std::invalid_argument("Invalid project path component: " + path_text(part));
                     }
                 current                /= part;
                 const DWORD attributes = file_attributes(current);
-                if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT))
+                if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                     {
                     throw std::invalid_argument("Project authoring paths must not traverse links or junctions: " + path_text(current));
                     }
@@ -159,7 +159,7 @@ namespace tajs::assets
             {
             auto filename = utf8_path(name) . native();
             std::ranges::replace_if(filename, invalid_filename_character, L'_');
-            while (!filename . empty() && (filename . back() == L'.' || filename . back() == L' '))
+            while (filename . ends_with(L'.') || filename . ends_with(L' '))
                 filename . pop_back();
             if (filename . empty())
                 throw std::invalid_argument("The asset name must contain a valid filename character.");
@@ -198,7 +198,7 @@ namespace tajs::assets
                         }
                     const auto name = std::format(L"Global\\TajsEngineNativeAssets-{0:016x}", key);
                     handle_         = CreateMutexW(nullptr, FALSE, name . c_str());
-                    if (!handle_)
+                    if (handle_ == nullptr)
                         file_error("Open project authoring lock", root, GetLastError());
                     const DWORD acquired = WaitForSingleObject(handle_, INFINITE);
                     if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
@@ -254,7 +254,7 @@ namespace tajs::assets
 
         void move_file(const fs::path & from, const fs::path & to)
             {
-            if (!MoveFileExW(from . c_str(), to . c_str(), MOVEFILE_WRITE_THROUGH))
+            if (MoveFileExW(from . c_str(), to . c_str(), MOVEFILE_WRITE_THROUGH) == FALSE)
                 {
                 const std::error_code error(static_cast <int>(GetLastError()), std::system_category());
                 throw fs::filesystem_error("Move native project file", from, to, error);
@@ -331,10 +331,11 @@ namespace tajs::assets
                 return name . ends_with(L".tmp");
             if (!name . starts_with(L"old-") && !name . starts_with(L"new-"))
                 return false;
-            name . remove_prefix(4);
-            return !name . empty() && name . front() >= L'0' && name . front() <= L'9' &&
-                   std::ranges::all_of(name . substr(0, name . find(L'.')), [](wchar_t c) { return c >= L'0' && c <= L'9'; }) &&
-                   (name . find(L'.') == name . npos || name . ends_with(L".tmp"));
+            name . remove_prefix(4U);
+            const auto suffix = name . find(L'.');
+            const auto index  = name . substr(0U, suffix);
+            return !index . empty() && index . find_first_not_of(L"0123456789") == index . npos &&
+                   (suffix == name . npos || name . ends_with(L".tmp"));
             }
 
         void recover_transaction(const fs::path & root)
@@ -351,7 +352,7 @@ namespace tajs::assets
                 {
                 const DWORD attributes = file_attributes(entry . path());
                 const auto  name       = entry . path() . filename() . native();
-                if ((attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) ||
+                if ((attributes & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U ||
                     (name != L"journal" && name != L"committed" && !transaction_payload(name)))
                     {
                     throw std::runtime_error("Unexpected file in the native project recovery directory: " + path_text(entry . path()));
@@ -369,7 +370,7 @@ namespace tajs::assets
                     }
                 if (!backups . empty())
                     throw std::runtime_error("A native project transaction backup has no journal operation.");
-                for (std::size_t index = edits . size(); index-- > 0;)
+                for (std::size_t index = edits . size(); index-- > 0U;)
                     {
                     const auto & edit   = edits[index];
                     const auto   backup = staged_path(directory, L"old-", index);
@@ -416,7 +417,7 @@ namespace tajs::assets
                 std::ostringstream journal;
                 journal . exceptions(std::ios::badbit | std::ios::failbit);
                 journal << "tajs_native_transaction 1\n";
-                for (std::size_t index = 0; index < edits . size(); ++index)
+                for (std::size_t index = 0U; index < edits . size(); ++index)
                     {
                     const auto & edit        = edits[index];
                     const auto   previous    = edit . previous . empty() ? fs::path{} : *relative_to(edit . previous, root);
@@ -426,7 +427,7 @@ namespace tajs::assets
                         write_text(staged_path(directory, L"new-", index), edit . contents);
                     }
                 write_text(directory / L"journal", journal . str());
-                for (std::size_t index = 0; index < edits . size(); ++index)
+                for (std::size_t index = 0U; index < edits . size(); ++index)
                     {
                     const auto & edit = edits[index];
                     if (!edit . previous . empty())
@@ -458,7 +459,7 @@ namespace tajs::assets
             {
             if (revision == std::numeric_limits <std::uint64_t>::max())
                 throw std::overflow_error("Asset revision exhausted.");
-            return revision + 1;
+            return revision + 1U;
             }
         } // namespace
 
@@ -520,13 +521,13 @@ namespace tajs::assets
                 {
                 const auto & path       = walk -> path();
                 const auto   attributes = file_attributes(path);
-                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) ||
+                if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U ||
                     same_path(path, root_ / native_bulk_directory_name) || same_path(path, root_ / transaction_directory))
                     {
                     walk . disable_recursion_pending();
                     continue;
                     }
-                if ((attributes & FILE_ATTRIBUTE_DIRECTORY) || !same_path(path . extension(), L".tasset"))
+                if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || !same_path(path . extension(), L".tasset"))
                     continue;
                 try
                     {
@@ -548,7 +549,7 @@ namespace tajs::assets
         std::ranges::sort(entries, PathLess{}, &NativeAssetEntry::path);
         std::unordered_map <AssetId, std::size_t, AssetIdHash>           indices;
         std::unordered_map <AssetId, std::vector <AssetId>, AssetIdHash> incoming;
-        for (std::size_t i = 0; i < entries . size(); ++i)
+        for (std::size_t i = 0U; i < entries . size(); ++i)
             {
             const auto & entry             = entries[i];
             const auto   [position, added] = indices . emplace(entry . metadata . id, i);
@@ -729,7 +730,7 @@ namespace tajs::assets
         std::vector <AssetRecord>                 records;
         std::vector <AssetId>                     pending(roots . begin(), roots . end());
         std::unordered_set <AssetId, AssetIdHash> visited;
-        for (std::size_t i = 0; i < pending . size(); ++i)
+        for (std::size_t i = 0U; i < pending . size(); ++i)
             {
             const auto id = pending[i];
             if (!id || !visited . insert(id) . second)
@@ -818,7 +819,7 @@ namespace tajs::assets
         for (const auto & edit : assets)
             {
             auto record = edit . record;
-            if (!record . id || !record . revision || !record . has_payload())
+            if (!record . id || record . revision == 0U || !record . has_payload())
                 {
                 throw std::invalid_argument("A .tasset write requires a reusable asset, identity, and revision.");
                 }
@@ -879,7 +880,7 @@ namespace tajs::assets
                 }
             staged . push_back(std::move(record));
             files . push_back(
-                              {.previous = original ? original -> path : fs::path{}, .destination = std::move(destination), .contents = {}}
+                              {.previous = original != nullptr ? original -> path : fs::path{}, .destination = std::move(destination), .contents = {}}
                              );
             }
 
@@ -931,7 +932,7 @@ namespace tajs::assets
                     }
                 }
             };
-        for (std::size_t i = 0; i < staged . size(); ++i)
+        for (std::size_t i = 0U; i < staged . size(); ++i)
             {
             const auto & record = staged[i];
             if (const auto * composition = record . get <CompositionAsset>())
@@ -940,7 +941,7 @@ namespace tajs::assets
                 check_slots(graph . mesh_slots, files[i] . destination);
                 }
             const auto * original = find(record . id);
-            if (!original || record . kind() != AssetKind::StaticMesh)
+            if (original == nullptr || record . kind() != AssetKind::StaticMesh)
                 continue;
             for (const auto & slot : original -> metadata . mesh_slots)
                 {
@@ -1023,7 +1024,7 @@ namespace tajs::assets
         // Validate only the assets this operation changes and their relevant dependency graph.
         std::vector <AssetRecord>                 records;
         std::unordered_set <AssetId, AssetIdHash> visited;
-        for (std::size_t i = 0; i < validate . size(); ++i)
+        for (std::size_t i = 0U; i < validate . size(); ++i)
             {
             const auto id = validate[i];
             if (!visited . insert(id) . second)
@@ -1044,7 +1045,7 @@ namespace tajs::assets
 
         fs::create_directories(root_);
         // The codec writes immutable, content-addressed bulk before its referring descriptor.
-        for (std::size_t i = 0; i < staged . size(); ++i)
+        for (std::size_t i = 0U; i < staged . size(); ++i)
             files[i] . contents = encode_native_asset(staged[i], root_);
         publish_files(root_, files);
         scan();
@@ -1070,7 +1071,7 @@ namespace tajs::assets
         record . revision           = next_revision(expected_revision);
         const auto             path = entry . path . parent_path() / asset_filename(record . name);
         const NativeAssetWrite edit{std::move(record), expected_revision, path};
-        write_locked(std::span(&edit, 1), {});
+        write_locked(std::span(&edit, 1U), {});
         }
 
     void NativeAssetStore::move(AssetId id, std::uint64_t expected_revision, const fs::path & destination_folder)
@@ -1087,7 +1088,7 @@ namespace tajs::assets
         auto record       = decode_entry(entry);
         record . revision = next_revision(expected_revision);
         const NativeAssetWrite edit{std::move(record), expected_revision, path};
-        write_locked(std::span(&edit, 1), {});
+        write_locked(std::span(&edit, 1U), {});
         }
 
     AssetId NativeAssetStore::duplicate(AssetId id, std::uint64_t expected_revision, std::string name)
@@ -1103,11 +1104,11 @@ namespace tajs::assets
         record . source . clear();
         record . source_key . clear();
         record . import_provenance . reset();
-        record . revision           = 1;
+        record . revision           = 1U;
         const auto             copy = record . id;
         const auto             path = entry . path . parent_path() / asset_filename(record . name);
         const NativeAssetWrite edit{std::move(record), std::nullopt, path};
-        write_locked(std::span(&edit, 1), {});
+        write_locked(std::span(&edit, 1U), {});
         return copy;
         }
 
@@ -1118,6 +1119,6 @@ namespace tajs::assets
             )
         {
         const NativeAssetDelete edit{id, expected_revision};
-        write({}, {}, std::span(&edit, 1), check_external_references);
+        write({}, {}, std::span(&edit, 1U), check_external_references);
         }
     } // namespace tajs::assets

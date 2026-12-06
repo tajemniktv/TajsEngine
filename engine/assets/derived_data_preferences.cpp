@@ -18,7 +18,7 @@ namespace tajs::assets
         using Json = nlohmann::json;
 
         constexpr auto                           engine_scope = static_cast <core::SettingScopeMask>(core::SettingScope::Engine);
-        const std::array <DerivedDataSetting, 3> settings{
+        const std::array <DerivedDataSetting, 3U> settings{
                 {
                 {
                 {
@@ -50,7 +50,7 @@ namespace tajs::assets
                 engine_scope,
                 DerivedDataPreferences{} . budget_bytes,
                 "bytes",
-                core::SettingRange{1}
+                core::SettingRange{1.0L}
                 },
                 &DerivedDataPreferences::budget_bytes
                 }
@@ -72,7 +72,7 @@ namespace tajs::assets
             }
         } // namespace
 
-    const std::array <DerivedDataSetting, 3> & derived_data_setting_schema() { return settings; }
+    const std::array <DerivedDataSetting, 3U> & derived_data_setting_schema() { return settings; }
 
     core::SettingValue derived_data_setting_value(const DerivedDataPreferences & preferences, const DerivedDataSetting & setting)
         {

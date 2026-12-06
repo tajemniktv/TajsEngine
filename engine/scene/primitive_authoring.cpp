@@ -23,14 +23,14 @@ namespace tajs::scene
                                     name,
                                     [](unsigned char ch)
                                         {
-                                        return ch < 32 || std::string_view("<>:\"/\\|?*") . contains(static_cast <char>(ch));
+                                       return ch < 32U || std::string_view("<>:\"/\\|?*") . contains(static_cast <char>(ch));
                                         },
                                     '_'
                                    );
             const auto first = name . find_first_not_of(" .");
             if (first == name . npos)
                 return std::string(fallback);
-            return name . substr(first, name . find_last_not_of(" .") - first + 1);
+            return name . substr(first, name . find_last_not_of(" .") - first + 1U);
             }
 
         std::string available_name(const AssetDatabase & database, const std::filesystem::path & folder, std::string name)
@@ -52,7 +52,7 @@ namespace tajs::scene
                                           );
                 };
             const auto base = name;
-            for (unsigned copy = 2; exists(name); ++copy)
+            for (unsigned copy = 2U; exists(name); ++copy)
                 name = std::format("{} {}", base, copy);
             return name;
             }
@@ -60,7 +60,7 @@ namespace tajs::scene
         bool same_geometry(const MeshAsset & left, const MeshAsset & right)
             {
             static_assert(std::is_trivially_copyable_v <MeshVertex>);
-            static_assert(sizeof(MeshVertex) == sizeof(float) * 14);
+            static_assert(sizeof(MeshVertex) == sizeof(float) * 14U);
             const auto same_point = [](const DirectX::XMFLOAT3 & a, const DirectX::XMFLOAT3 & b)
                 {
                 return a . x == b . x && a . y == b . y && a . z == b . z;
@@ -82,7 +82,7 @@ namespace tajs::scene
                 (record . name != name && !record . name . starts_with(std::string(name) + ' ')))
                 continue;
             const auto * mesh = record . get <StaticMeshAsset>();
-            if (mesh -> primitives . size() != 1 || mesh -> slots . size() != 1 || mesh -> slots . front() . identifier() != surface_slot)
+            if (mesh -> primitives . size() != 1U || mesh -> slots . size() != 1U || mesh -> slots . front() . identifier() != surface_slot)
                 continue;
             const auto & primitive = mesh -> primitives . front();
             if (primitive . authored_outward_normals && primitive . cylindrical_bounds == column &&
@@ -104,7 +104,7 @@ namespace tajs::scene
             material = database . create(available_name(database, material_folder, "Default Surface"), MaterialAsset{}, material_folder);
         return database . create(
                                  available_name(database, primitive_folder, std::string(name)),
-                                 StaticMeshAsset{{{geometry, 0, true, column}}, {{"Surface", material, surface_slot, {}}}},
+                                 StaticMeshAsset{{{geometry, 0U, true, column}}, {{"Surface", material, surface_slot, {}}}},
                                  primitive_folder
                                 );
         }

@@ -31,7 +31,7 @@ namespace tajs::assets
             GUID guid{};
             if (FAILED(CoCreateGuid(&guid)))
                 throw std::runtime_error("Could not create an asset ID.");
-            AssetId id{(std::uint64_t(guid . Data1) << 32) | (std::uint64_t(guid . Data2) << 16) | guid . Data3, 0};
+            AssetId id{(std::uint64_t(guid . Data1) << 32) | (std::uint64_t(guid . Data2) << 16) | guid . Data3, 0U};
             for (const auto byte : guid . Data4)
                 id . low = (id . low << 8) | byte;
             return id;
@@ -106,8 +106,8 @@ namespace tajs::assets
 
         void check_mesh(const MeshAsset & mesh)
             {
-            if (mesh . vertices . empty() || mesh . indices . empty() || mesh . indices . size() % 3 != 0 ||
-                mesh . texcoord_mask > 3 || mesh . tangent_texcoord > 1 ||
+            if (mesh . vertices . empty() || mesh . indices . empty() || mesh . indices . size() % 3U != 0U ||
+                mesh . texcoord_mask > 3 || mesh . tangent_texcoord > 1U ||
                 !finite_vector(mesh . min) || !finite_vector(mesh . max) || mesh . min . x > mesh . max . x ||
                 mesh . min . y > mesh . max . y || mesh . min . z > mesh . max . z ||
                 std::ranges::any_of(mesh . indices, [&](const auto index) { return index >= mesh . vertices . size(); }) ||
@@ -131,7 +131,7 @@ namespace tajs::assets
         void check_material(const MaterialAsset & material, const MaterialMask & active)
             {
             SurfaceMaterial validated;
-            for (std::size_t i = 0; i < scene::material_property_count; ++i)
+            for (std::size_t i = 0U; i < scene::material_property_count; ++i)
                 {
                 const auto property = static_cast <MaterialProperty>(i);
                 if (i >= first_texture)
@@ -141,7 +141,7 @@ namespace tajs::assets
                         throw std::invalid_argument("Native materials must reference texture assets instead of embedding images.");
                         }
                     const auto & binding = material . textures[i - first_texture];
-                    if (active . test(i) && (binding . texcoord > 1 || binding . address_u > TextureAddress::Mirror ||
+                    if (active . test(i) && (binding . texcoord > 1U || binding . address_u > TextureAddress::Mirror ||
                                              binding . address_v > TextureAddress::Mirror))
                         {
                         throw std::invalid_argument("The material has an invalid texture binding.");
@@ -164,8 +164,8 @@ namespace tajs::assets
                                {
                                if (asset . primitives . empty() || asset . slots . empty() || asset . collision >
                                    SharedCollision::MeshTriangles ||
-                                   !std::isfinite(asset . collision_padding_m) || asset . collision_padding_m < 0 || asset .
-                                   collision_padding_m > 10'000)
+                                   !std::isfinite(asset . collision_padding_m) || asset . collision_padding_m < 0.0f || asset .
+                                   collision_padding_m > 10'000.0f)
                                    {
                                    throw std::invalid_argument("A static mesh must have primitives and material slots.");
                                    }
@@ -205,9 +205,9 @@ namespace tajs::assets
                                {
                                if (!asset . image || asset . image -> encoded . empty() || asset . color_space > TextureColorSpace::Linear
                                    ||
-                                   asset . compression > TextureCompression::BC7 || (asset . extent . width == 0) != (
-                                       asset . extent . height == 0) ||
-                                   asset . extent . width > 16'384 || asset . extent . height > 16'384)
+                                   asset . compression > TextureCompression::BC7 || (asset . extent . width == 0U) != (
+                                       asset . extent . height == 0U) ||
+                                   asset . extent . width > 16'384U || asset . extent . height > 16'384U)
                                    {
                                    throw std::invalid_argument("A texture needs an image and valid import options.");
                                    }
@@ -241,7 +241,7 @@ namespace tajs::assets
             {
             for (const auto id : record . dependencies())
                 {
-                if (!db . find(id))
+                if (db . find(id) == nullptr)
                     throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
                 }
             }
@@ -251,7 +251,7 @@ namespace tajs::assets
             const auto require_input = [&](AssetId id) -> AssetKind
                 {
                 const auto * target = db . find(id);
-                if (!target)
+                if (target == nullptr)
                     throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
                 return target -> kind();
                 };
@@ -268,13 +268,13 @@ namespace tajs::assets
                 }
             const auto check_textures = [&](const MaterialAsset & material, const MaterialMask & active)
                 {
-                for (std::size_t i = 0; i < material . textures . size(); ++i)
+                for (std::size_t i = 0U; i < material . textures . size(); ++i)
                     {
                     const auto target = material . textures[i] . texture;
                     if (!active . test(first_texture + i) || !target)
                         continue;
                     const auto * texture = db . find(target) -> get <Texture2DAsset>();
-                    if (!texture)
+                    if (texture == nullptr)
                         throw std::invalid_argument("A material binding must reference a 2D texture.");
                     if (texture -> compression == TextureCompression::BC5 && !normal_texture_slot(i))
                         {
@@ -296,7 +296,7 @@ namespace tajs::assets
                 {
                 const auto check_usage = [&](const MaterialAsset & material, const MaterialMask & active)
                     {
-                    for (std::size_t i = 0; i < material . textures . size(); ++i)
+                    for (std::size_t i = 0U; i < material . textures . size(); ++i)
                         {
                         if (active . test(first_texture + i) && material . textures[i] . texture == record . id && !normal_texture_slot(i))
                             {
@@ -337,7 +337,7 @@ namespace tajs::assets
 
         void check_metadata(const AssetRecord & record)
             {
-            if (!record . id || !record . has_payload() || !record . revision)
+            if (!record . id || !record . has_payload() || record . revision == 0U)
                 throw std::runtime_error("Invalid asset record identity.");
             check_text(record . name, "An asset needs a single-line name.");
             if (record . name . find_first_of("/\\") != record . name . npos)
@@ -354,7 +354,7 @@ namespace tajs::assets
                 }
             if (record . import_provenance && (record . source . empty() || record . source_key . empty() ||
                                                !record . import_provenance -> group || record . import_provenance -> importer . empty() ||
-                                               !record . import_provenance -> importer_version || record . import_provenance ->
+                                               record . import_provenance -> importer_version == 0U || record . import_provenance ->
                                                original_source . empty()))
                 {
                 throw std::invalid_argument("Import provenance requires a source, object key, importer and group.");
@@ -365,7 +365,7 @@ namespace tajs::assets
             {
             if (current == std::numeric_limits <std::uint64_t>::max())
                 throw std::overflow_error("Asset revision exhausted.");
-            return current + 1;
+            return current + 1U;
             }
         } // namespace
 
@@ -379,8 +379,8 @@ namespace tajs::assets
         return std::format(
                            "{:08x}-{:04x}-{:04x}-{:04x}-{:012x}",
                            id . high >> 32,
-                           (id . high >> 16) & 0xffff,
-                           id . high & 0xffff,
+                           (id . high >> 16) & 0xffffU,
+                           id . high & 0xffffU,
                            id . low >> 48,
                            id . low & 0xffffffffffffULL
                           );
@@ -388,17 +388,17 @@ namespace tajs::assets
 
     AssetId parse_asset_id(std::string_view text)
         {
-        std::array < char, 32 > digits{};
+        std::array < char, 32U > digits{};
         if (text . size() == digits . size())
             {
             std::ranges::copy(text, digits . begin());
             }
-        else if (text . size() == 36 && text[8] == '-' && text[13] == '-' && text[18] == '-' && text[23] == '-')
+        else if (text . size() == 36U && text[8U] == '-' && text[13U] == '-' && text[18U] == '-' && text[23U] == '-')
             {
             auto output = digits . begin();
-            for (std::size_t i = 0; i < text . size(); ++i)
+            for (std::size_t i = 0U; i < text . size(); ++i)
                 {
-                if (i != 8 && i != 13 && i != 18 && i != 23)
+                if (i != 8U && i != 13U && i != 18U && i != 23U)
                     *output++ = text[i];
                 }
             }
@@ -443,7 +443,7 @@ namespace tajs::assets
 
     std::string_view asset_kind_name(AssetKind kind)
         {
-        constexpr std::array <std::string_view, 6> names{
+        constexpr std::array <std::string_view, 6U> names{
                 "Static Mesh",
                 "Material",
                 "Material Instance",
@@ -534,7 +534,7 @@ namespace tajs::assets
         std::vector <AssetId> ids;
         const auto            textures = [&](const MaterialAsset & material, const MaterialMask & active)
             {
-            for (std::size_t i = 0; i < material . textures . size(); ++i)
+            for (std::size_t i = 0U; i < material . textures . size(); ++i)
                 {
                 if (active . test(first_texture + i))
                     ids . push_back(material . textures[i] . texture);
@@ -595,7 +595,7 @@ namespace tajs::assets
     void AssetDatabase::check_edit(const AssetRecord & record) const
         {
         check_metadata(record);
-        if (const auto * original = find(record . id); !original || !original -> shares_payload(record))
+        if (const auto * original = find(record . id); original == nullptr || !original -> shares_payload(record))
             {
             check_payload(*record . payload_data());
             check_dependencies(*this, record);
@@ -659,7 +659,7 @@ namespace tajs::assets
                 normalized_folder(std::move(folder)),
                 normalized_source(source),
                 std::move(source_key),
-                1,
+                1U,
                 std::make_shared <AssetPayload>(std::move(payload)),
                 {},
                 std::move(import_provenance)
@@ -723,7 +723,7 @@ namespace tajs::assets
         copy . source . clear();
         copy . source_key . clear();
         copy . import_provenance . reset();
-        copy . revision = 1;
+        copy . revision = 1U;
         check_edit(copy);
         const auto duplicate_id = copy . id;
         insert(std::move(copy));
@@ -749,7 +749,7 @@ namespace tajs::assets
             throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
         records_ . erase(records_ . begin() + static_cast <std::ptrdiff_t>(indices_ . at(id)));
         indices_ . erase(id);
-        for (std::size_t i = 0; i < records_ . size(); ++i)
+        for (std::size_t i = 0U; i < records_ . size(); ++i)
             indices_ . at(records_[i] . id) = i;
         }
 
@@ -849,13 +849,13 @@ namespace tajs::assets
             record = &require(instance -> parent);
             }
         const auto * material = record -> get <MaterialAsset>();
-        if (!material)
+        if (material == nullptr)
             throw std::invalid_argument("The asset is not a material.");
         auto effective = *material;
         for (auto layer = inheritance . rbegin(); layer != inheritance . rend(); ++layer)
             {
             const auto & instance = **layer;
-            for (std::size_t i = 0; i < scene::material_property_count; ++i)
+            for (std::size_t i = 0U; i < scene::material_property_count; ++i)
                 {
                 if (!instance . overridden . test(i))
                     continue;
@@ -882,7 +882,7 @@ namespace tajs::assets
         if (!binding . texture)
             return {};
         const auto * texture = require(binding . texture) . get <Texture2DAsset>();
-        if (!texture)
+        if (texture == nullptr)
             throw std::invalid_argument("Material texture is not a 2D texture asset.");
         return {
                 texture -> image,
@@ -898,7 +898,7 @@ namespace tajs::assets
     SurfaceMaterial AssetDatabase::resolve_material(AssetId id) const
         {
         auto material = resolve_authored_material(id);
-        for (std::size_t i = 0; i < material . textures . size(); ++i)
+        for (std::size_t i = 0U; i < material . textures . size(); ++i)
             {
             auto binding = resolve_texture_binding(material . textures[i]);
             if (binding . compression == TextureCompression::BC5 && !normal_texture_slot(i))
@@ -940,7 +940,7 @@ namespace tajs::assets
 
                 void raw(const void * data, std::size_t size)
                     {
-                    if (size && !stream_ . write(static_cast <const char *>(data), static_cast <std::streamsize>(size)))
+                    if (size != 0U && !stream_ . write(static_cast <const char *>(data), static_cast <std::streamsize>(size)))
                         {
                         throw std::runtime_error("Could not write the static mesh bulk data.");
                         }
@@ -949,9 +949,9 @@ namespace tajs::assets
                 template <std::unsigned_integral T> void integer(T value)
                     {
                     std::array <std::uint8_t, sizeof(T)> bytes{};
-                    for (std::size_t i = 0; i < bytes . size(); ++i)
+                    for (std::size_t i = 0U; i < bytes . size(); ++i)
                         {
-                        bytes[i] = static_cast <std::uint8_t>(std::uint64_t(value) >> (i * 8));
+                        bytes[i] = static_cast <std::uint8_t>(std::uint64_t(value) >> (i * 8U));
                         }
                     raw(bytes . data(), bytes . size());
                     }
@@ -963,7 +963,7 @@ namespace tajs::assets
                     integer(static_cast <std::uint32_t>(value));
                     }
 
-                void boolean(bool value) { integer <std::uint8_t>(value ? 1 : 0); }
+                void boolean(bool value) { integer(value ? std::uint8_t{1U} : std::uint8_t{0U}); }
                 void number(float value) { integer(std::bit_cast <std::uint32_t>(value)); }
 
                 void text(std::string_view value)
@@ -994,7 +994,7 @@ namespace tajs::assets
 
                 void raw(void * data, std::size_t size)
                     {
-                    if (size > remaining_ || (size && !stream_ . read(static_cast <char *>(data), static_cast <std::streamsize>(size))))
+                    if (size > remaining_ || (size != 0U && !stream_ . read(static_cast <char *>(data), static_cast <std::streamsize>(size))))
                         {
                         throw std::runtime_error("The static mesh bulk data is truncated.");
                         }
@@ -1005,9 +1005,9 @@ namespace tajs::assets
                     {
                     std::array <std::uint8_t, sizeof(T)> bytes{};
                     raw(bytes . data(), bytes . size());
-                    std::uint64_t value = 0;
-                    for (std::size_t i = 0; i < bytes . size(); ++i)
-                        value |= std::uint64_t(bytes[i]) << (i * 8);
+                    std::uint64_t value = 0U;
+                    for (std::size_t i = 0U; i < bytes . size(); ++i)
+                        value |= std::uint64_t(bytes[i]) << (i * 8U);
                     return static_cast <T>(value);
                     }
 
@@ -1022,16 +1022,16 @@ namespace tajs::assets
                 bool boolean()
                     {
                     const auto value = integer <std::uint8_t>();
-                    if (value > 1)
+                    if (value > 1U)
                         throw std::runtime_error("Invalid native asset boolean.");
-                    return value == 1;
+                    return value == 1U;
                     }
 
                 float number() { return std::bit_cast <float>(integer <std::uint32_t>()); }
 
                 std::string text()
                     {
-                    std::string value(count(1), '\0');
+                    std::string value(count(1U), '\0');
                     raw(value . data(), value . size());
                     return value;
                     }
@@ -1048,7 +1048,7 @@ namespace tajs::assets
                     return result;
                     }
 
-                bool at_end() const { return remaining_ == 0; }
+                bool at_end() const { return remaining_ == 0U; }
 
             private:
                 std::istream & stream_;
@@ -1088,7 +1088,7 @@ namespace tajs::assets
             mesh -> tangent_texcoord       = in . integer <std::uint8_t>();
             mesh -> min                    = in . vector <DirectX::XMFLOAT3>();
             mesh -> max                    = in . vector <DirectX::XMFLOAT3>();
-            mesh -> vertices . resize(in . count(14 * sizeof(float)));
+            mesh -> vertices . resize(in . count(14U * sizeof(float)));
             for (auto & vertex : mesh -> vertices)
                 {
                 vertex = {
@@ -1099,7 +1099,7 @@ namespace tajs::assets
                         in . vector <DirectX::XMFLOAT2>()
                         };
                 }
-            mesh -> indices . resize(in . count(4));
+            mesh -> indices . resize(in . count(4U));
             for (auto & index : mesh -> indices)
                 index = in . integer <std::uint32_t>();
             return mesh;
@@ -1122,7 +1122,7 @@ namespace tajs::assets
     std::vector <std::shared_ptr <const MeshAsset>> read_static_mesh_bulk(std::istream & input, std::uint64_t size)
         {
         AssetReader                                     reader(input, size);
-        std::vector <std::shared_ptr <const MeshAsset>> meshes(reader . count(43));
+        std::vector <std::shared_ptr <const MeshAsset>> meshes(reader . count(43U));
         for (auto & mesh : meshes)
             {
             mesh = read_mesh_geometry(reader);

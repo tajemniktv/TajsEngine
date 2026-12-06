@@ -45,23 +45,23 @@ namespace tajs::scene
                 }
             const auto & [red, green, blue] = light . color;
             const float  intensity          = light . intensity;
-            if (!std::isfinite(intensity) || intensity < 0)
+            if (!std::isfinite(intensity) || intensity < 0.0f)
                 {
                 throw std::runtime_error("Directional light illuminance must be finite and nonnegative.");
                 }
             for (const auto channel : {red, green, blue})
                 {
-                if (!std::isfinite(channel) || channel < 0)
+                if (!std::isfinite(channel) || channel < 0.0f)
                     {
                     throw std::runtime_error("Directional light RGB must be finite and nonnegative.");
                     }
                 }
             const float luminance = rec709_luminance(light . color);
-            if (intensity > 0 && luminance == 0)
+            if (intensity > 0.0f && luminance == 0.0f)
                 {
                 throw std::runtime_error("A directional light needs a nonzero color at positive illuminance.");
                 }
-            if (luminance > 0 && static_cast <double>(std::max({red, green, blue})) / luminance * intensity >
+            if (luminance > 0.0f && static_cast <double>(std::max({red, green, blue})) / luminance * intensity >
                 std::numeric_limits <float>::max())
                 {
                 throw std::runtime_error("Directional light radiance exceeds the supported float range.");
@@ -72,12 +72,12 @@ namespace tajs::scene
     DirectX::XMVECTOR Camera::forward() const
         {
         const float horizontal = std::cos(pitch);
-        return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0);
+        return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0.0f);
         }
 
     DirectX::XMMATRIX Camera::view() const
         {
-        return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0, 1, 0, 0));
+        return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
         }
 
     DirectX::XMMATRIX Camera::projection(float aspect) const
@@ -88,29 +88,29 @@ namespace tajs::scene
         const float depth  = far_distance_m / (far_distance_m - near_distance_m);
         return XMMatrixSet(
                            height / aspect,
-                           0,
-                           0,
-                           0,
-                           0,
+                           0.0f,
+                           0.0f,
+                           0.0f,
+                           0.0f,
                            height,
-                           0,
-                           0,
-                           0,
-                           0,
+                           0.0f,
+                           0.0f,
+                           0.0f,
+                           0.0f,
                            depth,
-                           1,
-                           0,
-                           0,
+                           1.0f,
+                           0.0f,
+                           0.0f,
                            -near_distance_m * depth,
-                           0
+                           0.0f
                           );
         }
 
     void Camera::move(float forward_distance, float right_distance, float up_distance)
         {
-        const auto right  = XMVectorSet(std::cos(yaw), 0, -std::sin(yaw), 0);
+        const auto right  = XMVectorSet(std::cos(yaw), 0.0f, -std::sin(yaw), 0.0f);
         const auto offset = forward() * forward_distance + right * right_distance +
-                            XMVectorSet(0, up_distance, 0, 0);
+                            XMVectorSet(0.0f, up_distance, 0.0f, 0.0f);
         XMStoreFloat3(&position, XMLoadFloat3(&position) + offset);
         }
 
@@ -122,7 +122,7 @@ namespace tajs::scene
 
     EntityId allocate_entity_id(LevelDocument & document)
         {
-        if (document . next_entity_id == 0 || document . next_entity_id == exhausted_entity_id)
+        if (document . next_entity_id == 0U || document . next_entity_id == exhausted_entity_id)
             {
             throw std::runtime_error("The scene has exhausted its entity IDs.");
             }
@@ -136,7 +136,7 @@ namespace tajs::scene
             {
             throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
             }
-        if (!std::isfinite(camera . vertical_fov_degrees) || camera . vertical_fov_degrees <= 1 || camera . vertical_fov_degrees >= 179)
+        if (!std::isfinite(camera . vertical_fov_degrees) || camera . vertical_fov_degrees <= 1.0f || camera . vertical_fov_degrees >= 179.0f)
             {
             throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
             }
@@ -159,12 +159,12 @@ namespace tajs::scene
         const auto & [red, green, blue] = light . color;
         for (const auto channel : {red, green, blue})
             {
-            if (!std::isfinite(channel) || channel < 0 || channel > 1)
+            if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
                 {
                 throw std::runtime_error("Local light RGB must be between 0 and 1.");
                 }
             }
-        if (!std::isfinite(light . intensity) || light . intensity < 0 || !std::isfinite(light . range) || light . range <= 0)
+        if (!std::isfinite(light . intensity) || light . intensity < 0.0f || !std::isfinite(light . range) || light . range <= 0.0f)
             {
             throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
             }
@@ -174,7 +174,7 @@ namespace tajs::scene
                 {
                 throw std::runtime_error("The spotlight needs a finite, nonzero direction.");
                 }
-            if (!(light . inner_degrees >= 0 && light . inner_degrees < light . outer_degrees && light . outer_degrees < 90))
+            if (!(light . inner_degrees >= 0.0f && light . inner_degrees < light . outer_degrees && light . outer_degrees < 90.0f))
                 {
                 throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
                 }
@@ -183,7 +183,7 @@ namespace tajs::scene
 
     void validate_environment(const Environment & environment)
         {
-        if (!std::isfinite(environment . strength) || environment . strength < 0)
+        if (!std::isfinite(environment . strength) || environment . strength < 0.0f)
             {
             throw std::runtime_error("Environment strength must be finite and nonnegative.");
             }
@@ -233,12 +233,12 @@ namespace tajs::scene
         std::unordered_set <EntityId> ids;
         for (const auto & object : document . objects)
             {
-            if (!object . id || object . id >= document . next_entity_id || !ids . insert(object . id) . second)
+            if (object . id == 0U || object . id >= document . next_entity_id || !ids . insert(object . id) . second)
                 {
                 throw std::runtime_error("Entity IDs must be unique, positive, and less than the next entity ID.");
                 }
             }
-        if (document . next_entity_id == 0)
+        if (document . next_entity_id == 0U)
             {
             throw std::runtime_error("Expected a positive next entity ID.");
             }

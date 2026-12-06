@@ -67,14 +67,14 @@ namespace tajs::assets
 
         std::string decoded_json_string(const char * value)
             {
-            if (!value)
+            if (value == nullptr)
                 {
                 return {};
                 }
             std::u8string          result;
             const std::string_view source(value);
             result . reserve(source . size());
-            for (std::size_t index = 0; index < source . size(); ++index)
+            for (std::size_t index = 0U; index < source . size(); ++index)
                 {
                 if (source[index] != '\\')
                     {
@@ -95,24 +95,24 @@ namespace tajs::assets
                     }
                 const auto read_code_unit = [&]
                     {
-                    if (source[index] != 'u' || source . size() - index <= 4)
+                    if (source[index] != 'u' || source . size() - index <= 4U)
                         {
                         throw std::runtime_error("A glTF JSON string contains an invalid escape.");
                         }
-                    unsigned code_unit = 0;
-                    for (unsigned hex = 0; hex < 4; ++hex)
+                    unsigned code_unit = 0U;
+                    for (unsigned hex = 0U; hex < 4U; ++hex)
                         {
                         const int digit = hex_digit(source[++index]);
                         if (digit < 0)
                             {
                             throw std::runtime_error("A glTF JSON string contains an invalid Unicode escape.");
                             }
-                        code_unit = code_unit * 16 + static_cast <unsigned>(digit);
+                        code_unit = code_unit * 16U + static_cast <unsigned>(digit);
                         }
                     return code_unit;
                     };
                 unsigned code_point = read_code_unit();
-                if (code_point >= 0xd800 && code_point <= 0xdbff)
+                if (code_point >= 0xd800U && code_point <= 0xdbffU)
                     {
                     if (source . size() - index <= 2 || source[index + 1] != '\\')
                         {
@@ -120,28 +120,28 @@ namespace tajs::assets
                         }
                     index += 2;
                     const auto tail = read_code_unit();
-                    if (tail < 0xdc00 || tail > 0xdfff)
+                    if (tail < 0xdc00U || tail > 0xdfffU)
                         {
                         throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
                         }
-                    code_point = 0x10000 + ((code_point - 0xd800) << 10) + tail - 0xdc00;
+                    code_point = 0x10000U + ((code_point - 0xd800U) << 10) + tail - 0xdc00U;
                     }
-                else if (code_point >= 0xdc00 && code_point <= 0xdfff)
+                else if (code_point >= 0xdc00U && code_point <= 0xdfffU)
                     {
                     throw std::runtime_error("A glTF JSON string contains an unpaired surrogate.");
                     }
-                if (code_point <= 0x7f)
+                if (code_point <= 0x7fU)
                     {
                     result . push_back(static_cast <char8_t>(code_point));
                     }
                 else
                     {
-                    const unsigned tail_bytes = code_point <= 0x7ff ? 1 : code_point <= 0xffff ? 2 : 3;
-                    const unsigned leading    = tail_bytes == 1 ? 0xc0 : tail_bytes == 2 ? 0xe0 : 0xf0;
-                    result . push_back(static_cast <char8_t>(leading | (code_point >> (tail_bytes * 6))));
-                    for (unsigned tail = tail_bytes; tail > 0; --tail)
+                    const unsigned tail_bytes = code_point <= 0x7ffU ? 1U : code_point <= 0xffffU ? 2U : 3U;
+                    const unsigned leading    = tail_bytes == 1U ? 0xc0U : tail_bytes == 2U ? 0xe0U : 0xf0U;
+                    result . push_back(static_cast <char8_t>(leading | (code_point >> (tail_bytes * 6U))));
+                    for (unsigned tail = tail_bytes; tail > 0U; --tail)
                         {
-                        result . push_back(static_cast <char8_t>(0x80 | ((code_point >> ((tail - 1) * 6)) & 0x3f)));
+                        result . push_back(static_cast <char8_t>(0x80U | ((code_point >> ((tail - 1U) * 6U)) & 0x3fU)));
                         }
                     }
                 }
@@ -152,23 +152,23 @@ namespace tajs::assets
             {
             std::string decoded;
             decoded . reserve(uri . size());
-            for (std::size_t index = 0; index < uri . size(); ++index)
+            for (std::size_t index = 0U; index < uri . size(); ++index)
                 {
                 char character = uri[index];
                 if (character == '%')
                     {
-                    if (uri . size() - index < 3)
+                    if (uri . size() - index < 3U)
                         {
                         throw std::runtime_error("A glTF URI has an incomplete escape.");
                         }
-                    const int high = hex_digit(uri[index + 1]);
-                    const int low  = hex_digit(uri[index + 2]);
+                    const int high = hex_digit(uri[index + 1U]);
+                    const int low  = hex_digit(uri[index + 2U]);
                     if (high < 0 || low < 0)
                         {
                         throw std::runtime_error("A glTF URI has an invalid escape.");
                         }
                     character = static_cast <char>(high * 16 + low);
-                    index     += 2;
+                    index     += 2U;
                     }
                 else if (character == '?' || character == '#')
                     {
@@ -192,34 +192,34 @@ namespace tajs::assets
             {
             constexpr std::string_view alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
             const auto                 comma    = uri . find(',');
-            if (comma == std::string_view::npos || !uri . substr(0, comma) . ends_with(";base64"))
+            if (comma == std::string_view::npos || !uri . substr(0U, comma) . ends_with(";base64"))
                 {
                 throw std::runtime_error("Expected a base64 glTF data URI.");
                 }
-            auto       encoded    = uri . substr(comma + 1);
+            auto       encoded    = uri . substr(comma + 1U);
             const auto coded_size = encoded . size();
             if (const auto padding = encoded . find('='); padding != std::string_view::npos)
                 {
                 const auto suffix = encoded . substr(padding);
-                if (coded_size % 4 != 0 || (suffix != "=" && suffix != "=="))
+                if (coded_size % 4U != 0U || (suffix != "=" && suffix != "=="))
                     {
                     throw std::runtime_error("Malformed base64 padding in a glTF data URI.");
                     }
-                encoded = encoded . substr(0, padding);
+                encoded = encoded . substr(0U, padding);
                 }
-            if (encoded . size() % 4 == 1)
+            if (encoded . size() % 4U == 1U)
                 {
                 throw std::runtime_error("Malformed base64 length in a glTF data URI.");
                 }
-            const auto decoded_size = encoded . size() / 4 * 3 + encoded . size() % 4 * 3 / 4;
+            const auto decoded_size = encoded . size() / 4U * 3U + encoded . size() % 4U * 3U / 4U;
             if (decoded_size > limit)
                 {
                 throw std::runtime_error("A glTF data URI exceeds the importer payload limit.");
                 }
             Bytes decoded;
             decoded . reserve(decoded_size);
-            unsigned bits  = 0;
-            unsigned value = 0;
+            unsigned bits  = 0U;
+            unsigned value = 0U;
             for (const char character : encoded)
                 {
                 const auto digit = alphabet . find(character);
@@ -228,10 +228,10 @@ namespace tajs::assets
                     throw std::runtime_error("Malformed base64 in a glTF data URI.");
                     }
                 value = (value << 6) | static_cast <unsigned>(digit);
-                bits  += 6;
-                if (bits >= 8)
+                bits  += 6U;
+                if (bits >= 8U)
                     {
-                    bits -= 8;
+                    bits -= 8U;
                     decoded . push_back(static_cast <std::uint8_t>(value >> bits));
                     }
                 }
@@ -296,10 +296,10 @@ namespace tajs::assets
         void load_buffers(cgltf_data & data, SourcePayload & payload, std::vector <Bytes> & buffers)
             {
             buffers . resize(data . buffers_count);
-            for (std::size_t index = 0; index < data . buffers_count; ++index)
+            for (std::size_t index = 0U; index < data . buffers_count; ++index)
                 {
                 auto & buffer = data . buffers[index];
-                if (buffer . size == 0)
+                if (buffer . size == 0U)
                     {
                     throw std::runtime_error("A glTF buffer has zero length.");
                     }
@@ -312,7 +312,7 @@ namespace tajs::assets
                         }
                     buffer . data = buffers[index] . data();
                     }
-                else if (index == 0 && data . bin && data . bin_size >= buffer . size)
+                else if (index == 0U && data . bin && data . bin_size >= buffer . size)
                     {
                     buffer . data = const_cast <void *>(data . bin);
                     }
@@ -332,10 +332,10 @@ namespace tajs::assets
                 std::size_t               component
                 )
             {
-            const bool aligned = component && offset % component == 0 && view . offset % component == 0 &&
-                                 stride % component == 0;
-            if (!aligned || !count || offset > view . size || element > view . size - offset || stride < element ||
-                count - 1 > (view . size - offset - element) / stride)
+            const bool aligned = component != 0U && offset % component == 0U && view . offset % component == 0U &&
+                                 stride % component == 0U;
+            if (!aligned || count == 0U || offset > view . size || element > view . size - offset || stride < element ||
+                count - 1U > (view . size - offset - element) / stride)
                 {
                 throw std::runtime_error("A glTF accessor is misaligned or exceeds its buffer view.");
                 }
@@ -345,11 +345,11 @@ namespace tajs::assets
             {
             for (const auto & view : std::span(data . buffer_views, data . buffer_views_count))
                 {
-                if (view . has_meshopt_compression)
+                if (view . has_meshopt_compression != 0)
                     {
                     throw std::runtime_error("EXT_meshopt_compression is unsupported.");
                     }
-                if (!view . buffer || view . offset > view . buffer -> size || view . size > view . buffer -> size - view . offset)
+                if (view . buffer == nullptr || view . offset > view . buffer -> size || view . size > view . buffer -> size - view . offset)
                     {
                     throw std::runtime_error("A glTF buffer view exceeds its buffer.");
                     }
@@ -358,8 +358,8 @@ namespace tajs::assets
                 {
                 const auto size      = cgltf_calc_size(accessor . type, accessor . component_type);
                 const auto component = cgltf_component_size(accessor . component_type);
-                if (accessor . type == cgltf_type_invalid || !size || !component || !accessor . count ||
-                    accessor . count > max_indices || (accessor . normalized && accessor . component_type == cgltf_component_type_r_32f))
+                if (accessor . type == cgltf_type_invalid || size == 0U || component == 0U || accessor . count == 0U ||
+                    accessor . count > max_indices || (accessor . normalized != 0 && accessor . component_type == cgltf_component_type_r_32f))
                     {
                     throw std::runtime_error("A glTF accessor has invalid element storage.");
                     }
@@ -367,11 +367,11 @@ namespace tajs::assets
                     {
                     check_span(*accessor . buffer_view, accessor . offset, accessor . stride, accessor . count, size, component);
                     }
-                if (accessor . is_sparse)
+                if (accessor . is_sparse != 0)
                     {
                     const auto & sparse     = accessor . sparse;
                     const auto   index_size = cgltf_component_size(sparse . indices_component_type);
-                    if (!sparse . indices_buffer_view || !sparse . values_buffer_view || sparse . count > accessor . count)
+                    if (sparse . indices_buffer_view == nullptr || sparse . values_buffer_view == nullptr || sparse . count > accessor . count)
                         {
                         throw std::runtime_error("Invalid glTF sparse accessor.");
                         }
@@ -418,7 +418,7 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Could not decode glTF indices.");
                 }
-            if (accessor . is_sparse)
+            if (accessor . is_sparse != 0)
                 {
                 const auto & sparse          = accessor . sparse;
                 const auto   offset_accessor = view_accessor(
@@ -439,9 +439,9 @@ namespace tajs::assets
                                                          );
                 const auto offsets = read_indices(offset_accessor);
                 const auto values  = read_indices(value_accessor);
-                for (std::size_t index = 0; index < offsets . size(); ++index)
+                for (std::size_t index = 0U; index < offsets . size(); ++index)
                     {
-                    if (offsets[index] >= indices . size() || (index && offsets[index] <= offsets[index - 1]))
+                    if (offsets[index] >= indices . size() || (index != 0U && offsets[index] <= offsets[index - 1U]))
                         {
                         throw std::runtime_error("Invalid glTF sparse accessor offsets.");
                         }
@@ -465,7 +465,7 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Could not decode a glTF vertex attribute.");
                 }
-            if (accessor . is_sparse)
+            if (accessor . is_sparse != 0)
                 {
                 const auto & sparse          = accessor . sparse;
                 const auto   offset_accessor = view_accessor(
@@ -486,9 +486,9 @@ namespace tajs::assets
                                                          );
                 const auto offsets      = read_indices(offset_accessor);
                 const auto replacements = read_attribute(value_accessor, type, sparse . count);
-                for (std::size_t index = 0; index < offsets . size(); ++index)
+                for (std::size_t index = 0U; index < offsets . size(); ++index)
                     {
-                    if (offsets[index] >= count || (index && offsets[index] <= offsets[index - 1]))
+                    if (offsets[index] >= count || (index != 0U && offsets[index] <= offsets[index - 1U]))
                         {
                         throw std::runtime_error("Invalid glTF sparse accessor offsets.");
                         }
@@ -530,11 +530,11 @@ namespace tajs::assets
                 SurfaceMaterial read(const cgltf_material * source)
                     {
                     SurfaceMaterial material;
-                    material . base_color   = {1, 1, 1};
-                    material . roughness    = 1;
-                    material . metallic     = 1;
+                    material . base_color   = {1.0f, 1.0f, 1.0f};
+                    material . roughness    = 1.0f;
+                    material . metallic     = 1.0f;
                     material . double_sided = false;
-                    if (!source)
+                    if (source == nullptr)
                         {
                         return material;
                         }
@@ -542,7 +542,7 @@ namespace tajs::assets
                         {
                         throw std::runtime_error("glTF alpha BLEND materials are unsupported.");
                         }
-                    if (source -> has_pbr_specular_glossiness)
+                    if (source -> has_pbr_specular_glossiness != 0)
                         {
                         throw std::runtime_error("The archived glTF specular-glossiness material workflow is unsupported.");
                         }
@@ -552,12 +552,14 @@ namespace tajs::assets
                     material . roughness          = pbr . roughness_factor;
                     material . metallic           = pbr . metallic_factor;
                     material . double_sided       = source -> double_sided != 0;
-                    material . alpha_cutoff       = source -> alpha_mode == cgltf_alpha_mode_mask ? source -> alpha_cutoff : 0;
-                    material . normal_scale       = source -> normal_texture . texture ? source -> normal_texture . scale : 1;
-                    material . occlusion_strength = source -> occlusion_texture . texture ? source -> occlusion_texture . scale : 1;
+                    material . alpha_cutoff       = source -> alpha_mode == cgltf_alpha_mode_mask ? source -> alpha_cutoff : 0.0f;
+                    material . normal_scale       = source -> normal_texture . texture != nullptr ? source -> normal_texture . scale : 1.0f;
+                    material . occlusion_strength = source -> occlusion_texture . texture != nullptr ?
+                            source -> occlusion_texture . scale : 1.0f;
                     material . unlit              = source -> unlit != 0;
-                    const float strength          = source -> has_emissive_strength ? source -> emissive_strength . emissive_strength : 1;
-                    if (!std::isfinite(strength) || strength < 0)
+                    const float strength          = source -> has_emissive_strength != 0 ?
+                            source -> emissive_strength . emissive_strength : 1.0f;
+                    if (!std::isfinite(strength) || strength < 0.0f)
                         {
                         throw std::runtime_error("A glTF emissive strength must be finite and nonnegative.");
                         }
@@ -577,9 +579,9 @@ namespace tajs::assets
                             material . occlusion_strength
                             };
                     const std::array emission{material . emission . x, material . emission . y, material . emission . z};
-                    if (!std::ranges::all_of(unit_values, [](float x) { return x >= 0 && x <= 1; }) ||
-                        !std::ranges::all_of(emission, [](float x) { return std::isfinite(x) && x >= 0; }) ||
-                        !std::isfinite(material . normal_scale) || !std::isfinite(material . alpha_cutoff) || material . alpha_cutoff < 0)
+                    if (!std::ranges::all_of(unit_values, [](float x) { return x >= 0.0f && x <= 1.0f; }) ||
+                        !std::ranges::all_of(emission, [](float x) { return std::isfinite(x) && x >= 0.0f; }) ||
+                        !std::isfinite(material . normal_scale) || !std::isfinite(material . alpha_cutoff) || material . alpha_cutoff < 0.0f)
                         {
                         throw std::runtime_error("A glTF material has an out-of-range factor.");
                         }
@@ -596,11 +598,11 @@ namespace tajs::assets
                 void read_optical_extensions(const cgltf_material & source, SurfaceMaterial & material)
                     {
                     const auto color = [](const float (& factor)[3]) { return XMFLOAT3{factor[0], factor[1], factor[2]}; };
-                    if (source . has_ior)
+                    if (source . has_ior != 0)
                         {
                         material . index_of_refraction = source . ior . ior;
                         }
-                    if (source . has_specular)
+                    if (source . has_specular != 0)
                         {
                         const auto & specular             = source . specular;
                         material . specular_factor        = specular . specular_factor;
@@ -608,46 +610,46 @@ namespace tajs::assets
                         material . specular_texture       = texture(specular . specular_texture);
                         material . specular_color_texture = texture(specular . specular_color_texture);
                         }
-                    if (source . has_clearcoat)
+                    if (source . has_clearcoat != 0)
                         {
                         const auto & coat            = source . clearcoat;
                         material . coat              = coat . clearcoat_factor;
                         material . coat_roughness    = coat . clearcoat_roughness_factor;
-                        material . coat_normal_scale = coat . clearcoat_normal_texture . texture ?
+                        material . coat_normal_scale = coat . clearcoat_normal_texture . texture != nullptr ?
                                                            coat . clearcoat_normal_texture . scale :
-                                                           1;
+                                                           1.0f;
                         material . coat_texture           = texture(coat . clearcoat_texture);
                         material . coat_roughness_texture = texture(coat . clearcoat_roughness_texture);
                         material . coat_normal_texture    = texture(coat . clearcoat_normal_texture);
                         }
-                    if (source . has_sheen)
+                    if (source . has_sheen != 0)
                         {
                         material . sheen_color             = color(source . sheen . sheen_color_factor);
                         material . sheen_roughness         = source . sheen . sheen_roughness_factor;
                         material . sheen_color_texture     = texture(source . sheen . sheen_color_texture);
                         material . sheen_roughness_texture = texture(source . sheen . sheen_roughness_texture);
                         }
-                    if (source . has_transmission)
+                    if (source . has_transmission != 0)
                         {
                         material . transmission         = source . transmission . transmission_factor;
                         material . transmission_texture = texture(source . transmission . transmission_texture);
                         }
-                    if (source . has_volume)
+                    if (source . has_volume != 0)
                         {
                         const auto & volume          = source . volume;
                         material . thickness_m       = volume . thickness_factor;
                         material . attenuation_color = color(volume . attenuation_color);
-                        if (!(volume . attenuation_distance > 0) || !std::isfinite(volume . attenuation_distance))
+                        if (!(volume . attenuation_distance > 0.0f) || !std::isfinite(volume . attenuation_distance))
                             {
                             throw std::runtime_error("A glTF volume needs a positive attenuation distance.");
                             }
                         // cgltf represents the omitted (infinite) distance by FLT_MAX.
                         material . attenuation_distance_m = volume . attenuation_distance == std::numeric_limits <float>::max() ?
-                                                                0 :
+                                                                0.0f :
                                                                 volume . attenuation_distance;
                         material . thickness_texture = texture(volume . thickness_texture);
                         }
-                    if (source . has_diffuse_transmission)
+                    if (source . has_diffuse_transmission != 0)
                         {
                         const auto & diffuse                          = source . diffuse_transmission;
                         material . diffuse_transmission               = diffuse . diffuse_transmission_factor;
@@ -655,7 +657,7 @@ namespace tajs::assets
                         material . diffuse_transmission_texture       = texture(diffuse . diffuse_transmission_texture);
                         material . diffuse_transmission_color_texture = texture(diffuse . diffuse_transmission_color_texture);
                         }
-                    if (source . has_dispersion)
+                    if (source . has_dispersion != 0)
                         {
                         material . dispersion = source . dispersion . dispersion;
                         }
@@ -685,9 +687,9 @@ namespace tajs::assets
                             material . dispersion
                             };
                     const float ior = material . index_of_refraction;
-                    if (!std::ranges::all_of(normalized, [](float x) { return x >= 0 && x <= 1; }) ||
-                        !std::ranges::all_of(positive, [](float x) { return std::isfinite(x) && x >= 0; }) ||
-                        !std::isfinite(ior) || (ior != 0 && ior < 1) || !std::isfinite(material . coat_normal_scale))
+                    if (!std::ranges::all_of(normalized, [](float x) { return x >= 0.0f && x <= 1.0f; }) ||
+                        !std::ranges::all_of(positive, [](float x) { return std::isfinite(x) && x >= 0.0f; }) ||
+                        !std::isfinite(ior) || (ior != 0.0f && ior < 1.0f) || !std::isfinite(material . coat_normal_scale))
                         {
                         throw std::runtime_error("A glTF material extension has an out-of-range factor.");
                         }
@@ -699,11 +701,11 @@ namespace tajs::assets
                     if (!entry)
                         {
                         auto value = std::make_shared <ImageAsset>();
-                        if (source . uri && !source . buffer_view)
+                        if (source . uri && source . buffer_view == nullptr)
                             {
                             value -> encoded = payload_ . read(source . uri);
                             }
-                        else if (!source . uri && source . buffer_view && source . buffer_view -> size)
+                        else if (source . uri == nullptr && source . buffer_view && source . buffer_view -> size != 0U)
                             {
                             value -> encoded = payload_ . copy(cgltf_buffer_view_data(source . buffer_view), source . buffer_view -> size);
                             }
@@ -711,8 +713,8 @@ namespace tajs::assets
                             {
                             throw std::runtime_error("A glTF image needs a URI or an embedded buffer view.");
                             }
-                        constexpr std::array <std::uint8_t, 8> png{137, 'P', 'N', 'G', 13, 10, 26, 10};
-                        constexpr std::array <std::uint8_t, 3> jpeg{0xff, 0xd8, 0xff};
+                        constexpr std::array <std::uint8_t, 8U> png{0x89U, 0x50U, 0x4eU, 0x47U, 0x0dU, 0x0aU, 0x1aU, 0x0aU};
+                        constexpr std::array <std::uint8_t, 3U> jpeg{0xffU, 0xd8U, 0xffU};
                         const auto                             is_png = value -> encoded . size() >= png . size() && std::ranges::equal(
                                                                              png,
                                                                              value -> encoded | std::views::take(png . size())
@@ -721,7 +723,7 @@ namespace tajs::assets
                                                   jpeg,
                                                   value -> encoded | std::views::take(jpeg . size())
                                                  );
-                        const std::string_view mime = source . mime_type ? source . mime_type : "";
+                        const std::string_view mime = source . mime_type != nullptr ? source . mime_type : "";
                         if ((!is_png && !is_jpeg) || (!mime . empty() && !((is_png && mime == "image/png") ||
                                                                            (is_jpeg && mime == "image/jpeg"))))
                             {
@@ -734,11 +736,11 @@ namespace tajs::assets
 
                 TextureBinding texture(const cgltf_texture_view & source)
                     {
-                    if (!source . texture)
+                    if (source . texture == nullptr)
                         {
                         return {};
                         }
-                    if (!source . texture -> image || source . has_transform || source . texcoord < 0 || source . texcoord > 1)
+                    if (source . texture -> image == nullptr || source . has_transform != 0 || source . texcoord < 0 || source . texcoord > 1)
                         {
                         throw std::runtime_error("glTF textures require a core image and untransformed TEXCOORD_0 or TEXCOORD_1.");
                         }
@@ -770,18 +772,18 @@ namespace tajs::assets
                 }
             std::vector <MeshVertex> flat;
             flat . reserve(mesh . indices . size());
-            for (std::size_t index = 0; index < mesh . indices . size(); index += 3)
+            for (std::size_t index = 0U; index < mesh . indices . size(); index += 3U)
                 {
                 auto       a      = mesh . vertices[mesh . indices[index]];
-                auto       b      = mesh . vertices[mesh . indices[index + 1]];
-                auto       c      = mesh . vertices[mesh . indices[index + 2]];
+                auto       b      = mesh . vertices[mesh . indices[index + 1U]];
+                auto       c      = mesh . vertices[mesh . indices[index + 2U]];
                 const auto origin = XMLoadFloat3(&a . position);
                 const auto normal = normalized_or(
                                                   XMVector3Cross(
                                                                  XMLoadFloat3(&b . position) - origin,
                                                                  XMLoadFloat3(&c . position) - origin
                                                                 ),
-                                                  XMVectorSet(0, 1, 0, 0)
+                                                  XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f)
                                                  );
                 XMStoreFloat3(&a . normal, normal);
                 b . normal = c . normal = a . normal;
@@ -798,20 +800,20 @@ namespace tajs::assets
                 XMFLOAT3 tangent{};
                 XMFLOAT3 bitangent{};
                 };
-            std::vector <TangentFrame> sums(has_texture_coordinates ? mesh . vertices . size() : 0);
+            std::vector <TangentFrame> sums(has_texture_coordinates ? mesh . vertices . size() : 0U);
             if (has_texture_coordinates)
                 {
-                for (std::size_t index = 0; index < mesh . indices . size(); index += 3)
+                for (std::size_t index = 0U; index < mesh . indices . size(); index += 3U)
                     {
                     const auto  a           = mesh . indices[index];
-                    const auto  b           = mesh . indices[index + 1];
-                    const auto  c           = mesh . indices[index + 2];
+                    const auto  b           = mesh . indices[index + 1U];
+                    const auto  c           = mesh . indices[index + 2U];
                     const auto  va          = mesh . vertices[a];
                     const auto  vb          = mesh . vertices[b];
                     const auto  vc          = mesh . vertices[c];
-                    const auto  uv_a        = texcoord == 0 ? va . uv : va . uv1;
-                    const auto  uv_b        = texcoord == 0 ? vb . uv : vb . uv1;
-                    const auto  uv_c        = texcoord == 0 ? vc . uv : vc . uv1;
+                    const auto  uv_a        = texcoord == 0U ? va . uv : va . uv1;
+                    const auto  uv_b        = texcoord == 0U ? vb . uv : vb . uv1;
+                    const auto  uv_c        = texcoord == 0U ? vc . uv : vc . uv1;
                     const float u1          = uv_b . x - uv_a . x, u2 = uv_c . x - uv_a . x;
                     const float v1          = uv_b . y - uv_a . y, v2 = uv_c . y - uv_a . y;
                     const float determinant = u1 * v2 - u2 * v1;
@@ -831,21 +833,21 @@ namespace tajs::assets
                         }
                     }
                 }
-            for (std::size_t index = 0; index < mesh . vertices . size(); ++index)
+            for (std::size_t index = 0U; index < mesh . vertices . size(); ++index)
                 {
                 auto &     vertex     = mesh . vertices[index];
                 const auto normal     = XMLoadFloat3(&vertex . normal);
-                const auto axis       = std::abs(vertex . normal . x) < 0.8f ? XMVectorSet(1, 0, 0, 0) : XMVectorSet(0, 1, 0, 0);
+                const auto axis       = std::abs(vertex . normal . x) < 0.8f ? XMVectorSet(1.0f, 0.0f, 0.0f, 0.0f) : XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f);
                 const auto fallback   = XMVector3Normalize(XMVector3Cross(axis, normal));
                 auto       tangent    = fallback;
-                float      handedness = 1;
+                float      handedness = 1.0f;
                 if (has_texture_coordinates)
                     {
                     const auto sum       = XMLoadFloat3(&sums[index] . tangent);
                     const auto projected = sum - normal * XMVector3Dot(sum, normal);
                     tangent              = normalized_or(projected, fallback);
                     const auto bitangent = XMLoadFloat3(&sums[index] . bitangent);
-                    handedness           = XMVectorGetX(XMVector3Dot(XMVector3Cross(normal, tangent), bitangent)) < 0 ? -1.0f : 1.0f;
+                    handedness           = XMVectorGetX(XMVector3Dot(XMVector3Cross(normal, tangent), bitangent)) < 0.0f ? -1.0f : 1.0f;
                     }
                 XMStoreFloat4(&vertex . tangent, XMVectorSetW(tangent, handedness));
                 }
@@ -853,8 +855,8 @@ namespace tajs::assets
 
         std::shared_ptr <MeshAsset> read_mesh(const cgltf_primitive & primitive, const SurfaceMaterial & material)
             {
-            if (primitive . type != cgltf_primitive_type_triangles || primitive . has_draco_mesh_compression ||
-                primitive . targets_count != 0)
+            if (primitive . type != cgltf_primitive_type_triangles || primitive . has_draco_mesh_compression != 0 ||
+                primitive . targets_count != 0U)
                 {
                 throw std::runtime_error("Only static, uncompressed glTF triangle primitives are supported.");
                 }
@@ -867,13 +869,13 @@ namespace tajs::assets
             const auto * tangents  = cgltf_find_accessor(&primitive, cgltf_attribute_type_tangent, 0);
             const auto * uv0       = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 0);
             const auto * uv1       = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 1);
-            if (!positions || positions -> component_type != cgltf_component_type_r_32f || positions -> count > max_vertices)
+            if (positions == nullptr || positions -> component_type != cgltf_component_type_r_32f || positions -> count > max_vertices)
                 {
                 throw std::runtime_error("A glTF primitive needs a supported floating-point POSITION accessor.");
                 }
             const auto vertex_count = positions -> count;
             auto       mesh         = std::make_shared <MeshAsset>();
-            mesh -> texcoord_mask   = static_cast <std::uint8_t>((uv0 ? 1 : 0) | (uv1 ? 2 : 0));
+            mesh -> texcoord_mask   = static_cast <std::uint8_t>((uv0 != nullptr ? 1U : 0U) | (uv1 != nullptr ? 2U : 0U));
             mesh -> vertices . resize(vertex_count);
             for (const auto * binding : {
                  &material . base_color_texture,
@@ -894,19 +896,19 @@ namespace tajs::assets
                  &material . diffuse_transmission_color_texture
                  })
                 {
-                if (binding -> image && !(binding -> texcoord == 0 ? uv0 : uv1))
+                if (binding -> image && (binding -> texcoord == 0U ? uv0 : uv1) == nullptr)
                     {
                     throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
                     }
                 }
-            const auto index_count = primitive . indices ? primitive . indices -> count : vertex_count;
-            if (index_count < 3 || index_count % 3 || index_count > max_indices)
+            const auto index_count = primitive . indices != nullptr ? primitive . indices -> count : vertex_count;
+            if (index_count < 3U || index_count % 3U != 0U || index_count > max_indices)
                 {
                 throw std::runtime_error("A glTF triangle primitive needs a nonempty, complete index stream.");
                 }
             if (primitive . indices)
                 {
-                if (primitive . indices -> normalized)
+                if (primitive . indices -> normalized != 0)
                     {
                     throw std::runtime_error("A glTF primitive has normalized indices.");
                     }
@@ -921,9 +923,9 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("A glTF primitive index is out of range.");
                 }
-            for (std::size_t index = 0; index < mesh -> indices . size(); index += 3)
+            for (std::size_t index = 0U; index < mesh -> indices . size(); index += 3U)
                 {
-                std::swap(mesh -> indices[index + 1], mesh -> indices[index + 2]);
+                std::swap(mesh -> indices[index + 1U], mesh -> indices[index + 2U]);
                 }
 
             {
@@ -931,9 +933,9 @@ namespace tajs::assets
                 const float infinity = std::numeric_limits <float>::infinity();
                 auto        minimum  = XMVectorReplicate(infinity);
                 auto        maximum  = XMVectorReplicate(-infinity);
-                for (std::size_t index = 0; index < vertex_count; ++index)
+                for (std::size_t index = 0U; index < vertex_count; ++index)
                     {
-                    mesh -> vertices[index] . position = {values[index * 3], values[index * 3 + 1], -values[index * 3 + 2]};
+                    mesh -> vertices[index] . position = {values[index * 3U], values[index * 3U + 1U], -values[index * 3U + 2U]};
                     const auto point                   = XMLoadFloat3(&mesh -> vertices[index] . position);
                     minimum                            = XMVectorMin(minimum, point);
                     maximum                            = XMVectorMax(maximum, point);
@@ -948,33 +950,33 @@ namespace tajs::assets
                     throw std::runtime_error("A glTF NORMAL accessor must use floating-point components.");
                     }
                 const auto values = read_attribute(*normals, cgltf_type_vec3, vertex_count);
-                for (std::size_t index = 0; index < vertex_count; ++index)
+                for (std::size_t index = 0U; index < vertex_count; ++index)
                     {
-                    const auto normal = XMVectorSet(values[index * 3], values[index * 3 + 1], -values[index * 3 + 2], 0);
-                    XMStoreFloat3(&mesh -> vertices[index] . normal, normalized_or(normal, XMVectorSet(0, 1, 0, 0)));
+                    const auto normal = XMVectorSet(values[index * 3U], values[index * 3U + 1U], -values[index * 3U + 2U], 0.0f);
+                    XMStoreFloat3(&mesh -> vertices[index] . normal, normalized_or(normal, XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f)));
                     }
                 }
             for (const auto [source, member] : {std::pair{uv0, &MeshVertex::uv}, std::pair{uv1, &MeshVertex::uv1}})
                 {
-                if (!source)
+                if (source == nullptr)
                     {
                     continue;
                     }
                 const auto component = source -> component_type;
                 if (component != cgltf_component_type_r_32f &&
-                    !(source -> normalized && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u)))
+                    !(source -> normalized != 0 && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u)))
                     {
                     throw std::runtime_error("A glTF UV accessor must use float or normalized unsigned components.");
                     }
                 const auto values = read_attribute(*source, cgltf_type_vec2, vertex_count);
-                for (std::size_t index = 0; index < vertex_count; ++index)
+                for (std::size_t index = 0U; index < vertex_count; ++index)
                     {
-                    mesh -> vertices[index] .* member = {values[index * 2], values[index * 2 + 1]};
+                    mesh -> vertices[index] .* member = {values[index * 2U], values[index * 2U + 1U]};
                     }
                 }
             mesh -> tangent_texcoord = material . normal_texture . image ?
                                            material . normal_texture . texcoord :
-                                           (uv0 || !uv1 || (normals && tangents) ? 0U : 1U);
+                                           (uv0 || uv1 == nullptr || (normals && tangents) ? 0U : 1U);
             if (normals && tangents)
                 {
                 if (tangents -> component_type != cgltf_component_type_r_32f)
@@ -982,24 +984,24 @@ namespace tajs::assets
                     throw std::runtime_error("A glTF TANGENT accessor must use floating-point components.");
                     }
                 const auto values = read_attribute(*tangents, cgltf_type_vec4, vertex_count);
-                for (std::size_t index = 0; index < vertex_count; ++index)
+                for (std::size_t index = 0U; index < vertex_count; ++index)
                     {
-                    const float sign = values[index * 4 + 3];
-                    if (std::abs(sign) != 1)
+                    const float sign = values[index * 4U + 3U];
+                    if (std::abs(sign) != 1.0f)
                         {
                         throw std::runtime_error("A glTF tangent handedness must be -1 or 1.");
                         }
-                    mesh -> vertices[index] . tangent = {values[index * 4], values[index * 4 + 1], -values[index * 4 + 2], -sign};
+                    mesh -> vertices[index] . tangent = {values[index * 4U], values[index * 4U + 1U], -values[index * 4U + 2U], -sign};
                     }
                 }
             else
                 {
-                if (!normals)
+                if (normals == nullptr)
                     {
                     generate_flat_normals(*mesh);
                     }
                 const auto channel = mesh -> tangent_texcoord;
-                generate_tangents(*mesh, (channel == 0 ? uv0 : uv1) != nullptr, channel);
+                generate_tangents(*mesh, (channel == 0U ? uv0 : uv1) != nullptr, channel);
                 }
             return mesh;
             }
@@ -1032,7 +1034,7 @@ namespace tajs::assets
                     return false;
                     }
                 }
-            return matrix . _14 == 0 && matrix . _24 == 0 && matrix . _34 == 0 && matrix . _44 == 1;
+            return matrix . _14 == 0.0f && matrix . _24 == 0.0f && matrix . _34 == 0.0f && matrix . _44 == 1.0f;
             }
 
         struct SourceIdentity
@@ -1048,48 +1050,48 @@ namespace tajs::assets
             for (const auto & entry : source)
                 {
                 auto name = decoded_json_string(entry . name);
-                if (std::ranges::any_of(name, [](unsigned char c) { return c < 32; }))
+                if (std::ranges::any_of(name, [](unsigned char c) { return c < 32U; }))
                     name . clear();
                 if (!name . empty())
                     ++counts[name];
                 result . push_back({std::move(name), {}});
                 }
-            for (std::size_t i = 0; i < result . size(); ++i)
+            for (std::size_t i = 0U; i < result . size(); ++i)
                 {
                 auto & [name, key] = result[i];
-                key                = !name . empty() && counts . at(name) == 1 ? "name:" + name : "index:" + std::to_string(i);
+                key                = !name . empty() && counts . at(name) == 1U ? "name:" + name : "index:" + std::to_string(i);
                 if (name . empty())
-                    name = std::string(label) + " " + std::to_string(i + 1);
+                    name = std::string(label) + " " + std::to_string(i + 1U);
                 }
             return result;
             }
 
         GltfAsset read_scene(const cgltf_data & data, MaterialReader & materials)
             {
-            const auto reflect  = XMMatrixScaling(1, 1, -1);
+            const auto reflect  = XMMatrixScaling(1.0f, 1.0f, -1.0f);
             const auto identity = XMFLOAT4X4(
-                                             1,
-                                             0,
-                                             0,
-                                             0,
-                                             0,
-                                             1,
-                                             0,
-                                             0,
-                                             0,
-                                             0,
-                                             1,
-                                             0,
-                                             0,
-                                             0,
-                                             0,
-                                             1
+                                             1.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             1.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             1.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             0.0f,
+                                             1.0f
                                             );
             std::vector <std::size_t>                     bases(data . meshes_count);
             std::vector <std::string>                     names(data . meshes_count);
             std::unordered_map <std::string, std::size_t> name_counts;
-            std::size_t                                   total_primitives = 0;
-            for (std::size_t index = 0; index < data . meshes_count; ++index)
+            std::size_t                                   total_primitives = 0U;
+            for (std::size_t index = 0U; index < data . meshes_count; ++index)
                 {
                 bases[index] = total_primitives;
                 names[index] = decoded_json_string(data . meshes[index] . name);
@@ -1111,21 +1113,23 @@ namespace tajs::assets
                 std::optional <std::size_t> parent_node;
                 };
             std::vector <PendingNode> pending;
-            const auto *              scene = data . scene ? data . scene : data . scenes_count ? &data . scenes[0] : nullptr;
-            if (scene)
+            const auto * scene = data . scene;
+            if (scene == nullptr && data . scenes_count != 0U)
+                scene = data . scenes;
+            if (scene != nullptr)
                 {
-                for (std::size_t index = scene -> nodes_count; index != 0; --index)
+                for (std::size_t index = scene -> nodes_count; index != 0U; --index)
                     {
-                    pending . push_back({scene -> nodes[index - 1], identity, {}});
+                    pending . push_back({scene -> nodes[index - 1U], identity, {}});
                     }
                 }
             else
                 {
-                for (std::size_t index = data . nodes_count; index != 0; --index)
+                for (std::size_t index = data . nodes_count; index != 0U; --index)
                     {
-                    if (!data . nodes[index - 1] . parent)
+                    if (data . nodes[index - 1U] . parent == nullptr)
                         {
-                        pending . push_back({&data . nodes[index - 1], identity, {}});
+                        pending . push_back({&data . nodes[index - 1U], identity, {}});
                         }
                     }
                 }
@@ -1141,8 +1145,8 @@ namespace tajs::assets
                                                           );
             std::unordered_map <const cgltf_material *, std::shared_ptr <const SurfaceMaterial>> surfaces;
             std::vector <std::uint8_t>                                                           visited(data . nodes_count);
-            std::size_t                                                                          vertices = 0;
-            std::size_t                                                                          indices  = 0;
+            std::size_t                                                                          vertices = 0U;
+            std::size_t                                                                          indices  = 0U;
             while (!pending . empty())
                 {
                 const auto [node, parent, parent_node] = pending . back();
@@ -1154,7 +1158,7 @@ namespace tajs::assets
                     }
                 visited[node_index] = 1U;
 
-                std::array < float, 16 > source{};
+                std::array < float, 16U > source{};
                 cgltf_node_transform_local(node, source . data());
                 const XMFLOAT4X4 local(source . data());
                 XMFLOAT4X4       world;
@@ -1165,7 +1169,7 @@ namespace tajs::assets
                     {
                     throw std::runtime_error("A glTF node has an invalid affine transform.");
                     }
-                if (node -> skin || node -> has_mesh_gpu_instancing)
+                if (node -> skin || node -> has_mesh_gpu_instancing != 0)
                     {
                     throw std::runtime_error("glTF skins and EXT_mesh_gpu_instancing are unsupported.");
                     }
@@ -1175,7 +1179,7 @@ namespace tajs::assets
                 if (node -> mesh)
                     {
                     const float determinant = XMVectorGetX(XMMatrixDeterminant(transform));
-                    if (!std::isfinite(determinant) || determinant == 0)
+                    if (!std::isfinite(determinant) || determinant == 0.0f)
                         {
                         throw std::runtime_error("An imported glTF mesh has a singular transform.");
                         }
@@ -1188,7 +1192,7 @@ namespace tajs::assets
                         }
                     if (name . empty())
                         {
-                        name = "Mesh " + std::to_string(node_index + 1);
+                        name = "Mesh " + std::to_string(node_index + 1U);
                         }
                     imported . name     = name;
                     imported . mesh     = source_mesh;
@@ -1196,7 +1200,7 @@ namespace tajs::assets
                     catalog_mesh . name = mesh_sources[source_mesh] . name;
                     catalog_mesh . key  = mesh_sources[source_mesh] . key;
                     const auto base     = bases[source_mesh];
-                    for (std::size_t index = 0; index < node -> mesh -> primitives_count; ++index)
+                    for (std::size_t index = 0U; index < node -> mesh -> primitives_count; ++index)
                         {
                         const auto mesh_index = base + index;
                         auto &     mesh       = result . meshes[mesh_index];
@@ -1208,16 +1212,16 @@ namespace tajs::assets
                                 surface -> second = std::make_shared <const SurfaceMaterial>(materials . read(source_primitive . material));
                             auto primitive = read_mesh(source_primitive, *surface -> second);
                             catalog_mesh . primitives . push_back(mesh_index);
-                            const auto material_identity = source_primitive . material ?
+                            const auto material_identity = source_primitive . material != nullptr ?
                                     material_sources[cgltf_material_index(&data, source_primitive . material)] :
                                     SourceIdentity{"Default material", "default"};
                             result . material_sources[mesh_index] = {material_identity . name, material_identity . key, surface -> second};
                             primitive -> source_mesh_name         = mesh_name;
                             primitive -> source_primitive_index   = index;
-                            primitive -> source_name_unique       = !mesh_name . empty() && name_counts . at(mesh_name) == 1 &&
+                            primitive -> source_name_unique       = !mesh_name . empty() && name_counts . at(mesh_name) == 1U &&
                                                                     std::ranges::none_of(
                                                                                          mesh_name,
-                                                                                         [](unsigned char value) { return value < 32; }
+                                                                                         [](unsigned char value) { return value < 32U; }
                                                                                         );
                             mesh = std::move(primitive);
                             if (mesh -> vertices . size() > max_vertices - vertices || mesh -> indices . size() > max_indices - indices)
@@ -1229,9 +1233,9 @@ namespace tajs::assets
                             }
                         result . instances . push_back(
                                                        {
-                                                       node -> mesh -> primitives_count == 1 ?
+                                                       node -> mesh -> primitives_count == 1U ?
                                                            name :
-                                                           name + " / " + std::to_string(index + 1),
+                                                           name + " / " + std::to_string(index + 1U),
                                                        mesh_index,
                                                        world
                                                        }
@@ -1240,12 +1244,12 @@ namespace tajs::assets
                     }
 
                 if (imported . name . empty())
-                    imported . name = "Node " + std::to_string(node_index + 1);
+                    imported . name = "Node " + std::to_string(node_index + 1U);
                 const auto imported_index = result . nodes . size();
                 result . nodes . push_back(std::move(imported));
-                for (std::size_t index = node -> children_count; index != 0; --index)
+                for (std::size_t index = node -> children_count; index != 0U; --index)
                     {
-                    pending . push_back({node -> children[index - 1], world, imported_index});
+                    pending . push_back({node -> children[index - 1U], world, imported_index});
                     }
                 }
 
@@ -1254,7 +1258,7 @@ namespace tajs::assets
                 throw std::runtime_error("The selected glTF scene has no triangle meshes.");
                 }
             const auto image_sources = identify_sources(std::span <const cgltf_image>(data . images, data . images_count), "Texture");
-            for (std::size_t i = 0; i < materials . images() . size(); ++i)
+            for (std::size_t i = 0U; i < materials . images() . size(); ++i)
                 {
                 if (const auto & image = materials . images()[i])
                     result . images . push_back({image, image_sources[i] . name, image_sources[i] . key});
@@ -1325,8 +1329,8 @@ namespace tajs::assets
                                 std::span(data -> materials, data -> materials_count),
                                 [](const cgltf_material & material)
                                     {
-                                    return material . has_ior && material . ior . ior == 0 &&
-                                           material . has_transmission && material . transmission . transmission_factor > 0;
+                                    return material . has_ior != 0 && material . ior . ior == 0.0f &&
+                                           material . has_transmission != 0 && material . transmission . transmission_factor > 0.0f;
                                     }
                                ))
             {

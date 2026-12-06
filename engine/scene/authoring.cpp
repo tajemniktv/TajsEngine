@@ -20,7 +20,7 @@ namespace tajs::scene
         SceneObject & find_entity(LevelDocument & document, EntityId entity)
             {
             const auto found = std::ranges::find(document . objects, entity, &SceneObject::id);
-            if (entity == 0 || found == document . objects . end())
+            if (entity == 0U || found == document . objects . end())
                 {
                 throw std::invalid_argument("The scene has no entity with the requested ID.");
                 }
@@ -31,11 +31,11 @@ namespace tajs::scene
             {
             switch (component)
                 {
-                case 0:
+                case 0U:
                     return vector . x;
-                case 1:
+                case 1U:
                     return vector . y;
-                case 2:
+                case 2U:
                     return vector . z;
                 default:
                     throw std::invalid_argument("This property has three components.");
@@ -50,10 +50,10 @@ namespace tajs::scene
                 {
                 throw std::invalid_argument("Enter a number for this property.");
                 }
-            text = text . substr(first, text . find_last_not_of(whitespace) - first + 1);
-            if (text . starts_with('+') && text . size() > 1 && text[1] != '-')
+            text = text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
+            if (text . starts_with('+') && text . size() > 1U && text[1U] != '-')
                 {
-                text . remove_prefix(1);
+                text . remove_prefix(1U);
                 }
             const auto end = text . data() + text . size();
             float      result;
@@ -73,15 +73,15 @@ namespace tajs::scene
         DirectX::XMFLOAT3 color(std::string_view value)
             {
             const auto first  = value . find(',');
-            const auto second = first == value . npos ? value . npos : value . find(',', first + 1);
-            if (second == value . npos || value . find(',', second + 1) != value . npos)
+            const auto second = first == value . npos ? value . npos : value . find(',', first + 1U);
+            if (second == value . npos || value . find(',', second + 1U) != value . npos)
                 {
                 throw std::invalid_argument("Enter three linear RGB channels separated by commas.");
                 }
             return {
-                    number(value . substr(0, first)),
-                    number(value . substr(first + 1, second - first - 1)),
-                    number(value . substr(second + 1))
+                    number(value . substr(0U, first)),
+                    number(value . substr(first + 1U, second - first - 1U)),
+                    number(value . substr(second + 1U))
                     };
             }
         } // namespace
@@ -193,7 +193,7 @@ namespace tajs::scene
             if (scale != mesh_scale_properties . end() && entity . components . static_mesh)
                 {
                 const float next = number(value);
-                if (next <= 0)
+                if (next <= 0.0f)
                     throw std::invalid_argument("Scale must be greater than zero.");
                 auto & target = axis(
                                      entity . components . static_mesh -> scale,
@@ -237,7 +237,7 @@ namespace tajs::scene
                         target = &staged . properties . inner_degrees;
                     else if (edit . property == "light.outer_angle" && staged . kind == LightKind::Spot)
                         target = &staged . properties . outer_degrees;
-                    if (!target)
+                    if (target == nullptr)
                         throw std::invalid_argument("This light does not expose that property.");
                     const float next = edit . property == "light.range" ? parse_distance_meters(value) : number(value);
                     if (*target == next)
@@ -327,13 +327,13 @@ namespace tajs::scene
             )
         {
         const auto * record = database . find(id);
-        if (!record)
+        if (record == nullptr)
             throw std::invalid_argument("Unknown asset ID.");
         if (record -> kind() == assets::AssetKind::StaticMesh)
             return place_mesh(document, id, record -> name, position);
         if (const auto * composition = record -> get <assets::CompositionAsset>())
             {
-            const auto roots = instantiate_composition(document, *composition, database, 0, position);
+            const auto roots = instantiate_composition(document, *composition, database, 0U, position);
             if (!roots . empty())
                 return roots . front();
             }
@@ -350,7 +350,7 @@ namespace tajs::scene
             const auto            inverse = XMMatrixInverse(nullptr, transforms . world(*transforms . index(document . active_camera)));
             const auto            forward = XMVector3Normalize(XMVector3TransformNormal(camera . forward(), inverse));
             XMStoreFloat3(&camera . position, XMVector3TransformCoord(XMLoadFloat3(&camera . position), inverse));
-            camera . yaw = camera . pitch = 0;
+            camera . yaw = camera . pitch = 0.0f;
             camera . turn(
                           std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)),
                           std::asin(std::clamp(XMVectorGetY(forward), -1.f, 1.f))
@@ -374,7 +374,7 @@ namespace tajs::scene
         if (environment . texture)
             {
             const auto * record = database . find(environment . texture);
-            if (!record || record -> kind() != assets::AssetKind::EnvironmentTexture)
+            if (record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
                 {
                 throw std::invalid_argument("Select an environment texture asset.");
                 }
@@ -424,7 +424,7 @@ namespace tajs::scene
         {
         using enum AssetOperation;
         const auto * record = database . find(edit . asset);
-        if (!record && edit . operation != Create && edit . operation != AssignMaterial)
+        if (record == nullptr && edit . operation != Create && edit . operation != AssignMaterial)
             {
             throw std::invalid_argument("Unknown asset ID.");
             }
@@ -477,7 +477,7 @@ namespace tajs::scene
             case UpdateComposition:
                 {
                 const auto * previous = record -> get <assets::CompositionAsset>();
-                if (!previous)
+                if (previous == nullptr)
                     throw std::invalid_argument("Select a Blueprint or Scene.");
                 auto composition   = capture_composition(document, edit . entity);
                 composition . role = previous -> role;
@@ -489,8 +489,8 @@ namespace tajs::scene
                 {
                 const auto * component   = &find_entity(document, edit . entity) . components . static_mesh;
                 const auto * mesh_record = *component ? database . find((*component) -> mesh) : nullptr;
-                const auto * mesh        = mesh_record ? mesh_record -> get <assets::StaticMeshAsset>() : nullptr;
-                if (!mesh)
+                const auto * mesh        = mesh_record != nullptr ? mesh_record -> get <assets::StaticMeshAsset>() : nullptr;
+                if (mesh == nullptr)
                     throw std::invalid_argument("Select an entity with a Static Mesh Component.");
                 const auto & slot = edit . property . empty() ? mesh -> slots . at(edit . slot) . identifier() : edit . property;
                 if (std::ranges::find(mesh -> slots, slot, &assets::MaterialSlot::identifier) == mesh -> slots . end())
@@ -498,7 +498,7 @@ namespace tajs::scene
                     throw std::invalid_argument("The material slot is missing.");
                     }
                 auto material = edit . asset;
-                if (material && (!record || (record -> kind() != assets::AssetKind::Material &&
+                if (material && (record == nullptr || (record -> kind() != assets::AssetKind::Material &&
                                              record -> kind() != assets::AssetKind::MaterialInstance)))
                     {
                     throw std::invalid_argument("Select a Material or Material Instance for the slot.");
@@ -515,7 +515,7 @@ namespace tajs::scene
             case SetMaterialParent:
                 {
                 const auto * asset = record -> get <assets::MaterialInstanceAsset>();
-                if (!asset)
+                if (asset == nullptr)
                     throw std::runtime_error("Select a material instance.");
                 auto instance     = *asset;
                 instance . parent = edit . reference;
@@ -545,7 +545,7 @@ namespace tajs::scene
             case SetMeshSlotMaterial:
                 {
                 const auto * asset = record -> get <assets::StaticMeshAsset>();
-                if (!asset)
+                if (asset == nullptr)
                     throw std::runtime_error("Select a static mesh.");
                 auto mesh                                 = *asset;
                 mesh . slots . at(edit . slot) . material = edit . reference;
@@ -556,7 +556,7 @@ namespace tajs::scene
             case SetMeshCollision:
                 {
                 const auto * asset = record -> get <assets::StaticMeshAsset>();
-                if (!asset || edit . slot > static_cast <unsigned>(assets::SharedCollision::MeshTriangles))
+                if (asset == nullptr || edit . slot > static_cast <unsigned>(assets::SharedCollision::MeshTriangles))
                     {
                     throw std::runtime_error("Select a mesh and a collision mode.");
                     }
@@ -571,7 +571,7 @@ namespace tajs::scene
             case SetMeshBuildSetting:
                 {
                 const auto * asset = record -> get <assets::StaticMeshAsset>();
-                if (!asset)
+                if (asset == nullptr)
                     throw std::invalid_argument("Select a Static Mesh asset.");
                 auto mesh = *asset;
                 if (edit . property == "geometry.weld_vertices")
@@ -600,7 +600,7 @@ namespace tajs::scene
             case SetTextureMipmaps:
                 {
                 const auto * asset = record -> get <assets::Texture2DAsset>();
-                if (!asset)
+                if (asset == nullptr)
                     throw std::runtime_error("Select a Texture 2D asset.");
                 auto texture = *asset;
                 if (edit . operation == SetTextureColorSpace)
@@ -632,7 +632,7 @@ namespace tajs::scene
                     if (texture . compression != None)
                         {
                         const auto [width, height] = platform::texture_image_dimensions(texture . image -> encoded);
-                        if (width % 4 || height % 4)
+                        if (width % 4U != 0U || height % 4U != 0U)
                             throw std::invalid_argument("Block compression needs width and height divisible by four.");
                         if (texture . compression == BC5 && texture . color_space == assets::TextureColorSpace::SRgb)
                             {

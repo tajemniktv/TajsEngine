@@ -22,7 +22,7 @@ namespace tajs::scene
             if (operation == ComponentOperation::Activate)
                 active = entity;
             else if (operation == ComponentOperation::Remove && active == entity)
-                active = 0;
+                active = 0U;
             }
         } // namespace
 
@@ -36,7 +36,7 @@ namespace tajs::scene
             )
         {
         const auto found = std::ranges::find(document . objects, entity, &SceneObject::id);
-        if (found == document . objects . end() || entity == 0)
+        if (found == document . objects . end() || entity == 0U)
             throw std::invalid_argument("Select a scene entity.");
         auto & object = *found;
         auto & parts  = object . components;
@@ -102,7 +102,7 @@ namespace tajs::scene
                 properties . intensity = default_directional_intensity;
             apply(parts . light, operation, LightComponent{type, properties});
             if (document . active_sun == entity && (!parts . light || parts . light -> kind != LightKind::Directional))
-                document . active_sun = 0;
+                document . active_sun = 0U;
             if (operation == ComponentOperation::Activate)
                 document . active_sun = entity;
             }

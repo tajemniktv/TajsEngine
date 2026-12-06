@@ -23,7 +23,7 @@ namespace tajs::scene
 
         std::string read_document(const fs::path & path)
             {
-            constexpr auto size_limit = 256ull * 1024 * 1024;
+            constexpr auto size_limit = 256ull * 1024U * 1024U;
             std::ifstream  input(path, std::ios::binary | std::ios::ate);
             const auto     end = input . tellg();
             if (end < 0 || static_cast <std::uint64_t>(end) > size_limit)
@@ -101,7 +101,7 @@ namespace tajs::scene
                 }
             const auto first = *path . begin();
             if (_wcsicmp(first . c_str(), L"Bulk") == 0 || _wcsicmp(first . c_str(), L"Sources") == 0 ||
-                _wcsnicmp(first . c_str(), L".tajs", 5) == 0)
+                _wcsnicmp(first . c_str(), L".tajs", 5U) == 0)
                 {
                 throw std::invalid_argument("Content roots must be separate from project storage and source management.");
                 }
@@ -379,7 +379,7 @@ namespace tajs::scene
             }
         return {
                 std::move(destination),
-                expected ? std::optional(expected -> contents) : std::nullopt,
+                expected != nullptr ? std::optional(expected -> contents) : std::nullopt,
                 encode_native_level(level)
                 };
         }
@@ -405,7 +405,7 @@ namespace tajs::scene
         {
         normalize_layout(layout);
         level . id       = assets::new_asset_id();
-        level . revision = 1;
+        level . revision = 1U;
         std::vector <assets::NativeAssetWrite> writes;
         for (const auto & asset : database . records())
             writes . push_back({asset, std::nullopt, {}});
@@ -455,13 +455,13 @@ namespace tajs::scene
                                              static_cast <double>(half_extent . y),
                                              static_cast <double>(half_extent . z)
                                             );
-            const double distance = radius > 0 ? radius * 2.65 : 0.25;
-            const double far      = distance + radius * 2;
+            const double distance = radius > 0.0 ? radius * 2.65 : 0.25;
+            const double far      = distance + radius * 2.0;
             if (!std::isfinite(far) || far > std::numeric_limits <float>::max())
                 {
                 throw std::runtime_error("The glTF is too large to frame.");
                 }
-            const auto camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1, 0));
+            const auto camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1.0f, 0.0f));
             auto &     camera        = *authored_camera(opened . document);
             XMFLOAT3   position;
             XMStoreFloat3(&position, center + camera_offset * static_cast <float>(distance));
