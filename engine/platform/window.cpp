@@ -258,7 +258,7 @@ namespace tajs::platform
         return true;
         }
 
-    bool Window::take_key(unsigned const key)
+    bool Window::take_key(unsigned key)
         {
         return key < pressed_ . size() && std::exchange(pressed_[key], false);
         }

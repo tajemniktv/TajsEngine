@@ -92,7 +92,9 @@ namespace tajs::platform
             std::map <std::wstring_view, double> engines;
             for (DWORD i = 0U; i < count; ++i)
                 {
-                auto const & [instance_name, sample] = values[i];
+                auto const & item          = values[i];
+                auto const * instance_name = item . szName;
+                auto const & sample        = item . FmtValue;
                 if (instance_name == nullptr || !valid(sample))
                     {
                     continue;

@@ -217,7 +217,7 @@ namespace tajs::platform
                         }
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void ** result) override
+                HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void ** result) override
                     {
                     if (!result)
                         {
@@ -252,9 +252,9 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
+                ULONG STDMETHODCALLTYPE AddRef() override { return ++references_; }
 
-                virtual ULONG STDMETHODCALLTYPE Release() override
+                ULONG STDMETHODCALLTYPE Release() override
                     {
                     auto const remaining = --references_;
                     if (remaining == 0U)
@@ -264,13 +264,13 @@ namespace tajs::platform
                     return remaining;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions * result) override
+                HRESULT STDMETHODCALLTYPE get_ProviderOptions(ProviderOptions * result) override
                     {
                     *result = ProviderOptions_ServerSideProvider;
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple ** result) override
+                HRESULT STDMETHODCALLTYPE get_HostRawElementProvider(IRawElementProviderSimple ** result) override
                     {
                     *result = nullptr;
                     if (!id_ . empty())
@@ -281,7 +281,7 @@ namespace tajs::platform
                     return hwnd ? UiaHostProviderFromHwnd(hwnd, result) : UIA_E_ELEMENTNOTAVAILABLE;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern, IUnknown ** result) override
+                HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern, IUnknown ** result) override
                     {
                     *result           = nullptr;
                     auto const   tree = state_ -> snapshot();
@@ -305,7 +305,7 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID property, VARIANT * result) override
+                HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID property, VARIANT * result) override
                     {
                     VariantInit(result);
                     auto const   tree = state_ -> snapshot();
@@ -369,7 +369,7 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment ** result) override
+                HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment ** result) override
                     {
                     *result           = nullptr;
                     auto const   tree = state_ -> snapshot();
@@ -432,7 +432,7 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY ** result) override
+                HRESULT STDMETHODCALLTYPE GetRuntimeId(SAFEARRAY ** result) override
                     {
                     *result = nullptr;
                     if (id_ . empty())
@@ -469,7 +469,7 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect * result) override
+                HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect * result) override
                     {
                     auto const   tree = state_ -> snapshot();
                     auto const * node = element(*tree);
@@ -488,15 +488,15 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY ** result) override
+                HRESULT STDMETHODCALLTYPE GetEmbeddedFragmentRoots(SAFEARRAY ** result) override
                     {
                     *result = nullptr;
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE SetFocus() override { return state_ -> post(id_, Action::Focus); }
+                HRESULT STDMETHODCALLTYPE SetFocus() override { return state_ -> post(id_, Action::Focus); }
 
-                virtual HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot ** result) override
+                HRESULT STDMETHODCALLTYPE get_FragmentRoot(IRawElementProviderFragmentRoot ** result) override
                     {
                     if (state_ -> window . load() == nullptr)
                         {
@@ -506,7 +506,7 @@ namespace tajs::platform
                     return create(state_, {}, result);
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment ** result) override
+                HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment ** result) override
                     {
                     *result            = nullptr;
                     if (state_ -> window . load() == nullptr)
@@ -532,7 +532,7 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment ** result) override
+                HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment ** result) override
                     {
                     *result          = nullptr;
                     if (state_ -> window . load() == nullptr)
@@ -547,14 +547,14 @@ namespace tajs::platform
                     return S_OK;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE Invoke() override { return state_ -> post(id_, Action::Activate); }
+                HRESULT STDMETHODCALLTYPE Invoke() override { return state_ -> post(id_, Action::Activate); }
 
-                virtual HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) override
+                HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR value) override
                     {
                     return value ? state_ -> post(id_, Action::SetValue, value) : E_INVALIDARG;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE get_Value(BSTR * result) override
+                HRESULT STDMETHODCALLTYPE get_Value(BSTR * result) override
                     {
                     auto const   tree = state_ -> snapshot();
                     auto const * node = element(*tree);
@@ -562,7 +562,7 @@ namespace tajs::platform
                     return !node ? UIA_E_ELEMENTNOTAVAILABLE : *result ? S_OK : E_OUTOFMEMORY;
                     }
 
-                virtual HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL * result) override
+                HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL * result) override
                     {
                     auto const   tree = state_ -> snapshot();
                     auto const * node = element(*tree);
