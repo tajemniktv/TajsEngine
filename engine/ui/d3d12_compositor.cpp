@@ -112,7 +112,7 @@ namespace tajs::ui
         Impl(graphics::Device & gpu, std::filesystem::path const & shaders) : device(gpu)
             {
             auto &                       native = device . native();
-            D3D12_DESCRIPTOR_RANGE const range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, 0U, 0U, 0U};
+            constexpr D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, 0U, 0U, 0U};
             D3D12_ROOT_PARAMETER         parameter{};
             parameter . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             parameter . DescriptorTable  = {1U, &range};
@@ -140,7 +140,7 @@ namespace tajs::ui
                   native . CreateRootSignature(0U, bytes -> GetBufferPointer(), bytes -> GetBufferSize(), IID_PPV_ARGS(&root)),
                   "Create TajsUI root signature"
                  );
-            D3D12_INPUT_ELEMENT_DESC const elements[]{
+            constexpr D3D12_INPUT_ELEMENT_DESC elements[]{
                     {"POSITION", 0U, DXGI_FORMAT_R32G32_FLOAT, 0U, UINT{offsetof(Vertex, x)}, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
                     {"TEXCOORD", 0U, DXGI_FORMAT_R32G32_FLOAT, 0U, UINT{offsetof(Vertex, u)}, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
                     {"COLOR", 0U, DXGI_FORMAT_R32G32B32A32_FLOAT, 0U, UINT{offsetof(Vertex, color)}, D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
@@ -192,7 +192,7 @@ namespace tajs::ui
             blend . LogicOp                           = D3D12_LOGIC_OP_NOOP;
             blend . RenderTargetWriteMask             = UINT8{D3D12_COLOR_WRITE_ENABLE_ALL};
             check(native . CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "Create TajsUI composition pipeline");
-            D3D12_DESCRIPTOR_HEAP_DESC const heap{
+            constexpr D3D12_DESCRIPTOR_HEAP_DESC heap{
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                     descriptors_per_frame * graphics::CommandQueue::slot_count,
                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
@@ -239,9 +239,9 @@ namespace tajs::ui
                 {
                 return Vertex{x, y, u, v, color, mode, dest . width * .5F, dest . height * .5F, radius, stroke, corner_x, corner_y};
                 };
-            auto const tl = vertex(l, t, uv . x, uv . y, -1, -1);
-            auto const tr = vertex(r, t, u, uv . y, 1.0F, -1);
-            auto const bl = vertex(l, b, uv . x, v, -1, 1.0F);
+            auto const tl = vertex(l, t, uv . x, uv . y, -1.0F, -1.0F);
+            auto const tr = vertex(r, t, u, uv . y, 1.0F, -1.0F);
+            auto const bl = vertex(l, b, uv . x, v, -1.0F, 1.0F);
             auto const br = vertex(r, b, u, v, 1.0F, 1.0F);
             vertices . insert(vertices . end(), {tl, tr, br, tl, br, bl});
             if (!batches . empty() && batches . back() . descriptor == descriptor && same_rect(batches . back() . clip, clip))
@@ -448,7 +448,7 @@ namespace tajs::ui
                                                                 );
                 vertex_upload . capacity = capacity;
                 }
-            D3D12_RANGE const read_range{0ULL, 0ULL};
+            constexpr D3D12_RANGE read_range{0ULL, 0ULL};
             void *            mapped = nullptr;
             check(vertex_upload . buffer -> Map(0U, &read_range, &mapped), "Map TajsUI vertices");
             static_cast <void>(std::ranges::copy(data, static_cast <std::byte *>(mapped)));

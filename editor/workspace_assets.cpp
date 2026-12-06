@@ -3,7 +3,6 @@
 #include "editor/scene_tools.h"
 #include "engine/platform/image.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/components.h"
 #include "engine/scene/material_edit.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
@@ -209,7 +208,7 @@ namespace tajs::editor
             std::string                               popup_id,
             std::string_view                          anchor,
             std::function <bool(AssetRecord const &)> const & filter,
-            std::function <void(AssetId)>             choose,
+            std::function <void(AssetId)> const &     choose,
             std::vector <MenuItem>                    extra
             )
         {
@@ -939,10 +938,10 @@ namespace tajs::editor
                      true,
                      true
                     );
-        float      y        = 32;
+        float      y        = 32.0F;
         auto const attached = [&](
-                std::string  component,
-                std::wstring title,
+                std::string const &  component,
+                std::wstring const & title,
                 std::wstring information,
                 Icon         icon,
                 bool         selectable = false,
@@ -950,14 +949,14 @@ namespace tajs::editor
                 )
             {
             auto const id    = "details.component." + component;
-            auto &     entry = label(card, id, {6, y, area . width - 63, 26}, title, active ? accent : text);
+            auto &     entry = label(card, id, {6.0F, y, area . width - 63.0F, 26.0F}, title, active ? accent : text);
             entry . value    = std::move(information);
             entry . on_paint = [icon, active](Item const & item, DrawList & out)
                 {
                 auto const b = item . bounds;
-                draw_icon(out, {b . x, b . y, 20, b . height}, icon, active ? accent : muted, 14);
-                caption(out, {b . x + 25, b . y - 2, b . width - 27, 16}, item . label, active ? accent : text, true);
-                caption(out, {b . x + 25, b . y + 15, b . width - 27, 13}, item . value, muted);
+                draw_icon(out, {b . x, b . y, 20.0F, b . height}, icon, active ? accent : muted, 14.0F);
+                caption(out, {b . x + 25.0F, b . y - 2.0F, b . width - 27.0F, 16.0F}, item . label, active ? accent : text, true);
+                caption(out, {b . x + 25.0F, b . y + 15.0F, b . width - 27.0F, 13.0F}, item . value, muted);
                 };
             if (selectable)
                 {
@@ -965,7 +964,7 @@ namespace tajs::editor
                              button(
                                     card,
                                     id + ".active",
-                                    {area . width - 56, y, 24, 24},
+                                    {area . width - 56.0F, y, 24.0F, 24.0F},
                                     active ? L"Active " + title : L"Make active " + title,
                                     [this, entity, component]
                                         {
@@ -984,7 +983,7 @@ namespace tajs::editor
                          button(
                                 card,
                                 id + ".remove",
-                                {area . width - 30, y, 24, 24},
+                                {area . width - 30.0F, y, 24.0F, 24.0F},
                                 L"Remove " + title,
                                 [this, entity, component]
                                     {
@@ -996,7 +995,7 @@ namespace tajs::editor
                          true,
                          true
                         );
-            y += 32;
+            y += 32.0F;
             };
         if (components . static_mesh)
             {
@@ -1068,7 +1067,7 @@ namespace tajs::editor
                      button(
                             slots,
                             "details.mesh_component.open",
-                            {4, 2.0F, area . width - 8, 26.0F},
+                            {4.0F, 2.0F, area . width - 8.0F, 26.0F},
                             wide(record -> name),
                             [this, mesh_id] { inspect_asset(mesh_id); },
                             true,
@@ -1081,7 +1080,7 @@ namespace tajs::editor
                      false,
                      true
                     );
-        for (unsigned i = 0; i < mesh -> slots . size(); ++i)
+        for (unsigned i = 0U; i < mesh -> slots . size(); ++i)
             {
             auto const & slot      = mesh -> slots[i];
             auto const   current   = std::ranges::find(component . materials, slot . identifier(), &scene::MaterialSlotOverride::slot);
@@ -1089,11 +1088,11 @@ namespace tajs::editor
             auto const   material  = inherited ? slot . material : current -> material;
             float const  y         = 29.0F + static_cast <float>(i) * 28.0F;
             auto const   field_id  = key("details.mesh_component.material", i);
-            label(slots, field_id + ".label", {6, y, area . width * .42F - 10, 24}, wide(slot . name));
+            label(slots, field_id + ".label", {6.0F, y, area . width * .42F - 10.0F, 24.0F}, wide(slot . name));
             auto & choose = button(
                                    slots,
                                    field_id,
-                                   {area . width * .42f, y, area . width * .58f - 6, 24.0F},
+                                   {area . width * .42f, y, area . width * .58f - 6.0F, 24.0F},
                                    asset_name(native_assets, material, L"Default material"),
                                    [this, field_id, i, entity, material, slot_id = slot . identifier()]
                                        {
@@ -1158,7 +1157,7 @@ namespace tajs::editor
                                   );
             style_button(choose, Icon::None, false, false, false, true);
             }
-        float y = 29 + static_cast <float>(mesh -> slots . size()) * 28;
+        float y = 29.0F + static_cast <float>(mesh -> slots . size()) * 28.0F;
         for (auto const & property : scene::static_mesh_properties)
             {
             bool const current = component .* property . field;
@@ -1166,7 +1165,7 @@ namespace tajs::editor
                          button(
                                 slots,
                                 "details." + std::string(property . key),
-                                {4, y, area . width - 8, 26.0F},
+                                {4.0F, y, area . width - 8.0F, 26.0F},
                                 wide(property . label),
                                 [this, entity, key = property . key, current]
                                     {
@@ -1189,7 +1188,7 @@ namespace tajs::editor
                          false,
                          true
                         );
-            y += 28;
+            y += 28.0F;
             }
         }
 
@@ -1202,12 +1201,12 @@ namespace tajs::editor
             }
         auto const id   = record -> id;
         auto &     dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Asset inspector");
-        label(dock, "asset_inspector.title", {11, 4, b . width - 141, 28}, L"Asset", text, true);
+        label(dock, "asset_inspector.title", {11.0F, 4.0F, b . width - 141.0F, 28.0F}, L"Asset", text, true);
         style_button(
                      button(
                             dock,
                             "asset_inspector.entity",
-                            {b . width - 122, 5, 80.0F, 25},
+                            {b . width - 122.0F, 5.0F, 80.0F, 25.0F},
                             L"Entity",
                             [this]
                                 {
@@ -1224,7 +1223,7 @@ namespace tajs::editor
                      button(
                             dock,
                             "asset_inspector.actions",
-                            {b . width - 38, 5, 27.0F, 25},
+                            {b . width - 38.0F, 5.0F, 27.0F, 25.0F},
                             L"Asset actions",
                             [this, id]
                                 {
@@ -1256,8 +1255,8 @@ namespace tajs::editor
         catch (std::exception const & error)
             {
             auto const detail = wide(error . what());
-            label(dock, "asset_inspector.unavailable", {11, 42, b . width - 22, 24}, L"Asset payload unavailable", warning, true);
-            label(dock, "asset_inspector.load_error", {11, 72, b . width - 22, 24}, detail, muted);
+            label(dock, "asset_inspector.unavailable", {11.0F, 42.0F, b . width - 22.0F, 24.0F}, L"Asset payload unavailable", warning, true);
+            label(dock, "asset_inspector.load_error", {11.0F, 72.0F, b . width - 22.0F, 24.0F}, detail, muted);
             tooltips["asset_inspector.load_error"] = detail;
             return;
             }
@@ -1269,7 +1268,7 @@ namespace tajs::editor
         auto const      record_name       = wide(record -> name);
         auto const      preview           = asset_thumbnail(id);
         auto const      kind_text         = std::wstring(kind_label(*record));
-        Box const       area{9, 37.0F, b . width - 22, std::max(0.f, b . height - 44)};
+        Box const       area{9.0F, 37.0F, b . width - 22.0F, std::max(0.f, b . height - 44.0F)};
         constexpr float row         = 28;
         auto const      section_for = [](unsigned index)
             {
@@ -1286,11 +1285,11 @@ namespace tajs::editor
             };
         auto const dependencies = record -> dependencies();
         bool const can_act      = placeable_kind(kind) || environment_asset;
-        float      extent       = 71 + row * (2.f + (!record -> source . empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
+        float      extent       = 71.0F + row * (2.f + (!record -> source . empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
         if (show_asset_references)
             {
             extent += row * static_cast <float>(
-                project_references ? std::max <std::size_t>(1, project_references -> size()) : 1);
+                project_references ? std::max <std::size_t>(1, project_references -> size()) : 1ULL);
             }
         if (mesh)
             {
@@ -1300,12 +1299,12 @@ namespace tajs::editor
         if (material)
             {
             extent += row * (4.f + (instance ? 1.f : 0.f));
-            for (unsigned i = 0; i < scene::material_property_count; ++i)
+            for (unsigned i = 0U; i < scene::material_property_count; ++i)
                 {
                 auto const group = section_for(i);
                 if (asset_material_sections[group])
                     {
-                    extent += group == 2 ? 39 : row;
+                    extent += group == 2U ? 39.0F : row;
                     }
                 }
             }
@@ -1319,15 +1318,15 @@ namespace tajs::editor
             }
         if (!dependencies . empty())
             {
-            extent += row * static_cast <float>(dependencies . size() + 1);
+            extent += row * static_cast <float>(dependencies . size() + 1ULL);
             }
 
         auto &      list   = scroll(dock, "asset_inspector.properties", area, L"Asset properties", asset_details_y, extent);
         float       y      = -asset_details_y;
         float const w      = area . width - 7;
-        auto &      card   = region(list, "asset_inspector.identity", Role::Group, {0, y, w, 64}, record_name, header);
+        auto &      card   = region(list, "asset_inspector.identity", Role::Group, {0.0F, y, w, 64.0F}, record_name, header);
         auto const  swatch = material ? std::optional(display_color(authored . surface . base_color)) : std::nullopt;
-        auto        visual = node("asset_inspector.preview", Role::Image, {6, 6.0F, 51.0F, 51}, kind_text + L" preview");
+        auto        visual = node("asset_inspector.preview", Role::Image, {6.0F, 6.0F, 51.0F, 51.0F}, kind_text + L" preview");
         visual . on_paint  = [swatch, preview, kind](Item const & item, DrawList & out)
             {
             auto const b     = item . bounds;
@@ -1339,20 +1338,20 @@ namespace tajs::editor
                                            Icon::Hierarchy :
                                            Icon::Image;
             surface(out, b, panel, true);
-            draw_icon(out, b, glyph, swatch . value_or(muted), 25);
+            draw_icon(out, b, glyph, swatch . value_or(muted), 25.0F);
             if (preview)
                 {
-                out . image(b, preview, {0, 0.0F, 1.0F, 1.0F}, {1, 1.0F, 1.0F, 1.0F}, 8);
+                out . image(b, preview, {0.0F, 0.0F, 1.0F, 1.0F}, {1.0F, 1.0F, 1.0F, 1.0F}, 8.0F);
                 }
             };
         card . add(std::move(visual));
-        label(card, "asset_inspector.name", {65, 7, w - 73, 26}, record_name, text, true);
-        label(card, "asset_inspector.kind", {65, 35, w - 73, 21}, kind_text, muted);
-        y                  += 71;
+        label(card, "asset_inspector.name", {65.0F, 7.0F, w - 73.0F, 26.0F}, record_name, text, true);
+        label(card, "asset_inspector.kind", {65.0F, 35.0F, w - 73.0F, 21.0F}, kind_text, muted);
+        y                  += 71.0F;
         auto const readout = [&](std::string key, std::wstring title, std::wstring value)
             {
-            label(list, key + ".title", {5, y, w * .43f - 8, 25.0F}, std::move(title));
-            auto & entry         = label(list, std::move(key), {w * .43f, y, w * .57f - 4, 25.0F}, std::move(value), muted);
+            label(list, key + ".title", {5.0F, y, w * .43f - 8.0F, 25.0F}, std::move(title));
+            auto & entry         = label(list, std::move(key), {w * .43f, y, w * .57f - 4.0F, 25.0F}, std::move(value), muted);
             tooltips[entry . id] = entry . label;
             y                    += row;
             };
@@ -1369,7 +1368,7 @@ namespace tajs::editor
                          button(
                                 list,
                                 "asset_inspector.primary",
-                                {0, y, w, 25},
+                                {0.0F, y, w, 25.0F},
                                 environment_asset ?
                                     L"Use as level environment" :
                                     composition ?
@@ -1385,7 +1384,7 @@ namespace tajs::editor
                      button(
                             list,
                             "asset_inspector.references",
-                            {0, y, w, 25},
+                            {0.0F, y, w, 25.0F},
                             show_asset_references ? L"Hide references" : L"Find references",
                             [this, id]
                                 {
@@ -1410,7 +1409,7 @@ namespace tajs::editor
                 label(
                       list,
                       "asset_inspector.references.none",
-                      {5, y, w - 10, 25},
+                      {5.0F, y, w - 10.0F, 25.0F},
                       project_references ? L"No references in this project" : L"References unavailable",
                       muted
                      );
@@ -1421,7 +1420,7 @@ namespace tajs::editor
                 for (auto const & ref : *project_references)
                     {
                     auto const name = wide(ref . name);
-                    Box const  entry{0, y, w, 25};
+                    Box const  entry{0.0F, y, w, 25.0F};
                     if (ref . kind == scene::ProjectReferenceKind::Asset)
                         {
                         style_button(
@@ -1492,12 +1491,12 @@ namespace tajs::editor
                 }
             readout("asset_inspector.triangles", L"Triangles", std::to_wstring(triangles));
             static constexpr std::array collision_modes{L"None", L"Mesh bounds", L"Mesh triangles"};
-            label(list, "asset_inspector.collision.label", {4, y, w * .40f - 8, 25.0F}, L"Shared collision");
+            label(list, "asset_inspector.collision.label", {4.0F, y, w * .40f - 8.0F, 25.0F}, L"Shared collision");
             style_button(
                          button(
                                 list,
                                 "asset_inspector.collision",
-                                {w * .40F, y, w * .60F, 25},
+                                {w * .40F, y, w * .60F, 25.0F},
                                 collision_modes . at(static_cast <unsigned>(mesh -> collision)),
                                 [this, id]
                                     {
@@ -1507,7 +1506,7 @@ namespace tajs::editor
                                         return;
                                         }
                                     std::vector <MenuItem> choices;
-                                    for (unsigned mode = 0; mode < collision_modes . size(); ++mode)
+                                    for (unsigned mode = 0U; mode < collision_modes . size(); ++mode)
                                         {
                                         choices . push_back(
                                                             {
@@ -1539,7 +1538,7 @@ namespace tajs::editor
             button(
                    list,
                    "asset_inspector.weld_vertices",
-                   {0, y, w, 25},
+                   {0.0F, y, w, 25.0F},
                    L"Weld identical vertices on reimport",
                    [this, id, weld = mesh -> weld_vertices]
                        {
@@ -1560,11 +1559,11 @@ namespace tajs::editor
             y += row;
             if (mesh -> collision == assets::SharedCollision::Bounds)
                 {
-                label(list, "asset_inspector.collision_padding.label", {3, y, w * .5f - 6, 25.0F}, L"Bounds padding");
+                label(list, "asset_inspector.collision_padding.label", {3.0F, y, w * .5f - 6.0F, 25.0F}, L"Bounds padding");
                 edit_field(
                            list,
                            "asset_inspector.collision_padding",
-                           {w * .5f, y, w * .5f, 25},
+                           {w * .5f, y, w * .5f, 25.0F},
                            L"Bounds padding",
                            scene::format_distance_meters(mesh -> collision_padding_m, meters),
                            [this, id](std::wstring value)
@@ -1581,18 +1580,18 @@ namespace tajs::editor
                           );
                 y += row;
                 }
-            label(list, "asset_inspector.slots", {4, y, w - 8, 25.0F}, L"Default materials", text, true);
+            label(list, "asset_inspector.slots", {4.0F, y, w - 8.0F, 25.0F}, L"Default materials", text, true);
             y += row;
-            for (unsigned i = 0; i < mesh -> slots . size(); ++i)
+            for (unsigned i = 0U; i < mesh -> slots . size(); ++i)
                 {
                 auto const & slot      = mesh -> slots[i];
                 auto const   widget_id = key("asset_inspector.slot", i);
-                label(list, widget_id + ".label", {3, y, w * .40f - 7, 25.0F}, wide(slot . name));
+                label(list, widget_id + ".label", {3.0F, y, w * .40f - 7.0F, 25.0F}, wide(slot . name));
                 style_button(
                              button(
                                     list,
                                     widget_id,
-                                    {w * .40F, y, w * .60F, 25},
+                                    {w * .40F, y, w * .60F, 25.0F},
                                     asset_name(native_assets, slot . material, L"None"),
                                     [this, id, i, widget_id]
                                         {
@@ -1634,7 +1633,7 @@ namespace tajs::editor
                              button(
                                     list,
                                     "asset_inspector.parent",
-                                    {0, y, w, 25},
+                                    {0.0F, y, w, 25.0F},
                                     L"Parent  " + asset_name(native_assets, instance -> parent, L"None"),
                                     [this, id]
                                         {
@@ -1667,13 +1666,13 @@ namespace tajs::editor
                 y += row;
                 }
             constexpr std::array section_names{L"Surface", L"Optics", L"Textures"};
-            for (unsigned group = 0; group < section_names . size(); ++group)
+            for (unsigned group = 0U; group < section_names . size(); ++group)
                 {
                 bool const open    = asset_material_sections[group];
                 auto &     section = button(
                                         list,
                                         key("asset_inspector.section", group),
-                                        {0, y, w, 25},
+                                        {0.0F, y, w, 25.0F},
                                         section_names[group],
                                         [this, group]
                                             {
@@ -1691,7 +1690,7 @@ namespace tajs::editor
                     {
                     continue;
                     }
-                for (unsigned i = 0; i < scene::material_property_count; ++i)
+                for (unsigned i = 0U; i < scene::material_property_count; ++i)
                     {
                     if (section_for(i) != group)
                         {
@@ -1709,12 +1708,12 @@ namespace tajs::editor
                         {
                         constexpr auto first   = static_cast <unsigned>(scene::MaterialProperty::BaseColorTexture);
                         auto const     binding = authored . textures . at(i - first);
-                        label(list, widget_id + ".title", {4, y, w - 4, 15.0F}, title, value_color);
+                        label(list, widget_id + ".title", {4.0F, y, w - 4.0F, 15.0F}, title, value_color);
                         style_button(
                                      button(
                                             list,
                                             widget_id,
-                                            {0, y + 16, w, 22},
+                                            {0.0F, y + 16.0F, w, 22.0F},
                                             asset_name(native_assets, binding . texture, L"None"),
                                             [this, widget_id, id, property, binding, inherited]
                                                 {
@@ -1751,7 +1750,7 @@ namespace tajs::editor
                                                         };
                                                 if (binding . texture)
                                                     {
-                                                    for (unsigned channel = 0; channel < 2; ++channel)
+                                                    for (unsigned channel = 0U; channel < 2U; ++channel)
                                                         {
                                                         auto mapped       = binding;
                                                         mapped . texcoord = channel;
@@ -1765,7 +1764,7 @@ namespace tajs::editor
                                                                            );
                                                         }
                                                     constexpr std::array address_modes{L"Repeat", L"Clamp", L"Mirror"};
-                                                    for (unsigned mode = 0; mode < address_modes . size(); ++mode)
+                                                    for (unsigned mode = 0U; mode < address_modes . size(); ++mode)
                                                         {
                                                         auto const address = static_cast <assets::TextureAddress>(mode);
                                                         auto       u       = binding;
@@ -1818,7 +1817,7 @@ namespace tajs::editor
                                      false,
                                      true
                                     );
-                        y += 39;
+                        y += 39.0F;
                         continue;
                         }
                     auto const change = [this, id, property](std::optional <std::wstring> value)
@@ -1835,13 +1834,13 @@ namespace tajs::editor
                     auto const  value       = scene::material_property_value(authored . surface, property_id);
                     float const reset_width = instance && !inherited ? 27.F : 0.f;
                     float const label_width = w * .49F - 6;
-                    Box const   row_field{w * .49F, y, w * .51F - reset_width, 25};
+                    Box const   row_field{w * .49F, y, w * .51F - reset_width, 25.0F};
                     if (auto const * enabled = std::get_if <bool>(&value))
                         {
                         button(
                                list,
                                widget_id,
-                               {0, y, w - reset_width, 25},
+                               {0.0F, y, w - reset_width, 25.0F},
                                title,
                                [change, enabled_value = *enabled]
                                    {
@@ -1855,7 +1854,7 @@ namespace tajs::editor
                         }
                     else if (auto const * color = std::get_if <DirectX::XMFLOAT3>(&value))
                         {
-                        label(list, widget_id + ".title", {4, y, label_width, 25}, title, value_color);
+                        label(list, widget_id + ".title", {4.0F, y, label_width, 25.0F}, title, value_color);
                         auto const rgb_text = std::format(L"{:.6g}, {:.6g}, {:.6g}", color -> x, color -> y, color -> z);
                         auto &     pick     = button(
                                              list,
@@ -1879,13 +1878,13 @@ namespace tajs::editor
                             {
                             auto const b = item . bounds;
                             surface(out, b, item . hovered ? selected : State::field, item . focused);
-                            out . rectangle({b . x + 4, b . y + 4, 20.0F, b . height - 8}, fill, 4, border);
-                            caption(out, {b . x + 29, b . y, b . width - 34, b . height}, rgb_text);
+                            out . rectangle({b . x + 4.0F, b . y + 4.0F, 20.0F, b . height - 8.0F}, fill, 4.0F, border);
+                            caption(out, {b . x + 29.0F, b . y, b . width - 34.0F, b . height}, rgb_text);
                             };
                         }
                     else if (auto const * numeric = std::get_if <float>(&value))
                         {
-                        label(list, widget_id + ".title", {4, y, label_width, 25}, title, value_color);
+                        label(list, widget_id + ".title", {4.0F, y, label_width, 25.0F}, title, value_color);
                         auto const value_text = metadata . unit == scene::MaterialPropertyUnit::Meters ?
                                                     scene::format_distance_meters(*numeric, meters) :
                                                     number(*numeric);
@@ -1908,7 +1907,7 @@ namespace tajs::editor
                                      button(
                                             list,
                                             widget_id + ".reset",
-                                            {w - 25, y, 25, 25},
+                                            {w - 25.0F, y, 25.0F, 25.0F},
                                             L"Reset " + title,
                                             [change] { change(std::nullopt); }
                                            ),
@@ -1957,7 +1956,7 @@ namespace tajs::editor
                     image -> image ? std::to_wstring(image -> image -> encoded . size()) + L" bytes" : L"No image"
                    );
             auto const texture_setting = [&](
-                    std::string  key,
+                    std::string const & key,
                     std::wstring label_text,
                     auto         names,
                     auto         values,
@@ -1965,17 +1964,17 @@ namespace tajs::editor
                     AssetAction  action
                     )
                 {
-                label(list, key + ".label", {4, y, w * .40f - 8, 25.0F}, std::move(label_text));
+                label(list, key + ".label", {4.0F, y, w * .40f - 8.0F, 25.0F}, std::move(label_text));
                 style_button(
                              button(
                                     list,
                                     key,
-                                    {w * .40F, y, w * .60F, 25},
+                                    {w * .40F, y, w * .60F, 25.0F},
                                     names . at(setting),
                                     [this, key, names, values, action, id]
                                         {
                                         std::vector <MenuItem> items;
-                                        for (unsigned i = 0; i < names . size(); ++i)
+                                        for (unsigned i = 0U; i < names . size(); ++i)
                                             {
                                             items . push_back(
                                                               {
@@ -2011,13 +2010,13 @@ namespace tajs::editor
                             AssetAction::SetTextureColorSpace
                            );
             constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7"};
-            auto const           supports_blocks = image_width > 0 && image_height > 0 && image_width % 4 == 0 && image_height % 4 == 0;
-            label(list, "asset_inspector.compression.label", {4, y, w * .40f - 8, 25.0F}, L"Compression");
+            auto const           supports_blocks = image_width > 0U && image_height > 0U && image_width % 4U == 0U && image_height % 4U == 0U;
+            label(list, "asset_inspector.compression.label", {4.0F, y, w * .40f - 8.0F, 25.0F}, L"Compression");
             style_button(
                          button(
                                 list,
                                 "asset_inspector.compression",
-                                {w * .40F, y, w * .60F, 25},
+                                {w * .40F, y, w * .60F, 25.0F},
                                 compressions . at(static_cast <unsigned>(image -> compression)),
                                 [this, id, supports_blocks, color_space = image -> color_space]
                                     {
@@ -2082,7 +2081,7 @@ namespace tajs::editor
             button(
                    list,
                    "asset_inspector.mipmaps",
-                   {0, y, w, 25},
+                   {0.0F, y, w, 25.0F},
                    L"Generate mipmaps",
                    [this, id, next = !image -> generate_mips]
                        {
@@ -2107,7 +2106,7 @@ namespace tajs::editor
             }
         if (!dependencies . empty())
             {
-            label(list, "asset_inspector.dependencies", {4, y, w - 8, 25.0F}, L"Dependencies", text, true);
+            label(list, "asset_inspector.dependencies", {4.0F, y, w - 8.0F, 25.0F}, L"Dependencies", text, true);
             y += row;
             for (auto const dependency : dependencies)
                 {
@@ -2115,7 +2114,7 @@ namespace tajs::editor
                              button(
                                     list,
                                     "asset_inspector.dep." + assets::asset_id_string(dependency),
-                                    {0, y, w, 25},
+                                    {0.0F, y, w, 25.0F},
                                     asset_name(native_assets, dependency, L"Missing asset"),
                                     [this, dependency] { inspect_asset(dependency); }
                                    ),
@@ -2127,6 +2126,6 @@ namespace tajs::editor
                 y += row;
                 }
             }
-        scrollbar(dock, "asset_inspector.scroll", {b . width - 11, area . y, 9, area . height}, asset_details_y, extent);
+        scrollbar(dock, "asset_inspector.scroll", {b . width - 11.0F, area . y, 9.0F, area . height}, asset_details_y, extent);
         }
     } // namespace tajs::editor

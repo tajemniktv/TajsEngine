@@ -82,7 +82,7 @@ namespace tajs::ui
 
         auto &    data = cache();
         LayoutKey key{std::wstring(text), std::max(1.F, size . width), std::max(1.F, size . height), font_size, semibold, font};
-        if (const auto found = data . layouts . find(key); found != data . layouts . end())
+        if (auto const found = data . layouts . find(key); found != data . layouts . end())
             {
             ++data . stats . hits;
             return found -> second;
@@ -130,7 +130,7 @@ namespace tajs::ui
                                                 ),
               "Shape UI text"
              );
-        for (const wchar_t character : text)
+        for (wchar_t const character : text)
             {
             WORD direction = 0;
             if (!GetStringTypeW(CT_CTYPE2, &character, 1, &direction))
@@ -182,7 +182,7 @@ namespace tajs::ui
     std::size_t TextLine::previous(std::size_t position) const
         {
         std::size_t start = 0ULL;
-        for (const auto & cluster : clusters(*layout . Get(), length))
+        for (auto const & cluster : clusters(*layout . Get(), length))
             {
             if (start + cluster . length >= position)
                 {
@@ -196,7 +196,7 @@ namespace tajs::ui
     std::size_t TextLine::next(std::size_t position) const
         {
         std::size_t end = 0ULL;
-        for (const auto & cluster : clusters(*layout . Get(), length))
+        for (auto const & cluster : clusters(*layout . Get(), length))
             {
             end += cluster . length;
             if (end > position)
@@ -229,7 +229,7 @@ namespace tajs::ui
         metrics . resize(count);
         check(layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, metrics . data(), count, &count), "Locate text-selection rectangles");
         std::vector <Rect> result;
-        for (const auto & metric : metrics)
+        for (auto const & metric : metrics)
             {
             result . push_back({metric . left, metric . top, metric . width, metric . height});
             }

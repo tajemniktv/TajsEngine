@@ -3,7 +3,6 @@
 #include "editor/scene_tools.h"
 #include "engine/scene/components.h"
 #include "editor/view_catalog.h"
-#include "engine/scene/material_properties.h"
 
 #include <algorithm>
 #include <cmath>
@@ -236,9 +235,9 @@ namespace tajs::editor
             return;
             }
         auto previous = std::exchange(edit, std::nullopt);
-        if (!discard && previous -> text != previous -> original)
+        if (!discard && previous -> commit != nullptr && previous -> text != previous -> original)
             {
-            previous -> commit(previous -> text);
+            previous -> commit(std::move(previous -> text));
             }
         request();
         }
@@ -340,10 +339,7 @@ namespace tajs::editor
                 if (!edit || edit -> id != self . id)
                     {
                     commit_edit(false);
-                    edit . emplace(self . id, value, live_edit ? std::function < void(std::wstring) >
-                    {
-                        [](auto) {}
-                    } : commit);
+                    edit . emplace(self . id, value, live_edit ? std::function <void(std::wstring)>{} : commit);
                     }
                 if (event . type == InputType::PointerDown && edit -> composition . empty())
                     {
@@ -860,7 +856,7 @@ namespace tajs::editor
         events . push_back(std::move(event));
         }
 
-    void Workspace::State::update_title()
+    void Workspace::State::update_title() const
         {
         window . title(scene_name + (dirty ? L" * - TajsEngine" : L" - TajsEngine"));
         }
@@ -1124,7 +1120,7 @@ namespace tajs::editor
                 }
             x += active_width + 4.0F;
             }
-        if (project_scenes . size() > 0ULL)
+        if (!project_scenes . empty())
             {
             style_button(
                          button(

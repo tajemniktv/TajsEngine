@@ -26,7 +26,7 @@ namespace tajs::ui
 
             struct GlyphQuad
                 {
-                unsigned page;
+                unsigned page = 0U;
                 Rect     bounds;
                 Rect     uv;
                 };

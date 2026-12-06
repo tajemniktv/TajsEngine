@@ -159,8 +159,8 @@ namespace tajs::editor
                 );
         static void        caption(ui::DrawList & out, Box b, std::wstring_view value, Color color = text, bool heading = false);
         static std::string key(std::string_view group, std::size_t id);
-        Item &             region(Item & parent, std::string id, ui::Role role, Box b, std::wstring label = {}, Color fill = panel);
-        Item &             label(Item & parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false);
+        static Item &      region(Item & parent, std::string id, ui::Role role, Box b, std::wstring label = {}, Color fill = panel);
+        static Item &      label(Item & parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false);
         Item &             button(
                 Item &                 parent,
                 std::string            id,
@@ -198,7 +198,7 @@ namespace tajs::editor
 
         void send(Event event, bool scene = false);
         void send_asset(AssetEvent event);
-        void update_title();
+        void update_title() const;
         void request(bool layout = true);
         void arrange_workspace();
         void apply_layout(WorkspacePreferences value, bool persist = true);
@@ -238,7 +238,7 @@ namespace tajs::editor
                 std::string                                       menu,
                 std::string_view                                  anchor,
                 std::function <bool(assets::AssetRecord const &)> const & filter,
-                std::function <void(assets::AssetId)>             choose,
+                std::function <void(assets::AssetId)> const &     choose,
                 std::vector <MenuItem>                            extra = {}
                 );
         ui::TextureId asset_thumbnail(assets::AssetId id) const;

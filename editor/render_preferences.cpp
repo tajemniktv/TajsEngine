@@ -7,7 +7,6 @@
 #include <atomic>
 #include <cerrno>
 #include <charconv>
-#include <cmath>
 #include <cstdint>
 #include <format>
 #include <fstream>
@@ -55,8 +54,8 @@ namespace tajs::editor
                 }
             int        pixels            = 0;
             auto const end               = value . data() + value . size();
-            auto const [position, error] = std::from_chars(value . data(), end, pixels);
-            if (error == std::errc{} && position == end && pixels >= 100 && pixels <= 4096)
+            if (auto const parsed = std::from_chars(value . data(), end, pixels);
+                parsed . ec == std::errc{} && parsed . ptr == end && pixels >= 100 && pixels <= 4096)
                 {
                 size = pixels;
                 }
@@ -298,7 +297,7 @@ namespace tajs::editor
                 throw std::runtime_error("Could not read LOCALAPPDATA for editor preferences.");
                 }
             app_data . resize(length);
-            return std::filesystem::path(app_data);
+        return {app_data};
             }
 
         bool store_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences, bool replace);
@@ -382,8 +381,7 @@ namespace tajs::editor
                 }
             first_line           = false;
             entry                = entry . substr(0ULL, entry . find_first_of("#;"));
-            auto const separator = entry . find('=');
-            if (separator != std::string_view::npos)
+            if (auto const separator = entry . find('='); separator != std::string_view::npos)
                 {
                 auto const key     = trim(entry . substr(0ULL, separator));
                 auto const value   = trim(entry . substr(separator + 1ULL));

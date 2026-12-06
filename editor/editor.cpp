@@ -21,7 +21,6 @@
 #include "engine/scene/authoring_history.h"
 #include "engine/scene/components.h"
 #include "engine/scene/component_edit.h"
-#include "engine/scene/material_properties.h"
 #include "engine/scene/native_project.h"
 #include "engine/scene/project_authoring.h"
 #include "engine/scene/units.h"
@@ -430,12 +429,12 @@ namespace tajs::editor
                                 {
                                 delay = std::min(delay, static_cast <DWORD>(script_delay . count()));
                                 }
-                            window_ . wait_for_events(delay);
+                            platform::Window::wait_for_events(delay);
                             continue;
                             }
                         if (!graphics_ . try_resize_swap_chain(static_cast <unsigned>(client . cx), static_cast <unsigned>(client . cy)))
                             {
-                            window_ . wait_for_events(8UL);
+                            platform::Window::wait_for_events(8UL);
                             continue;
                             }
                         if (frame_limit != preferences_ . frame_limit)
@@ -491,12 +490,14 @@ namespace tajs::editor
                         auto * commands = graphics_ . try_begin_frame();
                         if (!commands)
                             {
-                            window_ . wait_for_events(4UL);
+                            platform::Window::wait_for_events(4UL);
                             continue;
                             }
                         if (render_scene && frame_limit != 0U)
                             {
-                            auto const period = std::chrono::ceil <Clock::duration>(std::chrono::duration <double>(1.0 / frame_limit));
+                            auto const period = std::chrono::ceil <Clock::duration>(
+                                    std::chrono::duration <double>(1.0 / static_cast <double>(frame_limit))
+                                    );
                             // Keep the cadence through small wake-up delays, but never catch up missed frames.
                             next_frame        = next_frame != Clock::time_point{} && frame_start - next_frame < period ?
                                                     next_frame + period :
@@ -1348,7 +1349,7 @@ namespace tajs::editor
                 void place_native(assets::AssetId asset)
                     {
                     auto     document = current_ . document;
-                    XMFLOAT3 position;
+                    XMFLOAT3 position{};
                     XMStoreFloat3(&position, XMLoadFloat3(&camera_ . position) + camera_ . forward() * 3.0F);
                     auto const entity = scene::place_asset(document, *current_ . database, asset, position);
                     change(std::move(document), {entity});
@@ -2000,7 +2001,7 @@ namespace tajs::editor
                     {
                     auto     document = current_ . document;
                     auto     database = *current_ . database;
-                    XMFLOAT3 position;
+                    XMFLOAT3 position{};
                     XMStoreFloat3(&position, XMLoadFloat3(&camera_ . position) + camera_ . forward() * 5.0F);
                     if (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box || kind == scene::EntityTemplate::Column)
                         {
@@ -2545,7 +2546,7 @@ namespace tajs::editor
                     move_ = Move{
                             current_,
                             current_ . selection . id,
-                            std::move(constraint),
+                            constraint,
                             gizmo . origin,
                             *selection_world_,
                             gizmo . span_m
@@ -2643,7 +2644,7 @@ namespace tajs::editor
                         auto const step   = [&](FXMVECTOR axis) { return snap(XMVectorGetX(XMVector3Dot(offset, axis)), .25F); };
                         delta             = x * step(x) + z * step(z);
                         }
-                    XMFLOAT3 result;
+                    XMFLOAT3 result{};
                     XMStoreFloat3(&result, delta);
                     return result;
                     }
@@ -2661,7 +2662,7 @@ namespace tajs::editor
                         auto       document = move_ -> before . document;
                         auto const space    = local_transform_ ? scene::TransformSpace::Local : scene::TransformSpace::World;
                         auto const axis     = move_ -> active_axis();
-                        XMFLOAT3   world;
+                        XMFLOAT3   world{};
                         XMStoreFloat3(&world, XMLoadFloat3(&move_ -> object_start) + XMLoadFloat3(&delta));
                         auto const factor = 1.0F + delta . x;
                         if (changed)

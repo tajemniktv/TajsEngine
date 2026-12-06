@@ -34,7 +34,7 @@ namespace tajs::editor
 
         std::optional <XMFLOAT2> project(FXMVECTOR world, FXMMATRIX view_projection, XMFLOAT2 viewport)
             {
-            XMFLOAT4 clip;
+            XMFLOAT4 clip{};
             XMStoreFloat4(&clip, XMVector4Transform(XMVectorSetW(world, 1.0F), view_projection));
             if (!(clip . w > 0.0F && clip . z >= 0.0F && clip . z <= clip . w))
                 {
@@ -137,7 +137,7 @@ namespace tajs::editor
                 {
                 return std::nullopt;
                 }
-            XMFLOAT3 direction;
+            XMFLOAT3 direction{};
             XMStoreFloat3(&direction, XMVector3Normalize(delta));
             return direction;
             }
@@ -246,7 +246,7 @@ namespace tajs::editor
         auto const axis        = XMLoadFloat3(&direction);
         auto const from_origin = XMLoadFloat3(&camera . position) - XMLoadFloat3(&gizmo . origin);
         // This plane contains the chosen axis and faces the camera as directly as that axis permits.
-        XMFLOAT3   normal;
+        XMFLOAT3   normal{};
         XMStoreFloat3(&normal, XMVector3Normalize(from_origin - axis * XMVector3Dot(from_origin, axis)));
         if (auto const start = viewport_plane_point(camera, pixel, viewport, gizmo . origin, normal))
             {
@@ -392,8 +392,8 @@ namespace tajs::editor
             auto const     length = std::hypot(line . x, line . y);
             XMFLOAT2 const along{line . x / length, line . y / length};
             XMFLOAT2 const normal{-along . y, along . x};
-            auto const     stem_end   = offset(tip, along, -8);
-            auto const     arrow_base = offset(tip, along, -11);
+            auto const     stem_end   = offset(tip, along, -8.0F);
+            auto const     arrow_base = offset(tip, along, -11.0F);
             auto const     label      = offset(tip, along, label_offset);
             shape . stroke(gizmo . center, stem_end, 3.0F, outline);
             shape . stroke(gizmo . center, stem_end, 1.5F, color);
@@ -404,8 +404,8 @@ namespace tajs::editor
                 }
             else
                 {
-                shape . triangle(offset(tip, along, 2.0F), offset(arrow_base, normal, -6), offset(arrow_base, normal, 6.0F), outline);
-                shape . triangle(tip, offset(arrow_base, normal, -4), offset(arrow_base, normal, 4.0F), color);
+                shape . triangle(offset(tip, along, 2.0F), offset(arrow_base, normal, -6.0F), offset(arrow_base, normal, 6.0F), outline);
+                shape . triangle(tip, offset(arrow_base, normal, -4.0F), offset(arrow_base, normal, 4.0F), color);
                 }
             shape . axis_label(axis, label, 2.0F, outline);
             shape . axis_label(axis, label, 0.85F, color);

@@ -2,7 +2,6 @@
 
 #include "editor/scene_tools.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/components.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/units.h"
 

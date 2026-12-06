@@ -6,6 +6,7 @@
 #include <algorithm>
 #include <cmath>
 #include <limits>
+#include <ranges>
 #include <stdexcept>
 #include <string_view>
 #include <unordered_map>
@@ -82,7 +83,7 @@ namespace tajs::editor
                 {
                 return std::numeric_limits <float>::infinity();
                 }
-            Ray local;
+            Ray local{};
             XMStoreFloat3(&local . origin, XMVector3TransformCoord(XMLoadFloat3(&ray . origin), inverse));
             XMStoreFloat3(&local . direction, direction / scale);
             local . limit = ray . limit * scale;
@@ -103,9 +104,9 @@ namespace tajs::editor
             {
             if (auto const found = children . find(parent); found != children . end())
                 {
-                for (auto item = found -> second . rbegin(); item != found -> second . rend(); ++item)
+                for (auto item : found -> second | std::views::reverse)
                     {
-                    pending . push_back({*item, depth});
+                    pending . push_back({item, depth});
                     }
                 }
             };
@@ -243,7 +244,7 @@ namespace tajs::editor
             return *result;
             }
         auto const    extent = XMVectorReplicate(scene::local_light_marker_radius);
-        scene::Bounds point;
+        scene::Bounds point{};
         XMStoreFloat3(&point . min, transform . r[3] - extent);
         XMStoreFloat3(&point . max, transform . r[3] + extent);
         return point;
@@ -275,7 +276,7 @@ namespace tajs::editor
             {
             return std::nullopt;
             }
-        XMFLOAT3 result;
+        XMFLOAT3 result{};
         XMStoreFloat3(&result, origin + direction * distance);
         return result;
         }

@@ -159,7 +159,13 @@ namespace tajs::ui
             }
         auto & page  = pages_ . back();
         glyph . page = static_cast <unsigned>(pages_ . size() - 1ULL);
-        glyph . uv   = {float(page . x) / side, float(page . y) / side, float(width) / side, float(height) / side};
+        constexpr auto atlas_side = static_cast <float>(side);
+        glyph . uv   = {
+                        static_cast <float>(page . x) / atlas_side,
+                        static_cast <float>(page . y) / atlas_side,
+                        static_cast <float>(width) / atlas_side,
+                        static_cast <float>(height) / atlas_side
+                        };
         for (unsigned y = 0U; y < height; ++y)
             {
             for (unsigned x = 0U; x < width; ++x)
@@ -198,8 +204,8 @@ namespace tajs::ui
                                    {
                                    (left + static_cast <float>(entry . offset . left)) / dpi,
                                    (top + static_cast <float>(entry . offset . top)) / dpi,
-                                   entry . uv . width * side / dpi,
-                                   entry . uv . height * side / dpi
+                                   entry . uv . width * static_cast <float>(side) / dpi,
+                                   entry . uv . height * static_cast <float>(side) / dpi
                                    },
                                    entry . uv
                                    }

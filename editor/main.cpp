@@ -24,7 +24,6 @@
 #include <cwctype>
 #include <optional>
 #include <algorithm>
-#include <limits>
 
 namespace
     {
@@ -107,8 +106,7 @@ namespace
             }
         Number     number{};
         auto const end    = text . data() + text . size();
-        auto const result = std::from_chars(text . data(), end, number);
-        if (result . ec != std::errc{} || result . ptr != end)
+        if (auto const result = std::from_chars(text . data(), end, number); result . ec != std::errc{} || result . ptr != end)
             {
             throw std::runtime_error(error);
             }

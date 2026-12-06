@@ -929,12 +929,11 @@ namespace tajs::ui
                 case InputReply::Ignored:
                     break;
                 }
-            auto const axis   = widget -> orientation;
-            auto const bounds = inset(widget -> bounds, widget -> padding);
             if (widget -> layout == Layout::ScrollView && event . type == InputType::Wheel)
                 {
                 auto const offset       = widget -> scroll_offset;
-                auto const limit        = std::max(0.0F, widget -> content_extent - extent(bounds, axis));
+                auto const viewport     = inset(widget -> bounds, widget -> padding);
+                auto const limit        = std::max(0.0F, widget -> content_extent - extent(viewport, widget -> orientation));
                 widget -> scroll_offset = std::clamp(offset - event . wheel * scroll_step, 0.0F, limit);
                 if (widget -> scroll_offset != offset)
                     {
@@ -947,6 +946,8 @@ namespace tajs::ui
                 auto const children = active_children(*widget);
                 if (children . size() == 2ULL)
                     {
+                    auto const  axis     = widget -> orientation;
+                    auto const  bounds   = inset(widget -> bounds, widget -> padding);
                     float const gap      = layout_gap(*widget);
                     float const position = split_position(*widget, bounds, *children[0ULL], *children[1ULL]);
                     float const offset   = coordinate(event . position, axis) - start(bounds, axis);

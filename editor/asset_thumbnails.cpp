@@ -76,7 +76,8 @@ namespace tajs::editor
                 return std::nullopt;
                 }
             auto const          center = (maximum + minimum) * 0.5F;
-            auto const          scale  = (extent - 12) / span;
+            auto const          scale  = static_cast <float>(extent - 12) / span;
+            constexpr auto      center_pixel = static_cast <float>(extent) * 0.5F;
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
             std::vector <float> depth(extent * extent, INFINITY);
             std::size_t         triangles = 0ULL;
@@ -98,13 +99,13 @@ namespace tajs::editor
                         continue;
                         }
                     std::array <XMFLOAT3, 3> screen{};
-                    std::array <XMVECTOR, 3> points;
+                    std::array <XMVECTOR, 3> points{};
                     for (unsigned i = 0U; i < 3U; ++i)
                         {
                         points[i] = XMVector3TransformCoord(XMLoadFloat3(&mesh . vertices[mesh . indices[t + i]] . position), transform);
                         XMStoreFloat3(&screen[i], (points[i] - center) * scale);
-                        screen[i] . x += extent * 0.5F;
-                        screen[i] . y = extent * 0.5F - screen[i] . y;
+                        screen[i] . x += center_pixel;
+                        screen[i] . y = center_pixel - screen[i] . y;
                         }
                     auto const  [a, b, c] = screen;
                     float const area      = edge(a . x, a . y, b, c);
@@ -206,7 +207,7 @@ namespace tajs::editor
                     auto const lambert   = std::max(0.F, XMVectorGetX(XMVector3Dot(normal, light)));
                     auto const highlight = std::pow(std::max(0.f, XMVectorGetX(XMVector3Dot(normal, half))), 2.0F / (spread * spread));
                     auto const glossy    = (.25F + 1.5F * highlight / (.25F + spread)) * (.5F + .5F * lambert);
-                    XMFLOAT3   color;
+                    XMFLOAT3   color{};
                     XMStoreFloat3(&color, base * ((.10f + .84f * lambert) * (1.0F - material . metallic)) + f0 * glossy);
                     auto const offset           = (y * extent + x) * 4U;
                     result . pixels[offset]     = display(color . x);
@@ -238,7 +239,7 @@ namespace tajs::editor
                 if (auto const * mesh = record -> get <assets::StaticMeshAsset>())
                     {
                     std::vector <PreviewMesh> inputs;
-                    XMFLOAT4X4                identity;
+                    XMFLOAT4X4                identity{};
                     XMStoreFloat4x4(&identity, XMMatrixIdentity());
                     for (auto const & primitive : mesh -> primitives)
                         {
@@ -265,14 +266,16 @@ namespace tajs::editor
                 if (auto const * environment = record -> get <assets::EnvironmentTextureAsset>())
                     {
                     auto const hdr = platform::decode_radiance_hdr(environment -> encoded);
-                    auto const height = std::max(1U, static_cast <unsigned>((std::min)(1.0, double(hdr . height) / hdr . width) * extent));
+                    double const aspect = static_cast <double>(hdr . height) / static_cast <double>(hdr . width);
+                    auto const height = std::max(1U, static_cast <unsigned>((std::min)(1.0, aspect) * static_cast <double>(extent)));
                     platform::RgbaImage image{extent, height, std::vector <std::uint8_t>(extent * height * 4U)};
                     for (unsigned y = 0U; y < height; ++y)
                         {
                         for (unsigned x = 0U; x < extent; ++x)
                             {
-                            auto const sample = (static_cast <std::size_t>(y * hdr . height / height) * hdr . width + x * hdr . width /
-                                                 extent) * 4ULL;
+                            auto const row = static_cast <std::size_t>(y) * hdr . height / height;
+                            auto const column = static_cast <std::size_t>(x) * hdr . width / static_cast <std::size_t>(extent);
+                            auto const sample = (row * hdr . width + column) * 4ULL;
                             auto const pixel = (y * extent + x) * 4U;
                             for (unsigned channel = 0U; channel < 3U; ++channel)
                                 {

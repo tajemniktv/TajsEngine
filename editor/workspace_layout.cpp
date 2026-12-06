@@ -56,8 +56,7 @@ namespace tajs::editor
                     minimum                           = std::max(minimum, info . minimum_width);
                     }
                 }
-            auto const tabs = std::span{column . panels} . first(column . count);
-            if (!tabs . empty())
+            if (auto const tabs = std::span{column . panels} . first(column . count); !tabs . empty())
                 {
                 column . active = std::ranges::find(tabs, preferred) == tabs . end() ? tabs . front() : preferred;
                 }
@@ -104,9 +103,9 @@ namespace tajs::editor
         int const left_width  = std::min(dock_limit, left_min + left_share);
         int const right_width = std::min(dock_limit - left_width, right_min + used - left_share);
 
-        int const  top            = Layout::dock_top;
+        constexpr int top         = Layout::dock_top;
         int const  bottom         = static_cast <int>(client . bottom) - Layout::status_height - Layout::gap;
-        int const  left           = Layout::gap;
+        constexpr int left        = Layout::gap;
         int const  right          = static_cast <int>(client . right) - Layout::gap;
         int        viewport_left  = left;
         int        viewport_right = right;

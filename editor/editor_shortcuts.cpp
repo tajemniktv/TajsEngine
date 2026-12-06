@@ -17,19 +17,21 @@ namespace tajs::editor
             std::wstring_view label;
             };
 
+        constexpr BYTE control{FCONTROL};
+        constexpr BYTE control_shift{FCONTROL | FSHIFT};
         constexpr std::array workspace_bindings{
-                WorkspaceShortcut{OpenFile, 'O', FCONTROL, L"Ctrl+O"},
-                WorkspaceShortcut{Save, 'S', FCONTROL, L"Ctrl+S"},
-                WorkspaceShortcut{SaveAs, 'S', FCONTROL | FSHIFT, L"Ctrl+Shift+S"},
-                WorkspaceShortcut{Undo, 'Z', FCONTROL, L"Ctrl+Z"},
-                WorkspaceShortcut{Redo, 'Y', FCONTROL, L"Ctrl+Y"},
-                WorkspaceShortcut{EditorSettings, VK_OEM_COMMA, FCONTROL, L"Ctrl+,"},
-                WorkspaceShortcut{SearchOutliner, 'F', FCONTROL, L"Ctrl+F"},
-                WorkspaceShortcut{ToggleOutputLog, 'L', FCONTROL, L"Ctrl+L"},
-                WorkspaceShortcut{ShowAssets, VK_SPACE, FCONTROL, L"Ctrl+Space"},
-                WorkspaceShortcut{ViewModeMenu, VK_F7, 0, L"F7"},
-                WorkspaceShortcut{ToggleViewportFocus, VK_F11, 0, L"F11"},
-                WorkspaceShortcut{Capture, VK_F12, 0, L"F12"},
+                WorkspaceShortcut{OpenFile, 'O', control, L"Ctrl+O"},
+                WorkspaceShortcut{Save, 'S', control, L"Ctrl+S"},
+                WorkspaceShortcut{SaveAs, 'S', control_shift, L"Ctrl+Shift+S"},
+                WorkspaceShortcut{Undo, 'Z', control, L"Ctrl+Z"},
+                WorkspaceShortcut{Redo, 'Y', control, L"Ctrl+Y"},
+                WorkspaceShortcut{EditorSettings, VK_OEM_COMMA, control, L"Ctrl+,"},
+                WorkspaceShortcut{SearchOutliner, 'F', control, L"Ctrl+F"},
+                WorkspaceShortcut{ToggleOutputLog, 'L', control, L"Ctrl+L"},
+                WorkspaceShortcut{ShowAssets, VK_SPACE, control, L"Ctrl+Space"},
+                WorkspaceShortcut{ViewModeMenu, VK_F7, 0U, L"F7"},
+                WorkspaceShortcut{ToggleViewportFocus, VK_F11, 0U, L"F11"},
+                WorkspaceShortcut{Capture, VK_F12, 0U, L"F12"},
                 };
 
         constexpr std::array viewport_bindings{
@@ -72,8 +74,7 @@ namespace tajs::editor
 
     std::wstring_view shortcut_label(Action action)
         {
-        auto const global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action);
-        if (global != workspace_bindings . end())
+        if (auto const global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action); global != workspace_bindings . end())
             {
             return global -> label;
             }
