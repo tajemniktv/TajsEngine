@@ -1,4 +1,7 @@
 /.codex/
-/.idea/
+/.idea/*
+!/.idea/inspectionProfiles/
+/.idea/inspectionProfiles/*
+!/.idea/inspectionProfiles/TajsEngine.xml
 /cmake-build-*/
 /CMakeUserPresets.json

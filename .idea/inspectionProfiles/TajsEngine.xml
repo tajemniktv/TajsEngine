@@ -1,0 +1,107 @@
+<component name="InspectionProjectProfileManager">
+  <profile version="1.0">
+    <option name="myName" value="TajsEngine" />
+    <inspection_tool class="CppAbstractClassWithoutSpecifier" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppBoostFormatBadCode" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppBoostFormatLegacyCode" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppBoostFormatMixedArgs" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppBoostFormatTooFewArgs" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppBoostFormatTooManyArgs" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppCStyleCast" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppClassCanBeFinal" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppClassNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppCompileTimeConstantCanBeReplacedWithBooleanConstant" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppConceptNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppCudaConflictingMemorySpaceSpecifiers" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaForLoopCanBeReplacedWithIRange" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppCudaFunctionIsNotCallableFromExecutionSpace" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaGotoStatementIsNotAllowedInTileGlobalFunction" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaGridConstantIsOnlyAllowedOnKernelParameter" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaGridConstantParameterMustBeConstNonReference" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaIRangeStepMustBePositive" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaMemorySpaceLocalVariableMustBeExternOrStatic" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaMemorySpaceSpecifierIsNotAllowedOnDataMember" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaMemorySpaceSpecifierIsNotAllowedOnParameter" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaMemorySpaceSpecifierIsNotAllowedOnTypeAlias" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaMemorySpaceVariableIsNotAllowedInHostFunction" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaReturnStatementInsideLoopIsNotAllowedInTileGlobalFunction" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaSharedVariableCannotHaveInitializer" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaTileKernelLaunchMustHaveBlockSizeOne" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppCudaVariableIsNotAccessibleFromExecutionSpace" enabled="false" level="ERROR" enabled_by_default="false" />
+    <inspection_tool class="CppDFAArrayIndexOutOfBounds" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAConstantConditions" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAConstantFunctionResult" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppDFAConstantParameter" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppDFADeletedPointer" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAEndlessLoop" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAInfiniteRecursion" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAInvalidatedMemory" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFALocalValueEscapesFunction" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFALocalValueEscapesScope" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFALoopConditionNotUpdated" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAMemoryLeak" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFANotInitializedField" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFANullDereference" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFATimeOver" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppDFAUnreachableCode" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAUnreachableFunctionCall" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAUnreadVariable" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDFAUnusedValue" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDeclarationHidesUncapturedLocal" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDefaultCaseNotHandledInSwitchStatement" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppDefinitionsOrder" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppDiscardedPostfixOperatorResult" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppDoxygenSyntaxError" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppDoxygenUndocumentedParameter" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppDoxygenUnresolvedReference" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppEnforceNestedNamespacesStyle" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppEnforceOverridingDestructorStyle" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppEnforceOverridingFunctionStyle" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppEnumeratorNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppForLoopCanBeReplacedWithWhile" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppFunctionResultShouldBeUsed" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppFunctionalStyleCast" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppIfCanBeReplacedByConstexprIf" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppMemberFunctionMayBeStatic" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppMemberInitializersOrder" enabled="true" level="WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppMustBePublicVirtualToImplementInterface" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppNonExceptionSafeResourceAcquisition" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppNonExplicitConversionOperator" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppNonExplicitConvertingConstructor" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppOverrideWithDifferentVisibility" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppParameterMayBeConst" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppParameterNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppRedundantCastExpression" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppRedundantQualifier" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppRedundantZeroInitializerInAggregateInitialization" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppReplaceMemsetWithZeroInitialization" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppReplaceTieWithStructuredBinding" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppSmartPointerVsMakeFunction" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppTemplateParameterNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppTypeAliasNeverUsed" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppUnreachableCode" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppUnusedIncludeDirective" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="CppUseAlgorithmWithCount" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseAssociativeContains" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseAuto" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppUseAutoForNumeric" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppUseElementsView" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseEraseAlgorithm" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseFamiliarTemplateSyntaxForGenericLambdas" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseRangeAlgorithm" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseStdSize" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppUseTypeTraitAlias" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppVariableCanBeMadeConstexpr" enabled="true" level="HINT" enabled_by_default="true" />
+    <inspection_tool class="CppWrongIncludesOrder" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppWrongSlashesInIncludeDirective" enabled="false" level="HINT" enabled_by_default="false" />
+    <inspection_tool class="CppZeroConstantCanBeReplacedWithNullptr" enabled="false" level="WEAK WARNING" enabled_by_default="false" />
+    <inspection_tool class="CppZeroValuedExpressionUsedAsNullPointer" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="SlangInconsistentNaming" enabled="false" level="WARNING" enabled_by_default="false" />
+    <inspection_tool class="SlangUnusedSymbols" enabled="true" level="WEAK WARNING" enabled_by_default="true" />
+    <inspection_tool class="SpellCheckingInspection" enabled="false" level="TYPO" enabled_by_default="false">
+      <option name="processCode" value="true" />
+      <option name="processLiterals" value="true" />
+      <option name="processComments" value="true" />
+    </inspection_tool>
+  </profile>
+</component>

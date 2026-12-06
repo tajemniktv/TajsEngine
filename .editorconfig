@@ -1,0 +1,35 @@
+# Shared text conventions, not a substitute for language-aware formatters.
+root = true
+
+[*]
+charset = utf-8
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[*.{c,cc,cpp,cxx,h,hh,hpp,hxx,inl,ipp,slang,hlsl,hlsli,cmake,py,ps1}]
+indent_style = space
+indent_size = 4
+tab_width = 4
+
+[CMakeLists.txt]
+indent_style = space
+indent_size = 4
+
+[*.{json,yml,yaml,toml,xml}]
+indent_style = space
+indent_size = 2
+
+[*.md]
+trim_trailing_whitespace = false
+
+[Makefile]
+indent_style = tab
+
+# Existing Git checkout uses core.autocrlf; do not introduce an EOL migration.
+[thirdparty/**]
+charset = unset
+insert_final_newline = unset
+trim_trailing_whitespace = unset
+indent_style = unset
+indent_size = unset
+tab_width = unset

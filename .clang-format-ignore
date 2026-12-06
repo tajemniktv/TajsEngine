@@ -1,0 +1,5 @@
+thirdparty/**
+cmake-build-*/**
+.codex/**
+.idea/**
+**/generated/**
