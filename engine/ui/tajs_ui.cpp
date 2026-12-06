@@ -12,7 +12,7 @@ namespace tajs::ui
         {
         constexpr float         infinity = std::numeric_limits <float>::infinity();
         constexpr Rect          unbounded{-1.0e9F, -1.0e9F, 2.0e9F, 2.0e9F};
-        constexpr std::uint32_t tab_key     = 0x09;
+        constexpr std::uint32_t tab_key     = 0x09U;
         constexpr std::uint32_t escape_key  = 0x1b;
         constexpr float         scroll_step = 42;
 
