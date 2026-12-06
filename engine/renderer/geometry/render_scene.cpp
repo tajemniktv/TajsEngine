@@ -348,7 +348,8 @@ namespace tajs::renderer
                 {
                 culling_bounds . push_back({.min = instance . bounds . min, .max = instance . bounds . max});
                 }
-            for (std::size_t first = 0U; first < sections . size();)
+            std::size_t first = 0U;
+            while (first < sections . size())
                 {
                 std::size_t  end      = first + 1U;
                 auto const & instance = sections[first];
@@ -410,7 +411,8 @@ namespace tajs::renderer
         std::vector <InstanceData>   dirty_data;
         if (!instance_count_changed)
             {
-            for (std::size_t first = 0U; first < instance_data_ . size();)
+            std::size_t first = 0U;
+            while (first < instance_data_ . size())
                 {
                 if (same_instance_data(instance_data_[first], new_data[first]))
                     {

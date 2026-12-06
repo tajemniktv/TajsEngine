@@ -57,15 +57,15 @@ namespace tajs::renderer
 
         bool const restore        = rebuild_buffers_;
         rebuild_buffers_          = true;
-        auto const update         = acceleration_ . set_instances(placements);
-        stats . ray_blas_uploaded = update . blas_changed || restore;
-        stats . ray_tlas_rebuilt  = update . tlas_rebuilt;
-        stats . ray_tlas_refitted = update . tlas_refitted;
+        auto const [blas_changed, tlas_rebuilt, tlas_refitted, instances_changed] = acceleration_ . set_instances(placements);
+        stats . ray_blas_uploaded = blas_changed || restore;
+        stats . ray_tlas_rebuilt  = tlas_rebuilt;
+        stats . ray_tlas_refitted = tlas_refitted;
         bool const changed[]      = {
-                update . tlas_rebuilt || update . tlas_refitted || restore,
+                tlas_rebuilt || tlas_refitted || restore,
                 stats . ray_blas_uploaded,
                 stats . ray_blas_uploaded,
-                update . instances_changed || restore,
+                instances_changed || restore,
                 publication . materials != material_bytes_ || restore
                 };
         std::span <std::byte const> const bytes[] = {

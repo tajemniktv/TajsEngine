@@ -61,7 +61,7 @@ namespace tajs::graphics
                     }
                 }
             }
-        else if (shader_visible_)
+        if (versions_ . empty() && shader_visible_)
             {
             gpu_start_ = heap_ -> GetGPUDescriptorHandleForHeapStart();
             }
@@ -74,32 +74,32 @@ namespace tajs::graphics
 
     void DescriptorHeap::begin_frame(unsigned const slot)
         {
-        auto & version = versions_ . at(slot);
+        auto & [visible_heap, version_revision] = versions_ . at(slot);
         version_slot_  = slot;
-        gpu_start_     = version . heap -> GetGPUDescriptorHandleForHeapStart();
-        if (version . revision == revision_)
+        gpu_start_     = visible_heap -> GetGPUDescriptorHandleForHeapStart();
+        if (version_revision == revision_)
             {
             return;
             }
         // Copy only populated runs changed since this slot last recorded a frame.
-        auto const destination = version . heap -> GetCPUDescriptorHandleForHeapStart();
+        auto const destination = visible_heap -> GetCPUDescriptorHandleForHeapStart() . ptr;
         unsigned   index       = 0U;
         while (index < count_)
             {
-            if (slot_revisions_[index] <= version . revision)
+            if (slot_revisions_[index] <= version_revision)
                 {
                 ++index;
                 continue;
                 }
             auto const first = index++;
-            while (index < count_ && slot_revisions_[index] > version . revision)
+            while (index < count_ && slot_revisions_[index] > version_revision)
                 {
                 ++index;
                 }
             auto const offset = static_cast <SIZE_T>(first) * increment_;
-            device_ -> CopyDescriptorsSimple(index - first, {destination . ptr + offset}, {cpu_start_ . ptr + offset}, type_);
+            device_ -> CopyDescriptorsSimple(index - first, {.ptr = destination + offset}, {.ptr = cpu_start_ . ptr + offset}, type_);
             }
-        version . revision = revision_;
+        version_revision = revision_;
         }
 
     void DescriptorHeap::check_slot(unsigned const slot) const

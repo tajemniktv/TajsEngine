@@ -1,3 +1,4 @@
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "render_fixture.h"
@@ -6,6 +7,7 @@
 #include <exception>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <stdexcept>
 #include <string_view>
@@ -52,6 +54,14 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     document.camera = {};
     document.camera.position = {0, 0, -6};
     graphics::Device device(nullptr, warp, validate);
+    bool overflow_rejected = false;
+    try {
+        graphics::GpuTimestamps timestamps(device, std::numeric_limits<unsigned>::max());
+    } catch (const std::invalid_argument &) {
+        overflow_rejected = true;
+    }
+    require(overflow_rejected, "The timestamp interval count must leave room for the final timestamp.");
+
     renderer::Renderer viewer(device, assets_dir);
     viewer.resize(128, 96);
     renderer::FrameOptions frame;

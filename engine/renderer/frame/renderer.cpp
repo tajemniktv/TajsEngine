@@ -208,16 +208,16 @@ namespace tajs::renderer
 
     SceneUploadStats Renderer::set_world(scene::EvaluatedWorld world, bool const ray_queries)
         {
-        auto const published = scene_ . publish(std::move(world), ray_queries, shadows_);
-        if (published . radiance_changed || published . temporal_changed)
+        auto const [stats, radiance_changed, temporal_changed] = scene_ . publish(std::move(world), ray_queries, shadows_);
+        if (radiance_changed || temporal_changed)
             {
-            history_ . scene_changed(published . temporal_changed);
+            history_ . scene_changed(temporal_changed);
             }
-        if (published . radiance_changed)
+        if (radiance_changed)
             {
             probes_ . invalidate();
             }
-        return published . stats;
+        return stats;
         }
 
     void Renderer::resize(unsigned const width, unsigned const height)

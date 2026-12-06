@@ -441,7 +441,8 @@ namespace tajs::graphics
             throw std::invalid_argument("Readback requires a single-plane 2D texture.");
             }
         D3D12_PLACED_SUBRESOURCE_FOOTPRINT footprint{};
-        UINT64                             bytes = 0U, row_size = 0U;
+        UINT64                             bytes = 0U;
+        UINT64                             row_size = 0U;
         unsigned                           rows  = 0U;
         device_ -> GetCopyableFootprints(&desc, 0U, 1U, 0U, &footprint, &rows, &row_size, &bytes);
         if (rows != desc . Height || row_size == 0U || bytes == UINT64_MAX)

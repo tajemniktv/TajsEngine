@@ -19,10 +19,6 @@ namespace tajs::graphics
             return {};
             }
 
-        std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers;
-        buffers . reserve(requests . size());
-        std::vector <ID3D12Resource *> keep_alive;
-        keep_alive . reserve(requests . size() + 1U);
         std::size_t bytes = 0U;
         for (auto const & request : requests)
             {
@@ -35,6 +31,14 @@ namespace tajs::graphics
                 throw std::length_error("The static upload batch is too large.");
                 }
             bytes += request . bytes . size();
+            }
+
+        std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers;
+        buffers . reserve(requests . size());
+        std::vector <ID3D12Resource *> keep_alive;
+        keep_alive . reserve(requests . size() + 1U);
+        for (auto const & request : requests)
+            {
             buffers . push_back(
                                 create_buffer(
                                               device . native(),

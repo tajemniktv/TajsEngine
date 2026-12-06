@@ -78,7 +78,8 @@ namespace tajs::renderer
 
         std::uint32_t build_node(Tree & tree, std::span <BuildItem> items, unsigned const depth, unsigned const leaf_size)
             {
-            Bounds bounds, centers;
+            Bounds bounds;
+            Bounds centers;
             for (auto const & item : items)
                 {
                 bounds . extend(item . bounds . low, item . bounds . high);
@@ -495,15 +496,17 @@ namespace tajs::renderer
                 return {.instances_changed = !shadow_changes . empty()};
                 }
 
-            std::vector <std::uint8_t>  dirty(tlas_nodes_ . size());
+            enum class RefitState : std::uint8_t { Clean, Dirty };
+            std::vector <RefitState>    states(tlas_nodes_ . size(), RefitState::Clean);
             std::vector <std::uint32_t> parents;
             for (auto const & entry : changes)
                 {
-                for (auto parent = tlas_parents_[tlas_leaves_[entry . instance]]; parent != no_node && dirty[parent] == 0U;
-                     parent      = tlas_parents_[parent])
+                auto parent = tlas_parents_[tlas_leaves_[entry . instance]];
+                while (parent != no_node && states[parent] == RefitState::Clean)
                     {
-                    dirty[parent] = 1U;
+                    states[parent] = RefitState::Dirty;
                     parents . push_back(parent);
+                    parent = tlas_parents_[parent];
                     }
                 }
             std::ranges::sort(parents, std::greater{});

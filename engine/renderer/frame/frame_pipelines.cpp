@@ -280,7 +280,7 @@ namespace tajs::renderer
         } // namespace
 
     FramePipelines::FramePipelines(
-            graphics::Device &               graphics,
+            Device &                         graphics,
             std::filesystem::path const &    assets,
             unsigned                         material_capacity,
             graphics::DescriptorHeap const & material_samplers
@@ -293,9 +293,9 @@ namespace tajs::renderer
         parameters[0] . Descriptor              = {.ShaderRegister = 0U, .RegisterSpace = 0U};
         parameters[2] . ParameterType           = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
         parameters[2] . Constants               = {.ShaderRegister = 1U, .RegisterSpace = 0U, .Num32BitValues = pass_constant_count};
-        constexpr unsigned texture_parameters[] = {1U, 3U, 4U, 5U};
         for (unsigned index = 0U; index < std::size(texture_ranges); ++index)
             {
+            static constexpr unsigned texture_parameters[] = {1U, 3U, 4U, 5U};
             texture_ranges[index]      = {
                     .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                     .NumDescriptors = 1U,
@@ -390,7 +390,8 @@ namespace tajs::renderer
                 .pStaticSamplers = static_samplers,
                 .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                 };
-        ComPtr <ID3DBlob> serialized, errors;
+        ComPtr <ID3DBlob> serialized;
+        ComPtr <ID3DBlob> errors;
         HRESULT const     signature_result = D3D12SerializeRootSignature(
                                                                          &signature,
                                                                          D3D_ROOT_SIGNATURE_VERSION_1,
@@ -459,7 +460,7 @@ namespace tajs::renderer
         blend . BlendOp                           = D3D12_BLEND_OP_ADD;
         blend . BlendOpAlpha                      = D3D12_BLEND_OP_ADD;
         blend . LogicOp                           = D3D12_LOGIC_OP_NOOP;
-        static_assert(D3D12_COLOR_WRITE_ENABLE_ALL <= std::numeric_limits <UINT8>::max());
+        static_assert(static_cast <unsigned>(D3D12_COLOR_WRITE_ENABLE_ALL) <= static_cast <unsigned>(std::numeric_limits <UINT8>::max()));
         blend . RenderTargetWriteMask             = static_cast <UINT8>(D3D12_COLOR_WRITE_ENABLE_ALL);
         desc . DepthStencilState . DepthEnable    = TRUE;
         desc . DepthStencilState . DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;

@@ -3,14 +3,20 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 
+#include <limits>
 #include <stdexcept>
 
 namespace tajs::graphics
     {
     GpuTimestamps::GpuTimestamps(Device & graphics, unsigned const interval_count)
         : frequency_(graphics . timestamp_frequency()),
-          count_(interval_count + 1U)
+          count_(interval_count)
         {
+        if (count_ == std::numeric_limits <unsigned>::max())
+            {
+            throw std::invalid_argument("The GPU timestamp interval count exceeds the query heap limit.");
+            }
+        ++count_;
         D3D12_QUERY_HEAP_DESC const desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0U};
         check(graphics . native() . CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
         readback_ = create_buffer(

@@ -210,9 +210,9 @@ namespace tajs::renderer
 
         std::vector <unsigned> new_slots;
         unsigned               free_slot = 1U;
-        for (auto const & needed : requests)
+        for (auto const & [image, key] : requests)
             {
-            auto & slot = publication . slots . at(needed . key);
+            auto & slot = publication . slots . at(key);
             if (slot != capacity_)
                 {
                 continue;
@@ -221,7 +221,7 @@ namespace tajs::renderer
                 {
                 ++free_slot;
                 }
-            publication . entries[free_slot] = {.image = needed . image, .key = needed . key, .texture = {}};
+            publication . entries[free_slot] = {.image = image, .key = key, .texture = {}};
             slot                             = free_slot;
             new_slots . push_back(free_slot++);
             }

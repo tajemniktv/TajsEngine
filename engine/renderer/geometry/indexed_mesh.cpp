@@ -42,7 +42,7 @@ namespace tajs::renderer
                     {
                     hash = (std::rotl(hash, 7) ^ component) * 0x9e3779b185ebca87ULL;
                     }
-                return static_cast <std::size_t>(hash ^ (hash >> 32));
+                return hash ^ (hash >> 32U);
                 }
             };
         } // namespace
