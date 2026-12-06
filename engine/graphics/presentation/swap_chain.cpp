@@ -8,7 +8,7 @@
 
 namespace tajs::graphics
     {
-    SwapChain::SwapChain(ID3D12Device & device, IDXGIFactory2 & factory, ID3D12CommandQueue & queue, HWND const window, DXGI_FORMAT const format)
+    SwapChain::SwapChain(ID3D12Device & device, IDXGIFactory2 & factory, ID3D12CommandQueue & queue, HWND window, DXGI_FORMAT const format)
         : device_(device),
           format_(format),
           rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast <unsigned>(buffers_ . size()))

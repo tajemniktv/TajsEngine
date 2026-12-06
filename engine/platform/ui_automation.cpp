@@ -140,7 +140,7 @@ namespace tajs::platform
             std::wstring value;
             };
 
-        explicit                         State(HWND const handle) : window(handle) {}
+        explicit                         State(HWND handle) : window(handle) {}
         std::mutex                       mutex;
         std::atomic <HWND>               window;
         bool                             requested = false;

@@ -33,13 +33,13 @@ namespace tajs::platform
         constexpr wchar_t mesh_asset_filter[]  = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
         constexpr wchar_t texture_filter[]     = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
 
-        bool acquire_pointer_capture(HWND const window)
+        bool acquire_pointer_capture(HWND window)
             {
             SetCapture(window);
             return GetCapture() == window;
             }
 
-        void release_pointer_capture(HWND const window)
+        void release_pointer_capture(HWND window)
             {
             if (window != nullptr && GetCapture() == window && ReleaseCapture() == FALSE)
                 {
@@ -47,7 +47,7 @@ namespace tajs::platform
                 }
             }
 
-        DWORD set_window_long(HWND const window, int const index, LONG_PTR const value)
+        DWORD set_window_long(HWND window, int const index, LONG_PTR const value)
             {
             SetLastError(ERROR_SUCCESS);
             return SetWindowLongPtrW(window, index, value) == 0 ? GetLastError() : ERROR_SUCCESS;
@@ -67,7 +67,7 @@ namespace tajs::platform
             }
         }
 
-    Window::Window(HMENU const menu)
+    Window::Window(HMENU menu)
         {
         auto const      instance = GetModuleHandleW(nullptr);
         WNDCLASSW const window_class{
@@ -383,7 +383,7 @@ namespace tajs::platform
         return {};
         }
 
-    LRESULT CALLBACK Window::procedure(HWND const hwnd, UINT const message, WPARAM const wparam, LPARAM const lparam)
+    LRESULT CALLBACK Window::procedure(HWND hwnd, UINT const message, WPARAM const wparam, LPARAM const lparam)
         {
         if (message == WM_NCCREATE)
             {
@@ -598,7 +598,7 @@ namespace tajs::platform
             }
         }
 
-    void Window::read_raw_mouse(HRAWINPUT const handle)
+    void Window::read_raw_mouse(HRAWINPUT handle)
         {
         RAWINPUT   data{};
         UINT       size = static_cast <UINT>(sizeof(data));

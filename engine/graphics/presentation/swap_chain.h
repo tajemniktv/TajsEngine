@@ -29,7 +29,7 @@ namespace tajs::graphics
         private:
             struct CloseEvent
                 {
-                void operator()(HANDLE const event) const noexcept { CloseHandle(event); }
+                void operator()(HANDLE event) const noexcept { CloseHandle(event); }
                 };
 
             void acquire_buffers(unsigned width, unsigned height);

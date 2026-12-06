@@ -9,7 +9,7 @@
 
 namespace tajs::platform
     {
-    inline DWORD wait_for_messages_or_event(HANDLE const event, DWORD const timeout = INFINITE)
+    inline DWORD wait_for_messages_or_event(HANDLE event, DWORD const timeout = INFINITE)
         {
         return MsgWaitForMultipleObjectsEx(1, &event, timeout, QS_ALLINPUT, MWMO_INPUTAVAILABLE);
         }
