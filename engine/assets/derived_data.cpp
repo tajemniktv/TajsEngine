@@ -163,7 +163,9 @@ namespace tajs::assets
             hash . field(key . settings);
             hash . update(little_endian(static_cast <std::uint64_t>(key . dependency_versions . size())));
             for (auto const dependency : key . dependency_versions)
+                {
                 hash . field(as_bytes(dependency));
+                }
             return hash . finish();
             }
 
@@ -235,7 +237,9 @@ namespace tajs::assets
                                            {
                                            std::wstring_view name = component . native();
                                            while (name . ends_with(L'.') || name . ends_with(L' '))
+                                               {
                                                name . remove_suffix(1U);
+                                               }
                                            auto const same = [&](std::wstring_view reserved)
                                                {
                                                return name . size() == reserved . size() && _wcsnicmp(
@@ -291,11 +295,15 @@ namespace tajs::assets
                 {
                 auto const length = GetLongPathNameW(first_existing . c_str(), nullptr, 0U);
                 if (length == 0U)
+                    {
                     return {};
+                    }
                 std::wstring long_path(length, L'\0');
                 auto const   written = GetLongPathNameW(first_existing . c_str(), long_path . data(), length);
                 if (written == 0U || written >= length || contains_bulk_directory(long_path . substr(0U, written)))
+                    {
                     return {};
+                    }
                 }
             return directory;
             }
@@ -408,7 +416,9 @@ namespace tajs::assets
             std::erase_if(*entries, [&](auto const & entry) { return entry . path == replacement; });
             std::uint64_t used = 0U;
             for (auto const & entry : *entries)
+                {
                 used += entry . bytes;
+                }
             if (used <= available)
                 {
                 return true;
@@ -450,7 +460,7 @@ namespace tajs::assets
                 std::exception_ptr      failure;
                 };
             static std::mutex                                                   mutex;
-            static std::map <ProductLocation, std::shared_ptr <PendingProduct>> active;
+            static std::map <ProductLocation, std::shared_ptr <PendingProduct>> active{};
 
             std::unique_lock lock(mutex);
             if (auto const found = active . find(location); found != active . end())
@@ -466,14 +476,14 @@ namespace tajs::assets
                     {
                     std::rethrow_exception(pending -> failure);
                     }
-                return *pending -> product;
+                return pending -> product . value();
                 }
 
             auto const pending = std::make_shared <PendingProduct>();
             auto const entry   = active . emplace(location, pending) . first;
             lock . unlock();
 
-            std::optional <Product> loaded;
+            std::optional <Product> loaded{};
             std::exception_ptr      failure;
             try
                 {
@@ -506,9 +516,9 @@ namespace tajs::assets
                 }
             if (shared)
                 {
-                return *pending -> product;
+                return pending -> product . value();
                 }
-            return std::move(*loaded);
+            return std::move(loaded) . value();
             }
 
         std::optional <ProductLocation> locate_product(DerivedDataKey const & key, DerivedDataOptions const & options)
@@ -549,7 +559,9 @@ namespace tajs::assets
             {
             auto const path = location . directory / product_name(location . key);
             if (product_header . size() > stream_limit - header_size || !regular_cache_file(path))
+                {
                 return std::nullopt;
+                }
             std::ifstream input(path, std::ios::binary | std::ios::ate);
             auto const    bytes   = input . tellg();
             auto const    minimum = header_size + product_header . size();
@@ -561,7 +573,9 @@ namespace tajs::assets
             auto const size = static_cast <std::uint64_t>(bytes) - minimum;
             std::vector <std::uint8_t> data;
             if (size > maximum_data_bytes || size > data . max_size() || size > stream_limit)
+                {
                 return std::nullopt;
+                }
             std::array < char, magic . size() > signature{};
             Digest expected{};
             if (!input . read(signature . data(), static_cast <std::streamsize>(signature . size())) || signature != magic ||
@@ -580,7 +594,8 @@ namespace tajs::assets
                 return std::nullopt;
                 }
             if ((!data . empty() && !input . read(reinterpret_cast <char *>(data . data()), static_cast <std::streamsize>(size))) ||
-                input . peek() != std::char_traits <char>::eof() || hash_product(location . key, product_header, data) != expected)
+                input . peek() != std::char_traits <char>::eof() || input . bad() ||
+                hash_product(location . key, product_header, data) != expected)
                 {
                 return std::nullopt;
                 }
@@ -593,10 +608,14 @@ namespace tajs::assets
             {
             auto const limit = std::min(location . budget, stream_limit);
             if (limit < header_size || product_header . size() > limit - header_size)
+                {
                 return;
+                }
             auto const overhead = header_size + product_header . size();
             if (data . size() > limit - overhead)
+                {
                 return;
+                }
             auto const bytes = overhead + data . size();
             auto const fingerprint = hash_product(location . key, product_header, data);
             if (!fingerprint)
@@ -622,7 +641,9 @@ namespace tajs::assets
                     }
                 auto const flags = GetFileAttributesW(path . c_str());
                 if (flags != INVALID_FILE_ATTRIBUTES && (flags & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_DIRECTORY)) != 0U)
+                    {
                     return;
+                    }
                 platform::write_atomic_file(
                                             path,
                                             [&](std::ostream & output)
@@ -665,7 +686,9 @@ namespace tajs::assets
         void trim_cache(DerivedDataOptions const & options)
             {
             if (!options . enabled || options . budget_bytes == 0U)
+                {
                 return;
+                }
             auto const directory = safe_directory(options . directory);
             if (directory . empty() || GetFileAttributesW(directory . c_str()) == INVALID_FILE_ATTRIBUTES)
                 {
@@ -756,7 +779,9 @@ namespace tajs::assets
             }
         std::uint64_t size = 0U;
         for (auto const & entry : *entries)
+            {
             size += entry . bytes;
+            }
         return size;
         }
 
@@ -828,8 +853,8 @@ namespace tajs::assets
                                                               {
                                                               auto const width  = read_uint32(std::span(extent) . first <4>());
                                                               auto const height = read_uint32(std::span(extent) . last <4>());
-                                                              auto const limit  = maximum_extent != 0U ? maximum_extent : 16'384u;
-                                                              if (width != 0U && height != 0U && (std::max)(width, height) <= limit && 4ull * width *
+                                                              auto const limit  = maximum_extent != 0U ? maximum_extent : 16'384U;
+                                                              if (width != 0U && height != 0U && (std::max)(width, height) <= limit && 4ULL * width *
                                                                   height == pixels -> size())
                                                                   {
                                                                   return {width, height, std::move(*pixels)};

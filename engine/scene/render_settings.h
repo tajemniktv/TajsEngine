@@ -20,7 +20,7 @@ namespace tajs::scene
 
     struct RenderSettingDefinition : core::SettingDefinition
         {
-        RenderSettingGroup  group;
+        RenderSettingGroup  group{};
         RenderSettingMember member;
         };
 

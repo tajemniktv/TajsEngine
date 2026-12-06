@@ -191,7 +191,9 @@ namespace tajs::assets
                     auto const width  = read_unsigned(extent -> at(0U), 16'384U);
                     auto const height = read_unsigned(extent -> at(1U), 16'384U);
                     if (width == 0U || height == 0U)
+                        {
                         throw std::runtime_error("A texture extent must be positive.");
+                        }
                     metadata . texture_extent = {static_cast <unsigned>(width), static_cast <unsigned>(height)};
                     }
                 }
@@ -307,7 +309,7 @@ namespace tajs::assets
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(size));
             if (!input . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(size)) ||
-                input . peek() != std::char_traits <char>::eof() || digest(bytes) != hash)
+                input . peek() != std::char_traits <char>::eof() || input . bad() || digest(bytes) != hash)
                 {
                 throw std::runtime_error("Native asset bulk is damaged '" + hash + "'.");
                 }
@@ -332,7 +334,7 @@ namespace tajs::assets
                     }
                 bytes = bytes . subspan(count);
                 }
-            return source . peek() == std::char_traits <char>::eof();
+            return source . peek() == std::char_traits <char>::eof() && !source . bad();
             }
 
         Json publish_bulk(std::filesystem::path const & project_root, std::span <std::uint8_t const> bytes)
@@ -515,7 +517,9 @@ namespace tajs::assets
                 MaterialMask present;
                 auto const   material = read_material(parameters, present);
                 for (auto const & binding : material . textures)
+                    {
                     dependencies . push_back(binding . texture);
+                    }
                 };
             switch (metadata . kind)
                 {
@@ -593,7 +597,7 @@ namespace tajs::assets
                 {
                 payload["geometry_settings"] = {{"weld_vertices", true}};
                 }
-            if (asset . collision_padding_m != 0.0f)
+            if (asset . collision_padding_m != 0.0F)
                 {
                 payload["collision_settings"] = {{"bounds_padding_m", asset . collision_padding_m}};
                 }
@@ -817,7 +821,9 @@ namespace tajs::assets
     std::string encode_native_asset(AssetRecord const & record, std::filesystem::path const & project_root)
         {
         if (!record . id || !record . has_payload() || record . revision == 0U)
+            {
             throw std::invalid_argument("Invalid native asset record identity.");
+            }
         Json document{
                 {"schema_version", schema_version},
                 {"id", asset_id_string(record . id)},

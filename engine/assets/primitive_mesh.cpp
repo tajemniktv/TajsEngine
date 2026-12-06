@@ -16,7 +16,7 @@ namespace tajs::assets
 
         void quad(std::vector <MeshVertex> & vertices, std::array <Point, 4U> const & positions, Point normal)
             {
-            constexpr std::array <XMFLOAT2, 4U> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
+            constexpr std::array <XMFLOAT2, 4U> uv{{{0.0F, 1.0F}, {1.0F, 1.0F}, {1.0F, 0.0F}, {0.0F, 0.0F}}};
             for (auto const index : {0U, 1U, 2U, 0U, 2U, 3U})
                 {
                 vertices . push_back({positions[index], normal, uv[index]});
@@ -25,18 +25,18 @@ namespace tajs::assets
 
         void add_box(std::vector <MeshVertex> & vertices, Point center, Point size)
             {
-            float const left   = center . x - size . x / 2.0f;
-            float const right  = center . x + size . x / 2.0f;
-            float const bottom = center . y - size . y / 2.0f;
-            float const top    = center . y + size . y / 2.0f;
-            float const near   = center . z - size . z / 2.0f;
-            float const far    = center . z + size . z / 2.0f;
-            quad(vertices, {Point{left, bottom, near}, {right, bottom, near}, {right, top, near}, {left, top, near}}, {0.0f, 0.0f, -1.0f});
-            quad(vertices, {Point{right, bottom, far}, {left, bottom, far}, {left, top, far}, {right, top, far}}, {0.0f, 0.0f, 1.0f});
-            quad(vertices, {Point{left, bottom, far}, {left, bottom, near}, {left, top, near}, {left, top, far}}, {-1.0f, 0.0f, 0.0f});
-            quad(vertices, {Point{right, bottom, near}, {right, bottom, far}, {right, top, far}, {right, top, near}}, {1.0f, 0.0f, 0.0f});
-            quad(vertices, {Point{left, top, near}, {right, top, near}, {right, top, far}, {left, top, far}}, {0.0f, 1.0f, 0.0f});
-            quad(vertices, {Point{left, bottom, far}, {right, bottom, far}, {right, bottom, near}, {left, bottom, near}}, {0.0f, -1.0f, 0.0f});
+            float const left   = center . x - size . x / 2.0F;
+            float const right  = center . x + size . x / 2.0F;
+            float const bottom = center . y - size . y / 2.0F;
+            float const top    = center . y + size . y / 2.0F;
+            float const near   = center . z - size . z / 2.0F;
+            float const far    = center . z + size . z / 2.0F;
+            quad(vertices, {Point{left, bottom, near}, {right, bottom, near}, {right, top, near}, {left, top, near}}, {0.0F, 0.0F, -1.0F});
+            quad(vertices, {Point{right, bottom, far}, {left, bottom, far}, {left, top, far}, {right, top, far}}, {0.0F, 0.0F, 1.0F});
+            quad(vertices, {Point{left, bottom, far}, {left, bottom, near}, {left, top, near}, {left, top, far}}, {-1.0F, 0.0F, 0.0F});
+            quad(vertices, {Point{right, bottom, near}, {right, bottom, far}, {right, top, far}, {right, top, near}}, {1.0F, 0.0F, 0.0F});
+            quad(vertices, {Point{left, top, near}, {right, top, near}, {right, top, far}, {left, top, far}}, {0.0F, 1.0F, 0.0F});
+            quad(vertices, {Point{left, bottom, far}, {right, bottom, far}, {right, bottom, near}, {left, bottom, near}}, {0.0F, -1.0F, 0.0F});
             }
 
         void add_column(std::vector <MeshVertex> & vertices, Point base, float radius, float height)
@@ -46,8 +46,8 @@ namespace tajs::assets
                 {
                 float const    a = DirectX::XM_2PI * static_cast <float>(side) / segments;
                 float const    b = DirectX::XM_2PI * static_cast <float>(side + 1U) / segments;
-                Point const    normal_a{std::cos(a), 0.0f, std::sin(a)};
-                Point const    normal_b{std::cos(b), 0.0f, std::sin(b)};
+                Point const    normal_a{std::cos(a), 0.0F, std::sin(a)};
+                Point const    normal_b{std::cos(b), 0.0F, std::sin(b)};
                 Point const    lower_a{base . x + normal_a . x * radius, base . y, base . z + normal_a . z * radius};
                 Point const    lower_b{base . x + normal_b . x * radius, base . y, base . z + normal_b . z * radius};
                 Point const    upper_a{lower_a . x, base . y + height, lower_a . z};
@@ -59,18 +59,18 @@ namespace tajs::assets
                 vertices . insert(
                                   vertices . end(),
                                   {
-                                  {lower_a, normal_a, {u_a, 1.0f}},
-                                  {lower_b, normal_b, {u_b, 1.0f}},
-                                  {upper_b, normal_b, {u_b, 0.0f}},
-                                  {lower_a, normal_a, {u_a, 1.0f}},
-                                  {upper_b, normal_b, {u_b, 0.0f}},
-                                  {upper_a, normal_a, {u_a, 0.0f}},
-                                  {base, {0.0f, -1.0f, 0.0f}, {0.5f, 0.5f}},
-                                  {lower_a, {0.0f, -1.0f, 0.0f}, cap_a},
-                                  {lower_b, {0.0f, -1.0f, 0.0f}, cap_b},
-                                  {{base . x, base . y + height, base . z}, {0.0f, 1.0f, 0.0f}, {0.5f, 0.5f}},
-                                  {upper_b, {0.0f, 1.0f, 0.0f}, cap_b},
-                                  {upper_a, {0.0f, 1.0f, 0.0f}, cap_a}
+                                  {lower_a, normal_a, {u_a, 1.0F}},
+                                  {lower_b, normal_b, {u_b, 1.0F}},
+                                  {upper_b, normal_b, {u_b, 0.0F}},
+                                  {lower_a, normal_a, {u_a, 1.0F}},
+                                  {upper_b, normal_b, {u_b, 0.0F}},
+                                  {upper_a, normal_a, {u_a, 0.0F}},
+                                  {base, {0.0F, -1.0F, 0.0F}, {0.5F, 0.5F}},
+                                  {lower_a, {0.0F, -1.0F, 0.0F}, cap_a},
+                                  {lower_b, {0.0F, -1.0F, 0.0F}, cap_b},
+                                  {{base . x, base . y + height, base . z}, {0.0F, 1.0F, 0.0F}, {0.5F, 0.5F}},
+                                  {upper_b, {0.0F, 1.0F, 0.0F}, cap_b},
+                                  {upper_a, {0.0F, 1.0F, 0.0F}, cap_a}
                                   }
                                  );
                 }
@@ -171,7 +171,9 @@ namespace tajs::assets
             remapped . push_back(entry -> second);
             }
         for (auto const index : source . indices)
+            {
             mesh -> indices . push_back(remapped . at(index));
+            }
         return mesh;
         }
 
@@ -182,11 +184,11 @@ namespace tajs::assets
             {
             case PrimitiveKind::Box:
                 vertices . reserve(36U);
-                add_box(vertices, {}, {1.0f, 1.0f, 1.0f});
+                add_box(vertices, {}, {1.0F, 1.0F, 1.0F});
                 return vertices;
             case PrimitiveKind::Column:
                 vertices . reserve(column_sides * 12U);
-                add_column(vertices, {}, 1.0f, 1.0f);
+                add_column(vertices, {}, 1.0F, 1.0F);
                 return vertices;
             }
         throw std::invalid_argument("Unknown built-in primitive kind.");
@@ -203,7 +205,7 @@ namespace tajs::assets
                 }
             case PrimitiveKind::Column:
                 {
-                static auto const mesh = build_primitive(kind, {-1.0f, 0.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+                static auto const mesh = build_primitive(kind, {-1.0F, 0.0F, -1.0F}, {1.0F, 1.0F, 1.0F});
                 return mesh;
                 }
             }

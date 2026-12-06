@@ -31,7 +31,9 @@ namespace tajs::scene
     void AuthoringHistory::reset(AuthoringSnapshot & current, AuthoringSnapshot initial)
         {
         if (!initial . level)
+            {
             initial . level = assets::new_asset_id();
+            }
         initial . revision = allocate_revision();
         current            = std::move(initial);
         undo_ . clear();
@@ -42,9 +44,13 @@ namespace tajs::scene
     void AuthoringHistory::visit(AuthoringSnapshot & current, AuthoringSnapshot next, Prepare const & prepare)
         {
         if (!next . level)
+            {
             next . level = assets::new_asset_id();
+            }
         if (next . level == current . level)
+            {
             return;
+            }
         auto const * draft = parked_level(next . level);
         if (draft)
             {
@@ -61,11 +67,15 @@ namespace tajs::scene
         apply_inherited_settings(next);
         auto const [parked, inserted] = parked_ . try_emplace(current . level);
         if (!inserted)
+            {
             throw std::logic_error("The active Level is already parked.");
+            }
         try
             {
             if (prepare)
+                {
                 prepare(next);
+                }
             }
         catch (...)
             {
@@ -96,7 +106,9 @@ namespace tajs::scene
         try
             {
             if (prepare)
+                {
                 prepare(next);
+                }
             }
         catch (...)
             {
@@ -121,13 +133,17 @@ namespace tajs::scene
         auto & from = direction == HistoryDirection::Undo ? undo_ : redo_;
         auto & to   = direction == HistoryDirection::Undo ? redo_ : undo_;
         if (from . empty())
+            {
             return false;
+            }
         auto &       entry     = from . back();
         auto         staged    = entry . snapshot;
         bool const   switching = staged . level != current . level;
         auto const * other     = switching ? parked_level(staged . level) : nullptr;
         if (switching && other == nullptr)
+            {
             throw std::logic_error("The history entry needs a parked Level.");
+            }
         auto const & present               = switching ? other -> document : current . document;
         staged . document . next_entity_id = std::max(present . next_entity_id, staged . document . next_entity_id);
         apply_inherited_settings(staged);
@@ -135,14 +151,20 @@ namespace tajs::scene
         try
             {
             if (switching)
+                {
                 parked_ . try_emplace(current . level);
+                }
             if (prepare)
+                {
                 prepare(staged);
+                }
             }
         catch (...)
             {
             if (switching)
+                {
                 parked_ . erase(current . level);
+                }
             to . pop_back();
             throw;
             }
@@ -186,7 +208,9 @@ namespace tajs::scene
         {
         constexpr std::size_t history_limit = 64U;
         if (undo_ . size() > history_limit)
+            {
             undo_ . pop_front();
+            }
         redo_ . clear();
         }
     } // namespace tajs::scene

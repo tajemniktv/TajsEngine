@@ -165,8 +165,9 @@ namespace tajs::assets
                 throw std::runtime_error("Texture source must be readable and within the 256 MiB import limit.");
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(length));
-            file . seekg(0);
-            if (!file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())))
+            if (!file . seekg(0) ||
+                !file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) ||
+                file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Could not read the entire texture source.");
                 }
@@ -344,7 +345,7 @@ namespace tajs::assets
                 entity . parent            = parent;
                 entity . local_basis       = node . transform;
                 entity . position          = {node . transform . _41, node . transform . _42, node . transform . _43};
-                entity . local_basis . _41 = entity . local_basis . _42 = entity . local_basis . _43 = 0.0f;
+                entity . local_basis . _41 = entity . local_basis . _42 = entity . local_basis . _43 = 0.0F;
                 }
             return scene::capture_composition(definition, root_id);
             }
@@ -434,8 +435,9 @@ namespace tajs::assets
                 throw std::runtime_error("Managed source file is missing or exceeds the importer limit: " + path_text(path));
                 }
             std::vector <std::uint8_t> bytes(static_cast <std::size_t>(length));
-            file . seekg(0);
-            if (!file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())))
+            if (!file . seekg(0) ||
+                !file . read(reinterpret_cast <char *>(bytes . data()), static_cast <std::streamsize>(bytes . size())) ||
+                file . peek() != std::char_traits <char>::eof() || file . bad())
                 {
                 throw std::runtime_error("Managed source changed while copying: " + path_text(path));
                 }
@@ -559,7 +561,9 @@ namespace tajs::assets
                     }
                 }
             for (auto const & image : gltf . images)
+                {
                 objects . insert("texture:" + image . key);
+                }
             return objects;
             }
         } // namespace
@@ -651,7 +655,9 @@ namespace tajs::assets
             auto const selected_is_gltf = selected -> kind() == AssetKind::StaticMesh || selected -> kind() == AssetKind::Material ||
                                           selected -> kind() == AssetKind::Composition || selected -> source_key . starts_with("texture:");
             if (selected_is_gltf != (gltf != nullptr))
+                {
                 throw std::invalid_argument("The new source must use the original importer.");
+                }
             if (gltf == nullptr && std::get <AssetPayload>(source . payload) . index() != static_cast <std::size_t>(selected -> kind()))
                 {
                 throw std::invalid_argument("The new source must match the imported texture type.");
@@ -752,7 +758,9 @@ namespace tajs::assets
                 {
                 auto const * current = record -> get <CompositionAsset>();
                 if (current == nullptr)
+                    {
                     throw std::runtime_error("The model import group has an invalid Blueprint.");
+                    }
                 auto const prior_hash   = record -> import_provenance ? record -> import_provenance -> imported_graph : std::string{};
                 auto       next         = *run . provenance;
                 next . imported_graph   = prior_hash;
@@ -824,7 +832,9 @@ namespace tajs::assets
         {
         auto const * record = database . find(replacement . asset);
         if (record == nullptr || !record -> import_provenance)
+            {
             throw std::invalid_argument("The imported Blueprint is unavailable.");
+            }
         auto const * composition = record -> get <CompositionAsset>();
         if (composition == nullptr || graph_fingerprint(composition -> graph) != replacement . expected_graph ||
             record -> import_provenance -> fingerprint != replacement . expected_source)

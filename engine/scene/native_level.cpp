@@ -111,7 +111,9 @@ namespace tajs::scene
         void read_point_field(Json const & object, std::string_view key, XMFLOAT3 & target)
             {
             if (auto const field = object . find(key); field != object . end())
+                {
                 target = read_point(*field);
+                }
             }
 
         void write_basis(Json & object, std::string_view key, XMFLOAT4X4 const & basis)
@@ -254,7 +256,9 @@ namespace tajs::scene
             read_field(value, "strength", environment . strength);
             read_field(value, "yaw_degrees", environment . yaw_degrees);
             if (auto const texture = value . find("texture"); texture != value . end())
+                {
                 environment . texture = read_id(*texture);
+                }
             return environment;
             }
 
@@ -290,7 +294,9 @@ namespace tajs::scene
                 }
             read_point_field(value, "dimensions_m", collider . dimensions_m);
             if (auto const mesh = value . find("mesh"); mesh != value . end())
+                {
                 collider . mesh = read_id(*mesh);
+                }
             return collider;
             }
 
@@ -315,7 +321,9 @@ namespace tajs::scene
                 {
                 auto & materials = value["materials"] = Json::object();
                 for (auto const & slot : component . materials)
+                    {
                     materials[slot . slot] = assets::asset_id_string(slot . material);
+                    }
                 }
             return value;
             }
@@ -334,7 +342,9 @@ namespace tajs::scene
                 {
                 require_object(*materials);
                 for (auto const & [slot, id] : materials -> items())
+                    {
                     component . materials . push_back({slot, read_id(id)});
+                    }
                 }
             return component;
             }
@@ -343,7 +353,9 @@ namespace tajs::scene
             {
             Json value = {{"id", entity . id}, {"name", entity . name}, {"position", write_point(entity . position)}};
             if (entity . parent != 0U)
+                {
                 value["parent"] = entity . parent;
+                }
             write_basis(value, "basis", entity . local_basis);
             Json         components = Json::object();
             auto const & parts      = entity . components;
@@ -471,7 +483,9 @@ namespace tajs::scene
             {
             Json entities = Json::array();
             for (auto const & entity : document . objects)
+                {
                 entities . push_back(write_entity(entity));
+                }
             return {{"schema_version", schema_version}, {"next_entity_id", document . next_entity_id}, {"entities", std::move(entities)}};
             }
 
@@ -491,7 +505,9 @@ namespace tajs::scene
             document . next_entity_id = read_unsigned(graph . at("next_entity_id"));
             document . objects . reserve(entities . size());
             for (auto const & entity : entities)
+                {
                 document . objects . push_back(read_entity(entity));
+                }
             return document;
             }
 
@@ -509,11 +525,17 @@ namespace tajs::scene
                     }
                     };
             if (document . active_camera != 0U)
+                {
                 value["active_camera"] = document . active_camera;
+                }
             if (document . active_sun != 0U)
+                {
                 value["active_sun"] = document . active_sun;
+                }
             if (document . active_environment != 0U)
+                {
                 value["active_environment"] = document . active_environment;
+                }
             return value;
             }
 
@@ -535,7 +557,9 @@ namespace tajs::scene
             {
             require_object(object);
             if (auto const field = object . find(key); field != object . end())
+                {
                 references . push_back(read_id(*field));
+                }
             }
 
         NativeGraphReferences graph_references(Json const & graph)
@@ -592,7 +616,9 @@ namespace tajs::scene
                 }
             auto const revision = read_unsigned(level . at("revision"));
             if (revision == 0U)
+                {
                 throw std::invalid_argument("A native level needs a positive revision.");
+                }
             return {read_id(level . at("id")), level . at("name") . get <std::string>(), revision, {}, {}};
             }
 
@@ -639,7 +665,9 @@ namespace tajs::scene
     std::string encode_native_level(NativeLevel const & level)
         {
         if (!level . id || level . revision == 0U)
+            {
             throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");
+            }
         validate_scene_metadata(level . document);
         Json const value = {
                 {"format", level_format},

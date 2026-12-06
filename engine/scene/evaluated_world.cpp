@@ -44,7 +44,9 @@ namespace tajs::scene
             std::vector <assets::AssetId> assignments;
             assignments . reserve(mesh -> slots . size());
             for (auto const & slot : mesh -> slots)
+                {
                 assignments . push_back(slot . material);
+                }
             for (auto const & assignment : component . materials)
                 {
                 auto const slot = std::ranges::find(mesh -> slots, assignment . slot, &assets::MaterialSlot::identifier);
@@ -114,7 +116,7 @@ namespace tajs::scene
                 return;
                 }
             auto const transform = geometry_transform(component, node_transform);
-            XMFLOAT4X4 placement;
+            XMFLOAT4X4 placement{};
             XMStoreFloat4x4(&placement, transform);
             unsigned section = 0U;
             for (auto const & resolved : primitives)
@@ -151,7 +153,7 @@ namespace tajs::scene
                 auto const  transformed     = XMVector3TransformNormal(local_direction, transforms . world(index));
                 auto const  absolute        = XMVectorAbs(transformed);
                 float const maximum         = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
-                if (!std::isfinite(maximum) || maximum == 0.0f)
+                if (!std::isfinite(maximum) || maximum == 0.0F)
                     {
                     throw std::invalid_argument("A spotlight's world direction must be finite and nonzero.");
                     }
@@ -173,7 +175,9 @@ namespace tajs::scene
             auto const * record  = database . find(active_environment . texture);
             auto const * texture = record != nullptr ? record -> get <assets::EnvironmentTextureAsset>() : nullptr;
             if (texture == nullptr)
+                {
                 throw std::invalid_argument("An environment needs an Environment Texture asset.");
+                }
             world . environment . encoded = {record -> payload_data(), &texture -> encoded};
             }
         world . sun = evaluate_scene_sun(document, transforms);

@@ -174,7 +174,9 @@ namespace tajs::assets
             auto filename = utf8_path(name) . native();
             std::ranges::replace_if(filename, invalid_filename_character, L'_');
             while (filename . ends_with(L'.') || filename . ends_with(L' '))
+                {
                 filename . pop_back();
+                }
             if (filename . empty())
                 {
                 throw std::invalid_argument("The asset name must contain a valid filename character.");
@@ -194,7 +196,7 @@ namespace tajs::assets
                     // Keep the mutex name short and stable for different spellings of the same Windows path.
                     auto const & path = root . native();
                     std::wstring folded(path . size(), L'\0');
-                    if (!LCMapStringEx(
+                    if (LCMapStringEx(
                                        LOCALE_NAME_INVARIANT,
                                        LCMAP_UPPERCASE,
                                        path . data(),
@@ -204,7 +206,7 @@ namespace tajs::assets
                                        nullptr,
                                        nullptr,
                                        0
-                                      ))
+                                      ) == 0)
                         {
                         file_error("Normalize the project lock name", root, GetLastError());
                         }
@@ -217,7 +219,9 @@ namespace tajs::assets
                     auto const name = std::format(L"Global\\TajsEngineNativeAssets-{0:016x}", key);
                     handle_         = CreateMutexW(nullptr, FALSE, name . c_str());
                     if (handle_ == nullptr)
+                        {
                         file_error("Open project authoring lock", root, GetLastError());
+                        }
                     DWORD const acquired = WaitForSingleObject(handle_, INFINITE);
                     if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
                         {
@@ -318,7 +322,9 @@ namespace tajs::assets
             std::istringstream contents(read_text(journal));
             std::string        signature;
             if (!std::getline(contents, signature) || signature != "tajs_native_transaction 1")
+                {
                 throw std::runtime_error("Invalid native project transaction journal.");
+                }
             std::vector <FileEdit> edits;
             std::string            line;
             while (std::getline(contents, line))
@@ -339,7 +345,9 @@ namespace tajs::assets
                                  );
                 }
             if (!contents . eof() || contents . bad() || edits . empty())
+                {
                 throw std::runtime_error("Incomplete native project transaction journal.");
+                }
             check_edits(edits);
             return edits;
             }
@@ -384,20 +392,27 @@ namespace tajs::assets
                     throw std::runtime_error("Unexpected file in the native project recovery directory: " + path_text(entry . path()));
                     }
                 if (uncommitted && name . starts_with(L"old-") && !name . ends_with(L".tmp"))
+                    {
                     static_cast <void>(backups . insert(entry . path()));
+                    }
                 }
             if (uncommitted)
                 {
                 auto const edits = present(journal) ? read_journal(root, journal) : std::vector <FileEdit>{};
-                for (std::size_t index = 0; index < edits . size() && !backups . empty(); ++index)
+                for (std::size_t index = 0U; index < edits . size() && !backups . empty(); ++index)
                     {
                     if (!edits[index] . previous . empty())
+                        {
                         static_cast <void>(backups . erase(staged_path(directory, L"old-", index)));
+                        }
                     }
                 if (!backups . empty())
-                    throw std::runtime_error("A native project transaction backup has no journal operation.");
-                for (std::size_t index = edits . size(); index-- > 0U;)
                     {
+                    throw std::runtime_error("A native project transaction backup has no journal operation.");
+                    }
+                for (auto remaining = edits . size(); remaining != 0U; --remaining)
+                    {
+                    auto const   index  = remaining - 1U;
                     auto const & edit   = edits[index];
                     auto const   backup = staged_path(directory, L"old-", index);
                     if (edit . previous . empty() || present(backup))
@@ -419,7 +434,9 @@ namespace tajs::assets
             for (auto const & entry : fs::directory_iterator(directory))
                 {
                 if (entry . path() != committed)
+                    {
                     fs::remove(entry . path());
+                    }
                 }
             fs::remove(committed);
             fs::remove(directory);
@@ -574,7 +591,9 @@ namespace tajs::assets
                     continue;
                     }
                 if ((attributes & FILE_ATTRIBUTE_DIRECTORY) != 0U || !same_path(path . extension(), L".tasset"))
+                    {
                     continue;
+                    }
                 try
                     {
                     auto const manifest = read_text(path);
@@ -611,7 +630,9 @@ namespace tajs::assets
                                         );
                 }
             for (auto const dependency : entry . metadata . dependencies)
+                {
                 incoming[dependency] . push_back(entry . metadata . id);
+                }
             }
         entries_      = std::move(entries);
         indices_      = std::move(indices);
@@ -640,7 +661,9 @@ namespace tajs::assets
     fs::path NativeAssetStore::folder_for(fs::path const & asset) const
         {
         if (auto const relative = relative_to(asset . parent_path(), content_roots_ . front()))
+            {
             return *relative;
+            }
         return *relative_to(asset . parent_path(), root_);
         }
 
@@ -653,7 +676,9 @@ namespace tajs::assets
     NativeAssetEntry const & NativeAssetStore::require(AssetId id) const
         {
         if (auto const * entry = find(id))
+            {
             return *entry;
+            }
         throw std::invalid_argument("No native asset has ID " + asset_id_string(id));
         }
 
@@ -763,7 +788,9 @@ namespace tajs::assets
                            {
                            records . reserve(entries_ . size());
                            for (auto const & entry : entries_)
+                               {
                                records . push_back(defer_entry(entry));
+                               }
                            }
                       );
         return AssetDatabase::from_records(records);
@@ -852,7 +879,9 @@ namespace tajs::assets
                 }
             }
         for (auto const & edit : deletions)
+            {
             check_unchanged(edit . id, edit . expected_revision);
+            }
         scan();
         write_locked(assets, documents, deletions, check_external_references, check_external_slots);
         }
@@ -1016,7 +1045,9 @@ namespace tajs::assets
                 }
             auto const * original = find(record . id);
             if (original == nullptr || record . kind() != AssetKind::StaticMesh)
+                {
                 continue;
+                }
             for (auto const & slot : original -> metadata . mesh_slots)
                 {
                 if (has_slot(record . id, slot))
@@ -1144,7 +1175,9 @@ namespace tajs::assets
             opened_fingerprints_[record . id] = opened_manifest_fingerprint(fingerprints_ . at(record . id), require(record . id) . path);
             }
         for (auto const & edit : deletions)
+            {
             opened_fingerprints_ . erase(edit . id);
+            }
         }
 
     void NativeAssetStore::rename(AssetId id, std::uint64_t expected_revision, std::string name)

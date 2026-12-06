@@ -31,9 +31,8 @@ namespace tajs::scene
                 throw std::runtime_error("Cannot read native document: " + path . string());
                 }
             std::string text(static_cast <std::size_t>(end), '\0');
-            input . seekg(0);
-            if (!input . read(text . data(), static_cast <std::streamsize>(text . size())) ||
-                input . peek() != std::char_traits <char>::eof())
+            if (!input . seekg(0) || !input . read(text . data(), static_cast <std::streamsize>(text . size())) ||
+                input . peek() != std::char_traits <char>::eof() || input . bad())
                 {
                 throw std::runtime_error("Native document changed while reading: " + path . string());
                 }
@@ -229,7 +228,9 @@ namespace tajs::scene
                 {
                 auto roots = Json::array();
                 for (auto const & root : descriptor . layout . content_roots)
+                    {
                     roots . push_back(path_string(root));
+                    }
                 json["content_roots"] = std::move(roots);
                 }
             if (descriptor . layout . levels_root != descriptor . layout . content_roots . front() / L"Levels")
@@ -448,7 +449,9 @@ namespace tajs::scene
         level . revision = 1U;
         std::vector <assets::NativeAssetWrite> writes;
         for (auto const & asset : database . records())
+            {
             writes . push_back({asset, std::nullopt, {}});
+            }
         auto const level_path = layout . levels_root / L"Main.tlevel";
         publish_new_project(
                             destination,
@@ -490,7 +493,7 @@ namespace tajs::scene
             auto const minimum = XMLoadFloat3(&world . bounds . min);
             auto const maximum = XMLoadFloat3(&world . bounds . max);
             auto const center  = minimum * 0.5F + maximum * 0.5F;
-            XMFLOAT3   half_extent;
+            XMFLOAT3   half_extent{};
             XMStoreFloat3(&half_extent, maximum * 0.5F - minimum * 0.5F);
             double const radius = std::hypot(
                                              static_cast <double>(half_extent . x),
@@ -503,9 +506,9 @@ namespace tajs::scene
                 {
                 throw std::runtime_error("The glTF is too large to frame.");
                 }
-            auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28f, 0.18f, -1.0f, 0.0f));
+            auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
             auto &     camera        = *authored_camera(opened . document);
-            XMFLOAT3   position;
+            XMFLOAT3   position{};
             XMStoreFloat3(&position, center + camera_offset * static_cast <float>(distance));
             set_world_position(opened . document, opened . document . active_camera, position);
             if (distance < 0.25 || far > Camera::far_clip)
@@ -515,7 +518,7 @@ namespace tajs::scene
                 camera . far_distance_m = static_cast <float>(far);
                 validate_camera_clip(camera);
                 }
-            XMFLOAT3 direction;
+            XMFLOAT3 direction{};
             XMStoreFloat3(&direction, -camera_offset);
             camera . turn(std::atan2(direction . x, direction . z), std::asin(std::clamp(direction . y, -1.0F, 1.0F)));
             return opened;

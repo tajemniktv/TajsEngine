@@ -45,23 +45,23 @@ namespace tajs::scene
                 }
             auto const & [red, green, blue] = light . color;
             float const  intensity          = light . intensity;
-            if (!std::isfinite(intensity) || intensity < 0.0f)
+            if (!std::isfinite(intensity) || intensity < 0.0F)
                 {
                 throw std::runtime_error("Directional light illuminance must be finite and nonnegative.");
                 }
             for (auto const channel : {red, green, blue})
                 {
-                if (!std::isfinite(channel) || channel < 0.0f)
+                if (!std::isfinite(channel) || channel < 0.0F)
                     {
                     throw std::runtime_error("Directional light RGB must be finite and nonnegative.");
                     }
                 }
             float const luminance = rec709_luminance(light . color);
-            if (intensity > 0.0f && luminance == 0.0f)
+            if (intensity > 0.0F && luminance == 0.0F)
                 {
                 throw std::runtime_error("A directional light needs a nonzero color at positive illuminance.");
                 }
-            if (luminance > 0.0f && static_cast <double>(std::max({red, green, blue})) / luminance * intensity >
+            if (luminance > 0.0F && static_cast <double>(std::max({red, green, blue})) / luminance * intensity >
                 std::numeric_limits <float>::max())
                 {
                 throw std::runtime_error("Directional light radiance exceeds the supported float range.");
@@ -72,45 +72,46 @@ namespace tajs::scene
     DirectX::XMVECTOR Camera::forward() const
         {
         float const horizontal = std::cos(pitch);
-        return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0.0f);
+        return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0.0F);
         }
 
     DirectX::XMMATRIX Camera::view() const
         {
-        return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0.0f, 1.0f, 0.0f, 0.0f));
+        return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F));
         }
 
     DirectX::XMMATRIX Camera::projection(float aspect) const
         {
-        float sine, cosine;
+        float sine{};
+        float cosine{};
         XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5F));
         float const height = cosine / sine;
         float const depth  = far_distance_m / (far_distance_m - near_distance_m);
         return XMMatrixSet(
                            height / aspect,
-                           0.0f,
-                           0.0f,
-                           0.0f,
-                           0.0f,
+                           0.0F,
+                           0.0F,
+                           0.0F,
+                           0.0F,
                            height,
-                           0.0f,
-                           0.0f,
-                           0.0f,
-                           0.0f,
+                           0.0F,
+                           0.0F,
+                           0.0F,
+                           0.0F,
                            depth,
-                           1.0f,
-                           0.0f,
-                           0.0f,
+                           1.0F,
+                           0.0F,
+                           0.0F,
                            -near_distance_m * depth,
-                           0.0f
+                           0.0F
                           );
         }
 
     void Camera::move(float forward_distance, float right_distance, float up_distance)
         {
-        auto const right  = XMVectorSet(std::cos(yaw), 0.0f, -std::sin(yaw), 0.0f);
+        auto const right  = XMVectorSet(std::cos(yaw), 0.0F, -std::sin(yaw), 0.0F);
         auto const offset = forward() * forward_distance + right * right_distance +
-                            XMVectorSet(0.0f, up_distance, 0.0f, 0.0f);
+                            XMVectorSet(0.0F, up_distance, 0.0F, 0.0F);
         XMStoreFloat3(&position, XMLoadFloat3(&position) + offset);
         }
 
@@ -136,7 +137,7 @@ namespace tajs::scene
             {
             throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
             }
-        if (!std::isfinite(camera . vertical_fov_degrees) || camera . vertical_fov_degrees <= 1.0f || camera . vertical_fov_degrees >= 179.0f)
+        if (!std::isfinite(camera . vertical_fov_degrees) || camera . vertical_fov_degrees <= 1.0F || camera . vertical_fov_degrees >= 179.0F)
             {
             throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
             }
@@ -161,12 +162,12 @@ namespace tajs::scene
         auto const & [red, green, blue] = light . color;
         for (auto const channel : {red, green, blue})
             {
-            if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
+            if (!std::isfinite(channel) || channel < 0.0F || channel > 1.0F)
                 {
                 throw std::runtime_error("Local light RGB must be between 0 and 1.");
                 }
             }
-        if (!std::isfinite(light . intensity) || light . intensity < 0.0f || !std::isfinite(light . range) || light . range <= 0.0f)
+        if (!std::isfinite(light . intensity) || light . intensity < 0.0F || !std::isfinite(light . range) || light . range <= 0.0F)
             {
             throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
             }
@@ -176,7 +177,7 @@ namespace tajs::scene
                 {
                 throw std::runtime_error("The spotlight needs a finite, nonzero direction.");
                 }
-            if (!(light . inner_degrees >= 0.0f && light . inner_degrees < light . outer_degrees && light . outer_degrees < 90.0f))
+            if (!(light . inner_degrees >= 0.0F && light . inner_degrees < light . outer_degrees && light . outer_degrees < 90.0F))
                 {
                 throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
                 }
@@ -185,7 +186,7 @@ namespace tajs::scene
 
     void validate_environment(Environment const & environment)
         {
-        if (!std::isfinite(environment . strength) || environment . strength < 0.0f)
+        if (!std::isfinite(environment . strength) || environment . strength < 0.0F)
             {
             throw std::runtime_error("Environment strength must be finite and nonnegative.");
             }

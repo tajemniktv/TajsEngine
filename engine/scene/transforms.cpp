@@ -29,13 +29,13 @@ namespace tajs::scene
         XMMATRIX local_transform(SceneObject const & object)
             {
             auto const & basis = object . local_basis;
-            if (basis . _14 != 0.0f || basis . _24 != 0.0f || basis . _34 != 0.0f ||
-                basis . _41 != 0.0f || basis . _42 != 0.0f || basis . _43 != 0.0f || basis . _44 != 1.0f)
+            if (basis . _14 != 0.0F || basis . _24 != 0.0F || basis . _34 != 0.0F ||
+                basis . _41 != 0.0F || basis . _42 != 0.0F || basis . _43 != 0.0F || basis . _44 != 1.0F)
                 {
                 throw std::invalid_argument(std::format("Entity {} must have an affine local basis without translation.", object . id));
                 }
             auto transform   = XMLoadFloat4x4(&basis);
-            transform . r[3] = XMVectorSetW(XMLoadFloat3(&object . position), 1.0f);
+            transform . r[3] = XMVectorSetW(XMLoadFloat3(&object . position), 1.0F);
             return transform;
             }
 
@@ -57,10 +57,10 @@ namespace tajs::scene
             {
             XMStoreFloat3(&object . position, local . r[3]);
             auto basis   = local;
-            basis . r[0] = XMVectorSetW(basis . r[0], 0.0f);
-            basis . r[1] = XMVectorSetW(basis . r[1], 0.0f);
-            basis . r[2] = XMVectorSetW(basis . r[2], 0.0f);
-            basis . r[3] = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
+            basis . r[0] = XMVectorSetW(basis . r[0], 0.0F);
+            basis . r[1] = XMVectorSetW(basis . r[1], 0.0F);
+            basis . r[2] = XMVectorSetW(basis . r[2], 0.0F);
+            basis . r[3] = XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F);
             XMStoreFloat4x4(&object . local_basis, basis);
             }
 
@@ -77,10 +77,10 @@ namespace tajs::scene
         XMMATRIX without_position(FXMMATRIX transform)
             {
             auto basis   = transform;
-            basis . r[0] = XMVectorSetW(basis . r[0], 0.0f);
-            basis . r[1] = XMVectorSetW(basis . r[1], 0.0f);
-            basis . r[2] = XMVectorSetW(basis . r[2], 0.0f);
-            basis . r[3] = XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f);
+            basis . r[0] = XMVectorSetW(basis . r[0], 0.0F);
+            basis . r[1] = XMVectorSetW(basis . r[1], 0.0F);
+            basis . r[2] = XMVectorSetW(basis . r[2], 0.0F);
+            basis . r[3] = XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F);
             return basis;
             }
 
@@ -88,7 +88,8 @@ namespace tajs::scene
         // Its inverse gives the triangular stretch (including shear). Reflections live on Z.
         XMMATRIX orientation(FXMMATRIX affine)
             {
-            XMFLOAT3 a, b;
+            XMFLOAT3 a{};
+            XMFLOAT3 b{};
             XMStoreFloat3(&a, affine . r[0]);
             XMStoreFloat3(&b, affine . r[1]);
             auto const length_a = std::hypot(static_cast <double>(a . x), a . y, a . z);
@@ -96,7 +97,7 @@ namespace tajs::scene
                                               static_cast <float>(a . x / length_a),
                                               static_cast <float>(a . y / length_a),
                                               static_cast <float>(a . z / length_a),
-                                              0.0f
+                                              0.0F
                                              );
             auto const zx       = static_cast <double>(a . y) * b . z - static_cast <double>(a . z) * b . y;
             auto const zy       = static_cast <double>(a . z) * b . x - static_cast <double>(a . x) * b . z;
@@ -106,21 +107,21 @@ namespace tajs::scene
                                               static_cast <float>(zx / length_z),
                                               static_cast <float>(zy / length_z),
                                               static_cast <float>(zz / length_z),
-                                              0.0f
+                                              0.0F
                                              );
             auto const y = XMVector3Cross(z, x);
-            return {x, y, z, XMVectorSet(0.0f, 0.0f, 0.0f, 1.0f)};
+            return {x, y, z, XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F)};
             }
 
         XMFLOAT3 degrees_from_rotation(FXMMATRIX rotation)
             {
-            XMFLOAT4X4 rows;
+            XMFLOAT4X4 rows{};
             XMStoreFloat4x4(&rows, rotation);
             auto const cos_y = std::hypot(rows . _11, rows . _12);
             auto const y     = std::atan2(-rows . _13, cos_y);
             if (cos_y < 0.000001F)
                 {
-                return {XMConvertToDegrees(std::atan2(-rows . _32, rows . _22)), XMConvertToDegrees(y), 0.0f};
+                return {XMConvertToDegrees(std::atan2(-rows . _32, rows . _22)), XMConvertToDegrees(y), 0.0F};
                 }
             return {
                     XMConvertToDegrees(std::atan2(rows . _23, rows . _33)),
@@ -168,7 +169,7 @@ namespace tajs::scene
 
         Bounds bounds_from_center(XMVECTOR center, XMVECTOR extents)
             {
-            Bounds bounds;
+            Bounds bounds{};
             XMStoreFloat3(&bounds . min, center - extents);
             XMStoreFloat3(&bounds . max, center + extents);
             return bounds;
@@ -334,7 +335,7 @@ namespace tajs::scene
                                                                XMLoadFloat3(&position),
                                                                XMMatrixInverse(nullptr, parent_world(transforms, object . parent))
                                                               );
-        XMFLOAT3 next;
+        XMFLOAT3 next{};
         XMStoreFloat3(&next, local);
         if (!std::isfinite(next . x) || !std::isfinite(next . y) || !std::isfinite(next . z))
             {
@@ -379,7 +380,7 @@ namespace tajs::scene
 
     bool set_local_scale_axis(LevelDocument & document, EntityId entity, unsigned axis, float scale)
         {
-        if (axis > 2U || !std::isfinite(scale) || scale == 0.0f || (axis < 2U && scale < 0.0f))
+        if (axis > 2U || !std::isfinite(scale) || scale == 0.0F || (axis < 2U && scale < 0.0F))
             {
             throw std::invalid_argument("Scale must be nonzero. Use negative Z scale to mirror the entity.");
             }

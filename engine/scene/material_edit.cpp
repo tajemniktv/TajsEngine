@@ -94,19 +94,19 @@ namespace tajs::scene
                 case MaterialPropertyRange::NotNumeric:
                     return;
                 case MaterialPropertyRange::IndexOfRefraction:
-                    if (amount != 0.0f && amount < 1.0f)
+                    if (amount != 0.0F && amount < 1.0F)
                         {
                         throw std::runtime_error("Index of refraction must be at least 1, or 0 for the glTF compatibility mode.");
                         }
                     return;
                 case MaterialPropertyRange::Nonnegative:
-                    if (amount < 0.0f)
+                    if (amount < 0.0F)
                         {
                         throw std::runtime_error("This material factor must be nonnegative.");
                         }
                     return;
                 case MaterialPropertyRange::UnitInterval:
-                    if (amount < 0.0f || amount > 1.0f)
+                    if (amount < 0.0F || amount > 1.0F)
                         {
                         throw std::runtime_error("This material factor must be between 0 and 1.");
                         }
@@ -118,7 +118,7 @@ namespace tajs::scene
             bool const allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
             for (float channel : {color . x, color . y, color . z})
                 {
-                if (!std::isfinite(channel) || channel < 0.0f || (!allow_hdr && channel > 1.0f))
+                if (!std::isfinite(channel) || channel < 0.0F || (!allow_hdr && channel > 1.0F))
                     {
                     throw std::runtime_error(
                                              allow_hdr ?

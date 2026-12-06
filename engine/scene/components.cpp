@@ -39,10 +39,10 @@ namespace tajs::scene
 
         XMVECTOR normalized_direction(FXMVECTOR vector)
             {
-            XMFLOAT3 components;
+            XMFLOAT3 components{};
             XMStoreFloat3(&components, vector);
             auto const extent = std::max({std::abs(components . x), std::abs(components . y), std::abs(components . z)});
-            if (extent == 0.0f || !valid_point(components))
+            if (extent == 0.0F || !valid_point(components))
                 {
                 throw std::invalid_argument("Entity transform produces an invalid direction.");
                 }
@@ -67,7 +67,9 @@ namespace tajs::scene
             auto found    = std::ranges::find(document . objects, id, &SceneObject::id);
             using Pointer = decltype(std::addressof(*(found -> components .* field)));
             if (id == 0U || found == document . objects . end() || !(found -> components .* field))
+                {
                 return Pointer{};
+                }
             return std::addressof(*(found -> components .* field));
             }
         } // namespace
@@ -125,16 +127,16 @@ namespace tajs::scene
             if (parts . static_mesh)
                 {
                 auto const & component = *parts . static_mesh;
-                if (!component . mesh || !valid_point(component . scale) || component . scale . x <= 0.0f ||
-                    component . scale . y <= 0.0f || component . scale . z <= 0.0f)
+                if (!component . mesh || !valid_point(component . scale) || component . scale . x <= 0.0F ||
+                    component . scale . y <= 0.0F || component . scale . z <= 0.0F)
                     {
                     throw std::invalid_argument("A static mesh requires an asset ID and finite, positive placement scale.");
                     }
                 auto const & basis       = component . basis;
                 auto const   determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
-                if (!std::isfinite(determinant) || determinant == 0.0f ||
-                    basis . _14 != 0.0f || basis . _24 != 0.0f || basis . _34 != 0.0f ||
-                    basis . _41 != 0.0f || basis . _42 != 0.0f || basis . _43 != 0.0f || basis . _44 != 1.0f)
+                if (!std::isfinite(determinant) || determinant == 0.0F ||
+                    basis . _14 != 0.0F || basis . _24 != 0.0F || basis . _34 != 0.0F ||
+                    basis . _41 != 0.0F || basis . _42 != 0.0F || basis . _43 != 0.0F || basis . _44 != 1.0F)
                     {
                     throw std::invalid_argument("A static mesh requires an invertible affine basis without translation.");
                     }
@@ -163,7 +165,7 @@ namespace tajs::scene
                 {
                 auto const & collider = *parts . collider;
                 auto const   size     = collider . dimensions_m;
-                if (!valid_point(size) || size . x <= 0.0f || size . y <= 0.0f || size . z <= 0.0f ||
+                if (!valid_point(size) || size . x <= 0.0F || size . y <= 0.0F || size . z <= 0.0F ||
                     collider . kind > ColliderComponent::Kind::Mesh || (
                         collider . kind == ColliderComponent::Kind::Mesh && !collider . mesh))
                     {
@@ -201,7 +203,9 @@ namespace tajs::scene
             {
             references . push_back(parts . static_mesh -> mesh);
             for (auto const & override : parts . static_mesh -> materials)
+                {
                 references . push_back(override . material);
+                }
             }
         if (parts . environment && parts . environment -> texture)
             {
@@ -234,14 +238,18 @@ namespace tajs::scene
     Camera evaluate_scene_camera(LevelDocument const & document)
         {
         if (document . active_camera == 0U)
+            {
             return {};
+            }
         return evaluate_scene_camera(document, SceneTransforms(document));
         }
 
     Camera evaluate_scene_camera(LevelDocument const & document, SceneTransforms const & transforms)
         {
         if (document . active_camera == 0U)
+            {
             return {};
+            }
         auto const & entity = require_entity(document, document . active_camera);
         auto         camera = entity . components . camera . value();
         auto const   world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
@@ -251,7 +259,7 @@ namespace tajs::scene
             throw std::invalid_argument("Entity transform produces an invalid camera position.");
             }
         auto const forward = normalized_direction(XMVector3TransformNormal(camera . forward(), world));
-        camera . yaw       = camera . pitch = 0.0f;
+        camera . yaw       = camera . pitch = 0.0F;
         camera . turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
         return camera;
         }
@@ -296,7 +304,9 @@ namespace tajs::scene
     DirectionalLight evaluate_scene_sun(LevelDocument const & document, SceneTransforms const & transforms)
         {
         if (document . active_sun == 0U)
-            return {{0.0f, 1.0f, 0.0f}, {}, 0.0f, false};
+            {
+            return {{0.0F, 1.0F, 0.0F}, {}, 0.0F, false};
+            }
         auto const &     entity = require_entity(document, document . active_sun);
         auto const &     light  = entity . components . light . value() . properties;
         auto const       world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
@@ -311,7 +321,9 @@ namespace tajs::scene
         static_cast <void>(require_entity(document, root));
         std::unordered_multimap <EntityId, EntityId> children;
         for (auto const & entity : document . objects)
+            {
             children . emplace(entity . parent, entity . id);
+            }
         std::unordered_set <EntityId> included{root};
         std::vector <EntityId>        pending{root};
         while (!pending . empty())
@@ -360,7 +372,9 @@ namespace tajs::scene
             throw std::invalid_argument("A composition placement needs a finite offset.");
             }
         if (parent != 0U)
+            {
             static_cast <void>(require_entity(document, parent));
+            }
         auto parsed = decode_native_graph(composition . graph);
         if (parsed . objects . empty())
             {
@@ -379,7 +393,9 @@ namespace tajs::scene
         for (auto const & entity : parsed . objects)
             {
             if (next == 0U || next == std::numeric_limits <EntityId>::max())
+                {
                 throw std::overflow_error("Scene entity IDs exhausted.");
+                }
             remapping . emplace(entity . id, next++);
             }
         for (auto & entity : parsed . objects)

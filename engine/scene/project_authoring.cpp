@@ -136,7 +136,9 @@ namespace tajs::scene
         ProjectAssetRevisions revisions;
         revisions . reserve(entries . size());
         for (auto const & entry : entries)
+            {
             revisions . emplace(entry . metadata . id, entry . metadata . revision);
+            }
         return revisions;
         }
 
@@ -227,7 +229,9 @@ namespace tajs::scene
             for (auto const & asset : before . records())
                 {
                 if (draft . find(asset . id) == nullptr)
+                    {
                     deletions . push_back({asset . id, revisions . at(asset . id)});
+                    }
                 }
             }
 

@@ -35,7 +35,9 @@ namespace tajs::assets
                 }
             AssetId id{(std::uint64_t(guid . Data1) << 32) | (std::uint64_t(guid . Data2) << 16) | guid . Data3, 0U};
             for (auto const byte : guid . Data4)
+                {
                 id . low = (id . low << 8) | byte;
+                }
             return id;
             }
 
@@ -112,11 +114,19 @@ namespace tajs::assets
                 return false;
                 }
             if constexpr (requires { value . z; })
+                {
                 if (!std::isfinite(value . z))
+                    {
                     return false;
+                    }
+                }
             if constexpr (requires { value . w; })
+                {
                 if (!std::isfinite(value . w))
+                    {
                     return false;
+                    }
+                }
             return true;
             }
 
@@ -180,8 +190,8 @@ namespace tajs::assets
                                {
                                if (asset . primitives . empty() || asset . slots . empty() || asset . collision >
                                    SharedCollision::MeshTriangles ||
-                                   !std::isfinite(asset . collision_padding_m) || asset . collision_padding_m < 0.0f || asset .
-                                   collision_padding_m > 10'000.0f)
+                                   !std::isfinite(asset . collision_padding_m) || asset . collision_padding_m < 0.0F || asset .
+                                   collision_padding_m > 10'000.0F)
                                    {
                                    throw std::invalid_argument("A static mesh must have primitives and material slots.");
                                    }
@@ -270,7 +280,9 @@ namespace tajs::assets
             for (auto const id : record . dependencies())
                 {
                 if (db . find(id) == nullptr)
+                    {
                     throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
+                    }
                 }
             }
 
@@ -280,7 +292,9 @@ namespace tajs::assets
                 {
                 auto const * target = db . find(id);
                 if (target == nullptr)
+                    {
                     throw std::invalid_argument(std::format("Missing asset dependency {}.", asset_id_string(id)));
+                    }
                 return target -> kind();
                 };
             check_dependency_ids(db, record);
@@ -305,7 +319,9 @@ namespace tajs::assets
                         }
                     auto const * texture = db . find(target) -> get <Texture2DAsset>();
                     if (texture == nullptr)
+                        {
                         throw std::invalid_argument("A material binding must reference a 2D texture.");
+                        }
                     if (texture -> compression == TextureCompression::BC5 && !normal_texture_slot(i))
                         {
                         throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
@@ -313,7 +329,9 @@ namespace tajs::assets
                     }
                 };
             if (auto const * material = record . get <MaterialAsset>())
+                {
                 check_textures(*material, all_parameters);
+                }
             if (auto const * instance = record . get <MaterialInstanceAsset>())
                 {
                 if (!is_material(require_input(instance -> parent)))
@@ -341,9 +359,13 @@ namespace tajs::assets
                         continue;
                         }
                     if (auto const * material = other . get <MaterialAsset>())
+                        {
                         check_usage(*material, all_parameters);
+                        }
                     if (auto const * instance = other . get <MaterialInstanceAsset>())
+                        {
                         check_usage(instance -> overrides, instance -> overridden);
+                        }
                     }
                 }
             }
@@ -372,7 +394,9 @@ namespace tajs::assets
         void check_metadata(AssetRecord const & record)
             {
             if (!record . id || !record . has_payload() || record . revision == 0U)
+                {
                 throw std::runtime_error("Invalid asset record identity.");
+                }
             check_text(record . name, "An asset needs a single-line name.");
             if (record . name . find_first_of("/\\") != record . name . npos)
                 {
@@ -577,7 +601,9 @@ namespace tajs::assets
             return deferred_payload -> role;
             }
         if (auto const * composition = get <CompositionAsset>())
+            {
             return composition -> role;
+            }
         return std::nullopt;
         }
 
@@ -601,7 +627,9 @@ namespace tajs::assets
         if (auto const * mesh = get <StaticMeshAsset>())
             {
             for (auto const & slot : mesh -> slots)
+                {
                 ids . push_back(slot . material);
+                }
             }
         else if (auto const * material = get <MaterialAsset>())
             {
@@ -648,7 +676,9 @@ namespace tajs::assets
     AssetRecord const & AssetDatabase::require(AssetId id) const
         {
         if (auto const * record = find(id))
+            {
             return *record;
+            }
         throw std::invalid_argument(std::format("No asset has ID {}.", asset_id_string(id)));
         }
 
@@ -686,7 +716,9 @@ namespace tajs::assets
         {
         AssetDatabase database;
         for (auto const & record : records)
+            {
             database . insert(record);
+            }
         database . validate();
         return database;
         }
@@ -948,7 +980,9 @@ namespace tajs::assets
             }
         auto const * material = record -> get <MaterialAsset>();
         if (material == nullptr)
+            {
             throw std::invalid_argument("The asset is not a material.");
+            }
         auto effective = *material;
         for (auto layer = inheritance . rbegin(); layer != inheritance . rend(); ++layer)
             {
@@ -985,7 +1019,9 @@ namespace tajs::assets
             }
         auto const * texture = require(binding . texture) . get <Texture2DAsset>();
         if (texture == nullptr)
+            {
             throw std::invalid_argument("Material texture is not a 2D texture asset.");
+            }
         return {
                 texture -> image,
                 binding . texcoord,
@@ -1195,7 +1231,9 @@ namespace tajs::assets
                 }
             out . count(mesh . indices . size());
             for (auto const index : mesh . indices)
+                {
                 out . integer(index);
+                }
             }
 
         std::shared_ptr <MeshAsset const> read_mesh_geometry(AssetReader & in)
