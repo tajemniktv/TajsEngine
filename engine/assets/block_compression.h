@@ -17,8 +17,9 @@ using Block = std::array<Pixel, 16>;
 constexpr std::size_t block_bytes(assets::TextureCompression const format) { return format == assets::TextureCompression::BC1 ? 8 : 16; }
 
 inline void write_little_endian(std::uint8_t* out, std::uint64_t const value, unsigned const size) {
-    for (unsigned i = 0; i < size; ++i)
+    for (unsigned i = 0; i < size; ++i) {
         out[i] = static_cast<std::uint8_t>(value >> (8 * i));
+    }
 }
 
 inline int color_error(Pixel const& left, Pixel const& right, unsigned const channels) {
@@ -33,18 +34,21 @@ inline int color_error(Pixel const& left, Pixel const& right, unsigned const cha
 inline std::array<Pixel, 2> endpoints(Block const& block, unsigned const channels, bool const mask) {
     std::size_t first = 0;
     if (mask) {
-        while (first < block.size() && block[first][3] < 128)
+        while (first < block.size() && block[first][3] < 128) {
             ++first;
-        if (first == block.size())
+        }
+        if (first == block.size()) {
             return {};
+        }
     }
     // Two sweeps provide a color axis without a per-block endpoint search.
     auto const farthest = [&](Pixel const& reference) -> Pixel const& {
-        auto* endpoint = &block[first];
-        int   best = -1;
+        auto const* endpoint = &block[first];
+        int         best = -1;
         for (auto const& pixel : block) {
-            if (mask && pixel[3] < 128)
+            if (mask && pixel[3] < 128) {
                 continue;
+            }
             if (auto const distance = color_error(reference, pixel, channels); distance > best) {
                 best = distance;
                 endpoint = &pixel;
@@ -72,8 +76,9 @@ inline void encode_color(Block const& block, std::uint8_t* out, bool const mask)
     auto const ends = endpoints(block, 3, mask);
     auto       first = rgb565(ends[0]);
     auto       last = rgb565(ends[1]);
-    if (mask ? first > last : first < last)
+    if (mask ? first > last : first < last) {
         std::swap(first, last);
+    }
     bool const           three_colors = mask || first == last;
     std::array<Pixel, 4> palette{rgb565(first), rgb565(last), {}, {}};
     for (unsigned i = 0; i < 3; ++i) {
@@ -132,12 +137,13 @@ inline void encode_bc7(Block const& block, std::uint8_t* out) {
             even[i] &= ~1;
             odd[i] |= 1;
         }
-        if (endpoint[3] == 0)
+        if (endpoint[3] == 0) {
             endpoint = even;
-        else if (endpoint[3] == 255)
+        } else if (endpoint[3] == 255) {
             endpoint = odd;
-        else
+        } else {
             endpoint = color_error(endpoint, even, 4) < color_error(endpoint, odd, 4) ? even : odd;
+        }
     }
     std::array<Pixel, weights.size()> palette{};
     for (unsigned i = 0; i < palette.size(); ++i) {
@@ -158,8 +164,9 @@ inline void encode_bc7(Block const& block, std::uint8_t* out) {
     // The anchor texel has a three-bit index, so its high bit must be zero.
     if (indices[0] >= 8) {
         std::swap(ends[0], ends[1]);
-        for (auto& index : indices)
+        for (auto& index : indices) {
             index = 15 - index;
+        }
     }
     std::ranges::fill_n(out, 16, std::uint8_t{0});
     unsigned   bit = 0;
@@ -175,8 +182,9 @@ inline void encode_bc7(Block const& block, std::uint8_t* out) {
     }
     write_bits(static_cast<unsigned>(ends[0][0]) & 1, 1);
     write_bits(static_cast<unsigned>(ends[1][0]) & 1, 1);
-    for (unsigned i = 0; i < indices.size(); ++i)
+    for (unsigned i = 0; i < indices.size(); ++i) {
         write_bits(indices[i], i == 0 ? 3 : 4);
+    }
 }
 
 inline void encode(platform::RgbaImage const& image, assets::TextureCompression const compression, std::uint8_t* destination,

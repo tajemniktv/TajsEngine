@@ -20,6 +20,7 @@
 #include <stdexcept>
 #include <thread>
 #include <type_traits>
+#include <utility>
 
 namespace tajs::assets {
 namespace {
@@ -195,8 +196,8 @@ bool contains_bulk_directory(std::filesystem::path const& path) {
         while (name.ends_with(L'.') || name.ends_with(L' ')) {
             name.remove_suffix(1U);
         }
-        auto const same = [&](std::wstring_view const reserved) {
-            return name.size() == reserved.size() && _wcsnicmp(name.data(), reserved.data(), name.size()) == 0;
+        auto const same = [&](wchar_t const* reserved) {
+            return name.size() == std::wstring_view(reserved).size() && _wcsnicmp(component.c_str(), reserved, name.size()) == 0;
         };
         return same(L"Bulk") || same(L".tajs-bulk");
     });
@@ -385,7 +386,7 @@ template <class Product, class Load> Product coalesce_product(ProductLocation co
     std::optional<Product> loaded{};
     std::exception_ptr     failure;
     try {
-        static_cast<void>(loaded.emplace(load()));
+        static_cast<void>(loaded.emplace(std::forward<Load>(load)()));
     } catch (...) {
         failure = std::current_exception();
     }

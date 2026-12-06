@@ -40,23 +40,23 @@ class TextureFrame {
 public:
     explicit TextureFrame(std::span<std::uint8_t const> encoded) {
         auto const& container = texture_container(encoded);
-        backing.assign(encoded.begin(), encoded.end());
-        check_decode(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
+        backing_.assign(encoded.begin(), encoded.end());
+        check_decode(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory_)),
                      "Could not open Windows Imaging Component.");
-        check_decode(factory->CreateStream(&stream), "Could not create a texture decode stream.");
-        check_decode(stream->InitializeFromMemory(backing.data(), static_cast<DWORD>(backing.size())),
+        check_decode(factory_->CreateStream(&stream_), "Could not create a texture decode stream.");
+        check_decode(stream_->InitializeFromMemory(backing_.data(), static_cast<DWORD>(backing_.size())),
                      "Could not open the compressed texture stream.");
-        check_decode(factory->CreateDecoder(container, nullptr, &decoder), "Could not create the texture decoder.");
-        check_decode(decoder->Initialize(stream.Get(), WICDecodeMetadataCacheOnDemand), "Could not decode the texture image.");
-        check_decode(decoder->GetFrame(0U, &frame), "The texture image has no decodable frame.");
+        check_decode(factory_->CreateDecoder(container, nullptr, &decoder_), "Could not create the texture decoder.");
+        check_decode(decoder_->Initialize(stream_.Get(), WICDecodeMetadataCacheOnDemand), "Could not decode the texture image.");
+        check_decode(decoder_->GetFrame(0U, &frame_), "The texture image has no decodable frame.");
     }
 
-    [[nodiscard]] IWICImagingFactory* imaging_factory() const noexcept { return factory.Get(); }
-    [[nodiscard]] IWICBitmapSource* bitmap() const noexcept { return frame.Get(); }
+    [[nodiscard]] IWICImagingFactory* imaging_factory() const noexcept { return factory_.Get(); }
+    [[nodiscard]] IWICBitmapSource* bitmap() const noexcept { return frame_.Get(); }
 
     [[nodiscard]] ImageExtent dimensions() const {
         ImageExtent result{};
-        check_decode(frame->GetSize(&result.width, &result.height), "Could not read the texture image size.");
+        check_decode(frame_->GetSize(&result.width, &result.height), "Could not read the texture image size.");
         if (result.width == 0U || result.height == 0U || result.width > max_texture_extent || result.height > max_texture_extent) {
             throw std::invalid_argument("A texture image must have dimensions between 1 and 16384 pixels.");
         }
@@ -64,13 +64,13 @@ public:
     }
 
 private:
-    WicApartment apartment{"Could not initialize COM for texture decoding."};
+    WicApartment apartment_{"Could not initialize COM for texture decoding."};
     // IWICStream takes a writable backing buffer. Keep it separate from the immutable asset data.
-    std::vector<std::uint8_t>     backing;
-    ComPtr<IWICStream>            stream;
-    ComPtr<IWICBitmapDecoder>     decoder;
-    ComPtr<IWICImagingFactory>    factory;
-    ComPtr<IWICBitmapFrameDecode> frame;
+    std::vector<std::uint8_t>     backing_;
+    ComPtr<IWICStream>            stream_;
+    ComPtr<IWICBitmapDecoder>     decoder_;
+    ComPtr<IWICImagingFactory>    factory_;
+    ComPtr<IWICBitmapFrameDecode> frame_;
 };
 } // namespace
 

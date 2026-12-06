@@ -16,10 +16,10 @@
 
 namespace tajs::platform {
 namespace {
-constexpr std::size_t max_header_bytes = 64U * 1024U;
-constexpr std::size_t max_pixels = 32U * 1024U * 1024U;
+constexpr std::size_t max_header_bytes = std::size_t{64} * 1024U;
+constexpr std::size_t max_pixels = std::size_t{32} * 1024U * 1024U;
 constexpr unsigned    max_extent = 16'384U;
-constexpr std::size_t max_file_bytes = max_header_bytes + 4U * max_extent + 8U * max_pixels;
+constexpr std::size_t max_file_bytes = max_header_bytes + std::size_t{4} * max_extent + 8U * max_pixels;
 constexpr unsigned    rgba_components = 4U;
 using RgbePixel = std::array<std::uint8_t, rgba_components>;
 using Bytes = std::span<std::uint8_t const>;
@@ -60,9 +60,10 @@ ScanAxis parse_axis(std::string_view const axis, std::string_view const dimensio
     if (axis.size() != 2U || (axis[0U] != '+' && axis[0U] != '-') || (axis[1U] != 'X' && axis[1U] != 'Y')) {
         throw std::runtime_error("Invalid axis in the Radiance HDR resolution line.");
     }
-    unsigned   extent = 0U;
-    auto const end = dimension.data() + dimension.size();
-    if (auto const [parsed, error] = std::from_chars(dimension.data(), end, extent);
+    unsigned          extent = 0U;
+    auto const* const first = dimension.data();
+    auto const* const end = first + dimension.size();
+    if (auto const [parsed, error] = std::from_chars(first, end, extent);
         error != std::errc{} || parsed != end || extent == 0U || extent > max_extent) {
         throw std::runtime_error("Radiance HDR dimensions must be between 1 and 16384 pixels.");
     }
