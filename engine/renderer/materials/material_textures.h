@@ -21,21 +21,21 @@ namespace tajs::renderer
 
             struct Key
                 {
-                const assets::ImageAsset *  image;
+                assets::ImageAsset const *  image;
                 graphics::TextureColorSpace color_space;
                 assets::TextureCompression  compression;
                 bool                        mipmaps;
-                bool                        operator==(const Key &) const = default;
+                bool                        operator==(Key const &) const = default;
                 };
 
             struct KeyHash
                 {
-                std::size_t operator()(const Key & key) const noexcept;
+                std::size_t operator()(Key const & key) const noexcept;
                 };
 
             struct Entry
                 {
-                std::shared_ptr <const assets::ImageAsset> image;
+                std::shared_ptr <assets::ImageAsset const> image;
                 Key                                        key{};
                 graphics::SampledTexture                   texture;
                 };
@@ -47,22 +47,22 @@ namespace tajs::renderer
                 Slots               slots;
                 unsigned            uploads = 0;
 
-                std::uint32_t binding(const assets::TextureBinding & binding, graphics::TextureColorSpace color_space) const;
+                std::uint32_t binding(assets::TextureBinding const & binding, graphics::TextureColorSpace color_space) const;
                 };
 
-            MaterialTextures(graphics::Device & device, const graphics::DescriptorHeap & heap, unsigned first_slot, unsigned capacity);
-            Publication prepare(std::span <const SceneInstance> instances);
-            void retiring_resources(const Publication & publication, std::vector <ID3D12Resource *> & resources) const;
+            MaterialTextures(graphics::Device & device, graphics::DescriptorHeap const & heap, unsigned first_slot, unsigned capacity);
+            Publication prepare(std::span <SceneInstance const> instances);
+            void retiring_resources(Publication const & publication, std::vector <ID3D12Resource *> & resources) const;
             void publish(Publication publication);
-            const graphics::SampledTexture * sampled_image(const assets::ImageAsset & image) const;
+            graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const;
 
         private:
-            void write_descriptor(unsigned index, const Entry & entry) const;
+            void write_descriptor(unsigned index, Entry const & entry) const;
 
             graphics::Device &               device_;
-            const graphics::DescriptorHeap & heap_;
-            const unsigned                   first_slot_;
-            const unsigned                   capacity_;
+            graphics::DescriptorHeap const & heap_;
+            unsigned const                   first_slot_;
+            unsigned const                   capacity_;
             Publication                      current_;
         };
     } // namespace tajs::renderer

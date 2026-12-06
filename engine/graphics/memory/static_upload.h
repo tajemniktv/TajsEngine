@@ -13,14 +13,14 @@ namespace tajs::graphics
 
     struct StaticBufferUpload
         {
-        std::span <const std::byte> bytes;
+        std::span <std::byte const> bytes;
         D3D12_RESOURCE_STATES       final_state = D3D12_RESOURCE_STATE_COMMON;
-        const wchar_t *             name = nullptr;
+        wchar_t const *             name = nullptr;
         };
 
     // Enqueues one ordered copy batch on the direct queue and returns destinations in request order.
     std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> upload_static_buffers(
             Device &                             device,
-            std::span <const StaticBufferUpload> requests
+            std::span <StaticBufferUpload const> requests
             );
     } // namespace tajs::graphics

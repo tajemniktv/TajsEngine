@@ -43,7 +43,7 @@ namespace tajs::core
         bool                        include_minimum = true;
         };
 
-    using SettingChoices = std::span <const std::string_view>;
+    using SettingChoices = std::span <std::string_view const>;
 
     enum class SettingPathRule { AbsoluteOrEmpty };
 
@@ -59,10 +59,10 @@ namespace tajs::core
         bool                                                                         restart_required = false;
         };
 
-    SettingValue     parse_setting_value(const SettingDefinition & definition, std::string_view text);
-    void             validate_setting_value(const SettingDefinition & definition, const SettingValue & value);
-    std::string      format_setting_value(const SettingValue & value);
-    std::string      format_setting_constraint(const SettingDefinition & definition);
+    SettingValue     parse_setting_value(SettingDefinition const & definition, std::string_view text);
+    void             validate_setting_value(SettingDefinition const & definition, SettingValue const & value);
+    std::string      format_setting_value(SettingValue const & value);
+    std::string      format_setting_constraint(SettingDefinition const & definition);
     std::string      format_setting_scopes(SettingScopeMask scopes);
-    std::string_view setting_value_type(const SettingDefinition & definition);
+    std::string_view setting_value_type(SettingDefinition const & definition);
     } // namespace tajs::core

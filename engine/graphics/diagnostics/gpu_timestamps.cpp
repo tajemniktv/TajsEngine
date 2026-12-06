@@ -11,7 +11,7 @@ namespace tajs::graphics
         : frequency_(graphics . timestamp_frequency()),
           count_(interval_count + 1U)
         {
-        const D3D12_QUERY_HEAP_DESC desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0U};
+        D3D12_QUERY_HEAP_DESC const desc{.Type = D3D12_QUERY_HEAP_TYPE_TIMESTAMP, .Count = count_, .NodeMask = 0U};
         check(graphics . native() . CreateQueryHeap(&desc, IID_PPV_ARGS(&queries_)), "Create GPU timer query heap");
         readback_ = create_buffer(
                                   graphics . native(),
@@ -42,10 +42,10 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("GPU timestamp output does not match the interval count.");
             }
-        const D3D12_RANGE read_range{0U, count_ * sizeof(std::uint64_t)};
+        D3D12_RANGE const read_range{0U, count_ * sizeof(std::uint64_t)};
         void *            data = nullptr;
         check(readback_ -> Map(0U, &read_range, &data), "Map completed GPU timestamps");
-        const auto * ticks = static_cast <const std::uint64_t *>(data);
+        auto const * ticks = static_cast <std::uint64_t const *>(data);
         for (unsigned index = 0U; index < milliseconds . size(); ++index)
             {
             available[index]    = frequency_ != 0U && ticks[index + 1U] >= ticks[index];
@@ -53,7 +53,7 @@ namespace tajs::graphics
                                       static_cast <double>(ticks[index + 1U] - ticks[index]) * 1000.0 / static_cast <double>(frequency_) :
                                       0.0;
             }
-        const D3D12_RANGE no_writes{0U, 0U};
+        D3D12_RANGE const no_writes{0U, 0U};
         readback_ -> Unmap(0U, &no_writes);
         }
     } // namespace tajs::graphics

@@ -29,7 +29,7 @@ namespace tajs::scene
         RenderSettings    values;
         RenderSettingMask fields;
 
-        bool operator==(const RenderSettingsLayer & other) const;
+        bool operator==(RenderSettingsLayer const & other) const;
         };
 
     struct ProjectRenderSettings
@@ -38,7 +38,7 @@ namespace tajs::scene
         std::map <std::string, RenderSettingsLayer, std::less <>> profiles;
         std::string                                               selected_profile;
 
-        bool operator==(const ProjectRenderSettings &) const = default;
+        bool operator==(ProjectRenderSettings const &) const = default;
         };
 
     struct EffectiveRenderSettings
@@ -47,24 +47,24 @@ namespace tajs::scene
         std::array <RenderSettingScope, render_setting_count> scopes{};
         };
 
-    const std::array <RenderSettingDefinition, render_setting_count> & render_setting_schema();
+    std::array <RenderSettingDefinition, render_setting_count> const & render_setting_schema();
     std::string_view render_setting_scope_name(RenderSettingScope scope);
-    RenderSettingScalar render_setting_value(const RenderSettings & values, std::size_t index);
-    RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer & layer);
+    RenderSettingScalar render_setting_value(RenderSettings const & values, std::size_t index);
+    RenderSettings apply_render_settings_layer(RenderSettings base, RenderSettingsLayer const & layer);
     EffectiveRenderSettings resolve_render_settings(
-            const ProjectRenderSettings & project,
-            const RenderSettingsLayer &   level = {}
+            ProjectRenderSettings const & project,
+            RenderSettingsLayer const &   level = {}
             );
-    void validate_render_settings(const RenderSettings & settings);
-    void validate_project_render_settings(const ProjectRenderSettings & settings);
+    void validate_render_settings(RenderSettings const & settings);
+    void validate_project_render_settings(ProjectRenderSettings const & settings);
 
     // A missing value removes the layer's override. Setting an inherited value explicitly pins it.
     bool edit_render_setting(RenderSettingsLayer & layer, std::string_view key, std::optional <std::string_view> value);
     bool edit_level_render_setting(
             LevelDocument &                  document,
-            const ProjectRenderSettings &    project,
+            ProjectRenderSettings const &    project,
             std::string_view                 key,
             std::optional <std::string_view> value
             );
-    void inherit_level_render_settings(LevelDocument & document, const ProjectRenderSettings & project);
+    void inherit_level_render_settings(LevelDocument & document, ProjectRenderSettings const & project);
     } // namespace tajs::scene

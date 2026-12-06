@@ -21,7 +21,7 @@ namespace tajs::assets
 
     struct TextureBinding
         {
-        std::shared_ptr <const ImageAsset> image;
+        std::shared_ptr <ImageAsset const> image;
         unsigned                           texcoord      = 0;
         TextureAddress                     address_u     = TextureAddress::Repeat;
         TextureAddress                     address_v     = TextureAddress::Repeat;
@@ -29,13 +29,13 @@ namespace tajs::assets
         TextureCompression                 compression   = TextureCompression::None;
         bool                               generate_mips = true;
 
-        bool operator==(const TextureBinding &) const = default;
+        bool operator==(TextureBinding const &) const = default;
         };
 
     struct SurfaceMaterial
         {
-        DirectX::XMFLOAT3 base_color{0.55f, 0.45f, 0.35f};
-        float             roughness          = 0.62f;
+        DirectX::XMFLOAT3 base_color{0.55F, 0.45F, 0.35F};
+        float             roughness          = 0.62F;
         float             metallic           = 0;
         float             opacity            = 1;
         float             alpha_cutoff       = 0;
@@ -45,7 +45,7 @@ namespace tajs::assets
         TextureBinding    base_color_texture, metallic_roughness_texture, normal_texture, occlusion_texture, emissive_texture;
         bool              double_sided = true;
 
-        float             index_of_refraction = 1.5f;
+        float             index_of_refraction = 1.5F;
         float             specular_factor     = 1;
         DirectX::XMFLOAT3 specular_color{1, 1, 1};
         float             coat              = 0;

@@ -18,7 +18,7 @@ namespace tajs::assets
         using Json = nlohmann::json;
 
         constexpr auto                           engine_scope = static_cast <core::SettingScopeMask>(core::SettingScope::Engine);
-        const std::array <DerivedDataSetting, 3U> settings{
+        std::array <DerivedDataSetting, 3U> const settings{
                 {
                 {
                 {
@@ -57,35 +57,35 @@ namespace tajs::assets
                 }
                 };
 
-        std::string_view json_key(const DerivedDataSetting & setting)
+        std::string_view json_key(DerivedDataSetting const & setting)
             {
             constexpr std::string_view prefix = "derived_data.";
             return setting . key . substr(prefix . size());
             }
 
-        void validate(const DerivedDataPreferences & preferences)
+        void validate(DerivedDataPreferences const & preferences)
             {
-            for (const auto & setting : settings)
+            for (auto const & setting : settings)
                 {
                 core::validate_setting_value(setting, derived_data_setting_value(preferences, setting));
                 }
             }
         } // namespace
 
-    const std::array <DerivedDataSetting, 3U> & derived_data_setting_schema() { return settings; }
+    std::array <DerivedDataSetting, 3U> const & derived_data_setting_schema() { return settings; }
 
-    core::SettingValue derived_data_setting_value(const DerivedDataPreferences & preferences, const DerivedDataSetting & setting)
+    core::SettingValue derived_data_setting_value(DerivedDataPreferences const & preferences, DerivedDataSetting const & setting)
         {
         return std::visit([&](auto member) -> core::SettingValue { return preferences .* member; }, setting . member);
         }
 
     void set_derived_data_setting(
             DerivedDataPreferences &           preferences,
-            const DerivedDataSetting &         setting,
+            DerivedDataSetting const &         setting,
             std::optional <core::SettingValue> value
             )
         {
-        const auto & candidate = value ? *value : setting . default_value;
+        auto const & candidate = value ? *value : setting . default_value;
         core::validate_setting_value(setting, candidate);
         std::visit(
                    [&](auto member)
@@ -99,36 +99,48 @@ namespace tajs::assets
 
     fs::path derived_data_preferences_path()
         {
-        const auto directory = default_local_derived_data_directory();
+        auto const directory = default_local_derived_data_directory();
         if (directory . empty())
+            {
             throw std::runtime_error("LOCALAPPDATA is unavailable for engine preferences.");
+            }
         return directory . parent_path() / L"engine-preferences.json";
         }
 
-    LoadedDerivedDataPreferences load_derived_data_preferences(const fs::path & path)
+    LoadedDerivedDataPreferences load_derived_data_preferences(fs::path const & path)
         {
         try
             {
-            const auto source = path . empty() ? derived_data_preferences_path() : path;
+            auto const source = path . empty() ? derived_data_preferences_path() : path;
             if (!fs::exists(source))
+                {
                 return {};
+                }
             std::ifstream input(source, std::ios::binary);
             if (!input)
-                throw std::runtime_error("The engine preferences file could not be opened.");
-            const auto document = Json::parse(input);
-            if (document . at("schema_version") != 1)
-                throw std::runtime_error("Unsupported engine preferences schema.");
-            const auto & cache = document . at("derived_data");
-            if (!cache . is_object())
-                throw std::runtime_error("The cache settings must be an object.");
-            DerivedDataPreferences preferences;
-            for (const auto & setting : settings)
                 {
-                const auto entry = cache . find(json_key(setting));
+                throw std::runtime_error("The engine preferences file could not be opened.");
+                }
+            auto const document = Json::parse(input);
+            if (document . at("schema_version") != 1)
+                {
+                throw std::runtime_error("Unsupported engine preferences schema.");
+                }
+            auto const & cache = document . at("derived_data");
+            if (!cache . is_object())
+                {
+                throw std::runtime_error("The cache settings must be an object.");
+                }
+            DerivedDataPreferences preferences;
+            for (auto const & setting : settings)
+                {
+                auto const entry = cache . find(json_key(setting));
                 if (entry == cache . end())
+                    {
                     continue;
-                const auto value = std::visit(
-                                              [&](const auto & default_value) -> core::SettingValue
+                    }
+                auto const value = std::visit(
+                                              [&](auto const & default_value) -> core::SettingValue
                                                   {
                                                   using Field = std::remove_cvref_t <decltype(default_value)>;
                                                   if constexpr (std::is_same_v <Field, fs::path>)
@@ -138,9 +150,11 @@ namespace tajs::assets
                                                   else if constexpr (std::is_same_v <Field, std::uint64_t>)
                                                       {
                                                       if (!entry -> is_number_unsigned())
+                                                          {
                                                           throw std::runtime_error(
                                                                                    "The cache budget must be an unsigned integer in bytes."
                                                                                   );
+                                                          }
                                                       return entry -> get <Field>();
                                                       }
                                                   else if constexpr (std::is_same_v <Field, bool>)
@@ -158,18 +172,18 @@ namespace tajs::assets
                 }
             return {std::move(preferences), {}};
             }
-        catch (const std::exception & error)
+        catch (std::exception const & error)
             {
             return {{}, error . what()};
             }
         }
 
-    void save_derived_data_preferences(const DerivedDataPreferences & preferences, const fs::path & path)
+    void save_derived_data_preferences(DerivedDataPreferences const & preferences, fs::path const & path)
         {
         validate(preferences);
-        const auto destination = path . empty() ? derived_data_preferences_path() : path;
+        auto const destination = path . empty() ? derived_data_preferences_path() : path;
         Json       cache       = Json::object();
-        for (const auto & setting : settings)
+        for (auto const & setting : settings)
             {
             std::visit(
                        [&](auto member)
@@ -187,13 +201,15 @@ namespace tajs::assets
                        setting . member
                       );
             }
-        const Json document{{"schema_version", 1}, {"derived_data", std::move(cache)}};
+        Json const document{{"schema_version", 1}, {"derived_data", std::move(cache)}};
         if (destination . has_parent_path())
+            {
             fs::create_directories(destination . parent_path());
+            }
         platform::write_atomic_file(destination, [&](std::ostream & output) { output << document . dump(2) << '\n'; });
         }
 
-    DerivedDataOptions effective_derived_data_options(const DerivedDataPreferences & preferences)
+    DerivedDataOptions effective_derived_data_options(DerivedDataPreferences const & preferences)
         {
         validate(preferences);
         auto directory = derived_data_directory_override() . value_or(
@@ -201,15 +217,17 @@ namespace tajs::assets
                                                                           default_local_derived_data_directory() :
                                                                           preferences . directory
                                                                      );
-        const bool enabled = preferences . enabled && !directory . empty();
+        bool const enabled = preferences . enabled && !directory . empty();
         if (!directory . empty())
+            {
             directory = fs::absolute(directory) . lexically_normal() . make_preferred();
+            }
         return {std::move(directory), preferences . budget_bytes, enabled};
         }
 
     void initialize_derived_data_preferences()
         {
-        const auto loaded = load_derived_data_preferences();
+        auto const loaded = load_derived_data_preferences();
         if (!loaded . diagnostic . empty())
             {
             core::log_format(core::LogLevel::Warning, "settings", "Using default engine preferences: {}", loaded . diagnostic);
@@ -223,7 +241,7 @@ namespace tajs::assets
                 }
             set_derived_data_options(std::move(options));
             }
-        catch (const std::exception & error)
+        catch (std::exception const & error)
             {
             core::log_format(core::LogLevel::Warning, "settings", "Could not configure the derived data cache: {}", error . what());
             set_derived_data_options({.directory = {}, .enabled = false});

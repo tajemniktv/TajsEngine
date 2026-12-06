@@ -40,7 +40,7 @@ namespace tajs::editor
                 };
         } // namespace
 
-    std::span <const EditorCommand> editor_commands()
+    std::span <EditorCommand const> editor_commands()
         {
         return commands;
         }

@@ -12,10 +12,10 @@ namespace tajs::scene
     {
     inline float parse_distance_meters(std::string_view text)
         {
-        const auto trim = [](std::string_view value)
+        auto const trim = [](std::string_view value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
-            const auto                 begin      = value . find_first_not_of(whitespace);
+            auto const                 begin      = value . find_first_not_of(whitespace);
             return begin == std::string_view::npos ?
                        std::string_view{} :
                        value . substr(begin, value . find_last_not_of(whitespace) - begin + 1);
@@ -35,13 +35,13 @@ namespace tajs::scene
             }
 
         double     value;
-        const auto end                  = text . data() + text . size();
-        const auto [number_end, result] = std::from_chars(text . data(), end, value);
+        auto const end                  = text . data() + text . size();
+        auto const [number_end, result] = std::from_chars(text . data(), end, value);
         if (result != std::errc{} || !std::isfinite(value))
             {
             throw std::runtime_error("Enter a finite distance in mm, cm, m, or km.");
             }
-        const auto unit  = trim(std::string_view(number_end, end));
+        auto const unit  = trim(std::string_view(number_end, end));
         double     scale = 1;
         if (unit == "mm")
             {
@@ -59,12 +59,12 @@ namespace tajs::scene
             {
             throw std::runtime_error("Use mm, cm, m, or km for distances.");
             }
-        const double meters = value * scale;
+        double const meters = value * scale;
         if (!std::isfinite(meters) || std::abs(meters) > std::numeric_limits <float>::max())
             {
             throw std::runtime_error("The distance exceeds the supported meter range.");
             }
-        const float distance = static_cast <float>(meters);
+        float const distance = static_cast <float>(meters);
         if (distance == 0 && value != 0)
             {
             throw std::runtime_error("The distance is too small to represent in meters.");
@@ -78,12 +78,12 @@ namespace tajs::scene
             {
             return std::format(L"{} m", distance);
             }
-        const auto magnitude = std::abs(distance);
+        auto const magnitude = std::abs(distance);
         if (magnitude >= 1000)
             {
             return std::format(L"{:.6g} km", static_cast <double>(distance) / 1000);
             }
-        if (0 < magnitude && magnitude < 0.01f)
+        if (0 < magnitude && magnitude < 0.01F)
             {
             return std::format(L"{:.6g} mm", static_cast <double>(distance) * 1000);
             }

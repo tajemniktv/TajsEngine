@@ -12,9 +12,9 @@ namespace tajs::renderer
         {
         using VertexKey = std::array <std::uint32_t, 14U>;
 
-        VertexKey vertex_key(const Vertex & vertex)
+        VertexKey vertex_key(Vertex const & vertex)
             {
-            const auto bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
+            auto const bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
             return {
                     bits(vertex . position . x),
                     bits(vertex . position . y),
@@ -35,10 +35,10 @@ namespace tajs::renderer
 
         struct VertexHash
             {
-            std::size_t operator()(const VertexKey & key) const
+            std::size_t operator()(VertexKey const & key) const
                 {
                 std::uint64_t hash = 0U;
-                for (const auto component : key)
+                for (auto const component : key)
                     {
                     hash = (std::rotl(hash, 7) ^ component) * 0x9e3779b185ebca87ULL;
                     }
@@ -47,7 +47,7 @@ namespace tajs::renderer
             };
         } // namespace
 
-    IndexedMesh index_mesh(std::span <const Vertex> source)
+    IndexedMesh index_mesh(std::span <Vertex const> source)
         {
         if (source . size() > std::numeric_limits <std::uint32_t>::max())
             {
@@ -59,9 +59,9 @@ namespace tajs::renderer
         mesh . indices . reserve(source . size());
         std::unordered_map <VertexKey, std::uint32_t, VertexHash> lookup;
         lookup . reserve(source . size());
-        for (const auto & vertex : source)
+        for (auto const & vertex : source)
             {
-            const auto [entry, inserted] = lookup . try_emplace(
+            auto const [entry, inserted] = lookup . try_emplace(
                                                                 vertex_key(vertex),
                                                                 static_cast <std::uint32_t>(mesh . vertices . size())
                                                                );

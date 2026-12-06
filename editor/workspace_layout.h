@@ -51,7 +51,7 @@ namespace tajs::editor
 
     WorkspaceLayout workspace_layout(
             RECT                         client,
-            const WorkspacePreferences & preferences,
+            WorkspacePreferences const & preferences,
             bool                         focus_viewport,
             bool                         diagnostics = false
             );

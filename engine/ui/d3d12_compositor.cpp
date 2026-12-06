@@ -52,9 +52,9 @@ namespace tajs::ui
 
         D3D12_RECT scissors(Rect area, float scale, unsigned width, unsigned height)
             {
-            const auto edge = [scale](float value, unsigned limit, bool trailing)
+            auto const edge = [scale](float value, unsigned limit, bool trailing)
                 {
-                const float pixel = value * scale;
+                float const pixel = value * scale;
                 return static_cast <LONG>(std::clamp(trailing ? std::ceil(pixel) : std::floor(pixel), 0.0f, static_cast <float>(limit)));
                 };
             return {
@@ -67,13 +67,13 @@ namespace tajs::ui
 
         Rect intersection(Rect lhs, Rect rhs)
             {
-            const auto x = std::max(lhs . x, rhs . x);
-            const auto y = std::max(lhs . y, rhs . y);
+            auto const x = std::max(lhs . x, rhs . x);
+            auto const y = std::max(lhs . y, rhs . y);
             return {
                     x,
                     y,
-                    std::max(0.0f, std::min(lhs . x + lhs . width, rhs . x + rhs . width) - x),
-                    std::max(0.0f, std::min(lhs . y + lhs . height, rhs . y + rhs . height) - y)
+                    std::max(0.0F, std::min(lhs . x + lhs . width, rhs . x + rhs . width) - x),
+                    std::max(0.0F, std::min(lhs . y + lhs . height, rhs . y + rhs . height) - y)
                     };
             }
         } // namespace
@@ -109,10 +109,10 @@ namespace tajs::ui
         std::vector <Batch>                                                                      batches;
         std::vector <GlyphAtlas::GlyphQuad>                                                      quads;
 
-        Impl(graphics::Device & gpu, const std::filesystem::path & shaders) : device(gpu)
+        Impl(graphics::Device & gpu, std::filesystem::path const & shaders) : device(gpu)
             {
             auto &                       native = device . native();
-            const D3D12_DESCRIPTOR_RANGE range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, 0U, 0U, 0U};
+            D3D12_DESCRIPTOR_RANGE const range{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, 0U, 0U, 0U};
             D3D12_ROOT_PARAMETER         parameter{};
             parameter . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
             parameter . DescriptorTable  = {1U, &range};
@@ -124,7 +124,7 @@ namespace tajs::ui
             sampler . MaxAnisotropy    = 1U;
             sampler . MaxLOD           = D3D12_FLOAT32_MAX;
             sampler . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-            const D3D12_ROOT_SIGNATURE_DESC signature{
+            D3D12_ROOT_SIGNATURE_DESC const signature{
                     1U,
                     &parameter,
                     1U,
@@ -140,7 +140,7 @@ namespace tajs::ui
                   native . CreateRootSignature(0U, bytes -> GetBufferPointer(), bytes -> GetBufferSize(), IID_PPV_ARGS(&root)),
                   "Create TajsUI root signature"
                  );
-            const D3D12_INPUT_ELEMENT_DESC elements[]{
+            D3D12_INPUT_ELEMENT_DESC const elements[]{
                     {"POSITION", 0U, DXGI_FORMAT_R32G32_FLOAT, 0U, offsetof(Vertex, x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
                     {"TEXCOORD", 0U, DXGI_FORMAT_R32G32_FLOAT, 0U, offsetof(Vertex, u), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
                     {"COLOR", 0U, DXGI_FORMAT_R32G32B32A32_FLOAT, 0U, offsetof(Vertex, color), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U},
@@ -165,8 +165,8 @@ namespace tajs::ui
                     },
                     {"TEXCOORD", 3U, DXGI_FORMAT_R32G32_FLOAT, 0U, offsetof(Vertex, corner_x), D3D12_INPUT_CLASSIFICATION_PER_VERTEX_DATA, 0U}
                     };
-            const auto                         vs = graphics::load_shader(shaders / L"UiCompositeVertex.dxil");
-            const auto                         ps = graphics::load_shader(shaders / L"UiCompositePixel.dxil");
+            auto const                         vs = graphics::load_shader(shaders / L"UiCompositeVertex.dxil");
+            auto const                         ps = graphics::load_shader(shaders / L"UiCompositePixel.dxil");
             D3D12_GRAPHICS_PIPELINE_STATE_DESC state{};
             state . pRootSignature                    = root . Get();
             state . VS                                = {vs . data(), vs . size()};
@@ -192,7 +192,7 @@ namespace tajs::ui
             blend . LogicOp                           = D3D12_LOGIC_OP_NOOP;
             blend . RenderTargetWriteMask             = D3D12_COLOR_WRITE_ENABLE_ALL;
             check(native . CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "Create TajsUI composition pipeline");
-            const D3D12_DESCRIPTOR_HEAP_DESC heap{
+            D3D12_DESCRIPTOR_HEAP_DESC const heap{
                     D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
                     descriptors_per_frame * graphics::CommandQueue::slot_count,
                     D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
@@ -216,27 +216,29 @@ namespace tajs::ui
                 )
             {
             if (dest . width <= 0.0F || dest . height <= 0.0F || clip . left >= clip . right || clip . top >= clip . bottom)
+                {
                 return;
-            const float l      = dest . x * x_scale - 1.0F;
-            const float t      = 1.0F - dest . y * y_scale;
-            const float r      = l + dest . width * x_scale;
-            const float b      = t - dest . height * y_scale;
+                }
+            float const l      = dest . x * x_scale - 1.0F;
+            float const t      = 1.0F - dest . y * y_scale;
+            float const r      = l + dest . width * x_scale;
+            float const b      = t - dest . height * y_scale;
             if (!std::isfinite(l) || !std::isfinite(t) || !std::isfinite(r) || !std::isfinite(b))
                 return;
             constexpr auto maximum_vertices = std::numeric_limits <UINT>::max() / sizeof(Vertex);
             if (vertices . size() > maximum_vertices - 6)
                 throw std::length_error("TajsUI vertex buffer exceeds the D3D12 size limit.");
-            const auto  first  = static_cast <unsigned>(vertices . size());
-            const float u      = uv . x + uv . width;
-            const float v      = uv . y + uv . height;
-            const auto  vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y)
+            auto const  first  = static_cast <unsigned>(vertices . size());
+            float const u      = uv . x + uv . width;
+            float const v      = uv . y + uv . height;
+            auto const  vertex = [&](float x, float y, float u, float v, float corner_x, float corner_y)
                 {
-                return Vertex{x, y, u, v, color, mode, dest . width * .5f, dest . height * .5f, radius, stroke, corner_x, corner_y};
+                return Vertex{x, y, u, v, color, mode, dest . width * .5F, dest . height * .5F, radius, stroke, corner_x, corner_y};
                 };
-            const auto tl = vertex(l, t, uv . x, uv . y, -1, -1);
-            const auto tr = vertex(r, t, u, uv . y, 1.0F, -1);
-            const auto bl = vertex(l, b, uv . x, v, -1, 1.0F);
-            const auto br = vertex(r, b, u, v, 1.0F, 1.0F);
+            auto const tl = vertex(l, t, uv . x, uv . y, -1, -1);
+            auto const tr = vertex(r, t, u, uv . y, 1.0F, -1);
+            auto const bl = vertex(l, b, uv . x, v, -1, 1.0F);
+            auto const br = vertex(r, b, u, v, 1.0F, 1.0F);
             vertices . insert(vertices . end(), {tl, tr, br, tl, br, bl});
             if (!batches . empty() && batches . back() . descriptor == descriptor && same_rect(batches . back() . clip, clip))
                 {
@@ -250,15 +252,17 @@ namespace tajs::ui
 
         std::vector <ComPtr <ID3D12Resource>> upload_atlas(ID3D12GraphicsCommandList & commands)
             {
-            const auto cpu_pages = atlas . pages();
+            auto const cpu_pages = atlas . pages();
             pages . resize(cpu_pages . size());
             std::vector <ComPtr <ID3D12Resource>> uploads;
             for (std::size_t i = 0ULL; i < pages . size(); ++i)
                 {
                 auto &       gpu = pages[i];
-                const auto & cpu = cpu_pages[i];
+                auto const & cpu = cpu_pages[i];
                 if (gpu . generation == cpu . generation)
+                    {
                     continue;
+                    }
                 if (!gpu . texture)
                     {
                     gpu . texture = graphics::create_texture_2d(
@@ -274,8 +278,8 @@ namespace tajs::ui
                     }
                 // Include previously used rows because the current row can gain glyphs
                 // without changing the occupied height of the page.
-                const auto                  row_count = cpu . bottom;
-                const auto                  data      = std::as_bytes(std::span(cpu . coverage) . first(row_count * GlyphAtlas::side));
+                auto const                  row_count = cpu . bottom;
+                auto const                  data      = std::as_bytes(std::span(cpu . coverage) . first(row_count * GlyphAtlas::side));
                 auto                        upload    = device . upload(data);
                 D3D12_TEXTURE_COPY_LOCATION source{};
                 source . pResource                   = upload . Get();
@@ -309,19 +313,21 @@ namespace tajs::ui
                 unsigned                       width,
                 unsigned                       height,
                 float                          scale,
-                const DrawList &               list,
-                std::span <const ImageBinding> images
+                DrawList const &               list,
+                std::span <ImageBinding const> images
                 )
             {
             if (!width || !height || !std::isfinite(scale) || scale <= 0)
                 return;
             if (width > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION || height > D3D12_REQ_TEXTURE2D_U_OR_V_DIMENSION)
                 throw std::invalid_argument("TajsUI destination exceeds the D3D12 texture size limit.");
-            const auto begin = std::chrono::steady_clock::now();
-            const auto slot  = device . command_slot();
+            auto const begin = std::chrono::steady_clock::now();
+            auto const slot  = device . command_slot();
             auto &     timer = timers[slot];
             if (profiling && !timer)
+                {
                 timer . emplace(device, 1);
+                }
             if (timer && timer_submitted[slot])
                 {
                 std::array < double, 1 > elapsed{};
@@ -334,24 +340,30 @@ namespace tajs::ui
                     }
                 }
             if (timer)
+                {
                 timer -> stamp(commands, 0U);
-            constexpr float clear[]{0.10f, 0.10f, 0.157f, 1.0f};
+                }
+            constexpr float clear[]{0.10F, 0.10F, 0.157F, 1.0F};
             commands . ClearRenderTargetView(dest, clear, 0U, nullptr);
             vertices . clear();
             batches . clear();
-            const auto x_scale = 2.0f * scale / static_cast <float>(width);
-            const auto y_scale = 2.0f * scale / static_cast <float>(height);
+            auto const x_scale = 2.0f * scale / static_cast <float>(width);
+            auto const y_scale = 2.0f * scale / static_cast <float>(height);
             if (images . size() >= descriptors_per_frame)
+                {
                 throw std::length_error("Too many TajsUI images in a frame.");
-            for (const auto & draw : list . commands())
+                }
+            for (auto const & draw : list . commands())
                 {
                 if (draw . type == DrawType::Text)
                     {
-                    const auto clip = scissors(intersection(draw . clip, draw . bounds), scale, width, height);
+                    auto const clip = scissors(intersection(draw . clip, draw . bounds), scale, width, height);
                     if (clip . left >= clip . right || clip . top >= clip . bottom)
+                        {
                         continue;
+                        }
                     atlas . shape(draw, scale, quads);
-                    for (const auto & quad : quads)
+                    for (auto const & quad : quads)
                         {
                         emit(
                              quad . bounds,
@@ -367,10 +379,10 @@ namespace tajs::ui
                     }
                 else if (draw . type == DrawType::Image)
                     {
-                    const auto binding = std::ranges::find(images, draw . texture, &ImageBinding::id);
+                    auto const binding = std::ranges::find(images, draw . texture, &ImageBinding::id);
                     if (binding != images . end() && binding -> resource)
                         {
-                        const auto mode = binding -> format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3u : image_mode;
+                        auto const mode = binding -> format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3U : image_mode;
                         // Keep sampled subrect UVs independent of the rectangle's corner shape.
                         emit(
                              draw . bounds,
@@ -404,7 +416,9 @@ namespace tajs::ui
             if (vertices . empty())
                 {
                 if (timer)
+                    {
                     finish_stats(commands, *timer, slot, begin);
+                    }
                 return;
                 }
             if (1ULL + images . size() + atlas . pages() . size() > descriptors_per_frame)
@@ -412,11 +426,11 @@ namespace tajs::ui
                 throw std::length_error("TajsUI descriptor capacity exceeded.");
                 }
             auto       uploads       = upload_atlas(commands);
-            const auto data          = std::as_bytes(std::span(vertices));
+            auto const data          = std::as_bytes(std::span(vertices));
             auto &     vertex_upload = vertex_uploads[slot];
             if (vertex_upload . capacity < data . size())
                 {
-                const auto capacity    = std::bit_ceil(std::max <std::size_t>(64 * 1024, data . size()));
+                auto const capacity    = std::bit_ceil(std::max <std::size_t>(64 * 1024, data . size()));
                 vertex_upload . buffer = graphics::create_buffer(
                                                                  device . native(),
                                                                  capacity,
@@ -426,16 +440,16 @@ namespace tajs::ui
                                                                 );
                 vertex_upload . capacity = capacity;
                 }
-            const D3D12_RANGE read_range{0ULL, 0ULL};
+            D3D12_RANGE const read_range{0ULL, 0ULL};
             void *            mapped = nullptr;
             check(vertex_upload . buffer -> Map(0U, &read_range, &mapped), "Map TajsUI vertices");
             static_cast <void>(std::ranges::copy(data, static_cast <std::byte *>(mapped)));
-            const D3D12_RANGE write_range{0ULL, data . size()};
+            D3D12_RANGE const write_range{0ULL, data . size()};
             vertex_upload . buffer -> Unmap(0U, &write_range);
-            const auto base       = slot * descriptors_per_frame;
-            const auto cpu        = descriptors -> GetCPUDescriptorHandleForHeapStart();
-            const auto gpu        = descriptors -> GetGPUDescriptorHandleForHeapStart();
-            const auto descriptor = [&](unsigned index, ID3D12Resource * resource, DXGI_FORMAT format)
+            auto const base       = slot * descriptors_per_frame;
+            auto const cpu        = descriptors -> GetCPUDescriptorHandleForHeapStart();
+            auto const gpu        = descriptors -> GetGPUDescriptorHandleForHeapStart();
+            auto const descriptor = [&](unsigned index, ID3D12Resource * resource, DXGI_FORMAT format)
                 {
                 D3D12_SHADER_RESOURCE_VIEW_DESC srv{};
                 srv . Format                  = format;
@@ -446,21 +460,25 @@ namespace tajs::ui
                 };
             std::vector <ID3D12Resource *> keep{vertex_upload . buffer . Get()};
             for (auto & upload : uploads)
+                {
                 keep . push_back(upload . Get());
+                }
             descriptor(0U, nullptr, DXGI_FORMAT_R8G8B8A8_UNORM);
             unsigned index = 1U;
-            for (const auto & image : images)
+            for (auto const & image : images)
                 {
                 descriptor(index++, image . resource, image . format);
                 if (image . resource)
+                    {
                     keep . push_back(image . resource);
+                    }
                 }
-            for (const auto & page : pages)
+            for (auto const & page : pages)
                 descriptor(index++, page . texture . Get(), DXGI_FORMAT_R8_UNORM);
             device . retain_upload_targets(keep);
 
-            const D3D12_VIEWPORT           viewport{0.0F, 0.0F, float(width), float(height), 0.0F, 1.0F};
-            const D3D12_VERTEX_BUFFER_VIEW buffer{
+            D3D12_VIEWPORT const           viewport{0.0F, 0.0F, float(width), float(height), 0.0F, 1.0F};
+            D3D12_VERTEX_BUFFER_VIEW const buffer{
                     vertex_upload . buffer -> GetGPUVirtualAddress(),
                     static_cast <UINT>(data . size()),
                     sizeof(Vertex)
@@ -473,14 +491,16 @@ namespace tajs::ui
             commands . RSSetViewports(1U, &viewport);
             commands . IASetVertexBuffers(0U, 1U, &buffer);
             commands . IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-            for (const auto & batch : batches)
+            for (auto const & batch : batches)
                 {
                 commands . RSSetScissorRects(1U, &batch . clip);
                 commands . SetGraphicsRootDescriptorTable(0U, {gpu . ptr + (base + batch . descriptor) * UINT64(descriptor_size)});
                 commands . DrawInstanced(batch . count, 1U, batch . first, 0U);
                 }
             if (timer)
+                {
                 finish_stats(commands, *timer, slot, begin);
+                }
             }
 
         void finish_stats(
@@ -501,7 +521,7 @@ namespace tajs::ui
             }
         };
 
-    D3D12Compositor::D3D12Compositor(graphics::Device & device, const std::filesystem::path & shaders)
+    D3D12Compositor::D3D12Compositor(graphics::Device & device, std::filesystem::path const & shaders)
         : impl_(std::make_unique <Impl>(device, shaders)) {}
 
     D3D12Compositor::~D3D12Compositor()
@@ -510,7 +530,9 @@ namespace tajs::ui
         try
             {
             if (!device . submission_complete(device . last_submission()))
+                {
                 device . wait_idle();
+                }
             }
         catch (...)
             {
@@ -524,8 +546,8 @@ namespace tajs::ui
             unsigned                       width,
             unsigned                       height,
             float                          dpi_scale,
-            const DrawList &               draw_list,
-            std::span <const ImageBinding> images
+            DrawList const &               draw_list,
+            std::span <ImageBinding const> images
             )
         {
         impl_ -> record(commands, destination, width, height, dpi_scale, draw_list, images);

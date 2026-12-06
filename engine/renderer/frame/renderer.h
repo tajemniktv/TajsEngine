@@ -27,7 +27,7 @@ namespace tajs::renderer
     class Renderer
         {
         public:
-            Renderer(graphics::Device & graphics, const std::filesystem::path & assets);
+            Renderer(graphics::Device & graphics, std::filesystem::path const & assets);
             ~Renderer();
 
             SceneUploadStats set_world(scene::EvaluatedWorld world, bool ray_queries);
@@ -36,13 +36,13 @@ namespace tajs::renderer
             // Record one scene frame into the Device's active direct list. Submit that list once, in order.
             // Scene publication and resizes take place between lists.
             void             record(
-                    const scene::Camera &             camera,
+                    scene::Camera const &             camera,
                     FrameOptions                      options,
-                    const scene::Bounds *             selection = nullptr,
-                    std::span <const OverlayTriangle> overlay   = {}
+                    scene::Bounds const *             selection = nullptr,
+                    std::span <OverlayTriangle const> overlay   = {}
                     );
             // Rebuild the display preview's post-tonemap overlays from the last recorded scene products.
-            void record_preview_overlay(const scene::Bounds * selection, std::span <const OverlayTriangle> overlay = {});
+            void record_preview_overlay(scene::Bounds const * selection, std::span <OverlayTriangle const> overlay = {});
             // Read-only display-encoded UNORM image. Sample in this list after record, or in a later list on
             // this Device's direct queue. The renderer owns the resource and transitions it when recording.
             // Re-query after a resize, which returns an empty view until the new target has been recorded.
@@ -50,13 +50,13 @@ namespace tajs::renderer
             PreviewTexture preview_texture() const;
             // Borrowed until the next scene publication. The compositor retains bindings
             // referenced by recorded commands for the lifetime of the submission.
-            const graphics::SampledTexture * sampled_image(const assets::ImageAsset & image) const { return scene_ . sampled_image(image); }
+            graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const { return scene_ . sampled_image(image); }
             void draw(
-                    const scene::Camera &             camera,
+                    scene::Camera const &             camera,
                     FrameOptions                      options,
                     FrameDestination                  destination = FrameDestination::Offscreen,
-                    const scene::Bounds *             selection   = nullptr,
-                    std::span <const OverlayTriangle> overlay     = {}
+                    scene::Bounds const *             selection   = nullptr,
+                    std::span <OverlayTriangle const> overlay     = {}
                     );
             void                       reset_surface_history();
             std::vector <std::uint8_t> capture();
@@ -64,22 +64,22 @@ namespace tajs::renderer
             platform::LinearImage      capture_linear(Output output = Output::Lighting);
             unsigned                   path_samples() const { return history_ . path_samples(); }
             bool                       temporal_pending() const { return history_ . temporal_pending(); }
-            const PassTimings &        timings() const { return timings_; }
-            const FramePlan &          frame_plan() const { return last_plan_; }
+            PassTimings const &        timings() const { return timings_; }
+            FramePlan const &          frame_plan() const { return last_plan_; }
 
         private:
             void draw_surfaces(ID3D12GraphicsCommandList & list);
-            void finish_surface_frame(const DirectX::XMFLOAT4X4 & view_projection);
-            void draw_visibility(ID3D12GraphicsCommandList & list, FrameOptions options, const DirectX::XMMATRIX & view_projection);
+            void finish_surface_frame(DirectX::XMFLOAT4X4 const & view_projection);
+            void draw_visibility(ID3D12GraphicsCommandList & list, FrameOptions options, DirectX::XMMATRIX const & view_projection);
             void draw_occlusion(
                     ID3D12GraphicsCommandList & list,
-                    const DirectX::XMMATRIX &   projection,
-                    const DirectX::XMMATRIX &   inverse_view,
+                    DirectX::XMMATRIX const &   projection,
+                    DirectX::XMMATRIX const &   inverse_view,
                     FrameOptions                options
                     );
-            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions options, const DirectX::XMMATRIX & inverse_view);
-            void draw_sky(ID3D12GraphicsCommandList & list, const DirectX::XMMATRIX & inverse_view);
-            void draw_reflections(ID3D12GraphicsCommandList & list, const DirectX::XMMATRIX & view_projection, bool hybrid);
+            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions options, DirectX::XMMATRIX const & inverse_view);
+            void draw_sky(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & inverse_view);
+            void draw_reflections(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & view_projection, bool hybrid);
             void draw_material_preview(ID3D12GraphicsCommandList & list, Output output);
 
             struct PreviewInputs
@@ -91,10 +91,10 @@ namespace tajs::renderer
 
             void draw_preview(
                     ID3D12GraphicsCommandList &       list,
-                    const FramePlan &                 plan,
-                    const PreviewInputs &             inputs,
-                    const scene::Bounds *             selection,
-                    std::span <const OverlayTriangle> overlay
+                    FramePlan const &                 plan,
+                    PreviewInputs const &             inputs,
+                    scene::Bounds const *             selection,
+                    std::span <OverlayTriangle const> overlay
                     );
 
             graphics::Device & graphics_;
@@ -114,7 +114,7 @@ namespace tajs::renderer
                 };
 
             std::vector <FrameSlot>  frame_slots_;
-            const unsigned           material_capacity_;
+            unsigned const           material_capacity_;
             graphics::DescriptorHeap rtvs_, dsvs_, srvs_, material_samplers_;
             RenderScene              scene_;
             ShadowSystem             shadows_;

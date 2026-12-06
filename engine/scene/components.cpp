@@ -18,13 +18,13 @@ namespace tajs::scene
 
         SceneObject * find_entity(LevelDocument & document, EntityId id)
             {
-            const auto found = std::ranges::find(document . objects, id, &SceneObject::id);
+            auto const found = std::ranges::find(document . objects, id, &SceneObject::id);
             return id != 0U && found != document . objects . end() ? &*found : nullptr;
             }
 
-        const SceneObject & require_entity(const LevelDocument & document, EntityId id)
+        SceneObject const & require_entity(LevelDocument const & document, EntityId id)
             {
-            const auto found = std::ranges::find(document . objects, id, &SceneObject::id);
+            auto const found = std::ranges::find(document . objects, id, &SceneObject::id);
             if (id == 0U || found == document . objects . end())
                 {
                 throw std::invalid_argument(std::format("Scene entity {} was not found.", id));
@@ -41,13 +41,15 @@ namespace tajs::scene
             {
             XMFLOAT3 components;
             XMStoreFloat3(&components, vector);
-            const auto extent = std::max({std::abs(components . x), std::abs(components . y), std::abs(components . z)});
+            auto const extent = std::max({std::abs(components . x), std::abs(components . y), std::abs(components . z)});
             if (extent == 0.0f || !valid_point(components))
+                {
                 throw std::invalid_argument("Entity transform produces an invalid direction.");
+                }
             return XMVector3Normalize(vector / extent);
             }
 
-        void validate_camera_component(const Camera & camera)
+        void validate_camera_component(Camera const & camera)
             {
             validate_camera_clip(camera);
             if (!valid_point(camera . position) || !std::isfinite(camera . yaw) || !std::isfinite(camera . pitch))
@@ -73,9 +75,13 @@ namespace tajs::scene
     EntityId place_mesh(LevelDocument & document, assets::AssetId mesh, std::string name, XMFLOAT3 position, EntityId parent)
         {
         if (!mesh || !valid_point(position))
+            {
             throw std::invalid_argument("A mesh placement needs an asset ID and a finite position.");
+            }
         if (parent != 0U)
+            {
             static_cast <void>(require_entity(document, parent));
+            }
         SceneObject entity;
         entity . name                     = std::move(name);
         entity . position                 = position;
@@ -93,11 +99,13 @@ namespace tajs::scene
             throw std::invalid_argument("A material assignment needs a Static Mesh component and a named slot.");
             }
         auto &     overrides = object -> components . static_mesh -> materials;
-        const auto found     = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
+        auto const found     = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
         if (!material)
             {
             if (found != overrides . end())
+                {
                 overrides . erase(found);
+                }
             }
         else if (found == overrides . end())
             {
@@ -109,21 +117,21 @@ namespace tajs::scene
             }
         }
 
-    void validate_components(const LevelDocument & document)
+    void validate_components(LevelDocument const & document)
         {
-        for (const auto & entity : document . objects)
+        for (auto const & entity : document . objects)
             {
-            const auto & parts = entity . components;
+            auto const & parts = entity . components;
             if (parts . static_mesh)
                 {
-                const auto & component = *parts . static_mesh;
+                auto const & component = *parts . static_mesh;
                 if (!component . mesh || !valid_point(component . scale) || component . scale . x <= 0.0f ||
                     component . scale . y <= 0.0f || component . scale . z <= 0.0f)
                     {
                     throw std::invalid_argument("A static mesh requires an asset ID and finite, positive placement scale.");
                     }
-                const auto & basis       = component . basis;
-                const auto   determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
+                auto const & basis       = component . basis;
+                auto const   determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
                 if (!std::isfinite(determinant) || determinant == 0.0f ||
                     basis . _14 != 0.0f || basis . _24 != 0.0f || basis . _34 != 0.0f ||
                     basis . _41 != 0.0f || basis . _42 != 0.0f || basis . _43 != 0.0f || basis . _44 != 1.0f)
@@ -131,7 +139,7 @@ namespace tajs::scene
                     throw std::invalid_argument("A static mesh requires an invertible affine basis without translation.");
                     }
                 std::unordered_set <std::string_view> slots;
-                for (const auto & override : parts . static_mesh -> materials)
+                for (auto const & override : parts . static_mesh -> materials)
                     {
                     if (override . slot . empty() || !override . material || !slots . insert(override . slot) . second)
                         {
@@ -140,15 +148,21 @@ namespace tajs::scene
                     }
                 }
             if (parts . light)
+                {
                 validate_light(parts . light -> kind, parts . light -> properties);
+                }
             if (parts . camera)
+                {
                 validate_camera_component(*parts . camera);
+                }
             if (parts . environment)
+                {
                 validate_environment(*parts . environment);
+                }
             if (parts . collider)
                 {
-                const auto & collider = *parts . collider;
-                const auto   size     = collider . dimensions_m;
+                auto const & collider = *parts . collider;
+                auto const   size     = collider . dimensions_m;
                 if (!valid_point(size) || size . x <= 0.0f || size . y <= 0.0f || size . z <= 0.0f ||
                     collider . kind > ColliderComponent::Kind::Mesh || (
                         collider . kind == ColliderComponent::Kind::Mesh && !collider . mesh))
@@ -157,7 +171,9 @@ namespace tajs::scene
                     }
                 }
             if (parts . script && parts . script -> source . empty())
+                {
                 throw std::invalid_argument("A script component needs a source path.");
+                }
             }
         if (document . active_camera != 0U && !require_entity(document, document . active_camera) . components . camera)
             {
@@ -169,7 +185,7 @@ namespace tajs::scene
             }
         if (document . active_sun != 0U)
             {
-            const auto & light = require_entity(document, document . active_sun) . components . light;
+            auto const & light = require_entity(document, document . active_sun) . components . light;
             if (!light || light -> kind != LightKind::Directional)
                 {
                 throw std::invalid_argument("The active sun entity needs a directional light component.");
@@ -177,60 +193,66 @@ namespace tajs::scene
             }
         }
 
-    std::vector <assets::AssetId> entity_asset_references(const SceneObject & entity)
+    std::vector <assets::AssetId> entity_asset_references(SceneObject const & entity)
         {
         std::vector <assets::AssetId> references;
-        const auto &                  parts = entity . components;
+        auto const &                  parts = entity . components;
         if (parts . static_mesh)
             {
             references . push_back(parts . static_mesh -> mesh);
-            for (const auto & override : parts . static_mesh -> materials)
+            for (auto const & override : parts . static_mesh -> materials)
                 references . push_back(override . material);
             }
         if (parts . environment && parts . environment -> texture)
+            {
             references . push_back(parts . environment -> texture);
+            }
         if (parts . collider && parts . collider -> mesh)
+            {
             references . push_back(parts . collider -> mesh);
+            }
         std::ranges::sort(references);
-        const auto unique = std::ranges::unique(references);
+        auto const unique = std::ranges::unique(references);
         references . erase(unique . begin(), unique . end());
         return references;
         }
 
-    std::vector <assets::AssetId> scene_asset_references(const LevelDocument & document)
+    std::vector <assets::AssetId> scene_asset_references(LevelDocument const & document)
         {
         std::vector <assets::AssetId> references;
-        for (const auto & entity : document . objects)
+        for (auto const & entity : document . objects)
             {
-            const auto used = entity_asset_references(entity);
+            auto const used = entity_asset_references(entity);
             references . insert(references . end(), used . begin(), used . end());
             }
         std::ranges::sort(references);
-        const auto unique = std::ranges::unique(references);
+        auto const unique = std::ranges::unique(references);
         references . erase(unique . begin(), unique . end());
         return references;
         }
 
-    Camera evaluate_scene_camera(const LevelDocument & document)
+    Camera evaluate_scene_camera(LevelDocument const & document)
         {
         if (document . active_camera == 0U)
             return {};
         return evaluate_scene_camera(document, SceneTransforms(document));
         }
 
-    Camera evaluate_scene_camera(const LevelDocument & document, const SceneTransforms & transforms)
+    Camera evaluate_scene_camera(LevelDocument const & document, SceneTransforms const & transforms)
         {
         if (document . active_camera == 0U)
             return {};
-        const auto & entity = require_entity(document, document . active_camera);
+        auto const & entity = require_entity(document, document . active_camera);
         auto         camera = entity . components . camera . value();
-        const auto   world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
+        auto const   world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
         XMStoreFloat3(&camera . position, XMVector3TransformCoord(XMLoadFloat3(&camera . position), world));
         if (!valid_point(camera . position))
+            {
             throw std::invalid_argument("Entity transform produces an invalid camera position.");
-        const auto forward = normalized_direction(XMVector3TransformNormal(camera . forward(), world));
+            }
+        auto const forward = normalized_direction(XMVector3TransformNormal(camera . forward(), world));
         camera . yaw       = camera . pitch = 0.0f;
-        camera . turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.f, 1.f)));
+        camera . turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
         return camera;
         }
 
@@ -239,7 +261,7 @@ namespace tajs::scene
         return active_component(document, document . active_camera, &EntityComponents::camera);
         }
 
-    const Camera * authored_camera(const LevelDocument & document)
+    Camera const * authored_camera(LevelDocument const & document)
         {
         return active_component(document, document . active_camera, &EntityComponents::camera);
         }
@@ -249,7 +271,7 @@ namespace tajs::scene
         return active_component(document, document . active_sun, &EntityComponents::light);
         }
 
-    const LightComponent * authored_sun(const LevelDocument & document)
+    LightComponent const * authored_sun(LevelDocument const & document)
         {
         return active_component(document, document . active_sun, &EntityComponents::light);
         }
@@ -259,58 +281,62 @@ namespace tajs::scene
         return active_component(document, document . active_environment, &EntityComponents::environment);
         }
 
-    const Environment * authored_environment(const LevelDocument & document)
+    Environment const * authored_environment(LevelDocument const & document)
         {
         return active_component(document, document . active_environment, &EntityComponents::environment);
         }
 
-    const Environment & scene_environment(const LevelDocument & document)
+    Environment const & scene_environment(LevelDocument const & document)
         {
-        static const Environment empty;
-        const auto *             environment = authored_environment(document);
+        static Environment const empty;
+        auto const *             environment = authored_environment(document);
         return environment != nullptr ? *environment : empty;
         }
 
-    DirectionalLight evaluate_scene_sun(const LevelDocument & document, const SceneTransforms & transforms)
+    DirectionalLight evaluate_scene_sun(LevelDocument const & document, SceneTransforms const & transforms)
         {
         if (document . active_sun == 0U)
             return {{0.0f, 1.0f, 0.0f}, {}, 0.0f, false};
-        const auto &     entity = require_entity(document, document . active_sun);
-        const auto &     light  = entity . components . light . value() . properties;
-        const auto       world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
+        auto const &     entity = require_entity(document, document . active_sun);
+        auto const &     light  = entity . components . light . value() . properties;
+        auto const       world  = transforms . world(static_cast <std::size_t>(&entity - document . objects . data()));
         DirectionalLight result{{}, light . color, light . intensity, light . shadows};
-        const auto       local = normalized_direction(XMLoadFloat3(&light . direction));
+        auto const       local = normalized_direction(XMLoadFloat3(&light . direction));
         XMStoreFloat3(&result . direction_to_light, -normalized_direction(XMVector3TransformNormal(local, world)));
         return result;
         }
 
-    assets::CompositionAsset capture_composition(const LevelDocument & document, EntityId root)
+    assets::CompositionAsset capture_composition(LevelDocument const & document, EntityId root)
         {
         static_cast <void>(require_entity(document, root));
         std::unordered_multimap <EntityId, EntityId> children;
-        for (const auto & entity : document . objects)
+        for (auto const & entity : document . objects)
             children . emplace(entity . parent, entity . id);
         std::unordered_set <EntityId> included{root};
         std::vector <EntityId>        pending{root};
         while (!pending . empty())
             {
-            const auto id = pending . back();
+            auto const id = pending . back();
             pending . pop_back();
-            const auto [first, last] = children . equal_range(id);
+            auto const [first, last] = children . equal_range(id);
             for (auto child = first; child != last; ++child)
                 {
                 if (!included . insert(child -> second) . second)
+                    {
                     throw std::invalid_argument("Cannot capture a cyclic hierarchy.");
+                    }
                 pending . push_back(child -> second);
                 }
             }
         LevelDocument composition;
         composition . next_entity_id = document . next_entity_id;
         composition . objects . reserve(included . size());
-        for (const auto & entity : document . objects)
+        for (auto const & entity : document . objects)
             {
             if (!included . contains(entity . id))
+                {
                 continue;
+                }
             auto & entry = composition . objects . emplace_back(entity);
             if (entry . id == root)
                 {
@@ -323,19 +349,23 @@ namespace tajs::scene
 
     std::vector <EntityId> instantiate_composition(
             LevelDocument &                  document,
-            const assets::CompositionAsset & composition,
-            const assets::AssetDatabase &    database,
+            assets::CompositionAsset const & composition,
+            assets::AssetDatabase const &    database,
             EntityId                         parent,
             XMFLOAT3                         offset
             )
         {
         if (!valid_point(offset))
+            {
             throw std::invalid_argument("A composition placement needs a finite offset.");
+            }
         if (parent != 0U)
             static_cast <void>(require_entity(document, parent));
         auto parsed = decode_native_graph(composition . graph);
         if (parsed . objects . empty())
+            {
             throw std::invalid_argument("A reusable composition needs at least one entity.");
+            }
         auto references = composition . references;
         std::ranges::sort(references);
         if (scene_asset_references(parsed) != references)
@@ -346,7 +376,7 @@ namespace tajs::scene
         auto                                    next = document . next_entity_id;
         std::unordered_map <EntityId, EntityId> remapping;
         std::vector <EntityId>                  roots;
-        for (const auto & entity : parsed . objects)
+        for (auto const & entity : parsed . objects)
             {
             if (next == 0U || next == std::numeric_limits <EntityId>::max())
                 throw std::overflow_error("Scene entity IDs exhausted.");
@@ -368,13 +398,17 @@ namespace tajs::scene
                         entity . position . z + offset . z
                         };
                 if (!valid_point(entity . position))
+                    {
                     throw std::overflow_error("Composition placement is outside the scene coordinate range.");
+                    }
                 roots . push_back(entity . id);
                 }
             }
         document . objects . reserve(document . objects . size() + parsed . objects . size());
         for (auto & entity : parsed . objects)
+            {
             document . objects . push_back(std::move(entity));
+            }
         document . next_entity_id = next;
         return roots;
         }

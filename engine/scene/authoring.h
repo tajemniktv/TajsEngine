@@ -63,8 +63,8 @@ namespace tajs::scene
             StaticMeshProperty{"static_mesh.collision_enabled", "Use shared collision", &StaticMeshComponent::collision_enabled, true},
             };
 
-    bool          apply_property_edit(LevelDocument & document, const PropertyEdit & edit);
-    bool          apply_property_edits(LevelDocument & document, std::span <const PropertyEdit> edits);
+    bool          apply_property_edit(LevelDocument & document, PropertyEdit const & edit);
+    bool          apply_property_edits(LevelDocument & document, std::span <PropertyEdit const> edits);
     MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value);
     bool          set_entity_name(LevelDocument & document, EntityId entity, std::string_view name);
     bool          set_local_position_component(LevelDocument & document, EntityId entity, unsigned component, std::string_view distance);
@@ -79,14 +79,14 @@ namespace tajs::scene
             );
     EntityId place_asset(
             LevelDocument &               document,
-            const assets::AssetDatabase & database,
+            assets::AssetDatabase const & database,
             assets::AssetId               asset,
             DirectX::XMFLOAT3             position = {}
             );
     void set_level_camera(LevelDocument & document, Camera camera);
-    void set_level_environment(LevelDocument & document, const assets::AssetDatabase & database, Environment environment);
+    void set_level_environment(LevelDocument & document, assets::AssetDatabase const & database, Environment environment);
     void set_camera_clip(LevelDocument & document, bool near_plane, float meters);
-    void reset_level_settings(LevelDocument & document, const RenderSettings & defaults);
+    void reset_level_settings(LevelDocument & document, RenderSettings const & defaults);
 
     enum class AssetOperation
         {
@@ -116,5 +116,5 @@ namespace tajs::scene
         bool            level_changed = false;
         };
 
-    AssetEditResult apply_asset_edit(LevelDocument & document, assets::AssetDatabase & database, const AssetEdit & edit);
+    AssetEditResult apply_asset_edit(LevelDocument & document, assets::AssetDatabase & database, AssetEdit const & edit);
     } // namespace tajs::scene

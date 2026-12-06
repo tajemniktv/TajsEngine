@@ -26,7 +26,7 @@ namespace tajs::renderer
         public:
             static constexpr unsigned extent     = 512;
             static constexpr unsigned max_layers = D3D12_REQ_TEXTURE2D_ARRAY_AXIS_DIMENSION;
-            static unsigned           layer_budget(const graphics::Device & device);
+            static unsigned           layer_budget(graphics::Device const & device);
 
             explicit LocalShadowMaps(graphics::Device & device, std::vector <DirectX::XMFLOAT4X4> matrices = {});
 
@@ -34,7 +34,7 @@ namespace tajs::renderer
             void                                  publish(std::vector <DirectX::XMFLOAT4X4> matrices);
             void                                  swap_storage(LocalShadowMaps & other) noexcept;
             unsigned                              layers() const { return layers_; }
-            std::span <const DirectX::XMFLOAT4X4> matrices() const { return matrices_; }
+            std::span <DirectX::XMFLOAT4X4 const> matrices() const { return matrices_; }
             ID3D12Resource &                      resource() const { return *depth_ . Get(); }
             D3D12_CPU_DESCRIPTOR_HANDLE           dsv(unsigned slice) const;
             void                                  write_srv(D3D12_CPU_DESCRIPTOR_HANDLE destination) const;

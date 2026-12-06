@@ -16,7 +16,7 @@
 
 namespace tajs::graphics
     {
-    void check(HRESULT result, const char * operation);
+    void check(HRESULT result, char const * operation);
 
     struct VideoMemoryBudget
         {
@@ -43,8 +43,8 @@ namespace tajs::graphics
 
             Device(HWND window, bool warp, bool validation);
             ~Device();
-            Device(const Device &)             = delete;
-            Device & operator=(const Device &) = delete;
+            Device(Device const &)             = delete;
+            Device & operator=(Device const &) = delete;
 
             ID3D12Device &                    native() const { return *device_ . Get(); }
             std::uint64_t                     timestamp_frequency() const;
@@ -72,7 +72,7 @@ namespace tajs::graphics
             void end_back_buffer();
             void copy_to_back_buffer(ID3D12Resource & image);
 
-            Microsoft::WRL::ComPtr <ID3D12Resource> upload(std::span <const std::byte> bytes) const;
+            Microsoft::WRL::ComPtr <ID3D12Resource> upload(std::span <std::byte const> bytes) const;
             // Reserve a single upload arena for the next submission. Reuse waits only for that slot.
             Microsoft::WRL::ComPtr <ID3D12Resource> stage_upload(std::uint64_t bytes);
             void                                    retain_upload_targets(std::span <ID3D12Resource *const> resources);

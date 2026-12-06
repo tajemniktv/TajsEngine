@@ -24,8 +24,8 @@ namespace tajs::graphics
 
     std::uint64_t Fence::signal(ID3D12CommandQueue & queue)
         {
-        const auto    next_value = value_ + 1U;
-        const HRESULT signal     = queue . Signal(fence_ . Get(), next_value);
+        auto const    next_value = value_ + 1U;
+        HRESULT const signal     = queue . Signal(fence_ . Get(), next_value);
         if (FAILED(signal))
             {
             check_device_removed(device_, "Signal graphics fence");
@@ -37,7 +37,7 @@ namespace tajs::graphics
 
     std::uint64_t Fence::completed() const
         {
-        const auto value = fence_ -> GetCompletedValue();
+        auto const value = fence_ -> GetCompletedValue();
         if (value == UINT64_MAX)
             {
             check_device_removed(device_, "Check graphics fence");
@@ -51,20 +51,20 @@ namespace tajs::graphics
             {
             return;
             }
-        const HRESULT set_event = fence_ -> SetEventOnCompletion(value, event_);
+        HRESULT const set_event = fence_ -> SetEventOnCompletion(value, event_);
         if (FAILED(set_event))
             {
             check_device_removed(device_, "Set fence completion event");
             check(set_event, "Set fence completion event");
             }
 
-        const auto deadline = GetTickCount64() + 30'000U;
+        auto const deadline = GetTickCount64() + 30'000U;
         for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64())
             {
-            const DWORD wait_result = WaitForSingleObject(event_, static_cast <DWORD>(deadline - now));
-            const DWORD wait_error  = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+            DWORD const wait_result = WaitForSingleObject(event_, static_cast <DWORD>(deadline - now));
+            DWORD const wait_error  = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
             // A stale event from a previous timeout or device removal can wake the wait early.
-            const auto  observed    = completed();
+            auto const  observed    = completed();
             check_device_removed(device_, "Wait for graphics fence");
             if (wait_result == WAIT_FAILED)
                 {

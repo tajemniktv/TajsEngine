@@ -12,6 +12,6 @@ namespace tajs::scene
             ComponentOperation            operation,
             std::string_view              kind,
             assets::AssetId               reference = {},
-            const std::filesystem::path & source    = {}
+            std::filesystem::path const & source    = {}
             );
     } // namespace tajs::scene

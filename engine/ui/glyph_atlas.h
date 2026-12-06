@@ -32,8 +32,8 @@ namespace tajs::ui
                 };
 
             GlyphAtlas();
-            void                   shape(const DrawCommand & text, float dpi, std::vector <GlyphQuad> & output);
-            std::span <const Page> pages() const { return pages_; }
+            void                   shape(DrawCommand const & text, float dpi, std::vector <GlyphQuad> & output);
+            std::span <Page const> pages() const { return pages_; }
             std::size_t            glyph_count() const { return glyphs_ . size(); }
 
         private:
@@ -47,8 +47,8 @@ namespace tajs::ui
                 };
 
             using GlyphKey = std::tuple <IDWriteFontFace *, unsigned, float, float>;
-            const Glyph & glyph(IDWriteFontFace * font, UINT16 index, float em, float dpi);
-            void          append_run(const DWRITE_GLYPH_RUN & run, float x, float y, float dpi, std::vector <GlyphQuad> & output);
+            Glyph const & glyph(IDWriteFontFace * font, UINT16 index, float em, float dpi);
+            void          append_run(DWRITE_GLYPH_RUN const & run, float x, float y, float dpi, std::vector <GlyphQuad> & output);
 
             std::map <IDWriteFontFace *, Microsoft::WRL::ComPtr <IDWriteFontFace>> fonts_;
             std::map <GlyphKey, Glyph>                                             glyphs_;

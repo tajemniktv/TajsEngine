@@ -22,11 +22,11 @@ namespace tajs::scene
 
         bool has_direction(Point direction)
             {
-            const auto length_sq = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction)));
-            return std::isfinite(length_sq) && length_sq >= 0.000001f;
+            auto const length_sq = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction)));
+            return std::isfinite(length_sq) && length_sq >= 0.000001F;
             }
 
-        std::wstring normalized_extension(const std::filesystem::path & path)
+        std::wstring normalized_extension(std::filesystem::path const & path)
             {
             auto extension = path . extension() . wstring();
             std::ranges::transform(
@@ -37,26 +37,26 @@ namespace tajs::scene
             return extension;
             }
 
-        void validate_directional_light(const LocalLight & light)
+        void validate_directional_light(LocalLight const & light)
             {
             if (!has_direction(light . direction))
                 {
                 throw std::runtime_error("The directional light needs a finite, nonzero direction.");
                 }
-            const auto & [red, green, blue] = light . color;
-            const float  intensity          = light . intensity;
+            auto const & [red, green, blue] = light . color;
+            float const  intensity          = light . intensity;
             if (!std::isfinite(intensity) || intensity < 0.0f)
                 {
                 throw std::runtime_error("Directional light illuminance must be finite and nonnegative.");
                 }
-            for (const auto channel : {red, green, blue})
+            for (auto const channel : {red, green, blue})
                 {
                 if (!std::isfinite(channel) || channel < 0.0f)
                     {
                     throw std::runtime_error("Directional light RGB must be finite and nonnegative.");
                     }
                 }
-            const float luminance = rec709_luminance(light . color);
+            float const luminance = rec709_luminance(light . color);
             if (intensity > 0.0f && luminance == 0.0f)
                 {
                 throw std::runtime_error("A directional light needs a nonzero color at positive illuminance.");
@@ -71,7 +71,7 @@ namespace tajs::scene
 
     DirectX::XMVECTOR Camera::forward() const
         {
-        const float horizontal = std::cos(pitch);
+        float const horizontal = std::cos(pitch);
         return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0.0f);
         }
 
@@ -83,9 +83,9 @@ namespace tajs::scene
     DirectX::XMMATRIX Camera::projection(float aspect) const
         {
         float sine, cosine;
-        XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5f));
-        const float height = cosine / sine;
-        const float depth  = far_distance_m / (far_distance_m - near_distance_m);
+        XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5F));
+        float const height = cosine / sine;
+        float const depth  = far_distance_m / (far_distance_m - near_distance_m);
         return XMMatrixSet(
                            height / aspect,
                            0.0f,
@@ -108,8 +108,8 @@ namespace tajs::scene
 
     void Camera::move(float forward_distance, float right_distance, float up_distance)
         {
-        const auto right  = XMVectorSet(std::cos(yaw), 0.0f, -std::sin(yaw), 0.0f);
-        const auto offset = forward() * forward_distance + right * right_distance +
+        auto const right  = XMVectorSet(std::cos(yaw), 0.0f, -std::sin(yaw), 0.0f);
+        auto const offset = forward() * forward_distance + right * right_distance +
                             XMVectorSet(0.0f, up_distance, 0.0f, 0.0f);
         XMStoreFloat3(&position, XMLoadFloat3(&position) + offset);
         }
@@ -117,7 +117,7 @@ namespace tajs::scene
     void Camera::turn(float yaw_delta, float pitch_delta)
         {
         yaw   = std::remainder(yaw + yaw_delta, XM_2PI);
-        pitch = std::clamp(pitch + pitch_delta, -1.55f, 1.55f);
+        pitch = std::clamp(pitch + pitch_delta, -1.55F, 1.55F);
         }
 
     EntityId allocate_entity_id(LevelDocument & document)
@@ -129,7 +129,7 @@ namespace tajs::scene
         return document . next_entity_id++;
         }
 
-    void validate_camera_clip(const Camera & camera)
+    void validate_camera_clip(Camera const & camera)
         {
         if (!std::isfinite(camera . near_distance_m) || !std::isfinite(camera . far_distance_m) ||
             camera . near_distance_m < std::numeric_limits <float>::min() || camera . far_distance_m <= camera . near_distance_m)
@@ -140,14 +140,14 @@ namespace tajs::scene
             {
             throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
             }
-        const auto depth = camera . far_distance_m / (camera . far_distance_m - camera . near_distance_m);
+        auto const depth = camera . far_distance_m / (camera . far_distance_m - camera . near_distance_m);
         if (!std::isfinite(depth * camera . near_distance_m))
             {
             throw std::runtime_error("The camera clipping range is too large to project.");
             }
         }
 
-    void validate_light(LightKind kind, const LocalLight & light)
+    void validate_light(LightKind kind, LocalLight const & light)
         {
         if (kind == LightKind::Directional)
             {
@@ -155,9 +155,11 @@ namespace tajs::scene
             return;
             }
         if (!is_local_light(kind))
+            {
             throw std::invalid_argument("Unknown light component type.");
-        const auto & [red, green, blue] = light . color;
-        for (const auto channel : {red, green, blue})
+            }
+        auto const & [red, green, blue] = light . color;
+        for (auto const channel : {red, green, blue})
             {
             if (!std::isfinite(channel) || channel < 0.0f || channel > 1.0f)
                 {
@@ -181,7 +183,7 @@ namespace tajs::scene
             }
         }
 
-    void validate_environment(const Environment & environment)
+    void validate_environment(Environment const & environment)
         {
         if (!std::isfinite(environment . strength) || environment . strength < 0.0f)
             {
@@ -193,9 +195,9 @@ namespace tajs::scene
             }
         }
 
-    bool is_gltf(const std::filesystem::path & path)
+    bool is_gltf(std::filesystem::path const & path)
         {
-        const auto extension = normalized_extension(path);
+        auto const extension = normalized_extension(path);
         return extension == L".gltf" || extension == L".glb";
         }
 
@@ -219,7 +221,7 @@ namespace tajs::scene
                 {
                 .color     = default_directional_color,
                 .intensity = default_directional_intensity,
-                .direction = {0.62f, -0.95f, 0.48f}
+                .direction = {0.62F, -0.95F, 0.48F}
                 }
                 };
         document . active_sun = sun_entity . id;
@@ -227,11 +229,11 @@ namespace tajs::scene
         return document;
         }
 
-    SceneTransforms validate_scene_metadata(const LevelDocument & document)
+    SceneTransforms validate_scene_metadata(LevelDocument const & document)
         {
         validate_components(document);
         std::unordered_set <EntityId> ids;
-        for (const auto & object : document . objects)
+        for (auto const & object : document . objects)
             {
             if (object . id == 0U || object . id >= document . next_entity_id || !ids . insert(object . id) . second)
                 {

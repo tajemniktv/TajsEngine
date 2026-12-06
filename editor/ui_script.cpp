@@ -62,7 +62,7 @@ namespace tajs::editor
 
         std::optional <ui::Action> action_from_name(std::string_view name)
             {
-            const auto item = std::ranges::find(action_names, name);
+            auto const item = std::ranges::find(action_names, name);
             return item == action_names . end() ?
                        std::nullopt :
                        std::optional{static_cast <ui::Action>(item - action_names . begin())};
@@ -78,15 +78,17 @@ namespace tajs::editor
                 {
                 throw std::runtime_error("Text is too long.");
                 }
-            const int bytes = static_cast <int>(utf8 . size());
-            const int size  = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8 . data(), bytes, nullptr, 0);
+            int const bytes = static_cast <int>(utf8 . size());
+            int const size  = MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8 . data(), bytes, nullptr, 0);
             if (size == 0)
                 {
                 throw std::runtime_error("Expected UTF-8 text.");
                 }
             std::wstring text(static_cast <std::size_t>(size), L'\0');
             if (MultiByteToWideChar(CP_UTF8, MB_ERR_INVALID_CHARS, utf8 . data(), bytes, text . data(), size) != size)
+                {
                 throw std::runtime_error("Could not decode UI script text.");
+                }
             return text;
             }
 
@@ -100,22 +102,24 @@ namespace tajs::editor
                 {
                 throw std::runtime_error("Text is too long.");
                 }
-            const int units = static_cast <int>(wide . size());
-            const int size  = WideCharToMultiByte(CP_UTF8, 0UL, wide . data(), units, nullptr, 0, nullptr, nullptr);
+            int const units = static_cast <int>(wide . size());
+            int const size  = WideCharToMultiByte(CP_UTF8, 0UL, wide . data(), units, nullptr, 0, nullptr, nullptr);
             if (size == 0)
                 {
                 throw std::runtime_error("Could not encode editor text as UTF-8.");
                 }
             std::string text(static_cast <std::size_t>(size), '\0');
             if (WideCharToMultiByte(CP_UTF8, 0UL, wide . data(), units, text . data(), size, nullptr, nullptr) != size)
+                {
                 throw std::runtime_error("Could not encode editor text as UTF-8.");
+                }
             return text;
             }
 
         std::string json_quote(std::string_view value)
             {
             std::string result = "\"";
-            for (const unsigned char ch : value)
+            for (unsigned char const ch : value)
                 {
                 if (ch == '\\' || ch == '"')
                     {
@@ -142,9 +146,9 @@ namespace tajs::editor
 
         constexpr std::string_view json_bool(bool value) { return value ? "true" : "false"; }
 
-        void append_semantic_node(std::string & output, const ui::SemanticNode & node)
+        void append_semantic_node(std::string & output, ui::SemanticNode const & node)
             {
-            const auto [x, y, w, h] = node . bounds;
+            auto const [x, y, w, h] = node . bounds;
             output                  += std::format(
                                   R"({{"id":{},"parent_id":{},"role":{},"label":{},"value":{},"bounds":[{},{},{},{}],"enabled":{},"focused":{},"actions":[)",
                                   json_quote(node . id),
@@ -160,7 +164,7 @@ namespace tajs::editor
                                   json_bool(node . focused)
                                  );
             bool first = true;
-            for (const auto action : node . actions)
+            for (auto const action : node . actions)
                 {
                 if (!std::exchange(first, false))
                     {
@@ -171,53 +175,81 @@ namespace tajs::editor
             output += "]}";
             }
 
-        std::optional <std::uint64_t> counter(const UiScriptState & state, std::string_view name)
+        std::optional <std::uint64_t> counter(UiScriptState const & state, std::string_view name)
             {
             if (name == "presented")
+                {
                 return state . presented;
+                }
             if (name == "scene_frames")
+                {
                 return state . scene_frames;
+                }
             if (name == "path_samples")
+                {
                 return state . path_samples;
+                }
             return std::nullopt;
             }
 
-        std::optional <std::string> field_value(const ui::SemanticNode & node, std::string_view field)
+        std::optional <std::string> field_value(ui::SemanticNode const & node, std::string_view field)
             {
             if (field == "role")
+                {
                 return std::string(role_name(node . role));
+                }
             if (field == "label")
+                {
                 return utf8_text(node . label);
+                }
             if (field == "value")
+                {
                 return utf8_text(node . value);
+                }
             if (field == "enabled")
+                {
                 return std::string(json_bool(node . enabled));
+                }
             if (field == "focused")
+                {
                 return std::string(json_bool(node . focused));
+                }
             return std::nullopt;
             }
 
         std::optional <std::uint64_t> unsigned_number(std::string_view text)
             {
             std::uint64_t value  = 0ULL;
-            const auto    result = std::from_chars(text . data(), text . data() + text . size(), value);
+            auto const    result = std::from_chars(text . data(), text . data() + text . size(), value);
             return result . ec == std::errc{} && result . ptr == text . data() + text . size() ? std::optional{value} : std::nullopt;
             }
 
         std::optional <bool> compare(std::uint64_t actual, std::string_view operation, std::uint64_t expected)
             {
             if (operation == "eq")
+                {
                 return actual == expected;
+                }
             if (operation == "ne")
+                {
                 return actual != expected;
+                }
             if (operation == "lt")
+                {
                 return actual < expected;
+                }
             if (operation == "le")
+                {
                 return actual <= expected;
+                }
             if (operation == "gt")
+                {
                 return actual > expected;
+                }
             if (operation == "ge")
+                {
                 return actual >= expected;
+                }
             return std::nullopt;
             }
 
@@ -226,7 +258,7 @@ namespace tajs::editor
             std::vector <std::string> fields;
             while (true)
                 {
-                const auto separator = line . find('\t');
+                auto const separator = line . find('\t');
                 fields . emplace_back(line . substr(0ULL, separator));
                 if (separator == std::string_view::npos)
                     {
@@ -237,7 +269,7 @@ namespace tajs::editor
             }
         } // namespace
 
-    UiScript::UiScript(const std::filesystem::path & path, std::ostream & output)
+    UiScript::UiScript(std::filesystem::path const & path, std::ostream & output)
         : output_(output),
           source_(utf8_text(path . wstring()))
         {
@@ -283,12 +315,12 @@ namespace tajs::editor
                 {
                 (void)wide_text(line);
                 }
-            catch (const std::exception & error)
+            catch (std::exception const & error)
                 {
                 fail(line_number, error . what());
                 }
             auto       fields = split_tabs(line);
-            const auto spec   = std::ranges::find(syntax, fields . front(), &Syntax::name);
+            auto const spec   = std::ranges::find(syntax, fields . front(), &Syntax::name);
             if (spec == syntax . end())
                 {
                 fail(line_number, std::format("Unknown operation {}.", json_quote(fields . front())));
@@ -316,7 +348,7 @@ namespace tajs::editor
                    std::chrono::milliseconds::zero();
         }
 
-    bool UiScript::step(ui::Tree & tree, const UiScriptState & state, Clock::time_point now)
+    bool UiScript::step(ui::Tree & tree, UiScriptState const & state, Clock::time_point now)
         {
         if (done() || waiting_for_frame(state . presented) || now < resume_at_)
             {
@@ -332,17 +364,17 @@ namespace tajs::editor
         return true;
         }
 
-    void UiScript::execute(const Command & command, ui::Tree & tree, const UiScriptState & state, Clock::time_point now)
+    void UiScript::execute(Command const & command, ui::Tree & tree, UiScriptState const & state, Clock::time_point now)
         {
-        const auto & fields = command . fields;
+        auto const & fields = command . fields;
         switch (command . operation)
             {
             case Operation::Snapshot:
                 {
                 auto       details = std::format(R"(,"label":{},"nodes":[)", json_quote(fields . size() == 2ULL ? fields[1ULL] : ""));
-                const auto nodes   = tree . semantics();
+                auto const nodes   = tree . semantics();
                 bool       first   = true;
-                for (const auto & node : nodes)
+                for (auto const & node : nodes)
                     {
                     if (!std::exchange(first, false))
                         {
@@ -356,12 +388,12 @@ namespace tajs::editor
                 }
             case Operation::Perform:
                 {
-                const auto action = action_from_name(fields[2ULL]);
+                auto const action = action_from_name(fields[2ULL]);
                 if (!action)
                     {
                     fail(command . line, std::format("Unknown action {}.", json_quote(fields[2ULL])));
                     }
-                const std::string_view argument = fields . size() == 4ULL ? fields[3ULL] : std::string_view{};
+                std::string_view const argument = fields . size() == 4ULL ? fields[3ULL] : std::string_view{};
                 if (!tree . perform(fields[1ULL], *action, wide_text(argument)))
                     {
                     fail(command . line, std::format("Widget {} rejected {}.", json_quote(fields[1ULL]), action_name(*action)));
@@ -382,8 +414,8 @@ namespace tajs::editor
             case Operation::Assert:
             case Operation::AssertMissing:
                 {
-                const auto nodes  = tree . semantics();
-                const auto widget = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
+                auto const nodes  = tree . semantics();
+                auto const widget = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
                 if (command . operation == Operation::AssertMissing)
                     {
                     if (widget != nodes . end())
@@ -397,7 +429,7 @@ namespace tajs::editor
                     {
                     fail(command . line, std::format("Widget {} is missing.", json_quote(fields[1ULL])));
                     }
-                const auto actual = field_value(*widget, fields[2ULL]);
+                auto const actual = field_value(*widget, fields[2ULL]);
                 if (!actual)
                     {
                     fail(command . line, std::format("Unknown semantic field {}.", json_quote(fields[2ULL])));
@@ -430,7 +462,7 @@ namespace tajs::editor
                 }
             case Operation::Remember:
                 {
-                const auto actual = counter(state, fields[2ULL]);
+                auto const actual = counter(state, fields[2ULL]);
                 if (fields[1ULL] . empty() || !actual)
                     {
                     fail(command . line, "Expected a variable name and a valid telemetry field.");
@@ -441,11 +473,11 @@ namespace tajs::editor
                 }
             case Operation::AssertState:
                 {
-                const auto actual   = counter(state, fields[1ULL]);
+                auto const actual   = counter(state, fields[1ULL]);
                 auto       expected = unsigned_number(fields[3ULL]);
                 if (fields[3ULL] . starts_with('$'))
                     {
-                    const auto variable = variables_ . find(std::string_view(fields[3ULL]) . substr(1ULL));
+                    auto const variable = variables_ . find(std::string_view(fields[3ULL]) . substr(1ULL));
                     if (variable != variables_ . end())
                         {
                         expected = variable -> second;
@@ -455,7 +487,7 @@ namespace tajs::editor
                     {
                     fail(command . line, "Expected a valid telemetry field and an unsigned integer or saved variable.");
                     }
-                const auto accepted = compare(*actual, fields[2ULL], *expected);
+                auto const accepted = compare(*actual, fields[2ULL], *expected);
                 if (!accepted)
                     {
                     fail(command . line, std::format("Unknown comparison {}.", json_quote(fields[2ULL])));
@@ -480,8 +512,8 @@ namespace tajs::editor
                 }
             case Operation::Wait:
                 {
-                const auto amount  = unsigned_number(fields[1ULL]);
-                const auto maximum = std::chrono::duration_cast <std::chrono::milliseconds>(Clock::time_point::max() - now) . count();
+                auto const amount  = unsigned_number(fields[1ULL]);
+                auto const maximum = std::chrono::duration_cast <std::chrono::milliseconds>(Clock::time_point::max() - now) . count();
                 if (!amount || maximum < 0 || *amount > static_cast <std::uint64_t>(maximum))
                     {
                     fail(command . line, "Expected a representable delay in milliseconds.");
@@ -495,14 +527,14 @@ namespace tajs::editor
 
     void UiScript::report(
             std::string_view      operation,
-            const Command &       command,
-            const UiScriptState & state,
+            Command const &       command,
+            UiScriptState const & state,
             std::string_view      extra
             ) const
         {
-        const auto & workspace   = state . workspace;
-        const auto & text        = state . text;
-        const auto & composition = state . composition;
+        auto const & workspace   = state . workspace;
+        auto const & text        = state . text;
+        auto const & composition = state . composition;
         output_ << std::format(
                                R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
                                json_quote(operation),

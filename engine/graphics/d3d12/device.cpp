@@ -17,7 +17,7 @@ namespace tajs::graphics
         using Microsoft::WRL::ComPtr;
         }
 
-    void check(HRESULT result, const char * operation)
+    void check(HRESULT result, char const * operation)
         {
         if (FAILED(result))
             {
@@ -37,7 +37,7 @@ namespace tajs::graphics
         if (request_debug_layer)
             {
             ComPtr <ID3D12Debug1> debug;
-            const HRESULT         result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
+            HRESULT const         result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
             if (validation)
                 {
                 check(result, "Enable D3D12 Graphics Tools");
@@ -69,7 +69,7 @@ namespace tajs::graphics
               D3D12CreateDevice(warp_adapter . Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
               warp ? "Create WARP device" : "Create D3D12 device"
              );
-        const HRESULT adapter_result = warp ?
+        HRESULT const adapter_result = warp ?
                                        warp_adapter . As(&adapter_) :
                                        factory -> EnumAdapterByLuid(device_ -> GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
         if (FAILED(adapter_result))
@@ -176,7 +176,7 @@ namespace tajs::graphics
             check_device_removed(native(), "Submit graphics commands");
             throw;
             }
-        const HRESULT present_result = present_frame && swap_chain_ ? swap_chain_ -> present(vsync_) : S_OK;
+        HRESULT const present_result = present_frame && swap_chain_ ? swap_chain_ -> present(vsync_) : S_OK;
         commands_ -> retire(wait);
         if (FAILED(present_result))
             {
@@ -203,7 +203,7 @@ namespace tajs::graphics
             {
             return;
             }
-        const UINT64 count = info_ -> GetNumStoredMessages();
+        UINT64 const count = info_ -> GetNumStoredMessages();
         for (UINT64 index = validation_cursor_; index < count; ++index)
             {
             SIZE_T size = 0U;
@@ -214,7 +214,7 @@ namespace tajs::graphics
             if (message -> Severity <= D3D12_MESSAGE_SEVERITY_WARNING)
                 {
                 auto       report = std::format("D3D12 validation #{}: {}", static_cast <int>(message -> ID), message -> pDescription);
-                const auto level  = message -> Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
+                auto const level  = message -> Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;
                 core::log(level, "d3d12", report);
                 throw std::runtime_error(report);
                 }
@@ -311,8 +311,8 @@ namespace tajs::graphics
             }
         auto &     list        = recording_list();
         auto &     back_buffer = swap_chain_ -> back_buffer();
-        const auto source      = image . GetDesc();
-        const auto destination = back_buffer . GetDesc();
+        auto const source      = image . GetDesc();
+        auto const destination = back_buffer . GetDesc();
         if (source . Width != destination . Width || source . Height != destination . Height || source . Format != destination . Format)
             {
             throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
@@ -322,7 +322,7 @@ namespace tajs::graphics
         transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
         }
 
-    ComPtr <ID3D12Resource> Device::upload(std::span <const std::byte> bytes) const
+    ComPtr <ID3D12Resource> Device::upload(std::span <std::byte const> bytes) const
         {
         auto resource = create_buffer(
                                       native(),
@@ -331,11 +331,11 @@ namespace tajs::graphics
                                       D3D12_RESOURCE_STATE_GENERIC_READ,
                                       L"CPU staging"
                                      );
-        const D3D12_RANGE no_read{0U, 0U};
+        D3D12_RANGE const no_read{0U, 0U};
         void *            mapped = nullptr;
         check(resource -> Map(0U, &no_read, &mapped), "Map upload buffer");
         static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
-        const D3D12_RANGE written{0U, bytes . size()};
+        D3D12_RANGE const written{0U, bytes . size()};
         resource -> Unmap(0U, &written);
         return resource;
         }
@@ -363,10 +363,10 @@ namespace tajs::graphics
             }
         else
             {
-            const auto old_capacity = pooled != nullptr ? pooled -> GetDesc() . Width : 0U;
+            auto const old_capacity = pooled != nullptr ? pooled -> GetDesc() . Width : 0U;
             if (bytes > old_capacity)
                 {
-                const auto capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64U * 1024U));
+                auto const capacity = std::bit_ceil(std::max <std::uint64_t>(bytes, 64U * 1024U));
                 pooled              = create_buffer(
                                                     native(),
                                                     capacity,
@@ -415,7 +415,7 @@ namespace tajs::graphics
 
     std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
         {
-        const auto desc = image . GetDesc();
+        auto const desc = image . GetDesc();
         if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc . DepthOrArraySize != UINT16{1U} ||
             desc . SampleDesc . Count != 1U)
             {
@@ -437,17 +437,17 @@ namespace tajs::graphics
                                       L"Texture readback"
                                      );
         auto &     list              = begin();
-        const bool transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
+        bool const transition_needed = (current_state & D3D12_RESOURCE_STATE_COPY_SOURCE) == 0;
         if (transition_needed)
             {
             transition(list, image, current_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
             }
-        const D3D12_TEXTURE_COPY_LOCATION source{
+        D3D12_TEXTURE_COPY_LOCATION const source{
                 .pResource = &image,
                 .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                 .SubresourceIndex = 0U
                 };
-        const D3D12_TEXTURE_COPY_LOCATION target{
+        D3D12_TEXTURE_COPY_LOCATION const target{
                 .pResource = readback . Get(),
                 .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                 .PlacedFootprint = footprint
@@ -459,18 +459,18 @@ namespace tajs::graphics
             }
         submit();
 
-        const auto                 row_bytes = static_cast <std::size_t>(row_size);
+        auto const                 row_bytes = static_cast <std::size_t>(row_size);
         std::vector <std::uint8_t> pixels(row_bytes * desc . Height);
         void *                     mapped = nullptr;
-        const D3D12_RANGE          range{0U, static_cast <SIZE_T>(bytes)};
+        D3D12_RANGE const          range{0U, static_cast <SIZE_T>(bytes)};
         check(readback -> Map(0U, &range, &mapped), "Map frame readback");
-        const auto * source_bytes = static_cast <const std::uint8_t *>(mapped) + footprint . Offset;
+        auto const * source_bytes = static_cast <std::uint8_t const *>(mapped) + footprint . Offset;
         for (unsigned row = 0U; row < desc . Height; ++row)
             {
-            const auto * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
+            auto const * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
             static_cast <void>(std::ranges::copy(std::span(source_row, row_bytes), pixels . data() + row_bytes * row));
             }
-        const D3D12_RANGE no_write{0U, 0U};
+        D3D12_RANGE const no_write{0U, 0U};
         readback -> Unmap(0U, &no_write);
         return pixels;
         }
@@ -482,7 +482,7 @@ namespace tajs::graphics
             D3D12_RESOURCE_STATES       after
             )
         {
-        const D3D12_RESOURCE_BARRIER barrier{
+        D3D12_RESOURCE_BARRIER const barrier{
                 .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                 .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
                 .Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after}

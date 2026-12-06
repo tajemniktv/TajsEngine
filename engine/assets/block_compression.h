@@ -26,18 +26,18 @@ namespace tajs::assets::block_compression
             out[i] = static_cast <std::uint8_t>(value >> (8 * i));
         }
 
-    inline int color_error(const Pixel & left, const Pixel & right, unsigned channels)
+    inline int color_error(Pixel const & left, Pixel const & right, unsigned channels)
         {
         int error = 0;
         for (unsigned i = 0; i < channels; ++i)
             {
-            const auto difference = left[i] - right[i];
+            auto const difference = left[i] - right[i];
             error                 += difference * difference;
             }
         return error;
         }
 
-    inline std::array <Pixel, 2> endpoints(const Block & block, unsigned channels, bool mask)
+    inline std::array <Pixel, 2> endpoints(Block const & block, unsigned channels, bool mask)
         {
         std::size_t first = 0;
         if (mask)
@@ -48,15 +48,15 @@ namespace tajs::assets::block_compression
                 return {};
             }
         // Two sweeps provide a color axis without a per-block endpoint search.
-        const auto farthest = [&](const Pixel & reference) -> const Pixel &
+        auto const farthest = [&](Pixel const & reference) -> Pixel const &
             {
             auto * endpoint = &block[first];
             int    best     = -1;
-            for (const auto & pixel : block)
+            for (auto const & pixel : block)
                 {
                 if (mask && pixel[3] < 128)
                     continue;
-                const auto distance = color_error(reference, pixel, channels);
+                auto const distance = color_error(reference, pixel, channels);
                 if (distance > best)
                     {
                     best     = distance;
@@ -65,37 +65,37 @@ namespace tajs::assets::block_compression
                 }
             return *endpoint;
             };
-        const auto & a = farthest(block[first]);
+        auto const & a = farthest(block[first]);
         return {a, farthest(a)};
         }
 
-    inline unsigned rgb565(const Pixel & pixel)
+    inline unsigned rgb565(Pixel const & pixel)
         {
-        const auto scale = [](int value, int maximum) { return static_cast <unsigned>((value * maximum + 127) / 255); };
+        auto const scale = [](int value, int maximum) { return static_cast <unsigned>((value * maximum + 127) / 255); };
         return (scale(pixel[0], 31) << 11) | (scale(pixel[1], 63) << 5) | scale(pixel[2], 31);
         }
 
     inline Pixel rgb565(unsigned color)
         {
-        const auto r = static_cast <int>(color >> 11);
-        const auto g = static_cast <int>((color >> 5) & 63);
-        const auto b = static_cast <int>(color & 31);
+        auto const r = static_cast <int>(color >> 11);
+        auto const g = static_cast <int>((color >> 5) & 63);
+        auto const b = static_cast <int>(color & 31);
         return {(r << 3) | (r >> 2), (g << 2) | (g >> 4), (b << 3) | (b >> 2), 255};
         }
 
-    inline void encode_color(const Block & block, std::uint8_t * out, bool mask)
+    inline void encode_color(Block const & block, std::uint8_t * out, bool mask)
         {
-        const auto ends  = endpoints(block, 3, mask);
+        auto const ends  = endpoints(block, 3, mask);
         auto       first = rgb565(ends[0]);
         auto       last  = rgb565(ends[1]);
         if (mask ? first > last : first < last)
             std::swap(first, last);
-        const bool            three_colors = mask || first == last;
+        bool const            three_colors = mask || first == last;
         std::array <Pixel, 4> palette{rgb565(first), rgb565(last), {}, {}};
         for (unsigned i = 0; i < 3; ++i)
             {
-            const auto a  = palette[0][i];
-            const auto b  = palette[1][i];
+            auto const a  = palette[0][i];
+            auto const b  = palette[1][i];
             palette[2][i] = three_colors ? (a + b) / 2 : (2 * a + b) / 3;
             palette[3][i] = (a + 2 * b) / 3;
             }
@@ -106,9 +106,9 @@ namespace tajs::assets::block_compression
             if (!mask || block[i][3] >= 128)
                 {
                 int best = std::numeric_limits <int>::max();
-                for (unsigned j = 0; j < (three_colors ? 3u : 4u); ++j)
+                for (unsigned j = 0; j < (three_colors ? 3U : 4U); ++j)
                     {
-                    const auto error = color_error(block[i], palette[j], 3);
+                    auto const error = color_error(block[i], palette[j], 3);
                     if (error < best)
                         {
                         best     = error;
@@ -123,11 +123,11 @@ namespace tajs::assets::block_compression
         write_little_endian(out + 4, indices, 4);
         }
 
-    inline void encode_channel(const Block & block, std::uint8_t * out, unsigned channel)
+    inline void encode_channel(Block const & block, std::uint8_t * out, unsigned channel)
         {
-        const auto [low, high] = std::ranges::minmax_element(block, {}, [channel](const Pixel & pixel) { return pixel[channel]; });
-        const auto maximum     = (*high)[channel];
-        const auto minimum     = (*low)[channel];
+        auto const [low, high] = std::ranges::minmax_element(block, {}, [channel](Pixel const & pixel) { return pixel[channel]; });
+        auto const maximum     = (*high)[channel];
+        auto const minimum     = (*low)[channel];
         out[0]                 = static_cast <std::uint8_t>(maximum);
         out[1]                 = static_cast <std::uint8_t>(minimum);
         std::uint64_t indices  = 0;
@@ -135,17 +135,17 @@ namespace tajs::assets::block_compression
             {
             // The eight-value interpolation mode also covers both authored endpoints.
             constexpr std::array <unsigned, 8> selector{0, 2, 3, 4, 5, 6, 7, 1};
-            const auto                         range = maximum - minimum;
+            auto const                         range = maximum - minimum;
             for (unsigned i = 0; i < block . size(); ++i)
                 {
-                const auto position = static_cast <unsigned>(((maximum - block[i][channel]) * 7 + range / 2) / range);
+                auto const position = static_cast <unsigned>(((maximum - block[i][channel]) * 7 + range / 2) / range);
                 indices             |= static_cast <std::uint64_t>(selector[position]) << (3 * i);
                 }
             }
         write_little_endian(out + 2, indices, 6);
         }
 
-    inline void encode_bc7(const Block & block, std::uint8_t * out)
+    inline void encode_bc7(Block const & block, std::uint8_t * out)
         {
         // BC7 mode 6 uses one RGBA endpoint pair with a shared low bit per
         // endpoint and sixteen interpolants. This encoder only emits that mode.
@@ -181,7 +181,7 @@ namespace tajs::assets::block_compression
             int best = std::numeric_limits <int>::max();
             for (unsigned j = 0; j < palette . size(); ++j)
                 {
-                const auto error = color_error(block[i], palette[j], 4);
+                auto const error = color_error(block[i], palette[j], 4);
                 if (error < best)
                     {
                     best       = error;
@@ -198,14 +198,14 @@ namespace tajs::assets::block_compression
             }
         std::ranges::fill_n(out, 16, std::uint8_t{0});
         unsigned   bit        = 0;
-        const auto write_bits = [&](unsigned value, unsigned count)
+        auto const write_bits = [&](unsigned value, unsigned count)
             {
             for (unsigned i = 0; i < count; ++i, ++bit)
                 {
                 out[bit / 8] |= static_cast <std::uint8_t>(((value >> i) & 1) << (bit % 8));
                 }
             };
-        write_bits(1u << 6, 7);
+        write_bits(1U << 6, 7);
         for (unsigned channel = 0; channel < 4; ++channel)
             {
             write_bits(static_cast <unsigned>(ends[0][channel]) >> 1, 7);
@@ -218,14 +218,14 @@ namespace tajs::assets::block_compression
         }
 
     inline void encode(
-            const platform::RgbaImage & image,
+            platform::RgbaImage const & image,
             assets::TextureCompression  compression,
             std::uint8_t *              destination,
             std::size_t                 row_pitch
             )
         {
         using enum assets::TextureCompression;
-        const auto increment = block_bytes(compression);
+        auto const increment = block_bytes(compression);
         for (unsigned row = 0; row < image . height; row += 4)
             {
             auto * out = destination + (row / 4) * row_pitch;
@@ -234,17 +234,17 @@ namespace tajs::assets::block_compression
                 Block block{};
                 for (unsigned y = 0; y < 4; ++y)
                     {
-                    const auto row_offset = static_cast <std::size_t>(std::min(row + y, image . height - 1)) * image . width;
+                    auto const row_offset = static_cast <std::size_t>(std::min(row + y, image . height - 1)) * image . width;
                     for (unsigned x = 0; x < 4; ++x)
                         {
-                        const auto offset = (row_offset + std::min(column + x, image . width - 1)) * 4;
+                        auto const offset = (row_offset + std::min(column + x, image . width - 1)) * 4;
                         std::copy_n(image . pixels . data() + offset, 4, block[y * 4 + x] . begin());
                         }
                     }
                 switch (compression)
                     {
                     case BC1:
-                        encode_color(block, out, std::ranges::any_of(block, [](const Pixel & pixel) { return pixel[3] < 128; }));
+                        encode_color(block, out, std::ranges::any_of(block, [](Pixel const & pixel) { return pixel[3] < 128; }));
                         break;
                     case BC3:
                         encode_channel(block, out, 3);

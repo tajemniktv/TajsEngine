@@ -9,7 +9,7 @@ namespace tajs::graphics
     CommandQueue::CommandQueue(ID3D12Device & device) : fence_(device)
         {
         constexpr auto                 type = D3D12_COMMAND_LIST_TYPE_DIRECT;
-        const D3D12_COMMAND_QUEUE_DESC queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0U};
+        D3D12_COMMAND_QUEUE_DESC const queue_desc{type, D3D12_COMMAND_QUEUE_PRIORITY_NORMAL, D3D12_COMMAND_QUEUE_FLAG_NONE, 0U};
         check(device . CreateCommandQueue(&queue_desc, IID_PPV_ARGS(&queue_)), "Create graphics queue");
         check(queue_ -> SetName(L"Direct graphics queue"), "Name graphics queue");
         for (auto & slot : slots_)
@@ -79,7 +79,7 @@ namespace tajs::graphics
             throw std::logic_error("Cannot retire resources during command submission.");
             }
         collect_retired();
-        const auto fence = fence_ . latest();
+        auto const fence = fence_ . latest();
         if (resources . empty() || fence_ . completed() >= fence)
             {
             return;
@@ -102,7 +102,7 @@ namespace tajs::graphics
     std::size_t CommandQueue::retired_resource_count() const
         {
         std::size_t count = 0U;
-        for (const auto & batch : retired_)
+        for (auto const & batch : retired_)
             {
             count += batch . resources . size();
             }
@@ -111,7 +111,7 @@ namespace tajs::graphics
 
     void CommandQueue::collect_retired()
         {
-        const auto completed = fence_ . completed();
+        auto const completed = fence_ . completed();
         while (!retired_ . empty() && retired_ . front() . fence <= completed)
             {
             retired_ . pop_front();

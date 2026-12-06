@@ -14,7 +14,7 @@ namespace tajs::editor
         unsigned    depth;
         };
 
-    std::vector <OutlinerEntry> scene_outliner(const scene::LevelDocument & document);
+    std::vector <OutlinerEntry> scene_outliner(scene::LevelDocument const & document);
 
     struct ViewportScene
         {
@@ -23,25 +23,25 @@ namespace tajs::editor
 
         bool is_hidden(std::size_t object) const { return !hidden . empty() && hidden[object] != 0; }
 
-        const scene::LevelDocument & document(const scene::LevelDocument & authored) const
+        scene::LevelDocument const & document(scene::LevelDocument const & authored) const
             {
             return preview ? *preview : authored;
             }
         };
 
-    ViewportScene viewport_scene(const scene::LevelDocument & authored, const std::unordered_set <scene::EntityId> & hidden);
+    ViewportScene viewport_scene(scene::LevelDocument const & authored, std::unordered_set <scene::EntityId> const & hidden);
 
     scene::EntityId pick_object(
-            const scene::EvaluatedWorld & world,
-            const scene::Camera &         camera,
+            scene::EvaluatedWorld const & world,
+            scene::Camera const &         camera,
             float                         x,
             float                         y,
             float                         width,
             float                         height
             );
-    scene::Bounds entity_bounds(const scene::EvaluatedWorld & world, scene::EntityId entity, DirectX::FXMMATRIX transform);
+    scene::Bounds entity_bounds(scene::EvaluatedWorld const & world, scene::EntityId entity, DirectX::FXMMATRIX transform);
     std::optional <DirectX::XMFLOAT3> viewport_plane_point(
-            const scene::Camera & camera,
+            scene::Camera const & camera,
             DirectX::XMFLOAT2     pixel,
             DirectX::XMFLOAT2     viewport,
             DirectX::XMFLOAT3     point,

@@ -18,9 +18,13 @@ namespace tajs::scene
         void apply_inherited_settings(AuthoringSnapshot & snapshot)
             {
             if (snapshot . project_settings)
+                {
                 inherit_level_render_settings(snapshot . document, *snapshot . project_settings);
+                }
             else
+                {
                 inherit_level_render_settings(snapshot . document, {});
+                }
             }
         } // namespace
 
@@ -35,13 +39,13 @@ namespace tajs::scene
         parked_ . clear();
         }
 
-    void AuthoringHistory::visit(AuthoringSnapshot & current, AuthoringSnapshot next, const Prepare & prepare)
+    void AuthoringHistory::visit(AuthoringSnapshot & current, AuthoringSnapshot next, Prepare const & prepare)
         {
         if (!next . level)
             next . level = assets::new_asset_id();
         if (next . level == current . level)
             return;
-        const auto * draft = parked_level(next . level);
+        auto const * draft = parked_level(next . level);
         if (draft)
             {
             next . document  = draft -> document;
@@ -55,7 +59,7 @@ namespace tajs::scene
         next . database         = current . database;
         next . project_settings = current . project_settings;
         apply_inherited_settings(next);
-        const auto [parked, inserted] = parked_ . try_emplace(current . level);
+        auto const [parked, inserted] = parked_ . try_emplace(current . level);
         if (!inserted)
             throw std::logic_error("The active Level is already parked.");
         try
@@ -73,9 +77,9 @@ namespace tajs::scene
         current = std::move(next);
         }
 
-    const LevelDraft * AuthoringHistory::parked_level(assets::AssetId level) const
+    LevelDraft const * AuthoringHistory::parked_level(assets::AssetId level) const
         {
-        const auto found = parked_ . find(level);
+        auto const found = parked_ . find(level);
         return found == parked_ . end() ? nullptr : &found -> second;
         }
 
@@ -83,7 +87,7 @@ namespace tajs::scene
             AuthoringSnapshot & current,
             AuthoringSnapshot   next,
             bool                level_changed,
-            const Prepare &     prepare
+            Prepare const &     prepare
             )
         {
         next . revision = level_changed ? allocate_revision() : current . revision;
@@ -106,13 +110,13 @@ namespace tajs::scene
 
     void AuthoringHistory::commit_preview(AuthoringSnapshot & current, AuthoringSnapshot before)
         {
-        const auto revision = allocate_revision();
+        auto const revision = allocate_revision();
         undo_ . push_back({std::move(before), current . selection});
         current . revision = revision;
         finish_commit();
         }
 
-    bool AuthoringHistory::restore(AuthoringSnapshot & current, HistoryDirection direction, const Prepare & prepare)
+    bool AuthoringHistory::restore(AuthoringSnapshot & current, HistoryDirection direction, Prepare const & prepare)
         {
         auto & from = direction == HistoryDirection::Undo ? undo_ : redo_;
         auto & to   = direction == HistoryDirection::Undo ? redo_ : undo_;
@@ -120,11 +124,11 @@ namespace tajs::scene
             return false;
         auto &       entry     = from . back();
         auto         staged    = entry . snapshot;
-        const bool   switching = staged . level != current . level;
-        const auto * other     = switching ? parked_level(staged . level) : nullptr;
+        bool const   switching = staged . level != current . level;
+        auto const * other     = switching ? parked_level(staged . level) : nullptr;
         if (switching && other == nullptr)
             throw std::logic_error("The history entry needs a parked Level.");
-        const auto & present               = switching ? other -> document : current . document;
+        auto const & present               = switching ? other -> document : current . document;
         staged . document . next_entity_id = std::max(present . next_entity_id, staged . document . next_entity_id);
         apply_inherited_settings(staged);
         to . emplace_back();

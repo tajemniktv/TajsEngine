@@ -45,7 +45,7 @@ namespace tajs::renderer
         float     probe_strength        = 1.0F;
         };
 
-    FrameOptions frame_options(const scene::RenderSettings & settings);
+    FrameOptions frame_options(scene::RenderSettings const & settings);
 
     struct SceneUploadStats
         {
@@ -68,9 +68,9 @@ namespace tajs::renderer
 
     struct ShadowTechnique
         {
-        const wchar_t * label;
-        const wchar_t * file_stem;
-        const char *    shader_file;
+        wchar_t const * label;
+        wchar_t const * file_stem;
+        char const *    shader_file;
         };
 
     inline constexpr std::array techniques{
@@ -82,9 +82,9 @@ namespace tajs::renderer
 
     struct PassOutput
         {
-        const wchar_t * label;
-        const wchar_t * file_stem;
-        const wchar_t * name;
+        wchar_t const * label;
+        wchar_t const * file_stem;
+        wchar_t const * name;
         unsigned        preview_mode;
         Stage           stage;
         };

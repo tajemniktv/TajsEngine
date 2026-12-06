@@ -30,7 +30,7 @@ namespace tajs::core
         };
 
     // Hosts choose the destination. Without a sink, engine logging is silent.
-    bool                       open_log(const std::filesystem::path & path, LogLevel minimum = LogLevel::Info) noexcept;
+    bool                       open_log(std::filesystem::path const & path, LogLevel minimum = LogLevel::Info) noexcept;
     // The in-process history has its own threshold and survives file sink failures.
     void                       enable_log_history(LogLevel minimum = LogLevel::Debug) noexcept;
     std::optional <LogHistory> read_log_history(std::uint64_t last_sequence);
@@ -40,7 +40,7 @@ namespace tajs::core
             LogLevel                      level,
             std::string_view              subsystem,
             std::string_view              message,
-            const std::filesystem::path & path,
+            std::filesystem::path const & path,
             std::string_view              detail = {}
             ) noexcept;
 

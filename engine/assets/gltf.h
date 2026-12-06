@@ -38,19 +38,19 @@ namespace tajs::assets
     struct GltfMaterialSource
         {
         std::string                             name, key;
-        std::shared_ptr <const SurfaceMaterial> surface;
+        std::shared_ptr <SurfaceMaterial const> surface;
         };
 
     struct GltfImageSource
         {
-        std::shared_ptr <const ImageAsset> image;
+        std::shared_ptr <ImageAsset const> image;
         std::string                        name, key;
         };
 
     struct GltfAsset
         {
         // Indexes follow the source mesh and primitive arrays. Unused entries are empty.
-        std::vector <std::shared_ptr <const MeshAsset>> meshes;
+        std::vector <std::shared_ptr <MeshAsset const>> meshes;
         std::vector <GltfInstance>                      instances;
         std::vector <GltfNode>                          nodes;
         std::vector <GltfMeshSource>                    mesh_sources;
@@ -58,10 +58,10 @@ namespace tajs::assets
         std::vector <GltfImageSource>                   images;
         };
 
-    using GltfSourceFile = std::function <void(const std::filesystem::path &, std::span <const std::uint8_t>)>;
+    using GltfSourceFile = std::function <void(std::filesystem::path const &, std::span <std::uint8_t const>)>;
     GltfAsset load_gltf(
-            const std::filesystem::path & path,
-            const GltfSourceFile &        observe                        = {},
+            std::filesystem::path const & path,
+            GltfSourceFile const &        observe                        = {},
             bool                          include_unused_external_images = false
             );
     } // namespace tajs::assets

@@ -18,5 +18,5 @@ namespace tajs::renderer
         std::uint32_t     padding      = 0;
         };
 
-    std::vector <AnalyticLight> build_lights(const scene::EvaluatedWorld & world);
+    std::vector <AnalyticLight> build_lights(scene::EvaluatedWorld const & world);
     } // namespace tajs::renderer

@@ -62,7 +62,7 @@ namespace tajs::scene
                 &SurfaceMaterial::diffuse_transmission_color_texture,
                 };
 
-        template <typename T> bool equal(const T & left, const T & right)
+        template <typename T> bool equal(T const & left, T const & right)
             {
             return left == right;
             }
@@ -115,7 +115,7 @@ namespace tajs::scene
 
         void validate(XMFLOAT3 color, MaterialProperty property)
             {
-            const bool allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
+            bool const allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
             for (float channel : {color . x, color . y, color . z})
                 {
                 if (!std::isfinite(channel) || channel < 0.0f || (!allow_hdr && channel > 1.0f))
@@ -131,14 +131,14 @@ namespace tajs::scene
 
         void validate(bool, MaterialProperty) {}
 
-        void validate_texture(const assets::MeshAsset & mesh, MaterialProperty property, const TextureBinding & binding)
+        void validate_texture(assets::MeshAsset const & mesh, MaterialProperty property, TextureBinding const & binding)
             {
             if (!binding . image)
                 {
                 return;
                 }
-            const auto texcoords  = mesh . texcoord_mask;
-            const auto tangent_uv = mesh . tangent_texcoord;
+            auto const texcoords  = mesh . texcoord_mask;
+            auto const tangent_uv = mesh . tangent_texcoord;
             if (binding . texcoord > 1U || (texcoords & (1U << binding . texcoord)) == 0U ||
                 (property == MaterialProperty::NormalTexture && binding . texcoord != tangent_uv))
                 {
@@ -151,7 +151,7 @@ namespace tajs::scene
             }
         } // namespace
 
-    MaterialValue material_property_value(const SurfaceMaterial & material, MaterialProperty property)
+    MaterialValue material_property_value(SurfaceMaterial const & material, MaterialProperty property)
         {
         return std::visit(
                           [&](auto member) -> MaterialValue
@@ -170,7 +170,7 @@ namespace tajs::scene
                          );
         }
 
-    bool material_detail::set_value(SurfaceMaterial & material, MaterialProperty property, const MaterialValue & value)
+    bool material_detail::set_value(SurfaceMaterial & material, MaterialProperty property, MaterialValue const & value)
         {
         return std::visit(
                           [&](auto member) -> bool
@@ -178,10 +178,10 @@ namespace tajs::scene
                               using Type = std::decay_t <decltype(material .* member)>;
                               if constexpr (!std::is_same_v <Type, TextureBinding>)
                                   {
-                                  if (const auto * typed = std::get_if <Type>(&value))
+                                  if (auto const * typed = std::get_if <Type>(&value))
                                       {
                                       validate(*typed, property);
-                                      const bool changed = !equal(material .* member, *typed);
+                                      bool const changed = !equal(material .* member, *typed);
                                       material .* member = *typed;
                                       return changed;
                                       }
@@ -192,7 +192,7 @@ namespace tajs::scene
                          );
         }
 
-    const TextureBinding & material_texture(const SurfaceMaterial & material, MaterialProperty property)
+    TextureBinding const & material_texture(SurfaceMaterial const & material, MaterialProperty property)
         {
         return material .* texture_member(property);
         }
@@ -202,11 +202,11 @@ namespace tajs::scene
         material .* texture_member(property) = std::move(binding);
         }
 
-    void validate_material_geometry(const assets::MeshAsset & mesh, const SurfaceMaterial & material)
+    void validate_material_geometry(assets::MeshAsset const & mesh, SurfaceMaterial const & material)
         {
         for (std::size_t slot = first_texture; slot < members . size(); ++slot)
             {
-            const auto property = static_cast <MaterialProperty>(slot);
+            auto const property = static_cast <MaterialProperty>(slot);
             validate_texture(mesh, property, material .* texture_member(property));
             }
         }

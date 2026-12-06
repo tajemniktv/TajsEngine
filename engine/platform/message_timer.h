@@ -35,12 +35,12 @@ namespace tajs::platform
                     }
                 }
 
-            MessageTimer(const MessageTimer &)             = delete;
-            MessageTimer & operator=(const MessageTimer &) = delete;
+            MessageTimer(MessageTimer const &)             = delete;
+            MessageTimer & operator=(MessageTimer const &) = delete;
 
             void wait_until(Clock::time_point deadline) const
                 {
-                const auto remaining = deadline - Clock::now();
+                auto const remaining = deadline - Clock::now();
                 if (remaining <= Clock::duration::zero())
                     {
                     return;
@@ -55,10 +55,10 @@ namespace tajs::platform
                     return;
                     }
 
-                const auto fallback = deadline - Clock::now();
+                auto const fallback = deadline - Clock::now();
                 if (fallback > Clock::duration::zero())
                     {
-                    const auto timeout = std::chrono::ceil <std::chrono::milliseconds>(fallback) . count();
+                    auto const timeout = std::chrono::ceil <std::chrono::milliseconds>(fallback) . count();
                     MsgWaitForMultipleObjectsEx(0, nullptr, static_cast <DWORD>(timeout), QS_ALLINPUT, MWMO_INPUTAVAILABLE);
                     }
                 }

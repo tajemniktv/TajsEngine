@@ -5,11 +5,11 @@
 namespace tajs::editor
     {
     void run(
-            const std::filesystem::path & assets,
-            const std::filesystem::path & scene,
+            std::filesystem::path const & assets,
+            std::filesystem::path const & scene,
             bool                          warp,
             bool                          validation,
             bool                          ambient_occlusion,
-            const std::filesystem::path & ui_script = {}
+            std::filesystem::path const & ui_script = {}
             );
     } // namespace tajs::editor

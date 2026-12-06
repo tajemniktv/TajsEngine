@@ -11,7 +11,7 @@
 
 namespace tajs::platform
     {
-    void write_atomic_file(const std::filesystem::path & path, const std::function <void(std::ostream &)> & write)
+    void write_atomic_file(std::filesystem::path const & path, std::function <void(std::ostream &)> const & write)
         {
         static std::atomic <std::uint64_t> sequence{0U};
         std::filesystem::path              temporary;
@@ -52,11 +52,11 @@ namespace tajs::platform
                     {
                     return;
                     }
-                const DWORD reason = GetLastError();
+                DWORD const reason = GetLastError();
                 // Another process can briefly hold the destination open during a concurrent replacement.
                 if (attempt == max_publish_attempts || (reason != ERROR_ACCESS_DENIED && reason != ERROR_SHARING_VIOLATION))
                     {
-                    const std::error_code error(static_cast <int>(reason), std::system_category());
+                    std::error_code const error(static_cast <int>(reason), std::system_category());
                     throw std::filesystem::filesystem_error("Could not replace the selected file", path, error);
                     }
                 Sleep(5U);

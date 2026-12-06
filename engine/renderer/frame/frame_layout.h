@@ -51,7 +51,7 @@ namespace tajs::renderer::frame_layout
     constexpr float preview_background[]    = {0.06F, 0.07F, 0.08F, 1};
     constexpr float empty_background[]      = {0, 0, 0, 0};
 
-    inline D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, const float (& color)[4])
+    inline D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, float const (& color)[4])
         {
         return {.Format = format, .Color = {color[0], color[1], color[2], color[3]}};
         }
@@ -63,7 +63,7 @@ namespace tajs::renderer::frame_layout
             D3D12_CPU_DESCRIPTOR_HANDLE handle
             )
         {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -80,7 +80,7 @@ namespace tajs::renderer::frame_layout
             D3D12_CPU_DESCRIPTOR_HANDLE handle
             )
         {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = DXGI_FORMAT_UNKNOWN,
                 .ViewDimension           = D3D12_SRV_DIMENSION_BUFFER,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -97,7 +97,7 @@ namespace tajs::renderer::frame_layout
             unsigned                    top  = 0
             )
         {
-        const D3D12_VIEWPORT view{
+        D3D12_VIEWPORT const view{
                 static_cast <float>(left),
                 static_cast <float>(top),
                 static_cast <float>(width),
@@ -105,7 +105,7 @@ namespace tajs::renderer::frame_layout
                 0,
                 1
                 };
-        const D3D12_RECT scissor{
+        D3D12_RECT const scissor{
                 static_cast <LONG>(left),
                 static_cast <LONG>(top),
                 static_cast <LONG>(left + width),

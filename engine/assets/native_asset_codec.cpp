@@ -32,7 +32,7 @@ namespace tajs::assets
         constexpr std::uint64_t                    schema_version          = 2U;
         constexpr std::uint64_t                    mesh_bulk_version       = 1U;
         constexpr std::size_t                      first_texture           = static_cast <std::size_t>(MaterialProperty::BaseColorTexture);
-        const auto                                 all_material_properties = ~MaterialMask{};
+        auto const                                 all_material_properties = ~MaterialMask{};
         constexpr std::array <std::string_view, 6U> asset_kinds{
                 "static_mesh",
                 "material",
@@ -49,16 +49,18 @@ namespace tajs::assets
         constexpr std::array <std::string_view, 2U> import_source_modes{"standalone", "managed"};
         constexpr std::string_view                 hex_digits = "0123456789abcdef";
 
-        template <class Enum, std::size_t Count> Enum read_enum(const Json & value, const std::array <std::string_view, Count> & options)
+        template <class Enum, std::size_t Count> Enum read_enum(Json const & value, std::array <std::string_view, Count> const & options)
             {
-            const auto name  = value . get <std::string>();
-            const auto found = std::ranges::find(options, name);
+            auto const name  = value . get <std::string>();
+            auto const found = std::ranges::find(options, name);
             if (found == options . end())
+                {
                 throw std::runtime_error("Unknown native asset option '" + name + "'.");
+                }
             return static_cast <Enum>(found - options . begin());
             }
 
-        std::uint64_t read_unsigned(const Json & value, std::uint64_t maximum = (std::numeric_limits <std::uint64_t>::max)())
+        std::uint64_t read_unsigned(Json const & value, std::uint64_t maximum = (std::numeric_limits <std::uint64_t>::max)())
             {
             if (!value . is_number_unsigned() || value . get <std::uint64_t>() > maximum)
                 {
@@ -67,53 +69,63 @@ namespace tajs::assets
             return value . get <std::uint64_t>();
             }
 
-        const Json & read_array(const Json & value)
+        Json const & read_array(Json const & value)
             {
             if (!value . is_array())
+                {
                 throw std::runtime_error("Expected an array in a native asset.");
+                }
             return value;
             }
 
-        const Json & read_object(const Json & value)
+        Json const & read_object(Json const & value)
             {
             if (!value . is_object())
+                {
                 throw std::runtime_error("Expected an object in a native asset.");
+                }
             return value;
             }
 
-        float read_number(const Json & value)
+        float read_number(Json const & value)
             {
             if (!value . is_number())
+                {
                 throw std::runtime_error("Expected a number in a native asset material.");
+                }
             return value . get <float>();
             }
 
-        AssetId read_id(const Json & value)
+        AssetId read_id(Json const & value)
             {
-            const auto id = parse_asset_id(value . get <std::string>());
+            auto const id = parse_asset_id(value . get <std::string>());
             if (!id)
+                {
                 throw std::runtime_error("A native asset identity cannot be zero.");
+                }
             return id;
             }
 
-        AssetId read_optional_id(const Json & value) { return value . is_null() ? AssetId{} : read_id(value); }
+        AssetId read_optional_id(Json const & value) { return value . is_null() ? AssetId{} : read_id(value); }
         Json    write_optional_id(AssetId id) { return id ? Json(asset_id_string(id)) : Json(nullptr); }
 
-        std::filesystem::path read_path(const Json & value)
+        std::filesystem::path read_path(Json const & value)
             {
-            const auto utf8 = value . get <std::string>();
+            auto const utf8 = value . get <std::string>();
             if (utf8 . find('\0') != utf8 . npos)
+                {
                 throw std::runtime_error("An asset path contains a null character.");
+                }
             return std::filesystem::path(std::u8string(utf8 . begin(), utf8 . end()));
             }
 
-        std::string path_string(const std::filesystem::path & path)
+        std::string path_string(std::filesystem::path const & path)
             {
-            const auto utf8 = path . generic_u8string();
-            return {reinterpret_cast <const char *>(utf8 . data()), utf8 . size()};
+            auto const utf8 = path . generic_u8string();
+            return {reinterpret_cast <char const *>(utf8 . data()), utf8 . size()};
             }
 
-        NativeAssetMetadata read_metadata(const Json & document)
+        NativeAssetMetadata read_metadata(Json const & document)
             {
             if (read_unsigned(document . at("schema_version"), schema_version) == 0U)
                 {
@@ -130,15 +142,17 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Invalid native asset name or revision.");
                 }
-            if (const auto source = document . find("source"); source != document . end())
+            if (auto const source = document . find("source"); source != document . end())
                 {
                 metadata . source     = read_path(source -> at("path"));
                 metadata . source_key = source -> at("object") . get <std::string>();
                 if (metadata . source . empty())
+                    {
                     throw std::runtime_error("An import provenance needs a source path.");
+                    }
                 if (source -> contains("group"))
                     {
-                    const auto & options    = source -> at("options");
+                    auto const & options    = source -> at("options");
                     auto         provenance = ImportProvenance{
                             .group               = read_id(source -> at("group")),
                             .importer            = source -> at("importer") . get <std::string>(),
@@ -149,7 +163,7 @@ namespace tajs::assets
                             .mode                = read_enum <ImportSourceMode>(options . at("source_mode"), import_source_modes),
                             .allow_index_matches = options . at("allow_index_matches") . get <bool>()
                             };
-                    const auto is_hash = [](std::string_view value)
+                    auto const is_hash = [](std::string_view value)
                         {
                         return value . size() == 64U && value . find_first_not_of(hex_digits) == value . npos;
                         };
@@ -166,14 +180,16 @@ namespace tajs::assets
                 {
                 metadata . composition_role = read_enum <CompositionRole>(document . at("role"), composition_roles);
                 }
-            if (const auto payload = document . find("payload"); metadata . kind == AssetKind::Texture2D && payload != document . end())
+            if (auto const payload = document . find("payload"); metadata . kind == AssetKind::Texture2D && payload != document . end())
                 {
-                if (const auto extent = payload -> find("extent"); extent != payload -> end())
+                if (auto const extent = payload -> find("extent"); extent != payload -> end())
                     {
                     if (!extent -> is_array() || extent -> size() != 2U)
+                        {
                         throw std::runtime_error("A texture extent needs width and height.");
-                    const auto width  = read_unsigned(extent -> at(0U), 16'384U);
-                    const auto height = read_unsigned(extent -> at(1U), 16'384U);
+                        }
+                    auto const width  = read_unsigned(extent -> at(0U), 16'384U);
+                    auto const height = read_unsigned(extent -> at(1U), 16'384U);
                     if (width == 0U || height == 0U)
                         throw std::runtime_error("A texture extent must be positive.");
                     metadata . texture_extent = {static_cast <unsigned>(width), static_cast <unsigned>(height)};
@@ -182,7 +198,7 @@ namespace tajs::assets
             return metadata;
             }
 
-        std::string digest(std::span <const std::uint8_t> bytes)
+        std::string digest(std::span <std::uint8_t const> bytes)
             {
             struct Algorithm
                 {
@@ -190,19 +206,25 @@ namespace tajs::assets
                 Algorithm()
                     {
                     if (BCryptOpenAlgorithmProvider(&handle, BCRYPT_SHA256_ALGORITHM, nullptr, 0U) < 0)
+                        {
                         handle = nullptr;
+                        }
                     }
 
                 ~Algorithm()
                     {
                     if (handle)
+                        {
                         static_cast <void>(BCryptCloseAlgorithmProvider(handle, 0U));
+                        }
                     }
                 };
-            static const Algorithm        sha256;
+            static Algorithm const        sha256;
             std::array <std::uint8_t, 32U> hash{};
             if (bytes . size() > (std::numeric_limits <ULONG>::max)())
+                {
                 throw std::length_error("Native asset bulk exceeds the supported size.");
+                }
             if (sha256 . handle == nullptr || BCryptHash(
                                                sha256 . handle,
                                                nullptr,
@@ -217,7 +239,7 @@ namespace tajs::assets
                 }
             std::string result;
             result . reserve(hash . size() * 2U);
-            for (const unsigned byte : hash)
+            for (unsigned const byte : hash)
                 {
                 result . push_back(hex_digits[byte >> 4U]);
                 result . push_back(hex_digits[byte & 15U]);
@@ -225,9 +247,9 @@ namespace tajs::assets
             return result;
             }
 
-        std::optional <DWORD> attributes(const std::filesystem::path & path)
+        std::optional <DWORD> attributes(std::filesystem::path const & path)
             {
-            const auto result = GetFileAttributesW(path . c_str());
+            auto const result = GetFileAttributesW(path . c_str());
             if (result != INVALID_FILE_ATTRIBUTES)
                 {
                 if ((result & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
@@ -236,9 +258,11 @@ namespace tajs::assets
                     }
                 return result;
                 }
-            const auto error = GetLastError();
+            auto const error = GetLastError();
             if (error == ERROR_FILE_NOT_FOUND || error == ERROR_PATH_NOT_FOUND)
+                {
                 return std::nullopt;
+                }
             throw std::filesystem::filesystem_error(
                                                     "Could not check native asset bulk",
                                                     path,
@@ -246,13 +270,13 @@ namespace tajs::assets
                                                    );
             }
 
-        std::filesystem::path bulk_path(const std::filesystem::path & project_root, std::string_view hash, bool create_directory)
+        std::filesystem::path bulk_path(std::filesystem::path const & project_root, std::string_view hash, bool create_directory)
             {
             if (project_root . empty() || hash . size() != 64U || hash . find_first_not_of(hex_digits) != hash . npos)
                 {
                 throw std::runtime_error("Invalid native asset bulk location or digest.");
                 }
-            const auto directory = project_root / native_bulk_directory_name;
+            auto const directory = project_root / native_bulk_directory_name;
             auto       type      = attributes(directory);
             if (!type && create_directory)
                 {
@@ -266,12 +290,12 @@ namespace tajs::assets
             return directory / (std::string(hash) + ".bin");
             }
 
-        std::vector <std::uint8_t> load_bulk(const std::filesystem::path & project_root, const Json & reference)
+        std::vector <std::uint8_t> load_bulk(std::filesystem::path const & project_root, Json const & reference)
             {
-            const auto hash = reference . at("sha256") . get <std::string>();
-            const auto size = read_unsigned(reference . at("bytes"), (std::numeric_limits <ULONG>::max)());
-            const auto path = bulk_path(project_root, hash, false);
-            const auto type = attributes(path);
+            auto const hash = reference . at("sha256") . get <std::string>();
+            auto const size = read_unsigned(reference . at("bytes"), (std::numeric_limits <ULONG>::max)());
+            auto const path = bulk_path(project_root, hash, false);
+            auto const type = attributes(path);
             if (!type || (*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || size == 0U)
                 {
                 throw std::runtime_error("Missing or invalid native asset bulk '" + hash + "'.");
@@ -290,30 +314,36 @@ namespace tajs::assets
             return bytes;
             }
 
-        bool matching_bulk(const std::filesystem::path & path, std::span <const std::uint8_t> bytes)
+        bool matching_bulk(std::filesystem::path const & path, std::span <std::uint8_t const> bytes)
             {
             std::ifstream source(path, std::ios::binary | std::ios::ate);
             if (!source || source . tellg() != static_cast <std::streamoff>(bytes . size()) || !source . seekg(0))
+                {
                 return false;
+                }
             std::array <std::uint8_t, 64U * 1024U> buffer;
             while (!bytes . empty())
                 {
-                const auto count = (std::min)(bytes . size(), buffer . size());
+                auto const count = (std::min)(bytes . size(), buffer . size());
                 if (!source . read(reinterpret_cast <char *>(buffer . data()), static_cast <std::streamsize>(count)) ||
                     !std::ranges::equal(std::span(buffer) . first(count), bytes . first(count)))
+                    {
                     return false;
+                    }
                 bytes = bytes . subspan(count);
                 }
             return source . peek() == std::char_traits <char>::eof();
             }
 
-        Json publish_bulk(const std::filesystem::path & project_root, std::span <const std::uint8_t> bytes)
+        Json publish_bulk(std::filesystem::path const & project_root, std::span <std::uint8_t const> bytes)
             {
             if (bytes . empty())
+                {
                 throw std::runtime_error("A native asset bulk payload cannot be empty.");
-            const auto hash = digest(bytes);
-            const auto path = bulk_path(project_root, hash, true);
-            if (const auto type = attributes(path))
+                }
+            auto const hash = digest(bytes);
+            auto const path = bulk_path(project_root, hash, true);
+            if (auto const type = attributes(path))
                 {
                 if ((*type & FILE_ATTRIBUTE_DIRECTORY) != 0U || !matching_bulk(path, bytes))
                     {
@@ -327,7 +357,7 @@ namespace tajs::assets
                                             [&](std::ostream & output)
                                                 {
                                                 output . write(
-                                                               reinterpret_cast <const char *>(bytes . data()),
+                                                               reinterpret_cast <char const *>(bytes . data()),
                                                                static_cast <std::streamsize>(bytes . size())
                                                               );
                                                 }
@@ -336,10 +366,12 @@ namespace tajs::assets
             return {{"sha256", hash}, {"bytes", bytes . size()}};
             }
 
-        Json write_binding(const AssetTextureBinding & binding)
+        Json write_binding(AssetTextureBinding const & binding)
             {
             if (!binding . texture)
+                {
                 return nullptr;
+                }
             return {
                     {"texture", asset_id_string(binding . texture)},
                     {"texcoord", binding . texcoord},
@@ -348,10 +380,12 @@ namespace tajs::assets
                     };
             }
 
-        AssetTextureBinding read_binding(const Json & serialized)
+        AssetTextureBinding read_binding(Json const & serialized)
             {
             if (serialized . is_null())
+                {
                 return {};
+                }
             return {
                     read_id(serialized . at("texture")),
                     static_cast <unsigned>(read_unsigned(serialized . at("texcoord"), 1U)),
@@ -360,30 +394,38 @@ namespace tajs::assets
                     };
             }
 
-        Json write_material(const MaterialAsset & asset, const MaterialMask & active, bool include_cleared_bindings)
+        Json write_material(MaterialAsset const & asset, MaterialMask const & active, bool include_cleared_bindings)
             {
             auto result = Json::object();
             for (std::size_t index = 0U; index < scene::material_properties . size(); ++index)
                 {
                 if (!active . test(index))
+                    {
                     continue;
-                const auto property = static_cast <MaterialProperty>(index);
-                const auto key      = scene::material_properties[index] . name;
+                    }
+                auto const property = static_cast <MaterialProperty>(index);
+                auto const key      = scene::material_properties[index] . name;
                 if (index >= first_texture)
                     {
-                    const auto & binding = asset . textures[index - first_texture];
+                    auto const & binding = asset . textures[index - first_texture];
                     if (binding . texture || include_cleared_bindings)
+                        {
                         result[key] = write_binding(binding);
+                        }
                     continue;
                     }
                 result[key] = std::visit(
-                                         [](const auto & value) -> Json
+                                         [](auto const & value) -> Json
                                              {
                                              using T = std::decay_t <decltype(value)>;
                                              if constexpr (std::is_same_v <T, DirectX::XMFLOAT3>)
+                                                 {
                                                  return Json::array({value . x, value . y, value . z});
+                                                 }
                                              else
+                                                 {
                                                  return value;
+                                                 }
                                              },
                                          scene::material_property_value(asset . surface, property)
                                         );
@@ -391,16 +433,18 @@ namespace tajs::assets
             return result;
             }
 
-        MaterialAsset read_material(const Json & serialized, MaterialMask & present)
+        MaterialAsset read_material(Json const & serialized, MaterialMask & present)
             {
             MaterialAsset result{};
-            for (const auto & [key, value] : read_object(serialized) . items())
+            for (auto const & [key, value] : read_object(serialized) . items())
                 {
-                const auto found = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
+                auto const found = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
                 if (found == scene::material_properties . end())
+                    {
                     throw std::runtime_error("Unknown native material property '" + key + "'.");
-                const auto index    = static_cast <std::size_t>(found - scene::material_properties . begin());
-                const auto property = static_cast <MaterialProperty>(index);
+                    }
+                auto const index    = static_cast <std::size_t>(found - scene::material_properties . begin());
+                auto const property = static_cast <MaterialProperty>(index);
                 present . set(index);
                 switch (found -> kind)
                     {
@@ -409,7 +453,9 @@ namespace tajs::assets
                         break;
                     case MaterialPropertyKind::Color:
                         if (read_array(value) . size() != 3U)
+                            {
                             throw std::runtime_error("A native material color needs three values.");
+                            }
                         scene::material_detail::set_value(
                                                           result . surface,
                                                           property,
@@ -431,14 +477,14 @@ namespace tajs::assets
             return result;
             }
 
-        std::vector <MaterialSlot> read_material_slots(const Json & payload)
+        std::vector <MaterialSlot> read_material_slots(Json const & payload)
             {
             std::vector <MaterialSlot>       result;
             std::unordered_set <std::string> slot_names;
             std::unordered_set <std::string> slot_ids;
-            for (const auto & slot : read_array(payload . at("material_slots")))
+            for (auto const & slot : read_array(payload . at("material_slots")))
                 {
-                const auto name = slot . at("name") . get <std::string>();
+                auto const name = slot . at("name") . get <std::string>();
                 if (name . find_first_not_of(" \t") == name . npos || name . find_first_of("\r\n") != name . npos ||
                     name . find('\0') != name . npos || !slot_names . insert(name) . second)
                     {
@@ -452,7 +498,7 @@ namespace tajs::assets
                                    slot . value("source_key", std::string{})
                                    }
                                   );
-                const auto & id = result . back() . identifier();
+                auto const & id = result . back() . identifier();
                 if (!slot_ids . insert(id) . second || id . find_first_not_of(" \t\r\n") == id . npos || id . find('\0') != id . npos)
                     {
                     throw std::runtime_error("A native mesh needs distinct material slot IDs.");
@@ -461,20 +507,20 @@ namespace tajs::assets
             return result;
             }
 
-        void inspect_dependencies(NativeAssetMetadata & metadata, const Json & payload)
+        void inspect_dependencies(NativeAssetMetadata & metadata, Json const & payload)
             {
             auto &     dependencies     = metadata . dependencies;
-            const auto include_textures = [&](const Json & parameters)
+            auto const include_textures = [&](Json const & parameters)
                 {
                 MaterialMask present;
-                const auto   material = read_material(parameters, present);
-                for (const auto & binding : material . textures)
+                auto const   material = read_material(parameters, present);
+                for (auto const & binding : material . textures)
                     dependencies . push_back(binding . texture);
                 };
             switch (metadata . kind)
                 {
                 case AssetKind::StaticMesh:
-                    for (const auto & slot : read_material_slots(payload))
+                    for (auto const & slot : read_material_slots(payload))
                         {
                         dependencies . push_back(slot . material);
                         metadata . mesh_slots . push_back(slot . identifier());
@@ -500,33 +546,39 @@ namespace tajs::assets
                 }
             std::erase(dependencies, AssetId{});
             std::ranges::sort(dependencies);
-            const auto duplicate = std::ranges::unique(dependencies);
+            auto const duplicate = std::ranges::unique(dependencies);
             dependencies . erase(duplicate . begin(), duplicate . end());
             }
 
-        Json write_mesh(const StaticMeshAsset & asset, const std::filesystem::path & project_root)
+        Json write_mesh(StaticMeshAsset const & asset, std::filesystem::path const & project_root)
             {
             auto slots = Json::array();
-            for (const auto & slot : asset . slots)
+            for (auto const & slot : asset . slots)
                 {
                 Json authored{{"id", slot . identifier()}, {"name", slot . name}, {"material", write_optional_id(slot . material)}};
                 if (!slot . source_key . empty())
+                    {
                     authored["source_key"] = slot . source_key;
+                    }
                 slots . push_back(std::move(authored));
                 }
             auto sections = Json::array();
-            for (const auto & primitive : asset . primitives)
+            for (auto const & primitive : asset . primitives)
                 {
                 Json section{{"slot", asset . slots . at(primitive . slot) . identifier()}};
                 if (primitive . authored_outward_normals)
+                    {
                     section["outward_normals"] = true;
+                    }
                 if (primitive . cylindrical_bounds)
+                    {
                     section["unit_cylinder_bounds"] = true;
+                    }
                 sections . push_back(std::move(section));
                 }
             std::ostringstream output(std::ios::binary);
             write_static_mesh_bulk(output, asset);
-            const auto geometry = output . view();
+            auto const geometry = output . view();
             auto       payload  = Json{
                     {"material_slots", std::move(slots)},
                     {"sections", std::move(sections)},
@@ -534,59 +586,69 @@ namespace tajs::assets
                     {"geometry_version", mesh_bulk_version},
                     {
                     "geometry",
-                    publish_bulk(project_root, {reinterpret_cast <const std::uint8_t *>(geometry . data()), geometry . size()})
+                    publish_bulk(project_root, {reinterpret_cast <std::uint8_t const *>(geometry . data()), geometry . size()})
                     }
                     };
             if (asset . weld_vertices)
+                {
                 payload["geometry_settings"] = {{"weld_vertices", true}};
+                }
             if (asset . collision_padding_m != 0.0f)
+                {
                 payload["collision_settings"] = {{"bounds_padding_m", asset . collision_padding_m}};
+                }
             return payload;
             }
 
-        StaticMeshAsset read_mesh(const Json & payload, const std::filesystem::path & project_root)
+        StaticMeshAsset read_mesh(Json const & payload, std::filesystem::path const & project_root)
             {
             if (read_unsigned(payload . at("geometry_version")) != mesh_bulk_version)
                 {
                 throw std::runtime_error("Unsupported native mesh geometry version.");
                 }
             StaticMeshAsset asset;
-            if (const auto entry = payload . find("collision"); entry != payload . end())
+            if (auto const entry = payload . find("collision"); entry != payload . end())
                 {
                 asset . collision = read_enum <SharedCollision>(*entry, collisions);
                 }
-            if (const auto settings = payload . find("geometry_settings"); settings != payload . end())
+            if (auto const settings = payload . find("geometry_settings"); settings != payload . end())
                 {
                 asset . weld_vertices = settings -> value("weld_vertices", false);
                 }
-            if (const auto settings = payload . find("collision_settings"); settings != payload . end())
+            if (auto const settings = payload . find("collision_settings"); settings != payload . end())
                 {
-                asset . collision_padding_m = settings -> value("bounds_padding_m", 0.f);
+                asset . collision_padding_m = settings -> value("bounds_padding_m", 0.F);
                 }
             asset . slots             = read_material_slots(payload);
-            const auto   sections     = payload . find("sections");
-            const auto & section_data = read_array(sections == payload . end() ? payload . at("primitive_slots") : *sections);
+            auto const   sections     = payload . find("sections");
+            auto const & section_data = read_array(sections == payload . end() ? payload . at("primitive_slots") : *sections);
             if (asset . slots . empty() || section_data . empty())
+                {
                 throw std::runtime_error("A native mesh needs geometry and material slots.");
+                }
             auto             bytes = load_bulk(project_root, payload . at("geometry"));
             std::ispanstream input(std::span(reinterpret_cast <char *>(bytes . data()), bytes . size()), std::ios::binary);
             auto             geometry = read_static_mesh_bulk(input, bytes . size());
             if (geometry . size() != section_data . size())
+                {
                 throw std::runtime_error("Native mesh geometry and section counts disagree.");
+                }
             for (std::size_t index = 0U; index < geometry . size(); ++index)
                 {
-                const auto & section = section_data[index];
+                auto const & section = section_data[index];
                 if (sections == payload . end())
                     {
-                    const auto slot = static_cast <unsigned>(read_unsigned(section, asset . slots . size() - 1U));
+                    auto const slot = static_cast <unsigned>(read_unsigned(section, asset . slots . size() - 1U));
                     asset . primitives . push_back({std::move(geometry[index]), slot});
                     }
                 else
                     {
-                    const auto id   = section . at("slot") . get <std::string>();
-                    const auto slot = std::ranges::find(asset . slots, id, &MaterialSlot::identifier);
+                    auto const id   = section . at("slot") . get <std::string>();
+                    auto const slot = std::ranges::find(asset . slots, id, &MaterialSlot::identifier);
                     if (slot == asset . slots . end())
+                        {
                         throw std::runtime_error("The mesh section references an unknown slot.");
+                        }
                     asset . primitives . push_back(
                                                    {
                                                    std::move(geometry[index]),
@@ -600,9 +662,9 @@ namespace tajs::assets
             return asset;
             }
 
-        Json write_composition(const CompositionAsset & asset)
+        Json write_composition(CompositionAsset const & asset)
             {
-            const auto composition = scene::decode_native_graph(asset . graph);
+            auto const composition = scene::decode_native_graph(asset . graph);
             auto       references  = asset . references;
             std::ranges::sort(references);
             if (scene::scene_asset_references(composition) != references)
@@ -612,7 +674,7 @@ namespace tajs::assets
             return Json::parse(scene::encode_native_graph(composition));
             }
 
-        AssetPayload read_payload(const Json & payload, const NativeAssetMetadata & metadata, const std::filesystem::path & root)
+        AssetPayload read_payload(Json const & payload, NativeAssetMetadata const & metadata, std::filesystem::path const & root)
             {
             switch (metadata . kind)
                 {
@@ -622,7 +684,9 @@ namespace tajs::assets
                     {
                     MaterialMask present;
                     if (payload . value("shading_model", std::string("pbr")) != "pbr")
+                        {
                         throw std::runtime_error("Unknown shading model.");
+                        }
                     return read_material(payload . at("parameters"), present);
                     }
                 case AssetKind::MaterialInstance:
@@ -634,17 +698,17 @@ namespace tajs::assets
                 case AssetKind::Texture2D:
                     {
                     auto       encoded = load_bulk(root, payload . at("image"));
-                    const auto extent  = metadata . texture_extent;
+                    auto const extent  = metadata . texture_extent;
                     if (extent . width != 0U)
                         {
-                        const auto actual = platform::texture_image_dimensions(encoded);
+                        auto const actual = platform::texture_image_dimensions(encoded);
                         if (extent != TextureExtent{actual . width, actual . height})
                             {
                             throw std::runtime_error("Texture extent does not match native image data.");
                             }
                         }
                     return Texture2DAsset{
-                            std::make_shared <const ImageAsset>(ImageAsset{std::move(encoded)}),
+                            std::make_shared <ImageAsset const>(ImageAsset{std::move(encoded)}),
                             read_enum <TextureColorSpace>(payload . at("color_space"), color_spaces),
                             read_enum <TextureCompression>(payload . at("compression"), compressions),
                             payload . at("generate_mips") . get <bool>(),
@@ -663,10 +727,10 @@ namespace tajs::assets
             throw std::runtime_error("Unknown native asset kind.");
             }
 
-        Json write_payload(const AssetPayload & payload, const std::filesystem::path & project_root)
+        Json write_payload(AssetPayload const & payload, std::filesystem::path const & project_root)
             {
             return std::visit(
-                              [&](const auto & asset) -> Json
+                              [&](auto const & asset) -> Json
                                   {
                                   using T = std::decay_t <decltype(asset)>;
                                   if constexpr (std::is_same_v <T, StaticMeshAsset>)
@@ -676,7 +740,9 @@ namespace tajs::assets
                                   else if constexpr (std::is_same_v <T, MaterialAsset>)
                                       {
                                       if (asset . shading_model != ShadingModel::PhysicallyBased)
+                                          {
                                           throw std::runtime_error("Unknown shading model.");
+                                          }
                                       return {
                                               {"shading_model", "pbr"},
                                               {"parameters", write_material(asset, all_material_properties, false)}
@@ -692,8 +758,10 @@ namespace tajs::assets
                                   else if constexpr (std::is_same_v <T, Texture2DAsset>)
                                       {
                                       if (!asset . image)
+                                          {
                                           throw std::runtime_error("A native texture needs an image.");
-                                      const auto extent = platform::texture_image_dimensions(asset . image -> encoded);
+                                          }
+                                      auto const extent = platform::texture_image_dimensions(asset . image -> encoded);
                                       return {
                                               {"color_space", color_spaces . at(static_cast <std::size_t>(asset . color_space))},
                                               {"compression", compressions . at(static_cast <std::size_t>(asset . compression))},
@@ -720,19 +788,19 @@ namespace tajs::assets
             }
         } // namespace
 
-    std::string hash_asset_bytes(std::span <const std::uint8_t> bytes) { return digest(bytes); }
+    std::string hash_asset_bytes(std::span <std::uint8_t const> bytes) { return digest(bytes); }
 
     NativeAssetMetadata inspect_native_asset(std::string_view json)
         {
-        const auto document = Json::parse(json);
+        auto const document = Json::parse(json);
         auto       metadata = read_metadata(document);
         inspect_dependencies(metadata, read_object(document . at("payload")));
         return metadata;
         }
 
-    AssetRecord decode_native_asset(std::string_view json, const std::filesystem::path & project_root)
+    AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const & project_root)
         {
-        const auto document = Json::parse(json);
+        auto const document = Json::parse(json);
         auto       metadata = read_metadata(document);
         return AssetRecord{
                 .id = metadata . id,
@@ -741,12 +809,12 @@ namespace tajs::assets
                 .source = metadata . source . empty() ? metadata . source : (project_root / metadata . source) . lexically_normal(),
                 .source_key = std::move(metadata . source_key),
                 .revision = metadata . revision,
-                .payload = std::make_shared <const AssetPayload>(read_payload(document . at("payload"), metadata, project_root)),
+                .payload = std::make_shared <AssetPayload const>(read_payload(document . at("payload"), metadata, project_root)),
                 .import_provenance = std::move(metadata . import_provenance),
                 };
         }
 
-    std::string encode_native_asset(const AssetRecord & record, const std::filesystem::path & project_root)
+    std::string encode_native_asset(AssetRecord const & record, std::filesystem::path const & project_root)
         {
         if (!record . id || !record . has_payload() || record . revision == 0U)
             throw std::invalid_argument("Invalid native asset record identity.");
@@ -759,10 +827,10 @@ namespace tajs::assets
                 };
         if (!record . source . empty())
             {
-            const auto   relative    = record . source . lexically_relative(project_root);
-            const auto & source_path = relative . empty() || *relative . begin() == L".." ? record . source : relative;
+            auto const   relative    = record . source . lexically_relative(project_root);
+            auto const & source_path = relative . empty() || *relative . begin() == L".." ? record . source : relative;
             document["source"]       = {{"path", path_string(source_path)}, {"object", record . source_key}};
-            if (const auto & provenance = record . import_provenance)
+            if (auto const & provenance = record . import_provenance)
                 {
                 auto & source              = document["source"];
                 source["group"]            = asset_id_string(provenance -> group);
@@ -775,10 +843,12 @@ namespace tajs::assets
                         {"allow_index_matches", provenance -> allow_index_matches}
                         };
                 if (!provenance -> imported_graph . empty())
+                    {
                     source["imported_graph"] = provenance -> imported_graph;
+                    }
                 }
             }
-        if (const auto * composition = record . get <CompositionAsset>())
+        if (auto const * composition = record . get <CompositionAsset>())
             {
             document["role"] = composition_roles . at(static_cast <std::size_t>(composition -> role));
             }

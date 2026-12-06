@@ -33,6 +33,6 @@ namespace tajs::editor
         std::wstring_view label;
         };
 
-    std::span <const EditorCommand> editor_commands();
+    std::span <EditorCommand const> editor_commands();
     std::wstring                    command_menu_label(Action action);
     } // namespace tajs::editor

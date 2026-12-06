@@ -23,9 +23,9 @@ namespace tajs::assets
         TextureExtent                          texture_extent;
         };
 
-    std::string         hash_asset_bytes(std::span <const std::uint8_t> bytes);
+    std::string         hash_asset_bytes(std::span <std::uint8_t const> bytes);
     NativeAssetMetadata inspect_native_asset(std::string_view json);
-    AssetRecord         decode_native_asset(std::string_view json, const std::filesystem::path & project_root);
+    AssetRecord         decode_native_asset(std::string_view json, std::filesystem::path const & project_root);
     // Publishes any required immutable bulk files before returning the manifest to write.
-    std::string         encode_native_asset(const AssetRecord & record, const std::filesystem::path & project_root);
+    std::string         encode_native_asset(AssetRecord const & record, std::filesystem::path const & project_root);
     } // namespace tajs::assets

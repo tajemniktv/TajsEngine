@@ -26,12 +26,12 @@ namespace tajs::renderer
         constexpr std::array <XMFLOAT3, 6U> point_directions{{{1.0F, 0.0F, 0.0F}, {-1.0F, 0.0F, 0.0F}, {0.0F, 1.0F, 0.0F}, {0.0F, -1.0F, 0.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 0.0F, -1.0F}}};
         constexpr std::array <XMFLOAT3, 6U> point_up{{{0.0F, 1.0F, 0.0F}, {0.0F, 1.0F, 0.0F}, {0.0F, 0.0F, -1.0F}, {0.0F, 0.0F, 1.0F}, {0.0F, 1.0F, 0.0F}, {0.0F, 1.0F, 0.0F}}};
 
-        bool finite(const XMFLOAT3 & value)
+        bool finite(XMFLOAT3 const & value)
             {
             return std::isfinite(value . x) && std::isfinite(value . y) && std::isfinite(value . z);
             }
 
-        bool can_project(const AnalyticLight & light)
+        bool can_project(AnalyticLight const & light)
             {
             if (light . shadows == 0U || !finite(light . position) || !std::isfinite(light . range) || light . range < 1e-4F)
                 {
@@ -41,14 +41,14 @@ namespace tajs::renderer
                 {
                 return true;
                 }
-            const auto direction_length = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&light . direction)));
+            auto const direction_length = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&light . direction)));
             return light . kind == spot_light && std::isfinite(direction_length) && direction_length > 1e-8F &&
                    light . outer_cosine > 0.0F && light . outer_cosine < 1.0F;
             }
 
         XMMATRIX shadow_projection(float cotangent, float near_plane, float far_plane)
             {
-            const float depth_scale = far_plane / (far_plane - near_plane);
+            float const depth_scale = far_plane / (far_plane - near_plane);
             return XMMatrixSet(
                                cotangent,
                                0.0F,
@@ -69,30 +69,30 @@ namespace tajs::renderer
                               );
             }
 
-        void append_matrices(std::vector <XMFLOAT4X4> & matrices, const AnalyticLight & light)
+        void append_matrices(std::vector <XMFLOAT4X4> & matrices, AnalyticLight const & light)
             {
-            const auto  center     = XMLoadFloat3(&light . position);
+            auto const  center     = XMLoadFloat3(&light . position);
             // Scale with the light range while preserving nearby blockers and a distinct far plane.
-            const float near_plane = std::min(light . range * 0.25F, std::clamp(light . range * 0.002F, 0.002F, 0.05F));
+            float const near_plane = std::min(light . range * 0.25F, std::clamp(light . range * 0.002F, 0.002F, 0.05F));
             if (light . kind == point_light)
                 {
                 // A small guard band keeps the 3x3 filter inside the selected face at cube seams.
                 constexpr float guard      = 1.0F + 4.0F / static_cast <float>(LocalShadowMaps::extent);
-                const auto      projection = shadow_projection(1.0F / guard, near_plane, light . range);
+                auto const      projection = shadow_projection(1.0F / guard, near_plane, light . range);
                 for (std::size_t i = 0U; i < point_directions . size(); ++i)
                     {
-                    const auto view = XMMatrixLookToLH(center, XMLoadFloat3(&point_directions[i]), XMLoadFloat3(&point_up[i]));
+                    auto const view = XMMatrixLookToLH(center, XMLoadFloat3(&point_directions[i]), XMLoadFloat3(&point_up[i]));
                     XMStoreFloat4x4(&matrices . emplace_back(), view * projection);
                     }
                 }
             else
                 {
-                const auto  direction  = XMVector3Normalize(XMLoadFloat3(&light . direction));
-                const auto  up         = std::abs(XMVectorGetY(direction)) > 0.95F ? XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
-                const auto  view       = XMMatrixLookToLH(center, direction, up);
-                const float cosine     = light . outer_cosine;
-                const float sine       = std::sqrt((1.0F - cosine) * (1.0F + cosine));
-                const auto  projection = shadow_projection(cosine / sine, near_plane, light . range);
+                auto const  direction  = XMVector3Normalize(XMLoadFloat3(&light . direction));
+                auto const  up         = std::abs(XMVectorGetY(direction)) > 0.95F ? XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
+                auto const  view       = XMMatrixLookToLH(center, direction, up);
+                float const cosine     = light . outer_cosine;
+                float const sine       = std::sqrt((1.0F - cosine) * (1.0F + cosine));
+                auto const  projection = shadow_projection(cosine / sine, near_plane, light . range);
                 XMStoreFloat4x4(&matrices . emplace_back(), view * projection);
                 }
             }
@@ -104,10 +104,10 @@ namespace tajs::renderer
         publish(std::move(matrices));
         }
 
-    unsigned LocalShadowMaps::layer_budget(const Device & device)
+    unsigned LocalShadowMaps::layer_budget(Device const & device)
         {
         constexpr std::uint64_t bytes_per_layer = extent * extent * sizeof(float);
-        if (const auto memory = device . video_memory_budget(); memory && memory -> budget_bytes != 0U)
+        if (auto const memory = device . video_memory_budget(); memory && memory -> budget_bytes != 0U)
             {
             return static_cast <unsigned>(std::clamp(
                                                      memory -> budget_bytes / (8U * bytes_per_layer),
@@ -126,7 +126,7 @@ namespace tajs::renderer
         for (auto & light : lights)
             {
             light . shadow_slice = no_local_shadow_slice;
-            const auto needed    = light . kind == point_light ? point_directions . size() : 1U;
+            auto const needed    = light . kind == point_light ? point_directions . size() : 1U;
             if (matrices . size() + needed <= layer_budget && can_project(light))
                 {
                 light . shadow_slice = static_cast <std::uint32_t>(matrices . size());
@@ -161,14 +161,14 @@ namespace tajs::renderer
             return;
             }
         auto &                      native = device_ . native();
-        const D3D12_HEAP_PROPERTIES heap{
+        D3D12_HEAP_PROPERTIES const heap{
                 .Type = D3D12_HEAP_TYPE_DEFAULT,
                 .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                 .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
                 .CreationNodeMask = 1U,
                 .VisibleNodeMask = 1U
                 };
-        const D3D12_RESOURCE_DESC   description{
+        D3D12_RESOURCE_DESC const   description{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 .Alignment        = 0U,
                 .Width            = extent,
@@ -180,7 +180,7 @@ namespace tajs::renderer
                 .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 .Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                 };
-        const D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0U}};
+        D3D12_CLEAR_VALUE const clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0U}};
         ComPtr <ID3D12Resource> depth;
         check(
               native . CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),
@@ -196,7 +196,7 @@ namespace tajs::renderer
                                        );
         for (unsigned slice = 0U; slice < layers; ++slice)
             {
-            const D3D12_DEPTH_STENCIL_VIEW_DESC view{
+            D3D12_DEPTH_STENCIL_VIEW_DESC const view{
                     .Format         = DXGI_FORMAT_D32_FLOAT,
                     .ViewDimension  = D3D12_DSV_DIMENSION_TEXTURE2DARRAY,
                     .Flags          = D3D12_DSV_FLAG_NONE,
@@ -225,7 +225,7 @@ namespace tajs::renderer
 
     void LocalShadowMaps::write_srv(D3D12_CPU_DESCRIPTOR_HANDLE destination) const
         {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = DXGI_FORMAT_R32_FLOAT,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2DARRAY,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,

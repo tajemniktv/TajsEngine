@@ -46,49 +46,49 @@ namespace tajs::assets
             NativeAssetStore(std::filesystem::path project_root, std::vector <std::filesystem::path> content_roots);
 
             void                               rebuild();
-            void                               with_read_lock(const std::function <void()> & read) const;
-            std::span <const NativeAssetEntry> entries() const { return entries_; }
-            const NativeAssetEntry *           find(AssetId id) const;
+            void                               with_read_lock(std::function <void()> const & read) const;
+            std::span <NativeAssetEntry const> entries() const { return entries_; }
+            NativeAssetEntry const *           find(AssetId id) const;
             AssetDatabase                      load_catalog() const;
             AssetRecord                        load(AssetId id) const;
-            std::vector <AssetRecord>          load_closure(std::span <const AssetId> roots) const;
+            std::vector <AssetRecord>          load_closure(std::span <AssetId const> roots) const;
             std::vector <AssetId>              references_to(AssetId id) const;
-            std::filesystem::path              edited_path(AssetId id, std::string_view name, const std::filesystem::path & folder) const;
+            std::filesystem::path              edited_path(AssetId id, std::string_view name, std::filesystem::path const & folder) const;
 
             // Check saved documents outside the batch under the same lock used to publish the batch.
             void write(
-                    std::span <const NativeAssetWrite>                      assets,
-                    std::span <const NativeDocumentWrite>                   documents                 = {},
-                    std::span <const NativeAssetDelete>                     deletions                 = {},
-                    const std::function <void(AssetId)> &                   check_external_references = {},
-                    const std::function <void(AssetId, std::string_view)> & check_external_slots      = {}
+                    std::span <NativeAssetWrite const>                      assets,
+                    std::span <NativeDocumentWrite const>                   documents                 = {},
+                    std::span <NativeAssetDelete const>                     deletions                 = {},
+                    std::function <void(AssetId)> const &                   check_external_references = {},
+                    std::function <void(AssetId, std::string_view)> const & check_external_slots      = {}
                     );
             void    rename(AssetId id, std::uint64_t expected_revision, std::string name);
-            void    move(AssetId id, std::uint64_t expected_revision, const std::filesystem::path & destination_folder);
+            void    move(AssetId id, std::uint64_t expected_revision, std::filesystem::path const & destination_folder);
             AssetId duplicate(AssetId id, std::uint64_t expected_revision, std::string name);
             // The caller can check level references while the project write lock is held.
             void    erase(
                     AssetId                               id,
                     std::uint64_t                         expected_revision,
-                    const std::function <void(AssetId)> & check_external_references = {}
+                    std::function <void(AssetId)> const & check_external_references = {}
                     );
 
         private:
             void                     scan();
-            std::filesystem::path    asset_path(const std::filesystem::path & path) const;
-            std::filesystem::path    folder_for(const std::filesystem::path & asset) const;
-            const NativeAssetEntry & require(AssetId id) const;
-            const NativeAssetEntry & require(AssetId id, std::uint64_t expected_revision) const;
+            std::filesystem::path    asset_path(std::filesystem::path const & path) const;
+            std::filesystem::path    folder_for(std::filesystem::path const & asset) const;
+            NativeAssetEntry const & require(AssetId id) const;
+            NativeAssetEntry const & require(AssetId id, std::uint64_t expected_revision) const;
             void                     check_unchanged(AssetId id, std::uint64_t expected_revision) const;
-            std::string              read_current_manifest(const NativeAssetEntry & entry) const;
-            AssetRecord              decode_entry(const NativeAssetEntry & entry) const;
-            AssetRecord              defer_entry(const NativeAssetEntry & entry) const;
+            std::string              read_current_manifest(NativeAssetEntry const & entry) const;
+            AssetRecord              decode_entry(NativeAssetEntry const & entry) const;
+            AssetRecord              defer_entry(NativeAssetEntry const & entry) const;
             void                     write_locked(
-                    std::span <const NativeAssetWrite>                      assets,
-                    std::span <const NativeDocumentWrite>                   documents,
-                    std::span <const NativeAssetDelete>                     deletions                 = {},
-                    const std::function <void(AssetId)> &                   check_external_references = {},
-                    const std::function <void(AssetId, std::string_view)> & check_external_slots      = {}
+                    std::span <NativeAssetWrite const>                      assets,
+                    std::span <NativeDocumentWrite const>                   documents,
+                    std::span <NativeAssetDelete const>                     deletions                 = {},
+                    std::function <void(AssetId)> const &                   check_external_references = {},
+                    std::function <void(AssetId, std::string_view)> const & check_external_slots      = {}
                     );
 
             std::filesystem::path                                            root_;

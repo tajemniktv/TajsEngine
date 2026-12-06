@@ -24,24 +24,24 @@ namespace tajs::scene
         assets::AssetId       id;
         std::string           name;
         std::filesystem::path path;
-        const LevelDocument * document;
+        LevelDocument const * document;
         };
 
     // Closed Levels produce one result per document. An open draft replaces its saved
     // Level and produces an entry per entity. A supplied catalog is the current asset draft.
     std::vector <ProjectReference> find_project_references(
-            const NativeProject *               project,
+            NativeProject const *               project,
             assets::AssetId                     target,
-            const assets::AssetDatabase *       draft_assets     = nullptr,
-            const LevelDocument *               draft_level      = nullptr,
-            const std::filesystem::path &       draft_level_path = {},
-            std::span <const ProjectLevelDraft> other_drafts     = {}
+            assets::AssetDatabase const *       draft_assets     = nullptr,
+            LevelDocument const *               draft_level      = nullptr,
+            std::filesystem::path const &       draft_level_path = {},
+            std::span <ProjectLevelDraft const> other_drafts     = {}
             );
 
     using ProjectAssetRevisions = std::unordered_map <assets::AssetId, std::uint64_t, assets::AssetIdHash>;
 
     // Capture revisions from the same project snapshot that supplied the saved draft.
-    ProjectAssetRevisions project_asset_revisions(const NativeProject & project);
+    ProjectAssetRevisions project_asset_revisions(NativeProject const & project);
 
     struct PreparedLevelSave
         {
@@ -52,22 +52,22 @@ namespace tajs::scene
         };
 
     PreparedLevelSave prepare_level_save(
-            const NativeProject &         project,
-            const std::filesystem::path & destination,
+            NativeProject const &         project,
+            std::filesystem::path const & destination,
             LevelDocument                 document,
-            const NativeLevelSnapshot *   opened
+            NativeLevelSnapshot const *   opened
             );
 
     // An in-place save advances the revision and retains identity. A new path creates a new Level.
     NativeLevelSnapshot save_project_level(
             NativeProject &                               project,
-            const std::filesystem::path &                 destination,
+            std::filesystem::path const &                 destination,
             LevelDocument                                 document,
-            const NativeLevelSnapshot *                   opened,
-            const assets::AssetDatabase &                 before,
-            const assets::AssetDatabase &                 draft,
+            NativeLevelSnapshot const *                   opened,
+            assets::AssetDatabase const &                 before,
+            assets::AssetDatabase const &                 draft,
             ProjectAssetRevisions &                       revisions,
-            std::span <const assets::NativeDocumentWrite> extra_documents = {}
+            std::span <assets::NativeDocumentWrite const> extra_documents = {}
             );
 
     // The databases may be full catalogs or a matching saved/draft subset. Omitted saved assets are removed.
@@ -75,9 +75,9 @@ namespace tajs::scene
     // Keep revisions across saves, including deletions, while the authoring host retains undo snapshots.
     void write_project_changes(
             NativeProject &                               project,
-            const assets::AssetDatabase &                 before,
-            const assets::AssetDatabase &                 draft,
+            assets::AssetDatabase const &                 before,
+            assets::AssetDatabase const &                 draft,
             ProjectAssetRevisions &                       revisions,
-            std::span <const assets::NativeDocumentWrite> documents = {}
+            std::span <assets::NativeDocumentWrite const> documents = {}
             );
     } // namespace tajs::scene

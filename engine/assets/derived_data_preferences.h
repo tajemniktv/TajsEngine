@@ -15,7 +15,7 @@ namespace tajs::assets
         std::uint64_t         budget_bytes = default_derived_data_budget;
         bool                  enabled      = true;
 
-        bool operator==(const DerivedDataPreferences &) const = default;
+        bool operator==(DerivedDataPreferences const &) const = default;
         };
 
     struct DerivedDataSetting : core::SettingDefinition
@@ -31,15 +31,15 @@ namespace tajs::assets
         };
 
     std::filesystem::path derived_data_preferences_path();
-    const std::array <DerivedDataSetting, 3> & derived_data_setting_schema();
-    core::SettingValue derived_data_setting_value(const DerivedDataPreferences & preferences, const DerivedDataSetting & setting);
+    std::array <DerivedDataSetting, 3> const & derived_data_setting_schema();
+    core::SettingValue derived_data_setting_value(DerivedDataPreferences const & preferences, DerivedDataSetting const & setting);
     void set_derived_data_setting(
             DerivedDataPreferences &           preferences,
-            const DerivedDataSetting &         setting,
+            DerivedDataSetting const &         setting,
             std::optional <core::SettingValue> value
             );
-    LoadedDerivedDataPreferences load_derived_data_preferences(const std::filesystem::path & path = {});
-    void save_derived_data_preferences(const DerivedDataPreferences & preferences, const std::filesystem::path & path = {});
-    DerivedDataOptions effective_derived_data_options(const DerivedDataPreferences & preferences);
+    LoadedDerivedDataPreferences load_derived_data_preferences(std::filesystem::path const & path = {});
+    void save_derived_data_preferences(DerivedDataPreferences const & preferences, std::filesystem::path const & path = {});
+    DerivedDataOptions effective_derived_data_options(DerivedDataPreferences const & preferences);
     void initialize_derived_data_preferences();
     } // namespace tajs::assets

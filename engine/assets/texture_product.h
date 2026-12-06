@@ -31,10 +31,10 @@ namespace tajs::assets
         std::vector <std::uint8_t> bytes;
         };
 
-    void           validate_texture_product_input(const platform::RgbaImage & image, TextureProductSettings settings);
+    void           validate_texture_product_input(platform::RgbaImage const & image, TextureProductSettings settings);
     TextureProduct build_texture_product(
-            const platform::RgbaImage & image,
+            platform::RgbaImage const & image,
             TextureProductSettings      settings,
-            const DerivedDataOptions &  cache = derived_data_options()
+            DerivedDataOptions const &  cache = derived_data_options()
             );
     } // namespace tajs::assets

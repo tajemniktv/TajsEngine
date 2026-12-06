@@ -15,8 +15,8 @@ namespace tajs::graphics
         {
         public:
             SwapChain(ID3D12Device & device, IDXGIFactory2 & factory, ID3D12CommandQueue & queue, HWND window, DXGI_FORMAT format);
-            SwapChain(const SwapChain &)             = delete;
-            SwapChain & operator=(const SwapChain &) = delete;
+            SwapChain(SwapChain const &)             = delete;
+            SwapChain & operator=(SwapChain const &) = delete;
 
             void                        resize(unsigned width, unsigned height);
             HANDLE                      frame_ready_event() const { return frame_ready_event_ . get(); }

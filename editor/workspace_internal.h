@@ -125,7 +125,7 @@ namespace tajs::editor
         explicit State(platform::Window & window) : window(window) {}
         Profile  profile;
 
-        inline static const Color canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel    = ui::rgb(0x242637U),
+        inline static Color const canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel    = ui::rgb(0x242637U),
                                   field  = ui::rgb(0x2e3044U), border = ui::rgb(0x3c3e55U), selected = ui::rgb(0x4a3c65U), text    = ui::rgb(0xe2e7faU),
                                   muted  = ui::rgb(0xaeb7d5U), accent = ui::rgb(0xca9ee6U), live     = ui::rgb(0xa6d189U), warning = ui::rgb(0xef9f76U);
 
@@ -214,7 +214,7 @@ namespace tajs::editor
                 float                                              y,
                 float                                              width,
                 std::size_t                                        index,
-                const scene::EffectiveRenderSettings &             settings,
+                scene::EffectiveRenderSettings const &             settings,
                 bool                                               overridden,
                 std::function <void(std::optional <std::wstring>)> commit
                 );
@@ -228,16 +228,16 @@ namespace tajs::editor
         void         build_content(Item & root, Box b);
         void         build_native_assets(Item & root, Box b);
         void         build_asset_inspector(Item & root, Box b);
-        static float entity_components_height(const scene::SceneObject & object);
-        void         build_entity_components(Item & parent, Box area, const scene::SceneObject & selected_object);
-        void         build_mesh_slots(Item & parent, Box area, const scene::SceneObject & selected_object);
+        static float entity_components_height(scene::SceneObject const & object);
+        void         build_entity_components(Item & parent, Box area, scene::SceneObject const & selected_object);
+        void         build_mesh_slots(Item & parent, Box area, scene::SceneObject const & selected_object);
         void         inspect_asset(assets::AssetId id);
-        void         open_asset_actions(const assets::AssetRecord & record, Box at);
+        void         open_asset_actions(assets::AssetRecord const & record, Box at);
         void         ask_asset_text(std::wstring title, std::wstring initial, std::function <void(std::wstring)> apply);
         void         open_asset_choices(
                 std::string                                       menu,
                 std::string_view                                  anchor,
-                std::function <bool(const assets::AssetRecord &)> filter,
+                std::function <bool(assets::AssetRecord const &)> filter,
                 std::function <void(assets::AssetId)>             choose,
                 std::vector <MenuItem>                            extra = {}
                 );
@@ -250,7 +250,7 @@ namespace tajs::editor
         bool          write_clipboard(std::wstring_view text) const;
         std::wstring  read_clipboard() const;
         void          commit_edit(bool discard);
-        bool          menu_matches(const MenuItem & item) const;
+        bool          menu_matches(MenuItem const & item) const;
 
         platform::Window & window;
         ui::Tree tree;
@@ -277,7 +277,7 @@ namespace tajs::editor
         Category category = Category::Lighting;
         std::array <bool, 6> sections{true, false, true, true, false, true};
         std::array <std::wstring, static_cast <unsigned>(Field::Count)> fields;
-        void set_transform_fields(const scene::SceneObject & object);
+        void set_transform_fields(scene::SceneObject const & object);
         std::optional <scene::SceneObject> object;
         int selection = no_selection;
         std::uint64_t session = 0;
@@ -300,11 +300,11 @@ namespace tajs::editor
         std::vector <std::filesystem::path> closed_scene_tabs;
         assets::AssetDatabase native_assets;
         assets::AssetId active_asset{};
-        std::weak_ptr <const assets::ImageAsset> image_metadata_source;
+        std::weak_ptr <assets::ImageAsset const> image_metadata_source;
         std::wstring image_dimensions;
         unsigned image_width = 0, image_height = 0;
         std::unordered_map <assets::AssetId, ui::TextureId, assets::AssetIdHash> asset_thumbnails;
-        ui::TextureId next_asset_thumbnail = 1ull << 61;
+        ui::TextureId next_asset_thumbnail = 1ULL << 61;
         std::optional <std::vector <scene::ProjectReference>> project_references;
         std::vector <OutlinerRow> outliner;
         std::vector <scene::NativeLevelEntry> project_levels;

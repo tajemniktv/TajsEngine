@@ -11,7 +11,7 @@ namespace tajs::graphics
             D3D12_DESCRIPTOR_HEAP_TYPE  type,
             unsigned                    count,
             D3D12_DESCRIPTOR_HEAP_FLAGS flags,
-            const wchar_t *             name,
+            wchar_t const *             name,
             unsigned                    frame_versions
             )
         : device_(&device),
@@ -33,7 +33,7 @@ namespace tajs::graphics
             throw std::invalid_argument("Descriptor heap versions require shader visibility.");
             }
 
-        const D3D12_DESCRIPTOR_HEAP_DESC desc{
+        D3D12_DESCRIPTOR_HEAP_DESC const desc{
                 .Type           = type,
                 .NumDescriptors = count,
                 .Flags          = frame_versions != 0U ? D3D12_DESCRIPTOR_HEAP_FLAG_NONE : flags,
@@ -82,7 +82,7 @@ namespace tajs::graphics
             return;
             }
         // Copy only populated runs changed since this slot last recorded a frame.
-        const auto destination = version . heap -> GetCPUDescriptorHandleForHeapStart();
+        auto const destination = version . heap -> GetCPUDescriptorHandleForHeapStart();
         unsigned   index       = 0U;
         while (index < count_)
             {
@@ -91,12 +91,12 @@ namespace tajs::graphics
                 ++index;
                 continue;
                 }
-            const auto first = index++;
+            auto const first = index++;
             while (index < count_ && slot_revisions_[index] > version . revision)
                 {
                 ++index;
                 }
-            const auto offset = static_cast <SIZE_T>(first) * increment_;
+            auto const offset = static_cast <SIZE_T>(first) * increment_;
             device_ -> CopyDescriptorsSimple(index - first, {destination . ptr + offset}, {cpu_start_ . ptr + offset}, type_);
             }
         version . revision = revision_;

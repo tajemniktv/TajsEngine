@@ -46,7 +46,7 @@ namespace tajs::core
             return "UNKNOWN";
             }
 
-        bool accepts(LogLevel level, const std::atomic <LogLevel> & minimum)
+        bool accepts(LogLevel level, std::atomic <LogLevel> const & minimum)
             {
             return level != LogLevel::Off && level >= minimum . load(std::memory_order_relaxed);
             }
@@ -74,7 +74,7 @@ namespace tajs::core
             {
             try
                 {
-                const auto sequence = history_sequence . load(std::memory_order_relaxed) + 1U;
+                auto const sequence = history_sequence . load(std::memory_order_relaxed) + 1U;
                 active . history . push_back({sequence, time, level, limited_text(subsystem, 96U), limited_text(message, 4096U)});
                 if (active . history . size() > history_capacity)
                     {
@@ -89,13 +89,13 @@ namespace tajs::core
             }
         } // namespace
 
-    bool open_log(const std::filesystem::path & path, LogLevel minimum) noexcept
+    bool open_log(std::filesystem::path const & path, LogLevel minimum) noexcept
         {
         try
             {
             auto &                 active = sink();
-            const std::scoped_lock lock(active . mutex);
-            if (const auto parent = path . parent_path(); !parent . empty())
+            std::scoped_lock const lock(active . mutex);
+            if (auto const parent = path . parent_path(); !parent . empty())
                 {
                 std::filesystem::create_directories(parent);
                 }
@@ -126,8 +126,8 @@ namespace tajs::core
             return std::nullopt;
             }
         auto &                 active = sink();
-        const std::scoped_lock lock(active . mutex);
-        const auto             sequence = history_sequence . load(std::memory_order_relaxed);
+        std::scoped_lock const lock(active . mutex);
+        auto const             sequence = history_sequence . load(std::memory_order_relaxed);
         return LogHistory{sequence, std::vector <LogRecord>(active . history . begin(), active . history . end())};
         }
 
@@ -145,8 +145,8 @@ namespace tajs::core
         try
             {
             auto &                 active = sink();
-            const std::scoped_lock lock(active . mutex);
-            const auto             time = std::chrono::floor <std::chrono::milliseconds>(std::chrono::system_clock::now());
+            std::scoped_lock const lock(active . mutex);
+            auto const             time = std::chrono::floor <std::chrono::milliseconds>(std::chrono::system_clock::now());
             if (accepts(level, history_minimum))
                 {
                 retain(active, time, level, subsystem, message);
@@ -155,10 +155,10 @@ namespace tajs::core
                 {
                 return;
                 }
-            const auto prefix = std::format("{:%FT%T}Z [{}] [{}] ", time, level_name(level), subsystem);
+            auto const prefix = std::format("{:%FT%T}Z [{}] [{}] ", time, level_name(level), subsystem);
             while (true)
                 {
-                const auto end  = message . find('\n');
+                auto const end  = message . find('\n');
                 auto       line = message . substr(0U, end);
                 if (line . ends_with('\r'))
                     {
@@ -187,7 +187,7 @@ namespace tajs::core
             LogLevel                      level,
             std::string_view              subsystem,
             std::string_view              message,
-            const std::filesystem::path & path,
+            std::filesystem::path const & path,
             std::string_view              detail
             ) noexcept
         {
@@ -197,8 +197,8 @@ namespace tajs::core
             }
         try
             {
-            const auto             bytes = path . u8string();
-            const std::string_view utf8(reinterpret_cast <const char *>(bytes . data()), bytes . size());
+            auto const             bytes = path . u8string();
+            std::string_view const utf8(reinterpret_cast <char const *>(bytes . data()), bytes . size());
             log(level, subsystem, std::format("{}: {}{}{}", message, utf8, detail . empty() ? "" : " | ", detail));
             }
         catch (...)

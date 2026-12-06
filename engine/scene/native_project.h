@@ -41,33 +41,33 @@ namespace tajs::scene
         assets::AssetDatabase assets;
         };
 
-    bool                                  is_native_project(const std::filesystem::path & path);
-    bool                                  is_native_level(const std::filesystem::path & path);
-    std::optional <std::filesystem::path> find_native_project(const std::filesystem::path & level);
+    bool                                  is_native_project(std::filesystem::path const & path);
+    bool                                  is_native_level(std::filesystem::path const & path);
+    std::optional <std::filesystem::path> find_native_project(std::filesystem::path const & level);
 
     class NativeProject
         {
         public:
-            explicit NativeProject(const std::filesystem::path & descriptor_path);
+            explicit NativeProject(std::filesystem::path const & descriptor_path);
 
-            const NativeProjectDescriptor &  descriptor() const { return descriptor_; }
-            const std::filesystem::path &    path() const { return path_; }
+            NativeProjectDescriptor const &  descriptor() const { return descriptor_; }
+            std::filesystem::path const &    path() const { return path_; }
             std::filesystem::path            levels_directory() const;
-            const assets::NativeAssetStore & asset_store() const { return assets_; }
+            assets::NativeAssetStore const & asset_store() const { return assets_; }
             assets::NativeAssetStore &       asset_store() { return assets_; }
 
             std::vector <NativeLevelEntry> levels() const;
             std::filesystem::path          startup_level() const;
             RenderSettings                 level_render_defaults() const;
-            assets::NativeDocumentWrite    settings_write(const ProjectRenderSettings & settings) const;
+            assets::NativeDocumentWrite    settings_write(ProjectRenderSettings const & settings) const;
             void                           accept_settings_write(ProjectRenderSettings settings, std::string contents);
-            NativeLevelSnapshot            read_level(const std::filesystem::path & path) const;
+            NativeLevelSnapshot            read_level(std::filesystem::path const & path) const;
             assets::NativeDocumentWrite    level_write(
-                    const std::filesystem::path & path,
-                    const NativeLevel &           level,
-                    const NativeLevelSnapshot *   expected = nullptr
+                    std::filesystem::path const & path,
+                    NativeLevel const &           level,
+                    NativeLevelSnapshot const *   expected = nullptr
                     ) const;
-            void check_level_references(assets::AssetId asset, const std::filesystem::path & ignored_level = {}) const;
+            void check_level_references(assets::AssetId asset, std::filesystem::path const & ignored_level = {}) const;
 
         private:
             struct OpenDescriptor
@@ -78,7 +78,7 @@ namespace tajs::scene
                 };
 
             explicit              NativeProject(OpenDescriptor opened);
-            static OpenDescriptor open_descriptor(const std::filesystem::path & path);
+            static OpenDescriptor open_descriptor(std::filesystem::path const & path);
 
             std::filesystem::path    path_;
             assets::NativeAssetStore assets_;
@@ -87,15 +87,15 @@ namespace tajs::scene
         };
 
     void create_native_project(
-            const std::filesystem::path & destination,
+            std::filesystem::path const & destination,
             std::string                   name,
             ProjectContentLayout          layout = {}
             );
     void create_native_project(
-            const std::filesystem::path & destination,
+            std::filesystem::path const & destination,
             std::string                   name,
             NativeLevel                   level,
-            const assets::AssetDatabase & assets
+            assets::AssetDatabase const & assets
             );
-    OpenedLevel open_level(const std::filesystem::path & path);
+    OpenedLevel open_level(std::filesystem::path const & path);
     } // namespace tajs::scene

@@ -17,49 +17,59 @@ namespace tajs::core
         std::string_view trim(std::string_view value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
-            const auto                 first      = value . find_first_not_of(whitespace);
+            auto const                 first      = value . find_first_not_of(whitespace);
             return first == value . npos ? std::string_view{} : value . substr(first, value . find_last_not_of(whitespace) - first + 1U);
             }
 
-        std::string_view choice_text(const SettingValue & value)
+        std::string_view choice_text(SettingValue const & value)
             {
-            const auto * choice = std::get_if <std::string>(&value);
+            auto const * choice = std::get_if <std::string>(&value);
             if (!choice)
+                {
                 throw std::logic_error("Setting choices require text values.");
+                }
             return *choice;
             }
 
-        std::string range_text(const SettingDefinition & definition, SettingRange range)
+        std::string range_text(SettingDefinition const & definition, SettingRange range)
             {
-            const auto format_bound = [&](long double bound)
+            auto const format_bound = [&](long double bound)
                 {
                 if (std::holds_alternative <float>(definition . default_value))
+                    {
                     return std::format("{}", static_cast <float>(bound));
+                    }
                 return std::format("{}", bound);
                 };
-            const auto minimum = format_bound(range . minimum);
+            auto const minimum = format_bound(range . minimum);
             if (!range . maximum)
+                {
                 return std::format("{} {}", range . include_minimum ? "at least" : "above", minimum);
+                }
             return std::format("{}{} to {}", range . include_minimum ? "" : "above ", minimum, format_bound(*range . maximum));
             }
         } // namespace
 
-    void validate_setting_value(const SettingDefinition & definition, const SettingValue & value)
+    void validate_setting_value(SettingDefinition const & definition, SettingValue const & value)
         {
         if (value . index() != definition . default_value . index())
             {
             throw std::invalid_argument(std::format("{} expects a {} value.", definition . label, setting_value_type(definition)));
             }
-        if (const auto * range = std::get_if <SettingRange>(&definition . constraint))
+        if (auto const * range = std::get_if <SettingRange>(&definition . constraint))
             {
-            const auto numeric = std::visit(
-                                            [](const auto & field) -> long double
+            auto const numeric = std::visit(
+                                            [](auto const & field) -> long double
                                                 {
                                                 using T = std::remove_cvref_t <decltype(field)>;
                                                 if constexpr (std::is_arithmetic_v <T> && !std::is_same_v <T, bool>)
+                                                    {
                                                     return static_cast <long double>(field);
+                                                    }
                                                 else
+                                                    {
                                                     throw std::logic_error("A setting range requires numeric values.");
+                                                    }
                                                 },
                                             value
                                            );
@@ -77,7 +87,7 @@ namespace tajs::core
                                            );
                 }
             }
-        else if (const auto * choices = std::get_if <SettingChoices>(&definition . constraint))
+        else if (auto const * choices = std::get_if <SettingChoices>(&definition . constraint))
             {
             if (!std::ranges::contains(*choices, choice_text(value)))
                 {
@@ -88,7 +98,7 @@ namespace tajs::core
             }
         else if (std::holds_alternative <SettingPathRule>(definition . constraint))
             {
-            const auto & path = std::get <std::filesystem::path>(value);
+            auto const & path = std::get <std::filesystem::path>(value);
                 if (!path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t c) { return c < L' '; })))
                 {
                 throw std::invalid_argument(std::format("{} must be an absolute directory path or empty.", definition . label));
@@ -96,10 +106,10 @@ namespace tajs::core
             }
         }
 
-    SettingValue parse_setting_value(const SettingDefinition & definition, std::string_view text)
+    SettingValue parse_setting_value(SettingDefinition const & definition, std::string_view text)
         {
-        const auto value = std::visit(
-                                      [&](const auto & default_value) -> SettingValue
+        auto const value = std::visit(
+                                      [&](auto const & default_value) -> SettingValue
                                           {
                                           using T = std::remove_cvref_t <decltype(default_value)>;
                                           if constexpr (std::is_same_v <T, std::filesystem::path>)
@@ -114,7 +124,9 @@ namespace tajs::core
                                               {
                                               text = trim(text);
                                               if (text == "true" || text == "false")
+                                                  {
                                                   return text == "true";
+                                                  }
                                               throw std::invalid_argument(std::format("{} expects true or false.", definition . label));
                                               }
                                           else
@@ -124,15 +136,19 @@ namespace tajs::core
                                                   {
                                                   text . remove_prefix(1U);
                                                   if (text . starts_with('-'))
+                                                      {
                                                       text = {};
+                                                      }
                                                   }
                                               if (!text . empty())
                                                   {
                                                   T          number{};
-                                                  const auto end               = text . data() + text . size();
-                                                  const auto [position, error] = std::from_chars(text . data(), end, number);
+                                                  auto const end               = text . data() + text . size();
+                                                  auto const [position, error] = std::from_chars(text . data(), end, number);
                                                   if (error == std::errc{} && position == end)
+                                                      {
                                                       return number;
+                                                      }
                                                   }
                                               throw std::invalid_argument(
                                                                           std::format(
@@ -149,15 +165,15 @@ namespace tajs::core
         return value;
         }
 
-    std::string format_setting_value(const SettingValue & value)
+    std::string format_setting_value(SettingValue const & value)
         {
         return std::visit(
-                          [](const auto & field) -> std::string
+                          [](auto const & field) -> std::string
                               {
                               using T = std::remove_cvref_t <decltype(field)>;
                               if constexpr (std::is_same_v <T, std::filesystem::path>)
                                   {
-                                  const auto utf8 = field . generic_u8string();
+                                  auto const utf8 = field . generic_u8string();
                                   return {utf8 . begin(), utf8 . end()};
                                   }
                               else if constexpr (std::is_same_v <T, std::string>)
@@ -173,17 +189,19 @@ namespace tajs::core
                          );
         }
 
-    std::string format_setting_constraint(const SettingDefinition & definition)
+    std::string format_setting_constraint(SettingDefinition const & definition)
         {
-        if (const auto * range = std::get_if <SettingRange>(&definition . constraint))
+        if (auto const * range = std::get_if <SettingRange>(&definition . constraint))
             return range_text(definition, *range);
-        if (const auto * choices = std::get_if <SettingChoices>(&definition . constraint))
+        if (auto const * choices = std::get_if <SettingChoices>(&definition . constraint))
             {
             std::string result;
-            for (const auto item : *choices)
+            for (auto const item : *choices)
                 {
                 if (!result . empty())
+                    {
                     result += ", ";
+                    }
                 result += item;
                 }
             return result;
@@ -204,21 +222,25 @@ namespace tajs::core
                 std::pair{SettingScope::Session, "session"}
                 };
         std::string result;
-        for (const auto & [scope, name] : names)
+        for (auto const & [scope, name] : names)
             {
             if ((scopes & static_cast <SettingScopeMask>(scope)) == 0U)
                 continue;
             if (!result . empty())
+                {
                 result += ',';
+                }
             result += name;
             }
         return result;
         }
 
-    std::string_view setting_value_type(const SettingDefinition & definition)
+    std::string_view setting_value_type(SettingDefinition const & definition)
         {
         if (std::holds_alternative <SettingChoices>(definition . constraint))
+            {
             return "choice";
+            }
         constexpr std::array names{"boolean", "integer", "unsigned integer", "unsigned integer", "number", "text", "path"};
         return names . at(definition . default_value . index());
         }

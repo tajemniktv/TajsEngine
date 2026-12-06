@@ -14,9 +14,9 @@ namespace tajs::renderer
         {
         FramePipelines(
                 graphics::Device &               device,
-                const std::filesystem::path &    assets,
+                std::filesystem::path const &    assets,
                 unsigned                         material_capacity,
-                const graphics::DescriptorHeap & material_samplers
+                graphics::DescriptorHeap const & material_samplers
                 );
 
         Microsoft::WRL::ComPtr <ID3D12RootSignature> root_;

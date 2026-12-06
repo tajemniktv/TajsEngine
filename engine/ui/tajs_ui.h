@@ -17,14 +17,14 @@ namespace tajs::ui
         {
         float x = 0;
         float y = 0;
-        bool  operator==(const Point &) const = default;
+        bool  operator==(Point const &) const = default;
         };
 
     struct Size
         {
         float width  = 0;
         float height = 0;
-        bool  operator==(const Size &) const = default;
+        bool  operator==(Size const &) const = default;
         };
 
     struct Rect
@@ -38,7 +38,7 @@ namespace tajs::ui
         float bottom() const { return y + height; }
         bool  empty() const { return width <= 0 || height <= 0; }
         bool  contains(Point point) const;
-        bool  operator==(const Rect &) const = default;
+        bool  operator==(Rect const &) const = default;
         };
 
     Rect intersect(Rect first, Rect second);
@@ -51,7 +51,7 @@ namespace tajs::ui
         float g = 0;
         float b = 0;
         float a = 1;
-        bool  operator==(const Color &) const = default;
+        bool  operator==(Color const &) const = default;
         };
 
     constexpr Color rgb(std::uint32_t packed, float alpha = 1)
@@ -103,7 +103,7 @@ namespace tajs::ui
                     bool              semibold = false,
                     Font              font     = Font::Interface
                     );
-            std::span <const DrawCommand> commands() const { return commands_; }
+            std::span <DrawCommand const> commands() const { return commands_; }
 
         private:
             Rect clip() const;
@@ -229,9 +229,9 @@ namespace tajs::ui
         float    content_extent    = 0;
         float    splitter_fraction = 0.5f;
 
-        std::function <Size(const Widget &, Size)>                on_measure;
-        std::function <void(const Widget &, DrawList &)>          on_paint;
-        std::function <InputReply(Widget &, const InputEvent &)>  on_input;
+        std::function <Size(Widget const &, Size)>                on_measure;
+        std::function <void(Widget const &, DrawList &)>          on_paint;
+        std::function <InputReply(Widget &, InputEvent const &)>  on_input;
         std::function <bool(Widget &, Action, std::wstring_view)> on_action;
         std::vector <std::unique_ptr <Widget>>                    children;
 
@@ -263,23 +263,23 @@ namespace tajs::ui
             Tree();
 
             Widget &       root() { return root_; }
-            const Widget & root() const { return root_; }
+            Widget const & root() const { return root_; }
             void           replace(Widget root);
             Widget *       find(std::string_view id);
-            const Widget * find(std::string_view id) const;
+            Widget const * find(std::string_view id) const;
 
             void arrange(Rect viewport);
             void draw(DrawList & list) const;
-            bool dispatch(const InputEvent & event);
+            bool dispatch(InputEvent const & event);
             bool focus(std::string_view id);
             void cancel();
 
             Widget *                   focused() { return find(focus_id_); }
-            const Widget *             focused() const { return find(focus_id_); }
+            Widget const *             focused() const { return find(focus_id_); }
             Widget *                   captured() { return find(capture_id_); }
-            const Widget *             captured() const { return find(capture_id_); }
+            Widget const *             captured() const { return find(capture_id_); }
             Widget *                   hovered() { return find(hover_id_); }
-            const Widget *             hovered() const { return find(hover_id_); }
+            Widget const *             hovered() const { return find(hover_id_); }
             std::vector <SemanticNode> semantics() const;
             bool                       perform(std::string_view id, Action action, std::wstring_view value = {});
 
@@ -293,8 +293,8 @@ namespace tajs::ui
             void set_hover(Widget * widget, Point position);
             void set_capture(Widget * widget);
             bool move_focus(bool reverse);
-            void reveal_target(const Route & route);
-            bool dispatch_route(const Route & route, const InputEvent & event);
+            void reveal_target(Route const & route);
+            bool dispatch_route(Route const & route, InputEvent const & event);
 
             Widget                root_;
             Dirty                 dirty_ = Dirty::Layout | Dirty::Paint | Dirty::Present;

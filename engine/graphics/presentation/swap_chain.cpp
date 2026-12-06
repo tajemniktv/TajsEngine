@@ -39,7 +39,7 @@ namespace tajs::graphics
         HRESULT result = factory . CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, &swap_chain);
         if (result == DXGI_ERROR_UNSUPPORTED || result == DXGI_ERROR_INVALID_CALL || result == E_INVALIDARG)
             {
-            const HRESULT waitable_error = result;
+            HRESULT const waitable_error = result;
             desc . Flags = flags_;
             result = factory . CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, swap_chain . ReleaseAndGetAddressOf());
             if (SUCCEEDED(result))
@@ -89,13 +89,13 @@ namespace tajs::graphics
 
     HRESULT SwapChain::present(bool vsync) const
         {
-        const UINT flags = !vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
+        UINT const flags = !vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
         return swap_chain_ -> Present(vsync ? 1U : 0U, flags);
         }
 
     ID3D12Resource & SwapChain::back_buffer() const
         {
-        const auto & buffer = buffers_[swap_chain_ -> GetCurrentBackBufferIndex()];
+        auto const & buffer = buffers_[swap_chain_ -> GetCurrentBackBufferIndex()];
         if (buffer == nullptr)
             {
             throw std::logic_error("The swap chain has no acquired back buffer.");

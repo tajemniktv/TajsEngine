@@ -17,11 +17,11 @@ namespace tajs::graphics
                     D3D12_DESCRIPTOR_HEAP_TYPE  type,
                     unsigned                    count,
                     D3D12_DESCRIPTOR_HEAP_FLAGS flags          = D3D12_DESCRIPTOR_HEAP_FLAG_NONE,
-                    const wchar_t *             name           = nullptr,
+                    wchar_t const *             name           = nullptr,
                     unsigned                    frame_versions = 0
                     );
-            DescriptorHeap(const DescriptorHeap &)                 = delete;
-            DescriptorHeap & operator=(const DescriptorHeap &)     = delete;
+            DescriptorHeap(DescriptorHeap const &)                 = delete;
+            DescriptorHeap & operator=(DescriptorHeap const &)     = delete;
             DescriptorHeap(DescriptorHeap &&) noexcept             = default;
             DescriptorHeap & operator=(DescriptorHeap &&) noexcept = default;
 

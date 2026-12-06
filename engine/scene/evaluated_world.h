@@ -6,7 +6,7 @@ namespace tajs::scene
     {
     struct EvaluatedStaticMeshSection
         {
-        std::shared_ptr <const assets::MeshAsset> mesh;
+        std::shared_ptr <assets::MeshAsset const> mesh;
         DirectX::XMFLOAT4X4                       transform;
         assets::SurfaceMaterial                   material;
         Bounds                                    bounds;
@@ -29,9 +29,9 @@ namespace tajs::scene
         float                                              strength    = 1;
         float                                              yaw_degrees = 0;
         assets::AssetId                                    texture;
-        std::shared_ptr <const std::vector <std::uint8_t>> encoded;
+        std::shared_ptr <std::vector <std::uint8_t> const> encoded;
 
-        bool operator==(const EvaluatedEnvironment &) const = default;
+        bool operator==(EvaluatedEnvironment const &) const = default;
         };
 
     struct EvaluatedWorld
@@ -44,6 +44,6 @@ namespace tajs::scene
         Bounds                                   bounds{{-1, -1, -1}, {1, 1, 1}};
         };
 
-    EvaluatedWorld evaluate_world(const LevelDocument & document, const assets::AssetDatabase & database = {});
-    Bounds         evaluated_bounds(const EvaluatedWorld & world, EntityId entity, DirectX::XMFLOAT3 position);
+    EvaluatedWorld evaluate_world(LevelDocument const & document, assets::AssetDatabase const & database = {});
+    Bounds         evaluated_bounds(EvaluatedWorld const & world, EntityId entity, DirectX::XMFLOAT3 position);
     } // namespace tajs::scene

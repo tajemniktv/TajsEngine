@@ -18,9 +18,9 @@ namespace tajs::graphics
             std::array <D3D12_PLACED_SUBRESOURCE_FOOTPRINT, max_texture_mip_levels> layouts{};
             };
 
-        assets::TextureProductSettings product_settings(const SampledTextureUpload & request)
+        assets::TextureProductSettings product_settings(SampledTextureUpload const & request)
             {
-            const auto space = request . color_space == TextureColorSpace::Srgb ?
+            auto const space = request . color_space == TextureColorSpace::Srgb ?
                                    assets::TextureColorSpace::SRgb :
                                    assets::TextureColorSpace::Linear;
             return {space, request . compression, request . generate_mips};
@@ -33,7 +33,7 @@ namespace tajs::graphics
                 {
                 throw std::invalid_argument("Texture products require an effective linear or sRGB color space.");
                 }
-            const bool srgb = settings . color_space == assets::TextureColorSpace::SRgb;
+            bool const srgb = settings . color_space == assets::TextureColorSpace::SRgb;
             switch (settings . compression)
                 {
                 case None:
@@ -44,7 +44,9 @@ namespace tajs::graphics
                     return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
                 case BC5:
                     if (srgb)
+                        {
                         throw std::invalid_argument("BC5 requires linear two-channel data.");
+                        }
                     return DXGI_FORMAT_BC5_UNORM;
                 case BC7:
                     return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
@@ -52,7 +54,7 @@ namespace tajs::graphics
             throw std::invalid_argument("Unknown texture compression format.");
             }
 
-        void validate_product(const assets::TextureProduct & product)
+        void validate_product(assets::TextureProduct const & product)
             {
             if (product . mips . empty() || product . mips . size() > max_texture_mip_levels)
                 {
@@ -60,7 +62,7 @@ namespace tajs::graphics
                 }
             auto       width  = product . mips . front() . width;
             auto       height = product . mips . front() . height;
-            const auto levels = product . settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(width, height))) : 1U;
+            auto const levels = product . settings . generate_mips ? static_cast <unsigned>(std::bit_width(std::max(width, height))) : 1U;
             if (width == 0U || height == 0U || width > max_texture_2d_extent || height > max_texture_2d_extent ||
                 product . mips . size() != levels)
                 {
@@ -71,9 +73,9 @@ namespace tajs::graphics
                 throw std::invalid_argument("Block compression requires texture width and height divisible by four.");
                 }
             std::size_t end = 0U;
-            for (const auto & mip : product . mips)
+            for (auto const & mip : product . mips)
                 {
-                const auto bytes = static_cast <std::size_t>(mip . row_bytes) * mip . row_count;
+                auto const bytes = static_cast <std::size_t>(mip . row_bytes) * mip . row_count;
                 if (mip . width != width || mip . height != height || mip . row_bytes == 0U || mip . row_count == 0U ||
                     mip . offset != end || bytes > product . bytes . size() - end)
                     {
@@ -84,20 +86,22 @@ namespace tajs::graphics
                 height = std::max(1U, height / 2U);
                 }
             if (end != product . bytes . size())
+                {
                 throw std::invalid_argument("Unexpected data after the sampled texture mip chain.");
+                }
             }
 
-        void stage_product(std::uint8_t * target, const StagedTexture & staged, const assets::TextureProduct & product)
+        void stage_product(std::uint8_t * target, StagedTexture const & staged, assets::TextureProduct const & product)
             {
             for (std::size_t i = 0U; i < product . mips . size(); ++i)
                 {
-                const auto & mip         = product . mips[i];
-                const auto & layout      = staged . layouts[i];
+                auto const & mip         = product . mips[i];
+                auto const & layout      = staged . layouts[i];
                 auto *       destination = target + layout . Offset;
                 auto *       source      = product . bytes . data() + mip . offset;
                 for (unsigned row = 0U; row < mip . row_count; ++row)
                     {
-                    const auto * source_row = source + static_cast <std::size_t>(row) * mip . row_bytes;
+                    auto const * source_row = source + static_cast <std::size_t>(row) * mip . row_bytes;
                     auto * const target_row = destination + static_cast <std::size_t>(row) * layout . Footprint . RowPitch;
                     static_cast <void>(std::ranges::copy(std::span(source_row, mip . row_bytes), target_row));
                     }
@@ -105,16 +109,16 @@ namespace tajs::graphics
             }
         } // namespace
 
-    DXGI_FORMAT sampled_texture_format(const SampledTextureUpload & request)
+    DXGI_FORMAT sampled_texture_format(SampledTextureUpload const & request)
         {
-        const auto settings = product_settings(request);
+        auto const settings = product_settings(request);
         assets::validate_texture_product_input(request . image, settings);
         return shader_format(settings);
         }
 
     void SampledTexture::write_srv(ID3D12Device & device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const
         {
-        const D3D12_SHADER_RESOURCE_VIEW_DESC view{
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = srv_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
@@ -123,10 +127,12 @@ namespace tajs::graphics
         device . CreateShaderResourceView(resource . Get(), &view, destination);
         }
 
-    std::vector <SampledTexture> upload_sampled_texture_products(Device & device, std::span <const SampledTextureProductUpload> requests)
+    std::vector <SampledTexture> upload_sampled_texture_products(Device & device, std::span <SampledTextureProductUpload const> requests)
         {
         if (requests . empty())
+            {
             return {};
+            }
         std::vector <SampledTexture>   textures;
         std::vector <StagedTexture>    staged;
         std::vector <ID3D12Resource *> keep_alive;
@@ -137,13 +143,13 @@ namespace tajs::graphics
         constexpr std::uint64_t placement_alignment{D3D12_TEXTURE_DATA_PLACEMENT_ALIGNMENT};
         constexpr auto          placement_mask = placement_alignment - 1U;
         static_assert(std::has_single_bit(placement_alignment));
-        for (const auto & request : requests)
+        for (auto const & request : requests)
             {
-            const auto & product = request . product;
+            auto const & product = request . product;
             validate_product(product);
-            const auto   format   = shader_format(product . settings);
-            const auto & base     = product . mips . front();
-            const auto   levels   = static_cast <unsigned>(product . mips . size());
+            auto const   format   = shader_format(product . settings);
+            auto const & base     = product . mips . front();
+            auto const   levels   = static_cast <unsigned>(product . mips . size());
             auto         resource = create_texture_2d(
                                               device . native(),
                                               base . width,
@@ -156,7 +162,7 @@ namespace tajs::graphics
                                               levels
                                              );
             auto &                                    layout = staged . emplace_back();
-            const auto                                desc   = resource -> GetDesc();
+            auto const                                desc   = resource -> GetDesc();
             std::array <UINT, max_texture_mip_levels>   rows{};
             std::array <UINT64, max_texture_mip_levels> row_bytes{};
             UINT64                                    bytes = 0U;
@@ -174,7 +180,7 @@ namespace tajs::graphics
                 {
                 throw std::length_error("The sampled texture batch exceeds the upload address range.");
                 }
-            const auto offset = (total_bytes + placement_mask) & ~placement_mask;
+            auto const offset = (total_bytes + placement_mask) & ~placement_mask;
             if (bytes == UINT64_MAX || bytes > UINT64_MAX - offset)
                 {
                 throw std::length_error("The sampled texture batch exceeds the upload address range.");
@@ -193,14 +199,14 @@ namespace tajs::graphics
             }
 
         auto              upload = device . stage_upload(total_bytes);
-        const D3D12_RANGE no_read{0U, 0U};
+        D3D12_RANGE const no_read{0U, 0U};
         void *            mapped = nullptr;
         check(upload -> Map(0U, &no_read, &mapped), "Map texture upload arena");
         for (std::size_t i = 0U; i < requests . size(); ++i)
             {
             stage_product(static_cast <std::uint8_t *>(mapped), staged[i], requests[i] . product);
             }
-        const D3D12_RANGE written{0U, total_bytes};
+        D3D12_RANGE const written{0U, total_bytes};
         upload -> Unmap(0U, &written);
 
         keep_alive . push_back(upload . Get());
@@ -208,15 +214,15 @@ namespace tajs::graphics
         auto & list = device . begin();
         for (std::size_t i = 0U; i < textures . size(); ++i)
             {
-            const auto & texture = textures[i];
+            auto const & texture = textures[i];
             for (unsigned mip = 0U; mip < texture . mip_levels; ++mip)
                 {
-                const D3D12_TEXTURE_COPY_LOCATION source{
+                D3D12_TEXTURE_COPY_LOCATION const source{
                         .pResource = upload . Get(),
                         .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT,
                         .PlacedFootprint = staged[i] . layouts[mip]
                         };
-                const D3D12_TEXTURE_COPY_LOCATION destination{
+                D3D12_TEXTURE_COPY_LOCATION const destination{
                         .pResource = texture . resource . Get(),
                         .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX,
                         .SubresourceIndex = mip
@@ -229,16 +235,18 @@ namespace tajs::graphics
         return textures;
         }
 
-    std::vector <SampledTexture> upload_sampled_textures(Device & device, std::span <const SampledTextureUpload> requests)
+    std::vector <SampledTexture> upload_sampled_textures(Device & device, std::span <SampledTextureUpload const> requests)
         {
         if (requests . empty())
+            {
             return {};
-        const auto                                cache = assets::derived_data_options();
+            }
+        auto const                                cache = assets::derived_data_options();
         std::vector <assets::TextureProduct>      products;
         std::vector <SampledTextureProductUpload> uploads;
         products . reserve(requests . size());
         uploads . reserve(requests . size());
-        for (const auto & request : requests)
+        for (auto const & request : requests)
             {
             products . push_back(assets::build_texture_product(request . image, product_settings(request), cache));
             uploads . push_back({products . back(), request . name});

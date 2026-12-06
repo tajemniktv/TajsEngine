@@ -7,7 +7,7 @@
 namespace tajs::platform
     {
     void write_png(
-            const std::filesystem::path & path,
+            std::filesystem::path const & path,
             unsigned                      width,
             unsigned                      height,
             std::vector <std::uint8_t>    rgba

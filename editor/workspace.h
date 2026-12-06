@@ -87,15 +87,15 @@ namespace tajs::editor
 
             explicit Workspace(platform::Window & window);
             ~Workspace();
-            Workspace(const Workspace &)             = delete;
-            Workspace & operator=(const Workspace &) = delete;
+            Workspace(Workspace const &)             = delete;
+            Workspace & operator=(Workspace const &) = delete;
 
             std::vector <Event>      take_events();
             std::vector <AssetEvent> take_asset_events();
             void                     set_scene_session(std::uint64_t session);
-            void                     set_scene(const scene::LevelDocument & document, std::span <const std::uint8_t> hidden);
-            void                     set_inspector(const scene::LevelDocument & document, int selection);
-            void                     update_drag(const scene::SceneObject & object, bool dirty);
+            void                     set_scene(scene::LevelDocument const & document, std::span <std::uint8_t const> hidden);
+            void                     set_inspector(scene::LevelDocument const & document, int selection);
+            void                     update_drag(scene::SceneObject const & object, bool dirty);
             void                     set_transform_options(bool local, bool snap);
             void                     set_view(
                     std::wstring                 scene_name,
@@ -105,24 +105,24 @@ namespace tajs::editor
                     bool                         can_undo,
                     bool                         can_redo,
                     renderer::FrameOptions       frame,
-                    const EditorPreferences &    preferences,
-                    const scene::LevelDocument & document
+                    EditorPreferences const &    preferences,
+                    scene::LevelDocument const & document
                     );
             void set_status(std::wstring message);
             void set_render_settings(
-                    const scene::LevelDocument &         document,
-                    const scene::ProjectRenderSettings & project,
+                    scene::LevelDocument const &         document,
+                    scene::ProjectRenderSettings const & project,
                     bool                                 project_open
                     );
             void set_system_load(platform::SystemLoad load);
-            void set_timings(const renderer::PassTimings & timings, const renderer::FramePlan & plan, unsigned path_samples, float fps);
+            void set_timings(renderer::PassTimings const & timings, renderer::FramePlan const & plan, unsigned path_samples, float fps);
 
             enum class Panel { Inspector, SceneSettings, AssetInspector };
 
             void show_panel(Panel page);
-            void show_project_scenes(const ProjectLevels & project, const std::filesystem::path & active_scene, bool from_tabs);
-            void set_project_scene_tabs(const ProjectLevels & project, const std::filesystem::path & active_scene);
-            void hide_project_scene_tab(const std::filesystem::path & scene);
+            void show_project_scenes(ProjectLevels const & project, std::filesystem::path const & active_scene, bool from_tabs);
+            void set_project_scene_tabs(ProjectLevels const & project, std::filesystem::path const & active_scene);
+            void hide_project_scene_tab(std::filesystem::path const & scene);
             void show_asset_browser(bool visible);
             void toggle_asset_browser();
             void toggle_output_log();
@@ -133,11 +133,11 @@ namespace tajs::editor
             void toggle_viewport_focus();
             void search_outliner();
             void restore_layout(WorkspacePreferences preferences);
-            const WorkspacePreferences & layout_preferences() const;
-            void set_project_levels(std::span <const scene::NativeLevelEntry> levels);
+            WorkspacePreferences const & layout_preferences() const;
+            void set_project_levels(std::span <scene::NativeLevelEntry const> levels);
             assets::AssetId reference_target() const;
             void set_project_references(assets::AssetId target, std::optional <std::vector <scene::ProjectReference>> references);
-            void set_native_assets(const assets::AssetDatabase & database, assets::AssetId selected = {}, bool reset_selection = false);
+            void set_native_assets(assets::AssetDatabase const & database, assets::AssetId selected = {}, bool reset_selection = false);
             ui::TextureId native_asset_thumbnail(assets::AssetId asset) const;
             void set_assets_busy(bool busy);
             void show_open_menu();
@@ -155,7 +155,7 @@ namespace tajs::editor
                     std::function <void(scene::ProjectRenderSettings)> apply
                     );
             void show_color_picker(DirectX::XMFLOAT3 value, std::function <void(DirectX::XMFLOAT3)> apply);
-            void show_parent_menu(const scene::LevelDocument & document, int selection);
+            void show_parent_menu(scene::LevelDocument const & document, int selection);
 
 
             static constexpr ui::TextureId viewport_texture = 1;
@@ -165,10 +165,10 @@ namespace tajs::editor
             bool                           caption_interactive(ui::Point point) const;
             bool                           caption_maximize(ui::Point point) const;
             std::optional <ui::Rect>       text_caret() const;
-            const ui::DrawList &           draw_list();
+            ui::DrawList const &           draw_list();
             Profile                        profile() const;
             bool                           consume_present_dirty();
-            bool                           input(const ui::InputEvent & event);
+            bool                           input(ui::InputEvent const & event);
             bool                           input_captured() const;
             void                           cancel_input();
             ui::Tree &                     semantic_tree();

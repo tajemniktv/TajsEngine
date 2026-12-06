@@ -10,15 +10,15 @@ namespace tajs::graphics
         {
         Microsoft::WRL::ComPtr <ID3D12Resource> create_committed(
                 ID3D12Device &              device,
-                const D3D12_RESOURCE_DESC & desc,
+                D3D12_RESOURCE_DESC const & desc,
                 D3D12_HEAP_TYPE             heap,
                 D3D12_RESOURCE_STATES       state,
-                const D3D12_CLEAR_VALUE *   clear,
-                const wchar_t *             name,
-                const char *                operation
+                D3D12_CLEAR_VALUE const *   clear,
+                wchar_t const *             name,
+                char const *                operation
                 )
             {
-            const D3D12_HEAP_PROPERTIES             properties{
+            D3D12_HEAP_PROPERTIES const             properties{
                     .Type = heap,
                     .CPUPageProperty = D3D12_CPU_PAGE_PROPERTY_UNKNOWN,
                     .MemoryPoolPreference = D3D12_MEMORY_POOL_UNKNOWN,
@@ -50,7 +50,7 @@ namespace tajs::graphics
             std::uint64_t         size,
             D3D12_HEAP_TYPE       heap,
             D3D12_RESOURCE_STATES state,
-            const wchar_t *       name,
+            wchar_t const *       name,
             D3D12_RESOURCE_FLAGS  flags
             )
         {
@@ -70,7 +70,7 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("Readback buffers require the COPY_DEST state.");
             }
-        const D3D12_RESOURCE_DESC desc{
+        D3D12_RESOURCE_DESC const desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_BUFFER,
                 .Alignment        = 0U,
                 .Width            = size,
@@ -92,8 +92,8 @@ namespace tajs::graphics
             DXGI_FORMAT               format,
             D3D12_RESOURCE_FLAGS      flags,
             D3D12_RESOURCE_STATES     state,
-            const D3D12_CLEAR_VALUE * clear,
-            const wchar_t *           name,
+            D3D12_CLEAR_VALUE const * clear,
+            wchar_t const *           name,
             unsigned                  mip_levels
             )
         {
@@ -101,7 +101,7 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("A texture requires nonzero dimensions and a supported mip count.");
             }
-        const D3D12_RESOURCE_DESC desc{
+        D3D12_RESOURCE_DESC const desc{
                 .Dimension        = D3D12_RESOURCE_DIMENSION_TEXTURE2D,
                 .Alignment        = 0U,
                 .Width            = width,

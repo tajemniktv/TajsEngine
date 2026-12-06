@@ -19,15 +19,15 @@ namespace tajs::scene
 
     struct Camera
         {
-        static constexpr float near_clip = 0.05f;
-        static constexpr float far_clip  = 250.0f;
+        static constexpr float near_clip = 0.05F;
+        static constexpr float far_clip  = 250.0F;
 
         DirectX::XMFLOAT3      position{};
         float                  yaw                          = 0;
         float                  pitch                        = 0;
         float                  near_distance_m              = near_clip;
         float                  far_distance_m               = far_clip;
-        static constexpr float default_vertical_fov_degrees = 56.25f;
+        static constexpr float default_vertical_fov_degrees = 56.25F;
         float                  vertical_fov_degrees         = default_vertical_fov_degrees;
 
         DirectX::XMVECTOR forward() const;
@@ -54,7 +54,7 @@ namespace tajs::scene
         float           yaw_degrees = 0;
         assets::AssetId texture;
 
-        bool operator==(const Environment &) const = default;
+        bool operator==(Environment const &) const = default;
         };
 
     struct MaterialSlotOverride
@@ -124,23 +124,23 @@ namespace tajs::scene
         static constexpr unsigned max_shadow_technique      = 3;
         static constexpr float    min_exposure_ev           = -24;
         static constexpr float    max_exposure_ev           = 24;
-        static constexpr float    min_ao_radius             = 0.0001f;
+        static constexpr float    min_ao_radius             = 0.0001F;
         static constexpr float    max_ao_radius             = 10;
         static constexpr float    min_ao_intensity          = 0;
         static constexpr float    max_ao_intensity          = 6;
-        static constexpr float    min_reflection_range      = 0.001f;
+        static constexpr float    min_reflection_range      = 0.001F;
         static constexpr float    max_reflection_range      = 100;
         static constexpr float    min_reflection_strength   = 0;
         static constexpr float    max_reflection_strength   = 1;
-        static constexpr float    min_shadow_filter_scale   = 0.25f;
+        static constexpr float    min_shadow_filter_scale   = 0.25F;
         static constexpr float    max_shadow_filter_scale   = 4;
         static constexpr unsigned default_reference_samples = 32;
         static constexpr unsigned default_reference_bounces = 3;
         static constexpr unsigned max_reference_samples     = 4096;
         static constexpr unsigned max_reference_bounces     = 8;
-        static constexpr float    min_probe_spacing         = 0.25f;
+        static constexpr float    min_probe_spacing         = 0.25F;
         static constexpr float    max_probe_spacing         = 32;
-        static constexpr float    min_probe_radius          = 0.5f;
+        static constexpr float    min_probe_radius          = 0.5F;
         static constexpr float    max_probe_radius          = 128;
         static constexpr float    min_probe_strength        = 0;
         static constexpr float    max_probe_strength        = 4;
@@ -165,18 +165,18 @@ namespace tajs::scene
         float    probe_radius          = 12;
         float    probe_strength        = 1;
 
-        bool operator==(const RenderSettings &) const = default;
+        bool operator==(RenderSettings const &) const = default;
         };
 
-    inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73f, 2.36f, 1.82f};
+    inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73F, 2.36F, 1.82F};
 
     constexpr float rec709_luminance(DirectX::XMFLOAT3 color)
         {
-        return 0.2126f * color . x + 0.7152f * color . y + 0.0722f * color . z;
+        return 0.2126F * color . x + 0.7152F * color . y + 0.0722F * color . z;
         }
 
     inline constexpr float    default_directional_intensity = rec709_luminance(default_directional_color);
-    constexpr float           local_light_marker_radius     = 0.25f;
+    constexpr float           local_light_marker_radius     = 0.25F;
     inline constexpr unsigned render_setting_count          = 19;
     using RenderSettingMask                                 = std::bitset <render_setting_count>;
 
@@ -203,7 +203,7 @@ namespace tajs::scene
     class SceneTransforms
         {
         public:
-            explicit                    SceneTransforms(const LevelDocument & document);
+            explicit                    SceneTransforms(LevelDocument const & document);
             std::optional <std::size_t> index(EntityId id) const;
             DirectX::XMMATRIX           world(std::size_t index) const;
             DirectX::XMFLOAT3           position(std::size_t index) const;
@@ -228,18 +228,18 @@ namespace tajs::scene
         };
 
     // Decompose the editable values without discarding any shear in the authored basis.
-    TransformValues   local_transform_values(const SceneObject & object);
+    TransformValues   local_transform_values(SceneObject const & object);
     bool              set_local_rotation_axis(LevelDocument & document, EntityId entity, unsigned axis, float degrees);
     bool              set_local_scale_axis(LevelDocument & document, EntityId entity, unsigned axis, float scale);
     void              rotate_entity(LevelDocument & document, EntityId entity, unsigned axis, float degrees, TransformSpace space);
     void              scale_entity(LevelDocument & document, EntityId entity, DirectX::XMFLOAT3 factors, TransformSpace space);
     DirectX::XMMATRIX transform_orientation(DirectX::FXMMATRIX affine);
-    DirectX::XMMATRIX geometry_transform(const StaticMeshComponent & component, DirectX::FXMMATRIX node_world);
-    DirectX::XMMATRIX geometry_transform(const SceneObject & object, DirectX::FXMMATRIX node_world);
-    Bounds            mesh_bounds(const assets::MeshAsset & mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
-    void              validate_camera_clip(const Camera & camera);
-    void              validate_light(LightKind kind, const LocalLight & light);
-    void              validate_environment(const Environment & environment);
-    bool              is_gltf(const std::filesystem::path & path);
-    SceneTransforms   validate_scene_metadata(const LevelDocument & document);
+    DirectX::XMMATRIX geometry_transform(StaticMeshComponent const & component, DirectX::FXMMATRIX node_world);
+    DirectX::XMMATRIX geometry_transform(SceneObject const & object, DirectX::FXMMATRIX node_world);
+    Bounds            mesh_bounds(assets::MeshAsset const & mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
+    void              validate_camera_clip(Camera const & camera);
+    void              validate_light(LightKind kind, LocalLight const & light);
+    void              validate_environment(Environment const & environment);
+    bool              is_gltf(std::filesystem::path const & path);
+    SceneTransforms   validate_scene_metadata(LevelDocument const & document);
     } // namespace tajs::scene

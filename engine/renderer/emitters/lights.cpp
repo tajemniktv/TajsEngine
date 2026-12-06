@@ -8,35 +8,35 @@ namespace tajs::renderer
 
     namespace
         {
-        XMFLOAT3 photometric_rgb(const XMFLOAT3 & color, float magnitude)
+        XMFLOAT3 photometric_rgb(XMFLOAT3 const & color, float magnitude)
             {
             // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
             // authored lux or candela does not change when the emitter is tinted.
-            const float maximum = std::max({color . x, color . y, color . z});
+            float const maximum = std::max({color . x, color . y, color . z});
             if (maximum <= 0.0F || magnitude == 0.0F)
                 {
                 return {};
                 }
-            const XMFLOAT3 hue{color . x / maximum, color . y / maximum, color . z / maximum};
-            const float    luminance = scene::rec709_luminance(hue);
-            const float    scale     = magnitude / luminance;
+            XMFLOAT3 const hue{color . x / maximum, color . y / maximum, color . z / maximum};
+            float const    luminance = scene::rec709_luminance(hue);
+            float const    scale     = magnitude / luminance;
             return {hue . x * scale, hue . y * scale, hue . z * scale};
             }
         } // namespace
 
-    std::vector <AnalyticLight> build_lights(const scene::EvaluatedWorld & world)
+    std::vector <AnalyticLight> build_lights(scene::EvaluatedWorld const & world)
         {
         std::vector <AnalyticLight> lights;
         lights . reserve(1U + world . local_lights . size());
         auto &       sun         = lights . emplace_back();
-        const auto & directional = world . sun;
+        auto const & directional = world . sun;
         sun . direction          = directional . direction_to_light;
         sun . radiance           = photometric_rgb(directional . color, directional . illuminance);
         sun . shadows            = directional . shadows ? 1U : 0U;
 
-        for (const auto & evaluated : world . local_lights)
+        for (auto const & evaluated : world . local_lights)
             {
-            const auto & source = evaluated . properties;
+            auto const & source = evaluated . properties;
             auto &       light  = lights . emplace_back();
             light . position    = evaluated . position;
             light . range       = source . range;

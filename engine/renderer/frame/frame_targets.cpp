@@ -16,13 +16,13 @@ namespace tajs::renderer
             return false;
             }
         auto &            device = graphics_ . native();
-        const D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
-        const auto visibility_clear = color_clear(visibility_format, visibility_background);
-        const auto lighting_clear   = color_clear(lighting_format, light_background);
-        const auto radiance_clear   = color_clear(lighting_format, empty_background);
-        const auto preview_clear    = color_clear(PreviewTexture::format, preview_background);
-        const auto occlusion_clear  = color_clear(visibility_format, occlusion_background);
-        const auto surface_clear    = color_clear(scene_color_format, empty_background);
+        D3D12_CLEAR_VALUE const depth_clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
+        auto const visibility_clear = color_clear(visibility_format, visibility_background);
+        auto const lighting_clear   = color_clear(lighting_format, light_background);
+        auto const radiance_clear   = color_clear(lighting_format, empty_background);
+        auto const preview_clear    = color_clear(PreviewTexture::format, preview_background);
+        auto const occlusion_clear  = color_clear(visibility_format, occlusion_background);
+        auto const surface_clear    = color_clear(scene_color_format, empty_background);
         auto       view_depth       = create_texture_2d(
                                             device,
                                             width,
@@ -113,8 +113,8 @@ namespace tajs::renderer
                                                   &radiance_clear,
                                                   L"Material diagnostics"
                                                  );
-        const auto motion_clear = color_clear(motion_format, empty_background);
-        const auto id_clear     = color_clear(surface_id_format, empty_background);
+        auto const motion_clear = color_clear(motion_format, empty_background);
+        auto const id_clear     = color_clear(surface_id_format, empty_background);
         auto       motion       = create_texture_2d(
                                         device,
                                         width,

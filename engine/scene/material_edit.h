@@ -6,8 +6,8 @@
 
 namespace tajs::scene
     {
-    MaterialValue                  material_property_value(const assets::SurfaceMaterial & material, MaterialProperty property);
-    const assets::TextureBinding & material_texture(const assets::SurfaceMaterial & material, MaterialProperty property);
+    MaterialValue                  material_property_value(assets::SurfaceMaterial const & material, MaterialProperty property);
+    assets::TextureBinding const & material_texture(assets::SurfaceMaterial const & material, MaterialProperty property);
     } // namespace tajs::scene
 
 namespace tajs::scene::material_detail
@@ -23,11 +23,11 @@ namespace tajs::scene::material_detail
                material_property_metadata(property) . kind == MaterialPropertyKind::Texture;
         }
 
-    bool set_value(assets::SurfaceMaterial & material, MaterialProperty property, const MaterialValue & value);
+    bool set_value(assets::SurfaceMaterial & material, MaterialProperty property, MaterialValue const & value);
     void set_texture_binding(assets::SurfaceMaterial & material, MaterialProperty property, assets::TextureBinding binding);
     } // namespace tajs::scene::material_detail
 
 namespace tajs::scene
     {
-    void validate_material_geometry(const assets::MeshAsset & mesh, const assets::SurfaceMaterial & material);
+    void validate_material_geometry(assets::MeshAsset const & mesh, assets::SurfaceMaterial const & material);
     } // namespace tajs::scene

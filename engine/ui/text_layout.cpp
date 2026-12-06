@@ -23,7 +23,7 @@ namespace tajs::ui
             std::map <std::tuple <float, bool, Font>, ComPtr <IDWriteTextFormat>> formats;
             std::map <LayoutKey, ComPtr <IDWriteTextLayout>>                      layouts;
             TextLayoutStats                                                       stats;
-            const wchar_t *                                                       symbol_family = L"Segoe MDL2 Assets";
+            wchar_t const *                                                       symbol_family = L"Segoe MDL2 Assets";
 
             Cache()
                 {
@@ -55,7 +55,9 @@ namespace tajs::ui
         std::vector <DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout & layout, std::size_t maximum)
             {
             if (!maximum)
+                {
                 return {};
+                }
             std::vector <DWRITE_CLUSTER_METRICS> values(maximum);
             UINT32                               count = 0U;
             check(layout . GetClusterMetrics(values . data(), static_cast <UINT32>(values . size()), &count), "Read text clusters");
@@ -70,21 +72,27 @@ namespace tajs::ui
     ComPtr <IDWriteTextLayout> text_layout(std::wstring_view text, Size size, float font_size, bool semibold, Font font)
         {
         if (!std::isfinite(font_size) || font_size <= 0.0F)
+            {
             throw std::invalid_argument("UI font size must be positive and finite.");
+            }
         if (text . size() > std::numeric_limits <UINT32>::max())
+            {
             throw std::length_error("UI text is too long for DirectWrite.");
+            }
 
         auto &    data = cache();
-        LayoutKey key{std::wstring(text), std::max(1.f, size . width), std::max(1.f, size . height), font_size, semibold, font};
+        LayoutKey key{std::wstring(text), std::max(1.F, size . width), std::max(1.F, size . height), font_size, semibold, font};
         if (const auto found = data . layouts . find(key); found != data . layouts . end())
             {
             ++data . stats . hits;
             return found -> second;
             }
-        const auto begin = std::chrono::steady_clock::now();
+        auto const begin = std::chrono::steady_clock::now();
         if (data . layouts . size() >= 1024ULL)
+            {
             data . layouts . clear();
-        const auto format_key = std::tuple{font_size, semibold, font};
+            }
+        auto const format_key = std::tuple{font_size, semibold, font};
         auto       format     = data . formats . find(format_key);
         if (format == data . formats . end())
             {
@@ -105,7 +113,9 @@ namespace tajs::ui
             check(created -> SetWordWrapping(DWRITE_WORD_WRAPPING_NO_WRAP), "Set UI text wrapping");
             check(created -> SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER), "Set UI paragraph alignment");
             if (font == Font::Symbol)
+                {
                 check(created -> SetTextAlignment(DWRITE_TEXT_ALIGNMENT_CENTER), "Center UI symbols");
+                }
             format = data . formats . emplace(format_key, std::move(created)) . first;
             }
         ComPtr <IDWriteTextLayout> layout;
@@ -124,9 +134,13 @@ namespace tajs::ui
             {
             WORD direction = 0;
             if (!GetStringTypeW(CT_CTYPE2, &character, 1, &direction))
+                {
                 continue;
+                }
             if (direction == C2_LEFTTORIGHT)
+                {
                 break;
+                }
             if (direction == C2_RIGHTTOLEFT)
                 {
                 check(layout -> SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT), "Set right-to-left UI reading direction");
@@ -151,8 +165,8 @@ namespace tajs::ui
         {
         DWRITE_HIT_TEST_METRICS metrics{};
         FLOAT                   x      = 0.0F, y = 0.0F;
-        const bool              at_end = position >= length && length != 0ULL;
-        const auto              index  = static_cast <UINT32>(at_end ? length - 1ULL : std::min(length, position));
+        bool const              at_end = position >= length && length != 0ULL;
+        auto const              index  = static_cast <UINT32>(at_end ? length - 1ULL : std::min(length, position));
         check(layout -> HitTestTextPosition(index, at_end, &x, &y, &metrics), "Locate text caret");
         return {x, y, 1.0F, metrics . height};
         }
@@ -171,7 +185,9 @@ namespace tajs::ui
         for (const auto & cluster : clusters(*layout . Get(), length))
             {
             if (start + cluster . length >= position)
+                {
                 return start;
+                }
             start += cluster . length;
             }
         return start;
@@ -184,7 +200,9 @@ namespace tajs::ui
             {
             end += cluster . length;
             if (end > position)
+                {
                 return end;
+                }
             }
         return length;
         }
@@ -192,21 +210,29 @@ namespace tajs::ui
     std::vector <Rect> TextLine::selection(std::size_t first, std::size_t last) const
         {
         if (last <= first)
+            {
             return {};
+            }
         std::vector <DWRITE_HIT_TEST_METRICS> metrics;
         UINT32                                count       = 0U;
-        const auto                            start       = static_cast <UINT32>(first);
-        const auto                            extent      = static_cast <UINT32>(last - first);
-        const auto                            size_result = layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, nullptr, 0U, &count);
+        auto const                            start       = static_cast <UINT32>(first);
+        auto const                            extent      = static_cast <UINT32>(last - first);
+        auto const                            size_result = layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, nullptr, 0U, &count);
         if (size_result != E_NOT_SUFFICIENT_BUFFER)
+            {
             check(size_result, "Measure text-selection rectangles");
+            }
         if (!count)
+            {
             return {};
+            }
         metrics . resize(count);
         check(layout -> HitTestTextRange(start, extent, 0.0F, 0.0F, metrics . data(), count, &count), "Locate text-selection rectangles");
         std::vector <Rect> result;
         for (const auto & metric : metrics)
+            {
             result . push_back({metric . left, metric . top, metric . width, metric . height});
+            }
         return result;
         }
 

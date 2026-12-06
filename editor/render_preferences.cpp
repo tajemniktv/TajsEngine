@@ -27,7 +27,7 @@ namespace tajs::editor
         std::string_view trim(std::string_view value)
             {
             constexpr std::string_view whitespace = " \t\r\n";
-            const auto                 first      = value . find_first_not_of(whitespace);
+            auto const                 first      = value . find_first_not_of(whitespace);
             if (first == std::string_view::npos)
                 {
                 return {};
@@ -54,8 +54,8 @@ namespace tajs::editor
                 return;
                 }
             int        pixels            = 0;
-            const auto end               = value . data() + value . size();
-            const auto [position, error] = std::from_chars(value . data(), end, pixels);
+            auto const end               = value . data() + value . size();
+            auto const [position, error] = std::from_chars(value . data(), end, pixels);
             if (error == std::errc{} && position == end && pixels >= 100 && pixels <= 4096)
                 {
                 size = pixels;
@@ -71,17 +71,25 @@ namespace tajs::editor
         template <auto Member> decltype(auto) field(auto & preferences)
             {
             if constexpr (requires { preferences .* Member; })
+                {
                 return (preferences .* Member);
+                }
             else
+                {
                 return (preferences . workspace .* Member);
+                }
             }
 
         template <class Enum> constexpr auto enum_names()
             {
             if constexpr (std::is_same_v <Enum, DockSide>)
+                {
                 return dock_sides;
+                }
             else
+                {
                 return dock_panels;
+                }
             }
 
         template <auto Member> EditorSetting editor_setting(
@@ -94,25 +102,29 @@ namespace tajs::editor
                 )
             {
             using Field    = std::remove_cvref_t <decltype(field <Member>(std::declval <EditorPreferences &>()))>;
-            const auto get = [](const EditorPreferences & preferences) -> core::SettingValue
+            auto const get = [](EditorPreferences const & preferences) -> core::SettingValue
                 {
                 if constexpr (std::is_enum_v <Field>)
                     {
                     return std::string(enum_names <Field>() . at(static_cast <std::size_t>(field <Member>(preferences))));
                     }
                 else
+                    {
                     return field <Member>(preferences);
+                    }
                 };
-            const auto set = [](EditorPreferences & preferences, const core::SettingValue & value)
+            auto const set = [](EditorPreferences & preferences, core::SettingValue const & value)
                 {
                 if constexpr (std::is_enum_v <Field>)
                     {
                     constexpr auto names        = enum_names <Field>();
-                    const auto     choice       = std::ranges::find(names, std::get <std::string>(value));
+                    auto const     choice       = std::ranges::find(names, std::get <std::string>(value));
                     field <Member>(preferences) = static_cast <Field>(choice - names . begin());
                     }
                 else
+                    {
                     field <Member>(preferences) = std::get <Field>(value);
+                    }
                 };
             return {
                     {key, label, description, editor_scope, get(EditorPreferences{}), unit, constraint},
@@ -122,7 +134,7 @@ namespace tajs::editor
                     };
             }
 
-        const std::array schema{
+        std::array const schema{
                 editor_setting <&EditorPreferences::gpu_timings>(
                                                                  "gpu_timings",
                                                                  "Show GPU timings",
@@ -262,7 +274,7 @@ namespace tajs::editor
                                                                       )
                 };
 
-        [[noreturn]] void throw_file_error(const char * operation, const std::filesystem::path & path, DWORD error)
+        [[noreturn]] void throw_file_error(char const * operation, std::filesystem::path const & path, DWORD error)
             {
             throw std::filesystem::filesystem_error(
                                                     operation,
@@ -273,14 +285,14 @@ namespace tajs::editor
 
         std::filesystem::path local_app_data()
             {
-            const DWORD capacity = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0UL);
+            DWORD const capacity = GetEnvironmentVariableW(L"LOCALAPPDATA", nullptr, 0UL);
             if (capacity == 0UL)
                 {
                 throw std::runtime_error("LOCALAPPDATA is unavailable for editor preferences.");
                 }
 
             std::wstring app_data(capacity, L'\0');
-            const DWORD  length = GetEnvironmentVariableW(L"LOCALAPPDATA", app_data . data(), capacity);
+            DWORD const  length = GetEnvironmentVariableW(L"LOCALAPPDATA", app_data . data(), capacity);
             if (length == 0UL || length >= capacity)
                 {
                 throw std::runtime_error("Could not read LOCALAPPDATA for editor preferences.");
@@ -289,14 +301,14 @@ namespace tajs::editor
             return std::filesystem::path(app_data);
             }
 
-        bool store_editor_preferences(const std::filesystem::path & path, const EditorPreferences & preferences, bool replace);
+        bool store_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences, bool replace);
         } // namespace
 
-    std::span <const EditorSetting> editor_setting_schema() { return schema; }
+    std::span <EditorSetting const> editor_setting_schema() { return schema; }
 
     void edit_editor_setting(
             EditorPreferences &              preferences,
-            const EditorSetting &            setting,
+            EditorSetting const &            setting,
             std::optional <std::string_view> text
             )
         {
@@ -310,8 +322,8 @@ namespace tajs::editor
 
     EditorPreferences load_or_migrate_editor_preferences()
         {
-        const auto path   = editor_preferences_path();
-        const auto legacy = local_app_data() / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
+        auto const path   = editor_preferences_path();
+        auto const legacy = local_app_data() / L"TajemnikTV" / L"TajsEngine" / L"settings.ini";
         if (!std::filesystem::exists(path) && std::filesystem::exists(legacy))
             {
             auto preferences = load_editor_preferences(legacy);
@@ -323,7 +335,7 @@ namespace tajs::editor
         return load_editor_preferences(path);
         }
 
-    EditorPreferences load_editor_preferences(const std::filesystem::path & path)
+    EditorPreferences load_editor_preferences(std::filesystem::path const & path)
         {
         if (path . empty())
             {
@@ -333,9 +345,9 @@ namespace tajs::editor
         std::ifstream     source(path, std::ios::binary);
         if (!source)
             {
-            const std::error_code open_error(errno, std::generic_category());
+            std::error_code const open_error(errno, std::generic_category());
             std::error_code       status_error;
-            const bool            exists = std::filesystem::exists(path, status_error);
+            bool const            exists = std::filesystem::exists(path, status_error);
             if (status_error)
                 {
                 throw std::filesystem::filesystem_error("Find editor preferences", path, status_error);
@@ -370,12 +382,12 @@ namespace tajs::editor
                 }
             first_line           = false;
             entry                = entry . substr(0ULL, entry . find_first_of("#;"));
-            const auto separator = entry . find('=');
+            auto const separator = entry . find('=');
             if (separator != std::string_view::npos)
                 {
-                const auto key     = trim(entry . substr(0ULL, separator));
-                const auto value   = trim(entry . substr(separator + 1ULL));
-                const auto setting = std::ranges::find(schema, key, &EditorSetting::key);
+                auto const key     = trim(entry . substr(0ULL, separator));
+                auto const value   = trim(entry . substr(separator + 1ULL));
+                auto const setting = std::ranges::find(schema, key, &EditorSetting::key);
                 if (setting != schema . end())
                     {
                     auto input = value;
@@ -383,9 +395,13 @@ namespace tajs::editor
                         {
                         // Legacy editor files accepted numeric boolean flags.
                         if (input == "1")
+                            {
                             input = "true";
+                            }
                         if (input == "0")
+                            {
                             input = "false";
+                            }
                         }
                     try
                         {
@@ -395,7 +411,7 @@ namespace tajs::editor
                         has_outliner_dock    = has_outliner_dock || key == "outliner_dock";
                         has_details_dock     = has_details_dock || key == "details_dock";
                         }
-                    catch (const std::invalid_argument &)
+                    catch (std::invalid_argument const &)
                         {
                         // Old INI files can contain obsolete or malformed fields.
                         }
@@ -415,13 +431,21 @@ namespace tajs::editor
                 }
             }
         if (!has_left_dock_width)
+            {
             workspace . left_dock_width = swap_sides ? details_width : outliner_width;
+            }
         if (!has_right_dock_width)
+            {
             workspace . right_dock_width = swap_sides ? outliner_width : details_width;
+            }
         if (!has_outliner_dock)
+            {
             workspace . outliner_dock = swap_sides ? DockSide::Right : DockSide::Left;
+            }
         if (!has_details_dock)
+            {
             workspace . details_dock = swap_sides ? DockSide::Left : DockSide::Right;
+            }
         if (workspace . output_log_visible && workspace . content_dock == DockSide::Bottom)
             {
             workspace . assets_visible = false;
@@ -439,24 +463,28 @@ namespace tajs::editor
 
     namespace
         {
-        bool store_editor_preferences(const std::filesystem::path & path, const EditorPreferences & preferences, bool replace)
+        bool store_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences, bool replace)
             {
             if (path . empty())
                 {
                 throw std::invalid_argument("The editor preferences path is empty.");
                 }
             std::string contents = "# TajsEngine editor preferences\n";
-            for (const auto & setting : schema)
+            for (auto const & setting : schema)
                 {
-                const auto value = setting . get(preferences);
+                auto const value = setting . get(preferences);
                 core::validate_setting_value(setting, value);
                 if (setting . key == "camera_speed_mps" && value == setting . default_value)
+                    {
                     continue;
+                    }
                 contents += std::format("{}={}\n", setting . key, core::format_setting_value(value));
                 }
 
             if (!std::in_range <DWORD>(contents . size()))
+                {
                 throw std::length_error("Editor preferences are too large to write.");
+                }
             if (path . has_parent_path())
                 {
                 std::filesystem::create_directories(path . parent_path());
@@ -475,7 +503,7 @@ namespace tajs::editor
                     {
                     break;
                     }
-                const DWORD error = GetLastError();
+                DWORD const error = GetLastError();
                 if (error != ERROR_FILE_EXISTS && error != ERROR_ALREADY_EXISTS)
                     {
                     throw_file_error("Create temporary editor preferences", temporary, error);
@@ -488,7 +516,7 @@ namespace tajs::editor
 
             try
                 {
-                const auto length  = static_cast <DWORD>(contents . size());
+                auto const length  = static_cast <DWORD>(contents . size());
                 DWORD      written = 0UL;
                 if (!WriteFile(file, contents . data(), length, &written, nullptr))
                     {
@@ -502,16 +530,16 @@ namespace tajs::editor
                     {
                     throw_file_error("Flush temporary editor preferences", temporary, GetLastError());
                     }
-                const BOOL closed = CloseHandle(file);
+                BOOL const closed = CloseHandle(file);
                 file              = INVALID_HANDLE_VALUE;
                 if (!closed)
                     {
                     throw_file_error("Close temporary editor preferences", temporary, GetLastError());
                     }
-                const DWORD move_flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
+                DWORD const move_flags = MOVEFILE_WRITE_THROUGH | (replace ? MOVEFILE_REPLACE_EXISTING : 0);
                 if (!MoveFileExW(temporary . c_str(), path . c_str(), move_flags))
                     {
-                    const DWORD error = GetLastError();
+                    DWORD const error = GetLastError();
                     if (!replace && (error == ERROR_FILE_EXISTS || error == ERROR_ALREADY_EXISTS))
                         {
                         std::error_code ignored;
@@ -535,7 +563,7 @@ namespace tajs::editor
             }
         } // namespace
 
-    void save_editor_preferences(const std::filesystem::path & path, const EditorPreferences & preferences)
+    void save_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences)
         {
         store_editor_preferences(path, preferences, true);
         }

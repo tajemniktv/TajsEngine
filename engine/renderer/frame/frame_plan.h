@@ -72,7 +72,7 @@ namespace tajs::renderer
         FrameProvider effective = FrameProvider::Unavailable;
         FrameFallback fallback  = FrameFallback::None;
 
-        bool operator==(const ProviderChoice &) const = default;
+        bool operator==(ProviderChoice const &) const = default;
         };
 
     struct FramePass
@@ -101,16 +101,16 @@ namespace tajs::renderer
         bool                                                         update_local_shadows      = false;
         bool                                                         composite_reflections     = false;
 
-        const FramePass & pass(Stage stage) const { return passes[static_cast <unsigned>(stage)]; }
+        FramePass const & pass(Stage stage) const { return passes[static_cast <unsigned>(stage)]; }
         bool              executes(Stage stage) const { return pass(stage) . execute; }
         bool              available() const { return output_producer . effective != FrameProvider::Unavailable; }
         void              set_probes_cached(bool cached);
         void              set_reference_saturated(bool saturated);
         };
 
-    FramePlan         make_frame_plan(FrameOptions requested, const FrameAvailability & availability);
+    FramePlan         make_frame_plan(FrameOptions requested, FrameAvailability const & availability);
     bool              frame_needs_ray_scene(FrameOptions requested);
-    bool              same_temporal_lighting_inputs(const FrameOptions & left, const FrameOptions & right);
+    bool              same_temporal_lighting_inputs(FrameOptions const & left, FrameOptions const & right);
     std::wstring_view provider_label(FrameProvider provider);
     std::wstring_view fallback_label(FrameFallback fallback);
     } // namespace tajs::renderer

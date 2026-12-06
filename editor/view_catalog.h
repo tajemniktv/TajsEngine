@@ -132,9 +132,9 @@ namespace tajs::editor::view_catalog
                   []
                       {
                       std::array < bool, renderer::outputs . size() > found{};
-                      for (const auto & view : tips)
+                      for (auto const & view : tips)
                           {
-                          const auto index = static_cast <unsigned>(view . output);
+                          auto const index = static_cast <unsigned>(view . output);
                           if (index >= found . size() || found[index])
                               {
                               return false;
@@ -146,9 +146,9 @@ namespace tajs::editor::view_catalog
                   "Every renderer output must have one viewport entry."
                  );
 
-    inline const ViewHint & hint(Output output)
+    inline ViewHint const & hint(Output output)
         {
-        const auto found = std::ranges::find(tips, output, &ViewHint::output);
+        auto const found = std::ranges::find(tips, output, &ViewHint::output);
         return found == tips . end() ? tips . front() : *found;
         }
     } // namespace tajs::editor::view_catalog

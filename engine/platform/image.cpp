@@ -19,7 +19,7 @@ namespace tajs::platform
         constexpr std::array <std::uint8_t, 3U> jpeg_signature{255U, 216U, 255U};
         constexpr unsigned                     max_texture_extent = 16'384U;
 
-        void check_decode(HRESULT result, const char * message)
+        void check_decode(HRESULT result, char const * message)
             {
             if (FAILED(result))
                 {
@@ -32,7 +32,7 @@ namespace tajs::platform
             public:
                 DecodeApartment()
                     {
-                    const HRESULT result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
+                    HRESULT const result = CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED);
                     // WIC can also decode on a thread the host initialized as multithreaded.
                     if (result != RPC_E_CHANGED_MODE)
                         {
@@ -49,16 +49,16 @@ namespace tajs::platform
                         }
                     }
 
-                DecodeApartment(const DecodeApartment &)             = delete;
-                DecodeApartment & operator=(const DecodeApartment &) = delete;
+                DecodeApartment(DecodeApartment const &)             = delete;
+                DecodeApartment & operator=(DecodeApartment const &) = delete;
 
             private:
                 bool uninitialize_ = false;
             };
 
-        const GUID & texture_container(std::span <const std::uint8_t> encoded)
+        GUID const & texture_container(std::span <std::uint8_t const> encoded)
             {
-            const GUID * container = nullptr;
+            GUID const * container = nullptr;
             if (std::ranges::starts_with(encoded, png_signature))
                 {
                 container = &GUID_ContainerFormatPng;
@@ -90,9 +90,9 @@ namespace tajs::platform
                 ComPtr <IWICImagingFactory>    factory;
                 ComPtr <IWICBitmapFrameDecode> frame;
 
-                explicit TextureFrame(std::span <const std::uint8_t> encoded)
+                explicit TextureFrame(std::span <std::uint8_t const> encoded)
                     {
-                    const auto & container = texture_container(encoded);
+                    auto const & container = texture_container(encoded);
                     backing . assign(encoded . begin(), encoded . end());
                     check_decode(
                                  CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory)),
@@ -125,19 +125,19 @@ namespace tajs::platform
             };
         } // namespace
 
-    ImageExtent texture_image_dimensions(std::span <const std::uint8_t> encoded)
+    ImageExtent texture_image_dimensions(std::span <std::uint8_t const> encoded)
         {
         return TextureFrame(encoded) . dimensions();
         }
 
-    RgbaImage decode_texture_image(std::span <const std::uint8_t> encoded, unsigned maximum_output_extent)
+    RgbaImage decode_texture_image(std::span <std::uint8_t const> encoded, unsigned maximum_output_extent)
         {
-        const TextureFrame        texture(encoded);
-        const auto                extent = texture . dimensions();
+        TextureFrame const        texture(encoded);
+        auto const                extent = texture . dimensions();
         RgbaImage                 image{extent . width, extent . height, {}};
         auto *                    source = static_cast <IWICBitmapSource *>(texture . frame . Get());
         ComPtr <IWICBitmapScaler> scaler;
-        const auto                longest = std::max(image . width, image . height);
+        auto const                longest = std::max(image . width, image . height);
         if (maximum_output_extent != 0U && maximum_output_extent < longest)
             {
             image . width  = std::max(1U, image . width * maximum_output_extent / longest);
@@ -162,7 +162,7 @@ namespace tajs::platform
                                             ),
                      "Could not extract RGBA pixels from the texture image."
                     );
-        const unsigned stride = image . width * 4U;
+        unsigned const stride = image . width * 4U;
         image . pixels . resize(static_cast <std::size_t>(stride) * image . height);
         check_decode(
                      converter -> CopyPixels(nullptr, stride, static_cast <UINT>(image . pixels . size()), image . pixels . data()),

@@ -39,16 +39,16 @@ namespace tajs::scene
         std::vector <MeshSlotReference> mesh_slots{};
         };
 
-    std::string         encode_render_settings(const RenderSettingsLayer & layer);
+    std::string         encode_render_settings(RenderSettingsLayer const & layer);
     RenderSettingsLayer decode_render_settings(std::string_view source);
-    void                set_level_render_settings(LevelDocument & document, const RenderSettings & values);
+    void                set_level_render_settings(LevelDocument & document, RenderSettings const & values);
 
-    std::string         encode_native_level(const NativeLevel & level);
+    std::string         encode_native_level(NativeLevel const & level);
     NativeLevel         decode_native_level(std::string_view source);
     NativeLevelMetadata inspect_native_level(std::string_view source);
 
     // Reusable compositions store the same entity graph without level settings.
-    std::string           encode_native_graph(const LevelDocument & document);
+    std::string           encode_native_graph(LevelDocument const & document);
     LevelDocument         decode_native_graph(std::string_view source);
     NativeGraphReferences inspect_native_graph_references(std::string_view source);
     } // namespace tajs::scene

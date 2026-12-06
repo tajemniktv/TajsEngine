@@ -15,12 +15,12 @@ namespace tajs::platform
             static constexpr UINT action_message = WM_APP + 71;
             explicit              UiAutomation(HWND window);
             ~UiAutomation();
-            UiAutomation(const UiAutomation &)             = delete;
-            UiAutomation & operator=(const UiAutomation &) = delete;
+            UiAutomation(UiAutomation const &)             = delete;
+            UiAutomation & operator=(UiAutomation const &) = delete;
 
             bool    requested() const;
             LRESULT object(WPARAM wparam, LPARAM lparam, ui::Tree & tree);
-            void    publish(const ui::Tree & tree);
+            void    publish(ui::Tree const & tree);
             void    perform_pending(ui::Tree & tree);
             void    detach();
 

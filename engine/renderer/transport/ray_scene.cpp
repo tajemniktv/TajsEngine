@@ -22,7 +22,7 @@ namespace tajs::renderer
                 unsigned{sizeof(RayGpuInstance)},
                 material_stride
                 };
-        constexpr const wchar_t * names[] = {
+        constexpr wchar_t const * names[] = {
                 L"Ray TLAS",
                 L"Ray geometry",
                 L"Ray mesh BLAS nodes",
@@ -31,7 +31,7 @@ namespace tajs::renderer
                 };
         } // namespace
 
-    RayScene::RayScene(Device & graphics, const graphics::DescriptorHeap & srvs) : graphics_(graphics),
+    RayScene::RayScene(Device & graphics, graphics::DescriptorHeap const & srvs) : graphics_(graphics),
                                                                                    srvs_(srvs)
         {
         for (unsigned index = 0U; index < resources_ . size(); ++index)
@@ -41,34 +41,34 @@ namespace tajs::renderer
         }
 
     RayScene::Publication RayScene::prepare(
-            std::span <const RayInstanceInput>           placements,
-            std::span <const InstanceData>               instances,
+            std::span <RayInstanceInput const>           placements,
+            std::span <InstanceData const>               instances,
             std::vector <graphics::StaticBufferUpload> & uploads,
             SceneUploadStats &                           stats
             )
         {
         Publication publication;
         publication . materials . reserve(instances . size() * material_stride);
-        for (const auto & instance : instances)
+        for (auto const & instance : instances)
             {
-            const auto bytes = std::as_bytes(std::span(&instance, 1U)) . subspan(material_offset);
+            auto const bytes = std::as_bytes(std::span(&instance, 1U)) . subspan(material_offset);
             publication . materials . insert(publication . materials . end(), bytes . begin(), bytes . end());
             }
 
-        const bool restore        = rebuild_buffers_;
+        bool const restore        = rebuild_buffers_;
         rebuild_buffers_          = true;
-        const auto update         = acceleration_ . set_instances(placements);
+        auto const update         = acceleration_ . set_instances(placements);
         stats . ray_blas_uploaded = update . blas_changed || restore;
         stats . ray_tlas_rebuilt  = update . tlas_rebuilt;
         stats . ray_tlas_refitted = update . tlas_refitted;
-        const bool changed[]      = {
+        bool const changed[]      = {
                 update . tlas_rebuilt || update . tlas_refitted || restore,
                 stats . ray_blas_uploaded,
                 stats . ray_blas_uploaded,
                 update . instances_changed || restore,
                 publication . materials != material_bytes_ || restore
                 };
-        const std::span <const std::byte> bytes[] = {
+        std::span <std::byte const> const bytes[] = {
                 std::as_bytes(acceleration_ . tlas_nodes()),
                 std::as_bytes(acceleration_ . triangles()),
                 std::as_bytes(acceleration_ . blas_nodes()),
@@ -89,7 +89,7 @@ namespace tajs::renderer
         return publication;
         }
 
-    void RayScene::retiring_resources(const Publication & publication, std::vector <ID3D12Resource *> & resources) const
+    void RayScene::retiring_resources(Publication const & publication, std::vector <ID3D12Resource *> & resources) const
         {
         for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
@@ -105,7 +105,7 @@ namespace tajs::renderer
         unsigned buffer = 0U;
         for (unsigned index = 0U; index < resources_ . size(); ++index)
             {
-            if (const auto count = publication . counts[index])
+            if (auto const count = publication . counts[index])
                 {
                 if (*count != 0U)
                     {

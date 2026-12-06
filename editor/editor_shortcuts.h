@@ -15,7 +15,7 @@ namespace tajs::editor
         std::wstring_view label;
         };
 
-    std::span <const ViewportShortcut> viewport_shortcuts();
+    std::span <ViewportShortcut const> viewport_shortcuts();
     std::vector <ACCEL>                editor_accelerators();
     std::wstring_view                  shortcut_label(Action action);
     } // namespace tajs::editor

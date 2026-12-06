@@ -15,7 +15,7 @@ namespace tajs::graphics
             std::uint64_t         size,
             D3D12_HEAP_TYPE       heap,
             D3D12_RESOURCE_STATES state,
-            const wchar_t *       name  = nullptr,
+            wchar_t const *       name  = nullptr,
             D3D12_RESOURCE_FLAGS  flags = D3D12_RESOURCE_FLAG_NONE
             );
     Microsoft::WRL::ComPtr <ID3D12Resource> create_texture_2d(
@@ -25,8 +25,8 @@ namespace tajs::graphics
             DXGI_FORMAT               format,
             D3D12_RESOURCE_FLAGS      flags,
             D3D12_RESOURCE_STATES     state,
-            const D3D12_CLEAR_VALUE * clear      = nullptr,
-            const wchar_t *           name       = nullptr,
+            D3D12_CLEAR_VALUE const * clear      = nullptr,
+            wchar_t const *           name       = nullptr,
             unsigned                  mip_levels = 1U
             );
     } // namespace tajs::graphics

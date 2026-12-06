@@ -13,7 +13,7 @@ namespace tajs::renderer
     class ViewHistory
         {
         public:
-            ViewHistory(graphics::Device & graphics, const graphics::DescriptorHeap & rtvs, const graphics::DescriptorHeap & srvs)
+            ViewHistory(graphics::Device & graphics, graphics::DescriptorHeap const & rtvs, graphics::DescriptorHeap const & srvs)
                 : graphics_(graphics),
                   rtvs_(rtvs),
                   srvs_(srvs) {}
@@ -22,26 +22,26 @@ namespace tajs::renderer
             void              invalidate_scene();
             void              scene_changed(bool reset_temporal);
             DirectX::XMMATRIX begin_temporal(
-                    const DirectX::XMMATRIX & view,
-                    const DirectX::XMMATRIX & projection,
-                    const scene::Camera &     camera,
-                    const FrameOptions &      options
+                    DirectX::XMMATRIX const & view,
+                    DirectX::XMMATRIX const & projection,
+                    scene::Camera const &     camera,
+                    FrameOptions const &      options
                     );
-            void begin_path(const DirectX::XMFLOAT4X4 & view_projection, const scene::Camera & camera, unsigned bounces);
+            void begin_path(DirectX::XMFLOAT4X4 const & view_projection, scene::Camera const & camera, unsigned bounces);
             void finish_frame(
-                    const DirectX::XMFLOAT4X4 & view_projection,
-                    const FrameOptions &        options,
+                    DirectX::XMFLOAT4X4 const & view_projection,
+                    FrameOptions const &        options,
                     bool                        accumulated,
                     bool                        temporal
                     );
             unsigned                    path_samples() const { return path_samples_; }
             bool                        temporal_pending() const { return temporal_settle_ != 0; }
             bool                        temporal_valid() const { return temporal_frames_ != 0; }
-            const DirectX::XMFLOAT4X4 & previous_view() const { return temporal_previous_view_; }
+            DirectX::XMFLOAT4X4 const & previous_view() const { return temporal_previous_view_; }
 
             void record_path(
                     ID3D12GraphicsCommandList & list,
-                    const DirectX::XMMATRIX &   inverse_view,
+                    DirectX::XMMATRIX const &   inverse_view,
                     ID3D12PipelineState &       pipeline
                     ) const;
             void             record_temporal(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const;
@@ -54,7 +54,7 @@ namespace tajs::renderer
             void ensure_temporal_history();
 
             graphics::Device &               graphics_;
-            const graphics::DescriptorHeap & rtvs_, &    srvs_;
+            graphics::DescriptorHeap const & rtvs_, &    srvs_;
             unsigned                         width_ = 0, height_ = 0;
 
             struct TemporalHistory

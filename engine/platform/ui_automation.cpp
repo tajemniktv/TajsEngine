@@ -32,9 +32,9 @@ namespace tajs::platform
             POINT                      origin{};
             double                     dpi_scale = 1.0;
 
-            const SemanticNode * find(std::string_view key) const
+            SemanticNode const * find(std::string_view key) const
                 {
-                const auto element = std::ranges::find(nodes, key, &SemanticNode::id);
+                auto const element = std::ranges::find(nodes, key, &SemanticNode::id);
                 return element == nodes . end() ? nullptr : &*element;
                 }
             };
@@ -90,7 +90,9 @@ namespace tajs::platform
         BSTR bstr(std::wstring_view value)
             {
             if (value . size() > std::numeric_limits <UINT>::max())
+                {
                 return nullptr;
+                }
             return SysAllocStringLen(value . data(), static_cast <UINT>(value . size()));
             }
 
@@ -104,16 +106,20 @@ namespace tajs::platform
                 }
             if (utf8 . size() > static_cast <std::size_t>(std::numeric_limits <int>::max()))
                 return E_INVALIDARG;
-            const auto bytes = static_cast <int>(utf8 . size());
-            const int length = MultiByteToWideChar(CP_UTF8, 0U, utf8 . data(), bytes, nullptr, 0);
+            auto const bytes = static_cast <int>(utf8 . size());
+            int const length = MultiByteToWideChar(CP_UTF8, 0U, utf8 . data(), bytes, nullptr, 0);
             if (length == 0)
+                {
                 return HRESULT_FROM_WIN32(GetLastError());
+                }
             auto * value = SysAllocStringLen(nullptr, static_cast <UINT>(length));
             if (!value)
+                {
                 return E_OUTOFMEMORY;
+                }
             if (MultiByteToWideChar(CP_UTF8, 0U, utf8 . data(), bytes, value, length) == 0)
                 {
-                const HRESULT error = HRESULT_FROM_WIN32(GetLastError());
+                HRESULT const error = HRESULT_FROM_WIN32(GetLastError());
                 SysFreeString(value);
                 return error;
                 }
@@ -140,21 +146,25 @@ namespace tajs::platform
 
         std::shared_ptr <const Snapshot> snapshot()
             {
-            const auto lock = std::scoped_lock(mutex);
+            auto const lock = std::scoped_lock(mutex);
             return tree;
             }
 
         HRESULT post(const std::string & id, Action action, std::wstring_view value = {}) noexcept try
             {
-            const auto   lock = std::scoped_lock(mutex);
-            const auto * node = tree -> find(id);
-            const auto   hwnd = window . load();
+            auto const   lock = std::scoped_lock(mutex);
+            auto const * node = tree -> find(id);
+            auto const   hwnd = window . load();
             if (hwnd == nullptr || node == nullptr)
                 return UIA_E_ELEMENTNOTAVAILABLE;
             if (!node -> enabled)
+                {
                 return UIA_E_ELEMENTNOTENABLED;
+                }
             if (!supports(*node, action))
+                {
                 return UIA_E_NOTSUPPORTED;
+                }
             pending . push_back({id, action, std::wstring(value)});
             if (PostMessageW(hwnd, UiAutomation::action_message, 0U, 0) == FALSE)
                 {
@@ -205,20 +215,34 @@ namespace tajs::platform
     HRESULT STDMETHODCALLTYPE QueryInterface(REFIID iid, void ** result) override
                     {
                     if (!result)
+                        {
                         return E_POINTER;
+                        }
                     *result = nullptr;
                     if (iid == __uuidof(IUnknown) || iid == __uuidof(IRawElementProviderSimple))
+                        {
                         *result = static_cast <IRawElementProviderSimple *>(this);
+                        }
                     else if (iid == __uuidof(IRawElementProviderFragment))
+                        {
                         *result = static_cast <IRawElementProviderFragment *>(this);
+                        }
                     else if (iid == __uuidof(IRawElementProviderFragmentRoot) && id_ . empty())
+                        {
                         *result = static_cast <IRawElementProviderFragmentRoot *>(this);
+                        }
                     else if (iid == __uuidof(IInvokeProvider))
+                        {
                         *result = static_cast <IInvokeProvider *>(this);
+                        }
                     else if (iid == __uuidof(IValueProvider))
+                        {
                         *result = static_cast <IValueProvider *>(this);
+                        }
                     else
+                        {
                         return E_NOINTERFACE;
+                        }
                     AddRef();
                     return S_OK;
                     }
@@ -227,7 +251,7 @@ namespace tajs::platform
 
     ULONG STDMETHODCALLTYPE Release() override
                     {
-                    const auto remaining = --references_;
+                    auto const remaining = --references_;
                     if (remaining == 0U)
                         delete this;
                     return remaining;
@@ -243,22 +267,30 @@ namespace tajs::platform
                     {
                     *result = nullptr;
                     if (!id_ . empty())
+                        {
                         return S_OK;
-                    const auto hwnd = state_ -> window . load();
+                        }
+                    auto const hwnd = state_ -> window . load();
                     return hwnd ? UiaHostProviderFromHwnd(hwnd, result) : UIA_E_ELEMENTNOTAVAILABLE;
                     }
 
     HRESULT STDMETHODCALLTYPE GetPatternProvider(PATTERNID pattern, IUnknown ** result) override
                     {
                     *result           = nullptr;
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     if (!node)
+                        {
                         return UIA_E_ELEMENTNOTAVAILABLE;
+                        }
                     if (pattern == UIA_InvokePatternId && supports(*node, Action::Activate))
+                        {
                         *result = static_cast <IInvokeProvider *>(this);
+                        }
                     if (pattern == UIA_ValuePatternId && supports(*node, Action::SetValue))
+                        {
                         *result = static_cast <IValueProvider *>(this);
+                        }
                     if (*result)
                         AddRef();
                     return S_OK;
@@ -267,11 +299,13 @@ namespace tajs::platform
     HRESULT STDMETHODCALLTYPE GetPropertyValue(PROPERTYID property, VARIANT * result) override
                     {
                     VariantInit(result);
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     if (!node)
+                        {
                         return UIA_E_ELEMENTNOTAVAILABLE;
-                    const auto boolean = [&](bool value)
+                        }
+                    auto const boolean = [&](bool value)
                         {
                         result -> vt      = VT_BOOL;
                         result -> boolVal = value ? VARIANT_TRUE : VARIANT_FALSE;
@@ -282,7 +316,9 @@ namespace tajs::platform
                             {
                             auto * name = bstr(node -> id . starts_with("title.") && !node -> value . empty() ? node -> value : node -> label);
                             if (!name)
+                                {
                                 return E_OUTOFMEMORY;
+                                }
                             result -> vt      = VT_BSTR;
                             result -> bstrVal = name;
                             return S_OK;
@@ -290,9 +326,11 @@ namespace tajs::platform
                         case UIA_AutomationIdPropertyId:
                             {
                             BSTR id = nullptr;
-                            const auto status = automation_id(node -> id, id);
+                            auto const status = automation_id(node -> id, id);
                             if (FAILED(status))
+                                {
                                 return status;
+                                }
                             result -> vt      = VT_BSTR;
                             result -> bstrVal = id;
                             return S_OK;
@@ -326,11 +364,13 @@ namespace tajs::platform
     HRESULT STDMETHODCALLTYPE Navigate(NavigateDirection direction, IRawElementProviderFragment ** result) override
                     {
                     *result           = nullptr;
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     if (!node)
+                        {
                         return UIA_E_ELEMENTNOTAVAILABLE;
-                    const SemanticNode * target = nullptr;
+                        }
+                    SemanticNode const * target = nullptr;
                     if (direction == NavigateDirection_Parent && !id_ . empty())
                         {
                         target = tree -> find(node -> parent_id);
@@ -340,20 +380,26 @@ namespace tajs::platform
                         for (const auto & child : tree -> nodes)
                             {
                             if (child . parent_id != node -> id)
+                                {
                                 continue;
+                                }
                             target = &child;
                             if (direction == NavigateDirection_FirstChild)
+                                {
                                 break;
+                                }
                             }
                         }
                     else if (!id_ . empty())
                         {
-                        const SemanticNode * previous = nullptr;
+                        SemanticNode const * previous = nullptr;
                         bool                 seen     = false;
                         for (const auto & sibling : tree -> nodes)
                             {
                             if (sibling . parent_id != node -> parent_id)
+                                {
                                 continue;
+                                }
                             if (sibling . id == node -> id)
                                 {
                                 if (direction == NavigateDirection_PreviousSibling)
@@ -372,7 +418,9 @@ namespace tajs::platform
                             }
                         }
                     if (target)
+                        {
                         return fragment(*tree, *target, result);
+                        }
                     return S_OK;
                     }
 
@@ -380,7 +428,9 @@ namespace tajs::platform
                     {
                     *result = nullptr;
                     if (id_ . empty())
+                        {
                         return S_OK;
+                        }
                     std::uint64_t id = 14695981039346656037ULL;
                     for (char ch : id_)
                         id = (id ^ static_cast <unsigned char>(ch)) * 1099511628211ULL;
@@ -392,7 +442,9 @@ namespace tajs::platform
                     std::unique_ptr <SAFEARRAY, decltype(&SafeArrayDestroy)> array(
                         SafeArrayCreateVector(VT_I4, 0, static_cast <ULONG>(values . size())), SafeArrayDestroy);
                     if (!array)
+                        {
                         return E_OUTOFMEMORY;
+                        }
                     for (std::size_t i = 0; i < values . size(); ++i)
                         {
                         auto index = static_cast <LONG>(i);
@@ -406,12 +458,14 @@ namespace tajs::platform
 
     HRESULT STDMETHODCALLTYPE get_BoundingRectangle(UiaRect * result) override
                     {
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     if (!node)
+                        {
                         return UIA_E_ELEMENTNOTAVAILABLE;
-                    const auto b = node -> bounds;
-                    const auto s = tree -> dpi_scale;
+                        }
+                    auto const b = node -> bounds;
+                    auto const s = tree -> dpi_scale;
                     *result      = {
                             static_cast <double>(tree -> origin . x) + b . x * s,
                             static_cast <double>(tree -> origin . y) + b . y * s,
@@ -437,9 +491,9 @@ namespace tajs::platform
     HRESULT STDMETHODCALLTYPE ElementProviderFromPoint(double x, double y, IRawElementProviderFragment ** result) override
                     {
                     *result            = nullptr;
-                    const auto tree    = state_ -> snapshot();
-                    const auto local_x = (x - static_cast <double>(tree -> origin . x)) / tree -> dpi_scale;
-                    const auto local_y = (y - static_cast <double>(tree -> origin . y)) / tree -> dpi_scale;
+                    auto const tree    = state_ -> snapshot();
+                    auto const local_x = (x - static_cast <double>(tree -> origin . x)) / tree -> dpi_scale;
+                    auto const local_y = (y - static_cast <double>(tree -> origin . y)) / tree -> dpi_scale;
                     constexpr auto coordinate_limit = static_cast <double>(std::numeric_limits <float>::max());
                     if (!(std::abs(local_x) <= coordinate_limit && std::abs(local_y) <= coordinate_limit))
                         return S_OK;
@@ -455,10 +509,12 @@ namespace tajs::platform
     HRESULT STDMETHODCALLTYPE GetFocus(IRawElementProviderFragment ** result) override
                     {
                     *result          = nullptr;
-                    const auto tree  = state_ -> snapshot();
-                    const auto focus = std::ranges::find(tree -> nodes, true, &SemanticNode::focused);
+                    auto const tree  = state_ -> snapshot();
+                    auto const focus = std::ranges::find(tree -> nodes, true, &SemanticNode::focused);
                     if (focus != tree -> nodes . end())
+                        {
                         return fragment(*tree, *focus, result);
+                        }
                     return S_OK;
                     }
 
@@ -471,18 +527,20 @@ namespace tajs::platform
 
     HRESULT STDMETHODCALLTYPE get_Value(BSTR * result) override
                     {
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     *result           = node ? bstr(node -> value) : nullptr;
                     return !node ? UIA_E_ELEMENTNOTAVAILABLE : *result ? S_OK : E_OUTOFMEMORY;
                     }
 
     HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL * result) override
                     {
-                    const auto   tree = state_ -> snapshot();
-                    const auto * node = element(*tree);
+                    auto const   tree = state_ -> snapshot();
+                    auto const * node = element(*tree);
                     if (!node)
+                        {
                         return UIA_E_ELEMENTNOTAVAILABLE;
+                        }
                     *result = !supports(*node, Action::SetValue);
                     return S_OK;
                     }
@@ -491,10 +549,12 @@ namespace tajs::platform
                 Provider(const std::shared_ptr <UiAutomation::State> & state, std::string_view id)
                     : state_(state), id_(id) {}
 
-                const SemanticNode * element(const Snapshot & tree) const
+                SemanticNode const * element(const Snapshot & tree) const
                     {
                     if (!state_ -> window || tree . nodes . empty())
+                        {
                         return nullptr;
+                        }
                     return id_ . empty() ? &tree . nodes . front() : tree . find(id_);
                     }
 
@@ -518,7 +578,9 @@ namespace tajs::platform
     LRESULT UiAutomation::object(WPARAM wparam, LPARAM lparam, ui::Tree & tree)
         {
         if (static_cast <LONG>(lparam) != UiaRootObjectId)
+            {
             return 0;
+            }
         state_ -> requested = true;
         publish(tree);
         ComPtr <Provider> provider;
@@ -531,22 +593,24 @@ namespace tajs::platform
         {
         auto next       = std::make_shared <Snapshot>();
         next -> nodes   = tree . semantics();
-        const auto hwnd = state_ -> window . load();
+        auto const hwnd = state_ -> window . load();
         if (hwnd == nullptr || ClientToScreen(hwnd, &next -> origin) == FALSE)
             return;
-        const auto dpi = GetDpiForWindow(hwnd);
+        auto const dpi = GetDpiForWindow(hwnd);
         if (dpi == 0U)
-            return;
-        next -> dpi_scale = static_cast <double>(dpi) / static_cast <double>(USER_DEFAULT_SCREEN_DPI);
-        const auto focused = [](const Snapshot & snapshot) -> std::string
             {
-            const auto match = std::ranges::find(snapshot . nodes, true, &SemanticNode::focused);
+            return;
+            }
+        next -> dpi_scale = static_cast <double>(dpi) / static_cast <double>(USER_DEFAULT_SCREEN_DPI);
+        auto const focused = [](const Snapshot & snapshot) -> std::string
+            {
+            auto const match = std::ranges::find(snapshot . nodes, true, &SemanticNode::focused);
             return match != snapshot . nodes . end() ? match -> id : std::string{};
             };
-        const auto focus   = focused(*next);
-        const bool changed = focus != focused(*state_ -> snapshot());
+        auto const focus   = focused(*next);
+        bool const changed = focus != focused(*state_ -> snapshot());
         {
-            const auto lock = std::scoped_lock(state_ -> mutex);
+            auto const lock = std::scoped_lock(state_ -> mutex);
             state_ -> tree  = std::move(next);
         }
         if (changed && !focus . empty() && UiaClientsAreListening() != FALSE)
@@ -565,18 +629,20 @@ namespace tajs::platform
         {
         std::vector <State::Pending> pending;
         {
-            const auto lock = std::scoped_lock(state_ -> mutex);
+            auto const lock = std::scoped_lock(state_ -> mutex);
             pending . swap(state_ -> pending);
         }
         for (const auto & command : pending)
+            {
             tree . perform(command . id, command . action, command . value);
+            }
         }
 
     void UiAutomation::detach()
         {
         HWND window = nullptr;
         {
-            const auto lock = std::scoped_lock(state_ -> mutex);
+            auto const lock = std::scoped_lock(state_ -> mutex);
             window          = state_ -> window . exchange(nullptr);
             state_ -> pending . clear();
         }

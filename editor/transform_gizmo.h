@@ -42,48 +42,48 @@ namespace tajs::editor
         };
 
     std::optional <TransformGizmo> make_transform_gizmo(
-            const scene::Camera & camera,
+            scene::Camera const & camera,
             DirectX::FXMMATRIX    world,
             DirectX::XMFLOAT2     viewport,
             TransformTool         tool,
             bool                  use_local_axes
             );
     std::optional <AxisDrag> begin_axis_drag(
-            const TransformGizmo & gizmo,
-            const scene::Camera &  camera,
+            TransformGizmo const & gizmo,
+            scene::Camera const &  camera,
             DirectX::XMFLOAT2      pixel,
             DirectX::XMFLOAT2      viewport
             );
     std::optional <float> axis_drag_distance(
-            const AxisDrag &      constraint,
+            AxisDrag const &      constraint,
             DirectX::XMFLOAT3     origin,
-            const scene::Camera & camera,
+            scene::Camera const & camera,
             DirectX::XMFLOAT2     pixel,
             DirectX::XMFLOAT2     viewport
             );
     std::optional <RotationDrag> begin_rotation_drag(
-            const TransformGizmo & gizmo,
-            const scene::Camera &  camera,
+            TransformGizmo const & gizmo,
+            scene::Camera const &  camera,
             DirectX::XMFLOAT2      pixel,
             DirectX::XMFLOAT2      viewport
             );
     std::optional <float> rotation_drag_angle(
-            const RotationDrag &  constraint,
+            RotationDrag const &  constraint,
             DirectX::XMFLOAT3     origin,
-            const scene::Camera & camera,
+            scene::Camera const & camera,
             DirectX::XMFLOAT2     pixel,
             DirectX::XMFLOAT2     viewport
             );
-    bool hit_gizmo_center(const TransformGizmo & gizmo, DirectX::XMFLOAT2 pixel);
+    bool hit_gizmo_center(TransformGizmo const & gizmo, DirectX::XMFLOAT2 pixel);
     void draw_transform_gizmo(
-            const TransformGizmo &                    gizmo,
+            TransformGizmo const &                    gizmo,
             DirectX::XMFLOAT2                         viewport,
             TransformTool                             tool,
             std::optional <unsigned>                  active_axis,
             std::vector <renderer::OverlayTriangle> & triangles
             );
     void draw_view_orientation(
-            const scene::Camera &                     camera,
+            scene::Camera const &                     camera,
             DirectX::XMFLOAT2                         viewport,
             std::vector <renderer::OverlayTriangle> & triangles
             );

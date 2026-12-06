@@ -32,5 +32,5 @@ namespace tajs::assets
         };
 
     // Merge bit-identical vertices, preserving seams, tangent frames, and triangle order.
-    std::shared_ptr <const MeshAsset> weld_mesh_vertices(const MeshAsset & source);
+    std::shared_ptr <MeshAsset const> weld_mesh_vertices(MeshAsset const & source);
     } // namespace tajs::assets

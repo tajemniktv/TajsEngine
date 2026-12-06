@@ -16,11 +16,11 @@ namespace tajs::graphics
         using Microsoft::WRL::ComPtr;
         constexpr unsigned breadcrumb_history_capacity = 65'536U;
 
-        std::string label(const wchar_t * wide, const char * narrow = nullptr)
+        std::string label(wchar_t const * wide, char const * narrow = nullptr)
             {
             if (wide != nullptr && *wide != L'\0')
                 {
-                const int bytes = WideCharToMultiByte(CP_UTF8, 0U, wide, -1, nullptr, 0, nullptr, nullptr);
+                int const bytes = WideCharToMultiByte(CP_UTF8, 0U, wide, -1, nullptr, 0, nullptr, nullptr);
                 if (bytes > 0)
                     {
                     std::string result(static_cast <std::size_t>(bytes), '\0');
@@ -34,7 +34,7 @@ namespace tajs::graphics
             return narrow != nullptr && *narrow != '\0' ? narrow : "unnamed";
             }
 
-        template <typename Node> void append_breadcrumbs(std::string & report, const Node * head)
+        template <typename Node> void append_breadcrumbs(std::string & report, Node const * head)
             {
             if (head == nullptr)
                 {
@@ -52,32 +52,32 @@ namespace tajs::graphics
                     report += std::format(" {} recorded operations.", head -> BreadcrumbCount);
                     continue;
                     }
-                const auto completed = std::min(*head -> pLastBreadcrumbValue, head -> BreadcrumbCount);
+                auto const completed = std::min(*head -> pLastBreadcrumbValue, head -> BreadcrumbCount);
                 report               += std::format(" {}/{} operations completed.", completed, head -> BreadcrumbCount);
                 if (head -> pCommandHistory != nullptr)
                     {
                     // DRED only retains the most recent operations when the history ring wraps.
-                    const auto first = head -> BreadcrumbCount - std::min(head -> BreadcrumbCount, breadcrumb_history_capacity);
+                    auto const first = head -> BreadcrumbCount - std::min(head -> BreadcrumbCount, breadcrumb_history_capacity);
                     if (completed > first)
                         {
-                        const auto operation = head -> pCommandHistory[(completed - 1U) % breadcrumb_history_capacity];
+                        auto const operation = head -> pCommandHistory[(completed - 1U) % breadcrumb_history_capacity];
                         report               += std::format(" Last completed operation ID: {}.", static_cast <unsigned>(operation));
                         }
                     if (completed >= first && completed < head -> BreadcrumbCount)
                         {
-                        const auto operation = head -> pCommandHistory[completed % breadcrumb_history_capacity];
+                        auto const operation = head -> pCommandHistory[completed % breadcrumb_history_capacity];
                         report               += std::format(" Next recorded operation ID: {}.", static_cast <unsigned>(operation));
                         }
                     }
                 if constexpr (requires { head -> pBreadcrumbContexts; })
                     {
-                    const D3D12_DRED_BREADCRUMB_CONTEXT * latest = nullptr;
+                    D3D12_DRED_BREADCRUMB_CONTEXT const * latest = nullptr;
                 if (head -> pBreadcrumbContexts != nullptr)
                         {
                         for (unsigned context = 0U; context < std::min(head -> BreadcrumbContextsCount, breadcrumb_history_capacity); ++
                              context)
                             {
-                            const auto & entry = head -> pBreadcrumbContexts[context];
+                            auto const & entry = head -> pBreadcrumbContexts[context];
                         if (entry . BreadcrumbIndex <= completed && (latest == nullptr || latest -> BreadcrumbIndex <= entry . BreadcrumbIndex))
                                 {
                                 latest = &entry;
@@ -92,7 +92,7 @@ namespace tajs::graphics
                 }
             }
 
-        template <typename Node> void append_allocations(std::string & report, const Node * head, const char * lifetime)
+        template <typename Node> void append_allocations(std::string & report, Node const * head, char const * lifetime)
             {
             for (unsigned i = 0U; head != nullptr && i < 8U; ++i, head = head -> pNext)
                 {
@@ -108,9 +108,9 @@ namespace tajs::graphics
         template <typename Breadcrumbs, typename PageFault> void append_details(
                 std::string &       report,
                 HRESULT             breadcrumb_status,
-                const Breadcrumbs & breadcrumbs,
+                Breadcrumbs const & breadcrumbs,
                 HRESULT             fault_status,
-                const PageFault &   fault
+                PageFault const &   fault
                 )
             {
             if (SUCCEEDED(breadcrumb_status))
@@ -153,9 +153,9 @@ namespace tajs::graphics
             }
         }
 
-    void check_device_removed(ID3D12Device & device, const char * operation)
+    void check_device_removed(ID3D12Device & device, char const * operation)
         {
-        const auto reason = device . GetDeviceRemovedReason();
+        auto const reason = device . GetDeviceRemovedReason();
         if (SUCCEEDED(reason))
             {
             return;
@@ -166,8 +166,8 @@ namespace tajs::graphics
             {
             D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT1 breadcrumbs{};
             D3D12_DRED_PAGE_FAULT_OUTPUT1       fault{};
-            const auto                          breadcrumb_status = modern -> GetAutoBreadcrumbsOutput1(&breadcrumbs);
-            const auto                          fault_status      = modern -> GetPageFaultAllocationOutput1(&fault);
+            auto const                          breadcrumb_status = modern -> GetAutoBreadcrumbsOutput1(&breadcrumbs);
+            auto const                          fault_status      = modern -> GetPageFaultAllocationOutput1(&fault);
             append_details(report, breadcrumb_status, breadcrumbs, fault_status, fault);
             }
         else
@@ -177,8 +177,8 @@ namespace tajs::graphics
                 {
                 D3D12_DRED_AUTO_BREADCRUMBS_OUTPUT breadcrumbs{};
                 D3D12_DRED_PAGE_FAULT_OUTPUT       fault{};
-                const auto                         breadcrumb_status = basic -> GetAutoBreadcrumbsOutput(&breadcrumbs);
-                const auto                         fault_status      = basic -> GetPageFaultAllocationOutput(&fault);
+                auto const                         breadcrumb_status = basic -> GetAutoBreadcrumbsOutput(&breadcrumbs);
+                auto const                         fault_status      = basic -> GetPageFaultAllocationOutput(&fault);
                 append_details(report, breadcrumb_status, breadcrumbs, fault_status, fault);
                 }
             else

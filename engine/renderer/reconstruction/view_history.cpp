@@ -18,7 +18,7 @@ namespace tajs::renderer
         using graphics::Device;
         using Microsoft::WRL::ComPtr;
 
-        bool same_view(const XMFLOAT4X4 & left, const XMFLOAT4X4 & right)
+        bool same_view(XMFLOAT4X4 const & left, XMFLOAT4X4 const & right)
             {
             static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
             return std::ranges::equal(std::as_bytes(std::span(&left, 1)), std::as_bytes(std::span(&right, 1)));
@@ -26,7 +26,7 @@ namespace tajs::renderer
 
         float radical_inverse(unsigned value, unsigned base)
             {
-            const auto inverse  = 1.0F / static_cast <float>(base);
+            auto const inverse  = 1.0F / static_cast <float>(base);
             float      position = inverse;
             float      result   = 0.0F;
             while (value != 0U)
@@ -85,10 +85,10 @@ namespace tajs::renderer
         }
 
     XMMATRIX ViewHistory::begin_temporal(
-            const XMMATRIX &      view,
-            const XMMATRIX &      projection,
-            const scene::Camera & camera,
-            const FrameOptions &  options
+            XMMATRIX const &      view,
+            XMMATRIX const &      projection,
+            scene::Camera const & camera,
+            FrameOptions const &  options
             )
         {
         ensure_temporal_history();
@@ -106,7 +106,7 @@ namespace tajs::renderer
             temporal_settle_ = temporal_phases;
             temporal_camera_ = stable_view;
             }
-        const auto phase = temporal_frames_ % temporal_phases + 1U;
+        auto const phase = temporal_frames_ % temporal_phases + 1U;
         XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, projection);
         matrix . _31 += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast <float>(width_);
@@ -114,7 +114,7 @@ namespace tajs::renderer
         return XMLoadFloat4x4(&matrix);
         }
 
-    void ViewHistory::begin_path(const XMFLOAT4X4 & view_projection, const scene::Camera & camera, unsigned bounces)
+    void ViewHistory::begin_path(XMFLOAT4X4 const & view_projection, scene::Camera const & camera, unsigned bounces)
         {
         ensure_path_history();
         if (path_bounces_ != bounces || path_near_ != camera . near_distance_m || path_far_ != camera . far_distance_m ||
@@ -129,8 +129,8 @@ namespace tajs::renderer
         }
 
     void ViewHistory::finish_frame(
-            const XMFLOAT4X4 &   view_projection,
-            const FrameOptions & options,
+            XMFLOAT4X4 const &   view_projection,
+            FrameOptions const & options,
             bool                 accumulated,
             bool                 temporal
             )
@@ -158,7 +158,7 @@ namespace tajs::renderer
         {
         if (path)
             {
-            const auto sample = accumulate || path_samples_ == 0U ? path_samples_ : path_samples_ - 1U;
+            auto const sample = accumulate || path_samples_ == 0U ? path_samples_ : path_samples_ - 1U;
             return path_color_srv + sample % 2U;
             }
         return temporal_color_srv + temporal_frames_ % 2U;
@@ -181,7 +181,7 @@ namespace tajs::renderer
             return;
             }
         auto &                                  device = graphics_ . native();
-        const auto                              clear  = color_clear(reference_format, empty_background);
+        auto const                              clear  = color_clear(reference_format, empty_background);
         std::array <ComPtr <ID3D12Resource>, 2U> histories;
         for (unsigned index = 0U; index < histories . size(); ++index)
             {
@@ -201,9 +201,9 @@ namespace tajs::renderer
         path_history_ = std::move(histories);
         }
 
-    void ViewHistory::record_path(ID3D12GraphicsCommandList & list, const XMMATRIX & inverse_view, ID3D12PipelineState & pipeline) const
+    void ViewHistory::record_path(ID3D12GraphicsCommandList & list, XMMATRIX const & inverse_view, ID3D12PipelineState & pipeline) const
         {
-        const unsigned next   = path_samples_ % 2U;
+        unsigned const next   = path_samples_ % 2U;
         auto &         target = *path_history_[next] . Get();
         list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(path_color_srv + 1U - next));
         list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
@@ -212,7 +212,7 @@ namespace tajs::renderer
         XMStoreFloat4x4(&matrix, inverse_view);
         list . SetGraphicsRoot32BitConstants(2U, pass_constant_count, &matrix, 0U);
         Device::transition(list, target, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_RENDER_TARGET);
-        const auto rtv = rtvs_ . cpu(path_target_rtv + next);
+        auto const rtv = rtvs_ . cpu(path_target_rtv + next);
         list . OMSetRenderTargets(1U, &rtv, FALSE, nullptr);
         viewport(list, width_, height_);
         list . SetPipelineState(&pipeline);
@@ -263,8 +263,8 @@ namespace tajs::renderer
 
     void ViewHistory::record_temporal(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const
         {
-        const unsigned next   = temporal_frames_ % 2U;
-        const auto &   target = temporal_history_[next];
+        unsigned const next   = temporal_frames_ % 2U;
+        auto const &   target = temporal_history_[next];
         list . SetGraphicsRootDescriptorTable(1U, srvs_ . gpu(static_cast <unsigned>(Output::Lighting)));
         list . SetGraphicsRootDescriptorTable(3U, srvs_ . gpu(static_cast <unsigned>(Output::Depth)));
         list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(temporal_color_srv + 1U - next));
@@ -273,7 +273,7 @@ namespace tajs::renderer
         constexpr auto sampled       = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         Device::transition(list, *target . color . Get(), sampled, render_target);
         Device::transition(list, *target . surface . Get(), sampled, render_target);
-        const D3D12_CPU_DESCRIPTOR_HANDLE views[] = {
+        D3D12_CPU_DESCRIPTOR_HANDLE const views[] = {
                 rtvs_ . cpu(temporal_target_rtv + next * 2U),
                 rtvs_ . cpu(temporal_target_rtv + next * 2U + 1U)
                 };

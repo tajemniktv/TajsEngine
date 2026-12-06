@@ -11,7 +11,7 @@ namespace tajs::platform
     {
     namespace
         {
-        void check(HRESULT result, const char * message)
+        void check(HRESULT result, char const * message)
             {
             if (FAILED(result))
                 {
@@ -24,19 +24,19 @@ namespace tajs::platform
             public:
                 ComApartment() { check(CoInitializeEx(nullptr, COINIT_APARTMENTTHREADED), "Could not initialize COM for PNG export."); }
                 ~ComApartment() { CoUninitialize(); }
-                ComApartment(const ComApartment &)             = delete;
-                ComApartment & operator=(const ComApartment &) = delete;
+                ComApartment(ComApartment const &)             = delete;
+                ComApartment & operator=(ComApartment const &) = delete;
             };
         } // namespace
 
     void write_png(
-            const std::filesystem::path & path,
+            std::filesystem::path const & path,
             unsigned                      width,
             unsigned                      height,
             std::vector <std::uint8_t>    rgba
             )
         {
-        const ComApartment apartment;
+        ComApartment const apartment;
         using Microsoft::WRL::ComPtr;
         ComPtr <IWICImagingFactory> factory;
         check(

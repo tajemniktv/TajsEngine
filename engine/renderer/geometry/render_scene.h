@@ -24,12 +24,12 @@ namespace tajs::renderer
         public:
             RenderScene(
                     graphics::Device &               graphics,
-                    const std::filesystem::path &    assets,
-                    const graphics::DescriptorHeap & srvs,
+                    std::filesystem::path const &    assets,
+                    graphics::DescriptorHeap const & srvs,
                     unsigned                         material_capacity
                     );
             ScenePublication                    publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem & shadows);
-            void                                cull(ID3D12GraphicsCommandList & list, const DirectX::XMFLOAT4X4 & view_projection);
+            void                                cull(ID3D12GraphicsCommandList & list, DirectX::XMFLOAT4X4 const & view_projection);
             // Prepare after the command slot's fence has completed.
             D3D12_GPU_VIRTUAL_ADDRESS           surface_instances(unsigned frame_slot);
             void                                finish_surface_frame();
@@ -39,18 +39,18 @@ namespace tajs::renderer
             bool                                has_instances() const { return instance_buffer_ != nullptr; }
             bool                                has_ray_geometry() const { return rays_ . has_geometry(); }
             bool                                ray_ready() const { return rays_ . ready(); }
-            const scene::Bounds &               bounds() const { return world_bounds_; }
+            scene::Bounds const &               bounds() const { return world_bounds_; }
             bool                                has_environment() const { return environment_texture_ . resource != nullptr; }
-            const scene::EvaluatedEnvironment & environment() const { return environment_; }
+            scene::EvaluatedEnvironment const & environment() const { return environment_; }
 
-            const graphics::SampledTexture * sampled_image(const assets::ImageAsset & image) const
+            graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const
                 {
                 return material_textures_ . sampled_image(image);
                 }
 
         private:
             graphics::Device &                      graphics_;
-            const graphics::DescriptorHeap &        srvs_;
+            graphics::DescriptorHeap const &        srvs_;
             MaterialTextures                        material_textures_;
             FrustumCulling                          culling_;
             graphics::SampledTexture                environment_texture_;
@@ -62,7 +62,7 @@ namespace tajs::renderer
 
             struct ResidentMesh
                 {
-                std::shared_ptr <const RayBlas>         blas;
+                std::shared_ptr <RayBlas const>         blas;
                 Microsoft::WRL::ComPtr <ID3D12Resource> vertices, indices;
                 D3D12_VERTEX_BUFFER_VIEW                vertex_view{};
                 D3D12_INDEX_BUFFER_VIEW                 index_view{};
@@ -72,8 +72,8 @@ namespace tajs::renderer
                     Microsoft::WRL::ComPtr <ID3D12Resource> vertices,
                     Microsoft::WRL::ComPtr <ID3D12Resource> indices
                     );
-            void draw_batches(ID3D12GraphicsCommandList & list, std::span <const CullingBatch> batches, bool use_culling) const;
-            std::unordered_map <const assets::MeshAsset *, ResidentMesh> meshes_;
+            void draw_batches(ID3D12GraphicsCommandList & list, std::span <CullingBatch const> batches, bool use_culling) const;
+            std::unordered_map <assets::MeshAsset const *, ResidentMesh> meshes_;
             Microsoft::WRL::ComPtr <ID3D12Resource> instance_buffer_;
             std::vector <SceneInstance> instances_;
             std::vector <InstanceData> instance_data_;
@@ -82,7 +82,7 @@ namespace tajs::renderer
 
             struct PreviousSurface
                 {
-                std::shared_ptr <const assets::MeshAsset> mesh;
+                std::shared_ptr <assets::MeshAsset const> mesh;
                 DirectX::XMFLOAT4X4                       transform;
                 };
 
@@ -90,7 +90,7 @@ namespace tajs::renderer
                 {
                 scene::EntityId entity;
                 unsigned        primitive;
-                bool            operator==(const SurfaceKey &) const = default;
+                bool            operator==(SurfaceKey const &) const = default;
                 };
 
             struct SurfaceKeyHash

@@ -33,11 +33,11 @@ namespace tajs::editor
         public:
             using Clock = std::chrono::steady_clock;
 
-            explicit                  UiScript(const std::filesystem::path & path, std::ostream & output = std::cout);
+            explicit                  UiScript(std::filesystem::path const & path, std::ostream & output = std::cout);
             bool                      done() const { return position_ == commands_ . size(); }
             bool                      waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
             std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
-            bool                      step(ui::Tree & tree, const UiScriptState & state, Clock::time_point now = Clock::now());
+            bool                      step(ui::Tree & tree, UiScriptState const & state, Clock::time_point now = Clock::now());
 
         private:
             enum class Operation { Snapshot, Perform, Assert, AssertMissing, Remember, AssertState, Wait };
@@ -50,11 +50,11 @@ namespace tajs::editor
                 };
 
             [[noreturn]] void fail(std::size_t line, std::string_view message) const;
-            void              execute(const Command & command, ui::Tree & tree, const UiScriptState & state, Clock::time_point now);
+            void              execute(Command const & command, ui::Tree & tree, UiScriptState const & state, Clock::time_point now);
             void              report(
                     std::string_view      operation,
-                    const Command &       command,
-                    const UiScriptState & state,
+                    Command const &       command,
+                    UiScriptState const & state,
                     std::string_view      extra = {}
                     ) const;
 

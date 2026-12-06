@@ -25,9 +25,9 @@ namespace tajs::editor
             void append(
                     graphics::Device &               device,
                     ID3D12GraphicsCommandList &      list,
-                    const ui::DrawList &             draw,
-                    const assets::AssetDatabase &    database,
-                    const Workspace &                workspace,
+                    ui::DrawList const &             draw,
+                    assets::AssetDatabase const &    database,
+                    Workspace const &                workspace,
                     std::vector <ui::ImageBinding> & images
                     );
 

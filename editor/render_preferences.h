@@ -27,7 +27,7 @@ namespace tajs::editor
         DockPanel left_dock_tab      = DockPanel::Outliner;
         DockPanel right_dock_tab     = DockPanel::Details;
 
-        bool operator==(const WorkspacePreferences &) const = default;
+        bool operator==(WorkspacePreferences const &) const = default;
         };
 
     struct EditorPreferences
@@ -45,20 +45,20 @@ namespace tajs::editor
 
     struct EditorSetting : core::SettingDefinition
         {
-        core::SettingValue (* get)(const EditorPreferences & preferences);
-        void (*               set)(EditorPreferences & preferences, const core::SettingValue & value);
+        core::SettingValue (* get)(EditorPreferences const & preferences);
+        void (*               set)(EditorPreferences & preferences, core::SettingValue const & value);
         // A presentation key identifies settings exposed in the Editor Preferences dialog.
         std::string_view      presentation_key{};
         };
 
-    std::span <const EditorSetting> editor_setting_schema();
+    std::span <EditorSetting const> editor_setting_schema();
     void                            edit_editor_setting(
             EditorPreferences &              preferences,
-            const EditorSetting &            setting,
+            EditorSetting const &            setting,
             std::optional <std::string_view> value
             );
     std::filesystem::path editor_preferences_path();
-    EditorPreferences     load_editor_preferences(const std::filesystem::path & path);
+    EditorPreferences     load_editor_preferences(std::filesystem::path const & path);
     EditorPreferences     load_or_migrate_editor_preferences();
-    void                  save_editor_preferences(const std::filesystem::path & path, const EditorPreferences & preferences);
+    void                  save_editor_preferences(std::filesystem::path const & path, EditorPreferences const & preferences);
     } // namespace tajs::editor

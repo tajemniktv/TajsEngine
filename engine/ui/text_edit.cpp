@@ -21,14 +21,16 @@ namespace tajs::ui
     void TextEdit::checkpoint()
         {
         if (undo_ . size() == 64ULL)
+            {
             undo_ . erase(undo_ . begin());
+            }
         undo_ . push_back({text, caret, anchor});
         redo_ . clear();
         }
 
     void TextEdit::replace(std::wstring_view value)
         {
-        const auto start = first();
+        auto const start = first();
         text . replace(start, last() - start, value);
         anchor = caret = start + value . size();
         }
@@ -38,7 +40,9 @@ namespace tajs::ui
         auto & from = forward ? redo_ : undo_;
         auto & to   = forward ? undo_ : redo_;
         if (from . empty())
+            {
             return false;
+            }
         to . push_back({text, caret, anchor});
         auto previous = std::move(from . back());
         from . pop_back();
@@ -52,7 +56,9 @@ namespace tajs::ui
         {
         auto shown = text;
         if (!composition . empty())
+            {
             shown . replace(first(), last() - first(), composition);
+            }
         return shown;
         }
 
@@ -64,13 +70,19 @@ namespace tajs::ui
     void TextEdit::reveal(Rect interior)
         {
         if (interior . empty())
+            {
             return;
+            }
         TextLine   line(display(), interior . height);
-        const auto x = line . caret(display_caret()) . x;
+        auto const x = line . caret(display_caret()) . x;
         if (x < scroll)
+            {
             scroll = x;
+            }
         if (x > scroll + interior . width - 2.0F)
+            {
             scroll = x - interior . width + 2.0F;
+            }
         scroll = std::clamp(scroll, 0.f, std::max(0.f, line . width() - interior . width + 2.0F));
         }
 
@@ -81,12 +93,12 @@ namespace tajs::ui
 
     Rect TextEdit::paint(DrawList & out, Rect interior, Color color, Color highlight, Color cursor) const
         {
-        const auto     shown = display();
-        const TextLine line(shown, interior . height);
+        auto const     shown = display();
+        TextLine const line(shown, interior . height);
         out . push_clip(interior);
         if (composition . empty())
             {
-            for (const auto box : line . selection(first(), last()))
+            for (auto const box : line . selection(first(), last()))
                 {
                 out . rectangle(place(box, interior, scroll), highlight, 2.0F);
                 }
@@ -94,7 +106,7 @@ namespace tajs::ui
         out . text({interior . x - scroll, interior . y, 65536.0F, interior . height}, shown, 13.0F, color);
         if (!composition . empty())
             {
-            for (const auto box : line . selection(first(), first() + composition . size()))
+            for (auto const box : line . selection(first(), first() + composition . size()))
                 {
                 auto underline     = place(box, interior, scroll);
                 underline . y      += underline . height - 1.0F;
@@ -102,9 +114,11 @@ namespace tajs::ui
                 out . rectangle(underline, cursor);
                 }
             }
-        const auto result = place(line . caret(display_caret()), interior, scroll);
+        auto const result = place(line . caret(display_caret()), interior, scroll);
         if (caret == anchor || !composition . empty())
+            {
             out . rectangle(result, cursor);
+            }
         out . pop_clip();
         return result;
         }

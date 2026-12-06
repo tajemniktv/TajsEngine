@@ -12,7 +12,7 @@ namespace tajs::platform
         {
         int  cpu = -1;
         int  gpu = -1;
-        bool operator==(const SystemLoad &) const = default;
+        bool operator==(SystemLoad const &) const = default;
         };
 
     class SystemUtilization

@@ -10,19 +10,29 @@ namespace tajs::scene
         template <class Component> void apply(std::optional <Component> & value, ComponentOperation operation, Component initial)
             {
             if (operation == ComponentOperation::Remove)
+                {
                 value . reset();
+                }
             else if (operation == ComponentOperation::Attach)
+                {
                 value = std::move(initial);
+                }
             else if (!value)
+                {
                 throw std::invalid_argument("Attach the component before making it active.");
+                }
             }
 
         void update_selection(EntityId & active, EntityId entity, ComponentOperation operation)
             {
             if (operation == ComponentOperation::Activate)
+                {
                 active = entity;
+                }
             else if (operation == ComponentOperation::Remove && active == entity)
+                {
                 active = 0U;
+                }
             }
         } // namespace
 
@@ -32,12 +42,14 @@ namespace tajs::scene
             ComponentOperation            operation,
             std::string_view              kind,
             assets::AssetId               reference,
-            const std::filesystem::path & source
+            std::filesystem::path const & source
             )
         {
-        const auto found = std::ranges::find(document . objects, entity, &SceneObject::id);
+        auto const found = std::ranges::find(document . objects, entity, &SceneObject::id);
         if (found == document . objects . end() || entity == 0U)
+            {
             throw std::invalid_argument("Select a scene entity.");
+            }
         auto & object = *found;
         auto & parts  = object . components;
 
@@ -54,7 +66,9 @@ namespace tajs::scene
         else if (kind == "collider")
             {
             if (operation == ComponentOperation::Activate)
+                {
                 throw std::invalid_argument("Colliders have no active scene slot.");
+                }
             apply(parts . collider, operation, ColliderComponent{});
             }
         else if (kind == "script")
@@ -76,9 +90,13 @@ namespace tajs::scene
                 throw std::invalid_argument("Attaching a Static Mesh component requires a Static Mesh asset.");
                 }
             if (operation == ComponentOperation::Remove && !parts . static_mesh)
+                {
                 return;
+                }
             if (operation == ComponentOperation::Attach && parts . static_mesh && parts . static_mesh -> mesh == reference)
+                {
                 return;
+                }
             if (operation == ComponentOperation::Attach && parts . static_mesh)
                 {
                 parts . static_mesh -> mesh = reference;
@@ -91,7 +109,7 @@ namespace tajs::scene
             }
         else if (kind == "point-light" || kind == "spot-light" || kind == "directional-light")
             {
-            const auto type = kind == "point-light" ? LightKind::Point : kind == "spot-light" ? LightKind::Spot : LightKind::Directional;
+            auto const type = kind == "point-light" ? LightKind::Point : kind == "spot-light" ? LightKind::Spot : LightKind::Directional;
             if (operation == ComponentOperation::Activate && (!parts . light || parts . light -> kind != LightKind::Directional ||
                                                               type != LightKind::Directional))
                 {
@@ -99,12 +117,18 @@ namespace tajs::scene
                 }
             LocalLight properties;
             if (type == LightKind::Directional)
+                {
                 properties . intensity = default_directional_intensity;
+                }
             apply(parts . light, operation, LightComponent{type, properties});
             if (document . active_sun == entity && (!parts . light || parts . light -> kind != LightKind::Directional))
+                {
                 document . active_sun = 0U;
+                }
             if (operation == ComponentOperation::Activate)
+                {
                 document . active_sun = entity;
+                }
             }
         else
             {

@@ -17,7 +17,7 @@ namespace tajs::scene
     struct MaterialPropertyMetadata
         {
         std::string_view      name;
-        const wchar_t *       label;
+        wchar_t const *       label;
         MaterialPropertyKind  kind  = MaterialPropertyKind::Number;
         MaterialPropertyUnit  unit  = MaterialPropertyUnit::None;
         MaterialPropertyRange range = MaterialPropertyRange::UnitInterval;
@@ -80,7 +80,7 @@ namespace tajs::scene
         }();
     static_assert(material_properties . size() == material_property_count);
 
-    constexpr const MaterialPropertyMetadata & material_property_metadata(MaterialProperty property)
+    constexpr MaterialPropertyMetadata const & material_property_metadata(MaterialProperty property)
         {
         return material_properties . at(static_cast <std::size_t>(property));
         }

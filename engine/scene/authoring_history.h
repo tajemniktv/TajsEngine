@@ -27,8 +27,8 @@ namespace tajs::scene
         LevelDocument                                 document;
         AuthoringSelection                            selection{};
         std::uint64_t                                 revision = 0;
-        std::shared_ptr <const assets::AssetDatabase> database{};
-        std::shared_ptr <const ProjectRenderSettings> project_settings{};
+        std::shared_ptr <assets::AssetDatabase const> database{};
+        std::shared_ptr <ProjectRenderSettings const> project_settings{};
         assets::AssetId                               level{};
         };
 
@@ -44,15 +44,15 @@ namespace tajs::scene
     class AuthoringHistory
         {
         public:
-            using Prepare = std::function <void(const AuthoringSnapshot &)>;
+            using Prepare = std::function <void(AuthoringSnapshot const &)>;
 
             void reset(AuthoringSnapshot & current, AuthoringSnapshot initial);
-            void visit(AuthoringSnapshot & current, AuthoringSnapshot next, const Prepare & prepare = {});
-            const LevelDraft * parked_level(assets::AssetId level) const;
-            void commit(AuthoringSnapshot & current, AuthoringSnapshot next, bool level_changed, const Prepare & prepare = {});
+            void visit(AuthoringSnapshot & current, AuthoringSnapshot next, Prepare const & prepare = {});
+            LevelDraft const * parked_level(assets::AssetId level) const;
+            void commit(AuthoringSnapshot & current, AuthoringSnapshot next, bool level_changed, Prepare const & prepare = {});
             // A host may publish many transient previews during one gesture. Record only its starting state.
             void commit_preview(AuthoringSnapshot & current, AuthoringSnapshot before);
-            bool restore(AuthoringSnapshot & current, HistoryDirection direction, const Prepare & prepare = {});
+            bool restore(AuthoringSnapshot & current, HistoryDirection direction, Prepare const & prepare = {});
             bool can_undo() const { return !undo_ . empty(); }
             bool can_redo() const { return !redo_ . empty(); }
 

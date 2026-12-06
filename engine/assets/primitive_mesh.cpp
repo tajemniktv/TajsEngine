@@ -14,10 +14,10 @@ namespace tajs::assets
         using Point                        = DirectX::XMFLOAT3;
         constexpr std::size_t column_sides = 24U;
 
-        void quad(std::vector <MeshVertex> & vertices, const std::array <Point, 4U> & positions, Point normal)
+        void quad(std::vector <MeshVertex> & vertices, std::array <Point, 4U> const & positions, Point normal)
             {
             constexpr std::array <XMFLOAT2, 4U> uv{{{0.0f, 1.0f}, {1.0f, 1.0f}, {1.0f, 0.0f}, {0.0f, 0.0f}}};
-            for (const auto index : {0U, 1U, 2U, 0U, 2U, 3U})
+            for (auto const index : {0U, 1U, 2U, 0U, 2U, 3U})
                 {
                 vertices . push_back({positions[index], normal, uv[index]});
                 }
@@ -25,12 +25,12 @@ namespace tajs::assets
 
         void add_box(std::vector <MeshVertex> & vertices, Point center, Point size)
             {
-            const float left   = center . x - size . x / 2.0f;
-            const float right  = center . x + size . x / 2.0f;
-            const float bottom = center . y - size . y / 2.0f;
-            const float top    = center . y + size . y / 2.0f;
-            const float near   = center . z - size . z / 2.0f;
-            const float far    = center . z + size . z / 2.0f;
+            float const left   = center . x - size . x / 2.0f;
+            float const right  = center . x + size . x / 2.0f;
+            float const bottom = center . y - size . y / 2.0f;
+            float const top    = center . y + size . y / 2.0f;
+            float const near   = center . z - size . z / 2.0f;
+            float const far    = center . z + size . z / 2.0f;
             quad(vertices, {Point{left, bottom, near}, {right, bottom, near}, {right, top, near}, {left, top, near}}, {0.0f, 0.0f, -1.0f});
             quad(vertices, {Point{right, bottom, far}, {left, bottom, far}, {left, top, far}, {right, top, far}}, {0.0f, 0.0f, 1.0f});
             quad(vertices, {Point{left, bottom, far}, {left, bottom, near}, {left, top, near}, {left, top, far}}, {-1.0f, 0.0f, 0.0f});
@@ -44,18 +44,18 @@ namespace tajs::assets
             constexpr auto segments = static_cast <float>(column_sides);
             for (std::size_t side = 0U; side < column_sides; ++side)
                 {
-                const float    a = DirectX::XM_2PI * static_cast <float>(side) / segments;
-                const float    b = DirectX::XM_2PI * static_cast <float>(side + 1U) / segments;
-                const Point    normal_a{std::cos(a), 0.0f, std::sin(a)};
-                const Point    normal_b{std::cos(b), 0.0f, std::sin(b)};
-                const Point    lower_a{base . x + normal_a . x * radius, base . y, base . z + normal_a . z * radius};
-                const Point    lower_b{base . x + normal_b . x * radius, base . y, base . z + normal_b . z * radius};
-                const Point    upper_a{lower_a . x, base . y + height, lower_a . z};
-                const Point    upper_b{lower_b . x, base . y + height, lower_b . z};
-                const float    u_a = static_cast <float>(side) / segments;
-                const float    u_b = static_cast <float>(side + 1U) / segments;
-                const XMFLOAT2 cap_a{0.5f + 0.5f * normal_a . x, 0.5f + 0.5f * normal_a . z};
-                const XMFLOAT2 cap_b{0.5f + 0.5f * normal_b . x, 0.5f + 0.5f * normal_b . z};
+                float const    a = DirectX::XM_2PI * static_cast <float>(side) / segments;
+                float const    b = DirectX::XM_2PI * static_cast <float>(side + 1U) / segments;
+                Point const    normal_a{std::cos(a), 0.0f, std::sin(a)};
+                Point const    normal_b{std::cos(b), 0.0f, std::sin(b)};
+                Point const    lower_a{base . x + normal_a . x * radius, base . y, base . z + normal_a . z * radius};
+                Point const    lower_b{base . x + normal_b . x * radius, base . y, base . z + normal_b . z * radius};
+                Point const    upper_a{lower_a . x, base . y + height, lower_a . z};
+                Point const    upper_b{lower_b . x, base . y + height, lower_b . z};
+                float const    u_a = static_cast <float>(side) / segments;
+                float const    u_b = static_cast <float>(side + 1U) / segments;
+                XMFLOAT2 const cap_a{0.5F + 0.5F * normal_a . x, 0.5F + 0.5F * normal_a . z};
+                XMFLOAT2 const cap_b{0.5F + 0.5F * normal_b . x, 0.5F + 0.5F * normal_b . z};
                 vertices . insert(
                                   vertices . end(),
                                   {
@@ -78,9 +78,9 @@ namespace tajs::assets
 
         using VertexKey = std::array <std::uint32_t, 14U>;
 
-        VertexKey vertex_key(const MeshVertex & vertex)
+        VertexKey vertex_key(MeshVertex const & vertex)
             {
-            const auto bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
+            auto const bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
             return {
                     bits(vertex . position . x),
                     bits(vertex . position . y),
@@ -101,10 +101,10 @@ namespace tajs::assets
 
         struct VertexHash
             {
-            std::size_t operator()(const VertexKey & key) const
+            std::size_t operator()(VertexKey const & key) const
                 {
                 std::uint64_t hash = 0U;
-                for (const auto component : key)
+                for (auto const component : key)
                     {
                     hash = (std::rotl(hash, 7) ^ component) * 0x9e3779b185ebca87ULL;
                     }
@@ -112,9 +112,9 @@ namespace tajs::assets
                 }
             };
 
-        std::shared_ptr <const MeshAsset> build_primitive(PrimitiveKind kind, Point minimum, Point maximum)
+        std::shared_ptr <MeshAsset const> build_primitive(PrimitiveKind kind, Point minimum, Point maximum)
             {
-            const auto corners = primitive_vertices(kind);
+            auto const corners = primitive_vertices(kind);
             auto       mesh    = std::make_shared <MeshAsset>();
             mesh -> vertices . reserve(corners . size());
             mesh -> indices . reserve(corners . size());
@@ -125,21 +125,23 @@ namespace tajs::assets
             // Reuse bit-identical vertices without changing the corner order used by the renderer and BLAS.
             std::unordered_map <VertexKey, std::uint32_t, VertexHash> lookup;
             lookup . reserve(corners . size());
-            for (const auto & corner : corners)
+            for (auto const & corner : corners)
                 {
-                const auto [entry, inserted] = lookup . try_emplace(
+                auto const [entry, inserted] = lookup . try_emplace(
                                                                     vertex_key(corner),
                                                                     static_cast <std::uint32_t>(mesh -> vertices . size())
                                                                    );
                 if (inserted)
+                    {
                     mesh -> vertices . push_back(corner);
+                    }
                 mesh -> indices . push_back(entry -> second);
                 }
             return mesh;
             }
         } // namespace
 
-    std::shared_ptr <const MeshAsset> weld_mesh_vertices(const MeshAsset & source)
+    std::shared_ptr <MeshAsset const> weld_mesh_vertices(MeshAsset const & source)
         {
         auto mesh = std::make_shared <MeshAsset>(
                                                  MeshAsset{
@@ -159,14 +161,16 @@ namespace tajs::assets
         mesh -> indices . reserve(source . indices . size());
         std::vector <std::uint32_t> remapped;
         remapped . reserve(source . vertices . size());
-        for (const auto & vertex : source . vertices)
+        for (auto const & vertex : source . vertices)
             {
-            const auto [entry, inserted] = lookup . try_emplace(vertex_key(vertex), static_cast <std::uint32_t>(mesh -> vertices . size()));
+            auto const [entry, inserted] = lookup . try_emplace(vertex_key(vertex), static_cast <std::uint32_t>(mesh -> vertices . size()));
             if (inserted)
+                {
                 mesh -> vertices . push_back(vertex);
+                }
             remapped . push_back(entry -> second);
             }
-        for (const auto index : source . indices)
+        for (auto const index : source . indices)
             mesh -> indices . push_back(remapped . at(index));
         return mesh;
         }
@@ -188,18 +192,18 @@ namespace tajs::assets
         throw std::invalid_argument("Unknown built-in primitive kind.");
         }
 
-    std::shared_ptr <const MeshAsset> primitive_mesh(PrimitiveKind kind)
+    std::shared_ptr <MeshAsset const> primitive_mesh(PrimitiveKind kind)
         {
         switch (kind)
             {
             case PrimitiveKind::Box:
                 {
-                static const auto mesh = build_primitive(kind, {-0.5f, -0.5f, -0.5f}, {0.5f, 0.5f, 0.5f});
+                static auto const mesh = build_primitive(kind, {-0.5F, -0.5F, -0.5F}, {0.5F, 0.5F, 0.5F});
                 return mesh;
                 }
             case PrimitiveKind::Column:
                 {
-                static const auto mesh = build_primitive(kind, {-1.0f, 0.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
+                static auto const mesh = build_primitive(kind, {-1.0f, 0.0f, -1.0f}, {1.0f, 1.0f, 1.0f});
                 return mesh;
                 }
             }

@@ -25,8 +25,8 @@ namespace tajs::renderer
                 return;
                 }
             entry . execute      = !cached;
-            const auto published = static_cast <std::uint32_t>(plan . published);
-            const auto bit       = static_cast <std::uint32_t>(product);
+            auto const published = static_cast <std::uint32_t>(plan . published);
+            auto const bit       = static_cast <std::uint32_t>(product);
             plan . published     = static_cast <Product>(cached ? published | bit : published & ~bit);
             }
 
@@ -66,17 +66,17 @@ namespace tajs::renderer
             return uses_lighting(output) || output == Output::Visibility;
             }
 
-        bool uses_occlusion(const FrameOptions & options)
+        bool uses_occlusion(FrameOptions const & options)
             {
             return options . output == Output::Occlusion || (uses_lighting(options . output) && options . ambient_occlusion);
             }
 
-        bool uses_probes(const FrameOptions & options)
+        bool uses_probes(FrameOptions const & options)
             {
             return options . output == Output::ProbeDiffuse || (uses_lighting(options . output) && options . diffuse_probes);
             }
 
-        bool uses_reflections(const FrameOptions & options)
+        bool uses_reflections(FrameOptions const & options)
             {
             return options . output == Output::Reflections || (options . output == Output::Lighting && options . screen_reflections);
             }
@@ -95,7 +95,7 @@ namespace tajs::renderer
                     break;
                 case Output::Lighting:
                     {
-                    const bool temporal    = plan . effective . temporal_antialiasing;
+                    bool const temporal    = plan . effective . temporal_antialiasing;
                     plan . output_product  = temporal ? Product::ReconstructedLighting : Product::Lighting;
                     plan . output_producer = unchanged(temporal ? Provider::TemporalLighting : Provider::RasterLighting);
                     break;
@@ -153,25 +153,25 @@ namespace tajs::renderer
                (uses_reflections(requested) && requested . hybrid_reflections);
         }
 
-    FramePlan make_frame_plan(FrameOptions requested, const FrameAvailability & availability)
+    FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const & availability)
         {
         FramePlan plan{};
         plan . requested     = requested;
         plan . effective     = requested;
         plan . published     = Product::RasterScene;
-        const bool ray_ready = availability . ray_scene != RaySceneStatus::Unavailable;
+        bool const ray_ready = availability . ray_scene != RaySceneStatus::Unavailable;
         if (ray_ready)
             {
             plan . published = plan . published | Product::RayScene;
             }
 
-        const auto output                        = requested . output;
-        const bool scene_lighting                = uses_lighting(output);
-        const bool visibility                    = uses_visibility(output);
-        const bool occlusion                     = uses_occlusion(requested);
-        const bool reflections                   = uses_reflections(requested);
-        const bool probes                        = uses_probes(requested);
-        const bool ray_shadows                   = visibility && requested . technique == Technique::RayTraced;
+        auto const output                        = requested . output;
+        bool const scene_lighting                = uses_lighting(output);
+        bool const visibility                    = uses_visibility(output);
+        bool const occlusion                     = uses_occlusion(requested);
+        bool const reflections                   = uses_reflections(requested);
+        bool const probes                        = uses_probes(requested);
+        bool const ray_shadows                   = visibility && requested . technique == Technique::RayTraced;
         plan . effective . temporal_antialiasing = output == Output::Lighting && requested . temporal_antialiasing;
         plan . composite_reflections             = output == Output::Lighting && requested . screen_reflections;
 
@@ -203,7 +203,7 @@ namespace tajs::renderer
         if (probes)
             {
             plan . diffuse = unchanged(Provider::DiffuseProbes);
-            const auto fallback_diffuse = scene_lighting ? Provider::EnvironmentDiffuse : Provider::Unavailable;
+            auto const fallback_diffuse = scene_lighting ? Provider::EnvironmentDiffuse : Provider::Unavailable;
             if (!ray_ready)
                 {
                 plan . diffuse = fallback(Provider::DiffuseProbes, fallback_diffuse);
@@ -234,17 +234,17 @@ namespace tajs::renderer
             return plan;
             }
 
-        const bool reference             = output == Output::PathReference;
-        const bool surfaces              = !reference && output != Output::ShadowMap;
-        const bool culling               = surfaces && availability . has_instances && requested . gpu_frustum_culling;
-        const bool raster_visibility     = visibility && plan . effective . technique != Technique::RayTraced;
-        const bool directional_map       = output == Output::ShadowMap || raster_visibility;
-        const bool local_maps            = scene_lighting && raster_visibility && availability . has_local_shadow_views;
+        bool const reference             = output == Output::PathReference;
+        bool const surfaces              = !reference && output != Output::ShadowMap;
+        bool const culling               = surfaces && availability . has_instances && requested . gpu_frustum_culling;
+        bool const raster_visibility     = visibility && plan . effective . technique != Technique::RayTraced;
+        bool const directional_map       = output == Output::ShadowMap || raster_visibility;
+        bool const local_maps            = scene_lighting && raster_visibility && availability . has_local_shadow_views;
         plan . update_directional_shadow = directional_map && !availability . directional_shadow_cached;
         plan . update_local_shadows      = local_maps && !availability . local_shadows_cached;
         if (directional_map || local_maps)
             {
-            const auto writes = (plan . update_directional_shadow ? Product::DirectionalShadow : Product::None) |
+            auto const writes = (plan . update_directional_shadow ? Product::DirectionalShadow : Product::None) |
                                 (plan . update_local_shadows ? Product::LocalShadows : Product::None);
             schedule(plan, Stage::Shadow, Product::RasterScene, writes, writes != Product::None);
             if (directional_map && availability . directional_shadow_cached)
@@ -256,7 +256,7 @@ namespace tajs::renderer
                 plan . published = plan . published | Product::LocalShadows;
                 }
             }
-        const auto geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
+        auto const geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
         if (culling)
             {
             schedule(plan, Stage::Culling, Product::RasterScene, Product::VisibleInstances);
@@ -273,12 +273,12 @@ namespace tajs::renderer
             }
         if (visibility)
             {
-            const auto source = raster_visibility ? geometry | Product::DirectionalShadow : Product::RayScene | Product::GeometricNormals;
+            auto const source = raster_visibility ? geometry | Product::DirectionalShadow : Product::RayScene | Product::GeometricNormals;
             schedule(plan, Stage::Visibility, source | Product::CameraDepth, Product::Visibility);
             }
         if (occlusion)
             {
-            const auto source = plan . effective . ray_ambient_occlusion ?
+            auto const source = plan . effective . ray_ambient_occlusion ?
                                     Product::RayScene | Product::GeometricNormals :
                                     Product::SurfaceNormals;
             schedule(plan, Stage::Occlusion, source | Product::CameraDepth, Product::Occlusion);
@@ -341,7 +341,7 @@ namespace tajs::renderer
                      Product::ReconstructedLighting
                     );
             }
-        const auto display_inputs = plan . output_product | (plan . composite_reflections ? Product::Reflections : Product::None);
+        auto const display_inputs = plan . output_product | (plan . composite_reflections ? Product::Reflections : Product::None);
         schedule(plan, Stage::Preview, display_inputs, Product::DisplayImage);
         return plan;
         }
@@ -356,10 +356,10 @@ namespace tajs::renderer
         set_cached(*this, Stage::Reference, Product::ReferenceRadiance, saturated);
         }
 
-    bool same_temporal_lighting_inputs(const FrameOptions & left, const FrameOptions & right)
+    bool same_temporal_lighting_inputs(FrameOptions const & left, FrameOptions const & right)
         {
         // Exposure and reflected radiance are display inputs. Only the resolved lighting is accumulated.
-        const bool filtered = left . technique == Technique::Filtered || left . technique == Technique::Soft;
+        bool const filtered = left . technique == Technique::Filtered || left . technique == Technique::Soft;
         return left . technique == right . technique && (!filtered || left . shadow_filter_scale == right . shadow_filter_scale) &&
                left . ambient_occlusion == right . ambient_occlusion &&
                (!left . ambient_occlusion || (left . ray_ambient_occlusion == right . ray_ambient_occlusion &&

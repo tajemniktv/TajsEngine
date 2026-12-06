@@ -58,26 +58,26 @@ namespace tajs::renderer
     class RayBlas
         {
         public:
-            std::span <const RayBvhNode>          nodes() const { return nodes_; }
-            std::span <const RayGeometryTriangle> triangles() const { return triangles_; }
+            std::span <RayBvhNode const>          nodes() const { return nodes_; }
+            std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
 
         private:
-            friend std::shared_ptr <const RayBlas> build_ray_blas(
-                    std::span <const assets::MeshVertex>,
-                    std::span <const std::uint32_t>
+            friend std::shared_ptr <RayBlas const> build_ray_blas(
+                    std::span <assets::MeshVertex const>,
+                    std::span <std::uint32_t const>
                     );
             std::vector <RayBvhNode>          nodes_;
             std::vector <RayGeometryTriangle> triangles_;
         };
 
-    std::shared_ptr <const RayBlas> build_ray_blas(
-            std::span <const assets::MeshVertex> vertices,
-            std::span <const std::uint32_t>      indices
+    std::shared_ptr <RayBlas const> build_ray_blas(
+            std::span <assets::MeshVertex const> vertices,
+            std::span <std::uint32_t const>      indices
             );
 
     struct RayInstanceInput
         {
-        std::shared_ptr <const RayBlas> blas;
+        std::shared_ptr <RayBlas const> blas;
         DirectX::XMFLOAT4X4             local_to_world;
         std::uint64_t                   key           = 0; // Optional stable entity identity for detecting order changes.
         bool                            casts_shadows = true;
@@ -110,22 +110,22 @@ namespace tajs::renderer
     class RayAcceleration
         {
         public:
-            RayAccelerationUpdate set_instances(std::span <const RayInstanceInput> inputs);
+            RayAccelerationUpdate set_instances(std::span <RayInstanceInput const> inputs);
 
-            std::span <const RayBvhNode>          blas_nodes() const { return blas_nodes_; }
-            std::span <const RayBvhNode>          tlas_nodes() const { return tlas_nodes_; }
-            std::span <const RayGeometryTriangle> triangles() const { return triangles_; }
-            std::span <const RayGpuInstance>      instances() const { return instances_; }
+            std::span <RayBvhNode const>          blas_nodes() const { return blas_nodes_; }
+            std::span <RayBvhNode const>          tlas_nodes() const { return tlas_nodes_; }
+            std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
+            std::span <RayGpuInstance const>      instances() const { return instances_; }
 
             // Geometry-only queries. Surface evaluation, sidedness and cutout are supplied by the consumer.
-            std::optional <RayHit> trace_nearest(const RayQuery & ray) const;
-            bool                   trace_any(const RayQuery & ray) const;
+            std::optional <RayHit> trace_nearest(RayQuery const & ray) const;
+            bool                   trace_any(RayQuery const & ray) const;
 
         private:
-            std::optional <RayHit> trace(const RayQuery & ray, bool first_hit) const;
+            std::optional <RayHit> trace(RayQuery const & ray, bool first_hit) const;
 
             std::vector <RayInstanceInput>                      sources_;
-            std::unordered_map <const RayBlas *, std::uint32_t> roots_;
+            std::unordered_map <RayBlas const *, std::uint32_t> roots_;
             std::vector <RayBvhNode>                            blas_nodes_, tlas_nodes_;
             std::vector <RayGeometryTriangle>                   triangles_;
             std::vector <RayGpuInstance>                        instances_;

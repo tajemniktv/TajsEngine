@@ -29,20 +29,20 @@ namespace tajs::platform
                 {
                 if (handle != nullptr)
                         {
-                        if (const auto status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
+                        if (auto const status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
                             core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
                                              static_cast <DWORD>(status));
                         }
                 }
             };
 
-        bool valid(const PDH_FMT_COUNTERVALUE & value)
+        bool valid(PDH_FMT_COUNTERVALUE const & value)
             {
             return (value . CStatus == PDH_CSTATUS_VALID_DATA || value . CStatus == PDH_CSTATUS_NEW_DATA) &&
                    std::isfinite(value . doubleValue) && value . doubleValue >= 0.0;
             }
 
-        PDH_HCOUNTER add_counter(PDH_HQUERY query, const wchar_t * path)
+        PDH_HCOUNTER add_counter(PDH_HQUERY query, wchar_t const * path)
             {
             PDH_HCOUNTER counter = nullptr;
             return PdhAddEnglishCounterW(query, path, 0U, &counter) == ERROR_SUCCESS ? counter : nullptr;
@@ -78,14 +78,14 @@ namespace tajs::platform
                     {
                     buffer = std::make_unique_for_overwrite <std::byte[]>(size);
                     }
-                catch (const std::bad_alloc &)
+                catch (std::bad_alloc const &)
                     {
                     return -1;
                     }
                 capacity = size;
                 }
             size = capacity;
-            const auto values = reinterpret_cast <PDH_FMT_COUNTERVALUE_ITEM_W *>(buffer . get());
+            auto const values = reinterpret_cast <PDH_FMT_COUNTERVALUE_ITEM_W *>(buffer . get());
             if (PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, values) != ERROR_SUCCESS ||
                 size > capacity || count > size / sizeof(*values))
                 {
@@ -96,11 +96,11 @@ namespace tajs::platform
             std::map <std::wstring_view, double> engines;
             for (DWORD i = 0U; i < count; ++i)
                 {
-                const auto &            item  = values[i];
+                auto const &            item  = values[i];
                 if (item . szName == nullptr || !valid(item . FmtValue))
                     continue;
-                const std::wstring_view name  = item . szName;
-                const auto              match = name . find(L"_luid_");
+                std::wstring_view const name  = item . szName;
+                auto const              match = name . find(L"_luid_");
                 if (match == name . npos || name . size() - match < adapter . size() ||
                     CompareStringOrdinal(
                                          name . data() + match,
@@ -112,14 +112,14 @@ namespace tajs::platform
                     {
                     continue;
                     }
-                const auto start = match + adapter . size();
-                if (const auto type = name . find(L"_engtype_", start); type != name . npos)
+                auto const start = match + adapter . size();
+                if (auto const type = name . find(L"_engtype_", start); type != name . npos)
                     {
                     engines[name . substr(start, type - start)] += item . FmtValue . doubleValue;
                     }
                 }
             double busiest = -1.0;
-            for (const auto & [engine, utilization] : engines)
+            for (auto const & [engine, utilization] : engines)
                 {
                 busiest = std::max(busiest, utilization);
                 }
@@ -136,8 +136,8 @@ namespace tajs::platform
                           {
                           return;
                           }
-                      const auto cpu = add_counter(query . handle, L"\\Processor Information(_Total)\\% Processor Time");
-                      const auto gpu = adapter ? add_counter(query . handle, L"\\GPU Engine(*)\\Utilization Percentage") : nullptr;
+                      auto const cpu = add_counter(query . handle, L"\\Processor Information(_Total)\\% Processor Time");
+                      auto const gpu = adapter ? add_counter(query . handle, L"\\GPU Engine(*)\\Utilization Percentage") : nullptr;
                       if (cpu == nullptr && gpu == nullptr)
                           return;
                       std::wstring adapter_name;
@@ -160,8 +160,10 @@ namespace tajs::platform
                           {
                           wake . wait_for(lock, stop, std::chrono::seconds(1), [] { return false; });
                           if (stop . stop_requested())
+                              {
                               break;
-                          const bool collected = PdhCollectQueryData(query . handle) == ERROR_SUCCESS;
+                              }
+                          bool const collected = PdhCollectQueryData(query . handle) == ERROR_SUCCESS;
                           cpu_ . store(collected ? cpu_load(cpu) : -1);
                           gpu_ . store(collected ? gpu_load(gpu, adapter_name, buffer, capacity) : -1);
                           }

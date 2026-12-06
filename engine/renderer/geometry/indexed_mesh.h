@@ -15,5 +15,5 @@ namespace tajs::renderer
         };
 
     // Reuse bit-identical vertices and keep the original corner order.
-    IndexedMesh index_mesh(std::span <const Vertex> source);
+    IndexedMesh index_mesh(std::span <Vertex const> source);
     } // namespace tajs::renderer

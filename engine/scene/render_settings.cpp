@@ -25,7 +25,7 @@ namespace tajs::scene
                 bool             session_override = false
                 )
             {
-            const auto scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
+            auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
             return {{key, label, description, scopes, Settings{} .* member}, group, member};
             }
 
@@ -41,7 +41,7 @@ namespace tajs::scene
                 bool             session_override = false
                 )
             {
-            const auto scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
+            auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
             return {
                     {
                     key,
@@ -57,7 +57,7 @@ namespace tajs::scene
                     };
             }
 
-        const std::array <RenderSettingDefinition, render_setting_count> schema{
+        std::array <RenderSettingDefinition, render_setting_count> const schema{
                 {
                 field(
                       "shadow_technique",
@@ -239,31 +239,37 @@ namespace tajs::scene
         std::string_view trim(std::string_view text)
             {
             constexpr std::string_view whitespace = " \t\r\n";
-            const auto                 first      = text . find_first_not_of(whitespace);
+            auto const                 first      = text . find_first_not_of(whitespace);
             return first == text . npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
             }
 
-        void resolve_layer(EffectiveRenderSettings & settings, const RenderSettingsLayer & layer, RenderSettingScope scope)
+        void resolve_layer(EffectiveRenderSettings & settings, RenderSettingsLayer const & layer, RenderSettingScope scope)
             {
             settings . values = apply_render_settings_layer(settings . values, layer);
             for (std::size_t i = 0U; i < schema . size(); ++i)
                 {
                 if (layer . fields . test(i))
+                    {
                     settings . scopes[i] = scope;
+                    }
                 }
             }
         } // namespace
 
-    const std::array <RenderSettingDefinition, render_setting_count> & render_setting_schema() { return schema; }
+    std::array <RenderSettingDefinition, render_setting_count> const & render_setting_schema() { return schema; }
 
-    bool RenderSettingsLayer::operator==(const RenderSettingsLayer & other) const
+    bool RenderSettingsLayer::operator==(RenderSettingsLayer const & other) const
         {
         if (fields != other . fields)
+            {
             return false;
+            }
         for (std::size_t i = 0U; i < schema . size(); ++i)
             {
             if (fields . test(i) && render_setting_value(values, i) != render_setting_value(other . values, i))
+                {
                 return false;
+                }
             }
         return true;
         }
@@ -274,22 +280,24 @@ namespace tajs::scene
         return names . at(static_cast <std::size_t>(scope));
         }
 
-    RenderSettingScalar render_setting_value(const RenderSettings & values, std::size_t index)
+    RenderSettingScalar render_setting_value(RenderSettings const & values, std::size_t index)
         {
         return std::visit([&](auto member) -> RenderSettingScalar { return values .* member; }, schema . at(index) . member);
         }
 
-    RenderSettings apply_render_settings_layer(RenderSettings base, const RenderSettingsLayer & layer)
+    RenderSettings apply_render_settings_layer(RenderSettings base, RenderSettingsLayer const & layer)
         {
         for (std::size_t i = 0U; i < schema . size(); ++i)
             {
             if (layer . fields . test(i))
+                {
                 std::visit([&](auto field) { base .* field = layer . values .* field; }, schema[i] . member);
+                }
             }
         return base;
         }
 
-    EffectiveRenderSettings resolve_render_settings(const ProjectRenderSettings & project, const RenderSettingsLayer & level)
+    EffectiveRenderSettings resolve_render_settings(ProjectRenderSettings const & project, RenderSettingsLayer const & level)
         {
         EffectiveRenderSettings result;
         resolve_layer(result, project . defaults, RenderSettingScope::Project);
@@ -301,18 +309,18 @@ namespace tajs::scene
         return result;
         }
 
-    void validate_render_settings(const RenderSettings & settings)
+    void validate_render_settings(RenderSettings const & settings)
         {
-        for (const auto & entry : schema)
+        for (auto const & entry : schema)
             {
             std::visit([&](auto member) { core::validate_setting_value(entry, settings .* member); }, entry . member);
             }
         }
 
-    void validate_project_render_settings(const ProjectRenderSettings & settings)
+    void validate_project_render_settings(ProjectRenderSettings const & settings)
         {
         validate_render_settings(apply_render_settings_layer({}, settings . defaults));
-        for (const auto & [name, layer] : settings . profiles)
+        for (auto const & [name, layer] : settings . profiles)
             {
             if (trim(name) . empty() || trim(name) != name || name . find_first_of("\r\n\t") != name . npos ||
                 name . find('\0') != name . npos)
@@ -329,11 +337,13 @@ namespace tajs::scene
 
     bool edit_render_setting(RenderSettingsLayer & layer, std::string_view key, std::optional <std::string_view> value)
         {
-        const auto setting = std::ranges::find(schema, key, &RenderSettingDefinition::key);
+        auto const setting = std::ranges::find(schema, key, &RenderSettingDefinition::key);
         if (setting == schema . end())
+            {
             throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
-        const auto index      = static_cast <std::size_t>(setting - schema . begin());
-        const auto authored   = layer . fields . test(index);
+            }
+        auto const index      = static_cast <std::size_t>(setting - schema . begin());
+        auto const authored   = layer . fields . test(index);
         auto       next_value = setting -> default_value;
         if (value)
             {
@@ -352,8 +362,8 @@ namespace tajs::scene
                               {
                               auto & field       = layer . values .* member;
                               using T            = std::remove_reference_t <decltype(field)>;
-                              const auto next    = std::get <T>(next_value);
-                              const bool changed = authored != value . has_value() || (authored && field != next);
+                              auto const next    = std::get <T>(next_value);
+                              bool const changed = authored != value . has_value() || (authored && field != next);
                               field              = next;
                               layer . fields . set(index, value . has_value());
                               return changed;
@@ -364,20 +374,22 @@ namespace tajs::scene
 
     bool edit_level_render_setting(
             LevelDocument &                  document,
-            const ProjectRenderSettings &    project,
+            ProjectRenderSettings const &    project,
             std::string_view                 key,
             std::optional <std::string_view> value
             )
         {
         RenderSettingsLayer layer{document . render_settings, document . render_overrides};
         if (!edit_render_setting(layer, key, value))
+            {
             return false;
+            }
         document . render_settings  = resolve_render_settings(project, layer) . values;
         document . render_overrides = layer . fields;
         return true;
         }
 
-    void inherit_level_render_settings(LevelDocument & document, const ProjectRenderSettings & project)
+    void inherit_level_render_settings(LevelDocument & document, ProjectRenderSettings const & project)
         {
         document . render_settings = resolve_render_settings(project, {document . render_settings, document . render_overrides}) . values;
         }

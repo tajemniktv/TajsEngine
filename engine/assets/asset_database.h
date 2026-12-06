@@ -33,12 +33,12 @@ namespace tajs::assets
         std::string id;
         std::string source_key;
 
-        const std::string & identifier() const { return id . empty() ? name : id; }
+        std::string const & identifier() const { return id . empty() ? name : id; }
         };
 
     struct StaticMeshPrimitive
         {
-        std::shared_ptr <const MeshAsset> mesh;
+        std::shared_ptr <MeshAsset const> mesh;
         unsigned                          slot                     = 0;
         bool                              authored_outward_normals = false;
         bool                              cylindrical_bounds       = false;
@@ -58,10 +58,10 @@ namespace tajs::assets
     struct SharedCollisionGeometry
         {
         DirectX::XMFLOAT3                     minimum, maximum;
-        std::span <const StaticMeshPrimitive> triangles;
+        std::span <StaticMeshPrimitive const> triangles;
         };
 
-    std::optional <SharedCollisionGeometry> shared_collision_geometry(const StaticMeshAsset & asset);
+    std::optional <SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const & asset);
 
     struct AssetTextureBinding
         {
@@ -70,7 +70,7 @@ namespace tajs::assets
         TextureAddress address_u = TextureAddress::Repeat;
         TextureAddress address_v = TextureAddress::Repeat;
 
-        bool operator==(const AssetTextureBinding &) const = default;
+        bool operator==(AssetTextureBinding const &) const = default;
         };
 
     enum class ShadingModel { PhysicallyBased };
@@ -93,12 +93,12 @@ namespace tajs::assets
     struct TextureExtent
         {
         unsigned width = 0, height = 0;
-        bool     operator==(const TextureExtent &) const = default;
+        bool     operator==(TextureExtent const &) const = default;
         };
 
     struct Texture2DAsset
         {
-        std::shared_ptr <const ImageAsset> image;
+        std::shared_ptr <ImageAsset const> image;
         TextureColorSpace                  color_space   = TextureColorSpace::Automatic;
         TextureCompression                 compression   = TextureCompression::None;
         bool                               generate_mips = true;
@@ -135,13 +135,13 @@ namespace tajs::assets
         ImportSourceMode      mode                = ImportSourceMode::Standalone;
         bool                  allow_index_matches = false;
 
-        bool operator==(const ImportProvenance &) const = default;
+        bool operator==(ImportProvenance const &) const = default;
         };
 
     class DeferredAssetPayload
         {
         public:
-            using Loader = std::function <std::shared_ptr <const AssetPayload>()>;
+            using Loader = std::function <std::shared_ptr <AssetPayload const>()>;
 
             DeferredAssetPayload(
                     AssetKind                       kind,
@@ -149,16 +149,16 @@ namespace tajs::assets
                     std::optional <CompositionRole> role,
                     Loader                          loader
                     );
-            const std::shared_ptr <const AssetPayload> & data() const;
+            std::shared_ptr <AssetPayload const> const & data() const;
 
-            const AssetKind                       kind;
-            const std::vector <AssetId>           dependencies;
-            const std::optional <CompositionRole> role;
+            AssetKind const                       kind;
+            std::vector <AssetId> const           dependencies;
+            std::optional <CompositionRole> const role;
 
         private:
             mutable std::once_flag                       load_once_;
             mutable Loader                               loader_;
-            mutable std::shared_ptr <const AssetPayload> data_;
+            mutable std::shared_ptr <AssetPayload const> data_;
             mutable std::exception_ptr                   load_error_;
         };
 
@@ -170,8 +170,8 @@ namespace tajs::assets
         std::filesystem::path                        source;
         std::string                                  source_key;
         std::uint64_t                                revision = 1;
-        std::shared_ptr <const AssetPayload>         payload;
-        std::shared_ptr <const DeferredAssetPayload> deferred_payload{};
+        std::shared_ptr <AssetPayload const>         payload;
+        std::shared_ptr <DeferredAssetPayload const> deferred_payload{};
         std::optional <ImportProvenance>             import_provenance;
 
         bool                                         is_deferred() const { return !payload && deferred_payload; }
@@ -179,10 +179,10 @@ namespace tajs::assets
         AssetKind                                    kind() const;
         std::vector <AssetId>                        dependencies() const;
         std::optional <CompositionRole>              composition_role() const;
-        const std::shared_ptr <const AssetPayload> & payload_data() const;
-        bool                                         shares_payload(const AssetRecord & other) const;
+        std::shared_ptr <AssetPayload const> const & payload_data() const;
+        bool                                         shares_payload(AssetRecord const & other) const;
 
-        template <class T> const T * get() const
+        template <class T> T const * get() const
             {
             if (is_deferred() && deferred_payload -> kind != kind_of <T>())
                 return nullptr;
@@ -207,9 +207,9 @@ namespace tajs::assets
         {
         public:
             // Copies share immutable payloads and can stage a batch before publication.
-            std::span <const AssetRecord> records() const { return records_; }
-            const AssetRecord *           find(AssetId id) const;
-            const AssetRecord *           find(const std::filesystem::path & source, std::string_view source_key) const;
+            std::span <AssetRecord const> records() const { return records_; }
+            AssetRecord const *           find(AssetId id) const;
+            AssetRecord const *           find(std::filesystem::path const & source, std::string_view source_key) const;
             AssetId                       create(
                     std::string                      name,
                     AssetPayload                     payload,
@@ -219,7 +219,7 @@ namespace tajs::assets
                     std::optional <ImportProvenance> import_provenance = {}
                     );
             void                  replace(AssetId id, AssetPayload payload);
-            void                  set_import_source(AssetId id, const std::filesystem::path & source, ImportProvenance provenance);
+            void                  set_import_source(AssetId id, std::filesystem::path const & source, ImportProvenance provenance);
             void                  rename(AssetId id, std::string name);
             void                  move(AssetId id, std::filesystem::path folder);
             AssetId               duplicate(AssetId id, std::string name);
@@ -229,21 +229,21 @@ namespace tajs::assets
             // Missing values reset the instance override, or restore the engine default on a material.
             bool                 set_material_parameter(AssetId id, std::string_view property, std::optional <std::string_view> value);
             void                 set_material_texture(AssetId id, std::string_view property, std::optional <AssetTextureBinding> binding);
-            TextureBinding       resolve_texture_binding(const AssetTextureBinding & binding) const;
+            TextureBinding       resolve_texture_binding(AssetTextureBinding const & binding) const;
             SurfaceMaterial      resolve_material(AssetId id) const;
             MaterialAsset        resolve_authored_material(AssetId id) const;
             void                 validate() const;
-            static AssetDatabase from_records(std::span <const AssetRecord> records);
+            static AssetDatabase from_records(std::span <AssetRecord const> records);
 
         private:
-            const AssetRecord & require(AssetId id) const;
-            void                check_edit(const AssetRecord & record) const;
+            AssetRecord const & require(AssetId id) const;
+            void                check_edit(AssetRecord const & record) const;
             void                insert(AssetRecord record);
 
             std::vector <AssetRecord>                              records_;
             std::unordered_map <AssetId, std::size_t, AssetIdHash> indices_;
         };
 
-    void                                            write_static_mesh_bulk(std::ostream & output, const StaticMeshAsset & asset);
-    std::vector <std::shared_ptr <const MeshAsset>> read_static_mesh_bulk(std::istream & input, std::uint64_t size);
+    void                                            write_static_mesh_bulk(std::ostream & output, StaticMeshAsset const & asset);
+    std::vector <std::shared_ptr <MeshAsset const>> read_static_mesh_bulk(std::istream & input, std::uint64_t size);
     } // namespace tajs::assets

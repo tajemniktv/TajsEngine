@@ -27,15 +27,15 @@ namespace tajs::platform
         public:
             explicit Window(HMENU menu);
             ~Window();
-            Window(const Window &)             = delete;
-            Window & operator=(const Window &) = delete;
+            Window(Window const &)             = delete;
+            Window & operator=(Window const &) = delete;
 
             HWND handle() const { return window_; }
             void show(bool activate = true) const;
             using Handler = std::function <std::optional <LRESULT>(UINT, WPARAM, LPARAM)>;
             void set_handler(Handler handler);
             using PointTest  = std::function <bool(POINT)>;
-            using UiHandler  = std::function <bool(const ui::InputEvent &)>;
+            using UiHandler  = std::function <bool(ui::InputEvent const &)>;
             using CaretQuery = std::function <std::optional <ui::Rect>()>;
             void                       use_client_caption(PointTest draggable, PointTest maximize_button);
             void                       set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
@@ -52,15 +52,15 @@ namespace tajs::platform
             POINT                      take_mouse_delta();
             std::vector <PointerEvent> take_pointer_events();
             SIZE                       viewport_size() const;
-            void                       title(const std::wstring & text) const;
+            void                       title(std::wstring const & text) const;
             std::filesystem::path      select_scene() const;
             std::filesystem::path      select_mesh_asset() const;
             std::filesystem::path      select_material_texture() const;
             void                       wait_for_events(DWORD timeout = INFINITE) const;
-            std::filesystem::path      select_scene_destination(const std::wstring & filename) const;
-            std::filesystem::path      select_project_destination(const std::wstring & filename) const;
+            std::filesystem::path      select_scene_destination(std::wstring const & filename) const;
+            std::filesystem::path      select_project_destination(std::wstring const & filename) const;
             std::filesystem::path      select_environment() const;
-            std::filesystem::path      select_capture(const std::wstring & filename) const;
+            std::filesystem::path      select_capture(std::wstring const & filename) const;
 
         private:
             static LRESULT CALLBACK procedure(HWND hwnd, UINT message, WPARAM wparam, LPARAM lparam);
@@ -73,9 +73,9 @@ namespace tajs::platform
             void                    cancel_pointer_interaction();
             std::filesystem::path   file_dialog(
                     bool                 save,
-                    const wchar_t *      filter,
-                    const wchar_t *      extension,
-                    const std::wstring & filename
+                    wchar_t const *      filter,
+                    wchar_t const *      extension,
+                    std::wstring const & filename
                     ) const;
 
             HWND                       window_ = nullptr;

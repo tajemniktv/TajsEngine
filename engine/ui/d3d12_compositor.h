@@ -39,10 +39,10 @@ namespace tajs::ui
     class D3D12Compositor
         {
         public:
-            D3D12Compositor(graphics::Device & device, const std::filesystem::path & shaders);
+            D3D12Compositor(graphics::Device & device, std::filesystem::path const & shaders);
             ~D3D12Compositor();
-            D3D12Compositor(const D3D12Compositor &)             = delete;
-            D3D12Compositor & operator=(const D3D12Compositor &) = delete;
+            D3D12Compositor(D3D12Compositor const &)             = delete;
+            D3D12Compositor & operator=(D3D12Compositor const &) = delete;
 
             void record(
                     ID3D12GraphicsCommandList &    commands,
@@ -50,8 +50,8 @@ namespace tajs::ui
                     unsigned                       width,
                     unsigned                       height,
                     float                          dpi_scale,
-                    const DrawList &               draw_list,
-                    std::span <const ImageBinding> images
+                    DrawList const &               draw_list,
+                    std::span <ImageBinding const> images
                     );
             void             enable_profiling();
             CompositionStats stats() const;

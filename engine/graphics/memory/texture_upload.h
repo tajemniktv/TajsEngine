@@ -18,17 +18,17 @@ namespace tajs::graphics
 
     struct SampledTextureUpload
         {
-        const platform::RgbaImage & image;
+        platform::RgbaImage const & image;
         TextureColorSpace           color_space   = TextureColorSpace::Linear;
-        const wchar_t *             name          = nullptr;
+        wchar_t const *             name          = nullptr;
         assets::TextureCompression  compression   = assets::TextureCompression::None;
         bool                        generate_mips = true;
         };
 
     struct SampledTextureProductUpload
         {
-        const assets::TextureProduct & product;
-        const wchar_t *                name = nullptr;
+        assets::TextureProduct const & product;
+        wchar_t const *                name = nullptr;
         };
 
     struct SampledTexture
@@ -45,9 +45,9 @@ namespace tajs::graphics
 
     // Returns the typed SRV format, or rejects a request whose dimensions or color
     // space are incompatible with the authored compression.
-    DXGI_FORMAT sampled_texture_format(const SampledTextureUpload & request);
+    DXGI_FORMAT sampled_texture_format(SampledTextureUpload const & request);
 
     // Enqueues copies of resident textures in request order on the direct queue.
-    std::vector <SampledTexture> upload_sampled_texture_products(Device & device, std::span <const SampledTextureProductUpload> requests);
-    std::vector <SampledTexture> upload_sampled_textures(Device & device, std::span <const SampledTextureUpload> requests);
+    std::vector <SampledTexture> upload_sampled_texture_products(Device & device, std::span <SampledTextureProductUpload const> requests);
+    std::vector <SampledTexture> upload_sampled_textures(Device & device, std::span <SampledTextureUpload const> requests);
     } // namespace tajs::graphics

@@ -14,8 +14,8 @@ namespace tajs::assets
 
         constexpr explicit operator bool() const { return high || low; }
         // MSVC STL's vectorized find can misclassify a defaulted 16-byte equality under clang-cl.
-        constexpr bool     operator==(const AssetId & other) const noexcept { return high == other . high && low == other . low; }
-        auto               operator<=>(const AssetId &) const = default;
+        constexpr bool     operator==(AssetId const & other) const noexcept { return high == other . high && low == other . low; }
+        auto               operator<=>(AssetId const &) const = default;
         };
 
     struct AssetIdHash

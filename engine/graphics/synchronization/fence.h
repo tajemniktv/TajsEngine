@@ -12,8 +12,8 @@ namespace tajs::graphics
         public:
             explicit Fence(ID3D12Device & device);
             ~Fence();
-            Fence(const Fence &)             = delete;
-            Fence & operator=(const Fence &) = delete;
+            Fence(Fence const &)             = delete;
+            Fence & operator=(Fence const &) = delete;
 
             std::uint64_t signal(ID3D12CommandQueue & queue);
             void          wait(std::uint64_t value);

@@ -45,33 +45,33 @@ namespace tajs::assets
         };
 
     NativeImportSource read_native_import(
-            const std::filesystem::path & source,
+            std::filesystem::path const & source,
             AssetKind                     kind,
             bool                          managed = false
             );
     // Stages and validates a source group. Edited or legacy hierarchies require an explicit second operation.
-    NativeImportResult apply_native_import(AssetDatabase & database, NativeImportSource source, const NativeImportOptions & options);
+    NativeImportResult apply_native_import(AssetDatabase & database, NativeImportSource source, NativeImportOptions const & options);
     void               replace_imported_hierarchy(AssetDatabase & database, ImportHierarchyReplacement replacement);
 
     // IDs are in GltfAsset::mesh_sources order. Empty entries represent unused source meshes.
     std::vector <AssetId> import_gltf_assets(
             AssetDatabase &               database,
-            const std::filesystem::path & source,
-            const GltfAsset &             gltf,
+            std::filesystem::path const & source,
+            GltfAsset const &             gltf,
             bool                          reimport = false
             );
     AssetId import_gltf_composition(
             AssetDatabase &               database,
-            const std::filesystem::path & source,
-            const GltfAsset &             gltf,
+            std::filesystem::path const & source,
+            GltfAsset const &             gltf,
             bool                          reimport = false
             );
 
     // Source decoding happens before any database change. A reimport keeps authored import settings.
-    AssetPayload read_texture_source(const std::filesystem::path & source, AssetKind kind);
+    AssetPayload read_texture_source(std::filesystem::path const & source, AssetKind kind);
     AssetId      import_texture_asset(
             AssetDatabase &               database,
-            const std::filesystem::path & source,
+            std::filesystem::path const & source,
             AssetPayload                  payload,
             bool                          reimport = false
             );

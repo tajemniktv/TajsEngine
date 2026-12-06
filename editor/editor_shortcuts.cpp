@@ -48,7 +48,7 @@ namespace tajs::editor
                 };
         } // namespace
 
-    std::span <const ViewportShortcut> viewport_shortcuts()
+    std::span <ViewportShortcut const> viewport_shortcuts()
         {
         return viewport_bindings;
         }
@@ -57,7 +57,7 @@ namespace tajs::editor
         {
         std::vector <ACCEL> shortcuts;
         shortcuts . reserve(workspace_bindings . size());
-        for (const auto & binding : workspace_bindings)
+        for (auto const & binding : workspace_bindings)
             {
             shortcuts . push_back(
                                   {
@@ -72,25 +72,25 @@ namespace tajs::editor
 
     std::wstring_view shortcut_label(Action action)
         {
-        const auto global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action);
+        auto const global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action);
         if (global != workspace_bindings . end())
             {
             return global -> label;
             }
-        const auto viewport = std::ranges::find(viewport_bindings, action, &ViewportShortcut::action);
+        auto const viewport = std::ranges::find(viewport_bindings, action, &ViewportShortcut::action);
         return viewport == viewport_bindings . end() ? std::wstring_view{} : viewport -> label;
         }
 
     std::wstring command_menu_label(Action action)
         {
-        const auto commands = editor_commands();
-        const auto command  = std::ranges::find(commands, action, &EditorCommand::action);
+        auto const commands = editor_commands();
+        auto const command  = std::ranges::find(commands, action, &EditorCommand::action);
         if (command == commands . end())
             {
             return {};
             }
         std::wstring caption(command -> label);
-        if (const auto shortcut = shortcut_label(action); !shortcut . empty())
+        if (auto const shortcut = shortcut_label(action); !shortcut . empty())
             {
             caption . append(L"\t") . append(shortcut);
             }

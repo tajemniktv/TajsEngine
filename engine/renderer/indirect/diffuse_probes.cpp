@@ -15,7 +15,7 @@ namespace tajs::renderer
     using graphics::create_texture_2d;
     using graphics::Device;
 
-    bool DiffuseProbes::prepare(const scene::Bounds & bounds, float requested_spacing, float radius)
+    bool DiffuseProbes::prepare(scene::Bounds const & bounds, float requested_spacing, float radius)
         {
         if (!std::isfinite(requested_spacing) || requested_spacing <= 0.0F || !std::isfinite(radius) || radius <= 0.0F)
             {
@@ -23,7 +23,7 @@ namespace tajs::renderer
             }
         constexpr unsigned axis_limit   = 256U;
         constexpr unsigned probe_budget = 4096U;
-        const XMFLOAT3     extent{
+        XMFLOAT3 const     extent{
                 bounds . max . x - bounds . min . x,
                 bounds . max . y - bounds . min . y,
                 bounds . max . z - bounds . min . z
@@ -33,7 +33,7 @@ namespace tajs::renderer
             {
             return false;
             }
-        const auto dimension = [](float length, float spacing)
+        auto const dimension = [](float length, float spacing)
             {
             return static_cast <unsigned>(std::min(std::ceil(length / spacing) + 2.0F, static_cast <float>(axis_limit)));
             };
@@ -56,16 +56,16 @@ namespace tajs::renderer
             spacing    *= 1.25F;
             dimensions = {dimension(extent . x, spacing), dimension(extent . y, spacing), dimension(extent . z, spacing)};
             }
-        const XMFLOAT4 origin_spacing{
+        XMFLOAT4 const origin_spacing{
                 bounds . min . x - 0.5F * spacing,
                 bounds . min . y - 0.5F * spacing,
                 bounds . min . z - 0.5F * spacing,
                 spacing
                 };
-        const auto valid_axis = [spacing](float origin, unsigned count)
+        auto const valid_axis = [spacing](float origin, unsigned count)
             {
             // The shader computes this span before adding the origin, so both must be finite.
-            const float span = static_cast <float>(count - 1U) * spacing;
+            float const span = static_cast <float>(count - 1U) * spacing;
             return std::isfinite(span) && std::isfinite(origin + span);
             };
         if (!valid_axis(origin_spacing . x, dimensions[0U]) || !valid_axis(origin_spacing . y, dimensions[1U]) ||
@@ -75,7 +75,7 @@ namespace tajs::renderer
             }
         if (probe_atlas_ == nullptr || dimensions != probe_dimensions_)
             {
-            const auto clear  = color_clear(lighting_format, empty_background);
+            auto const clear  = color_clear(lighting_format, empty_background);
             auto &     device = graphics_ . native();
             auto       atlas  = create_texture_2d(
                                            device,
@@ -115,7 +115,7 @@ namespace tajs::renderer
         constexpr auto target_state = D3D12_RESOURCE_STATE_RENDER_TARGET;
         Device::transition(list, *probe_atlas_ . Get(), sampled, target_state);
         viewport(list, probe_dimensions_[0U] * probe_dimensions_[1U], probe_dimensions_[2U] * 6U);
-        const auto view = rtvs_ . cpu(probe_rtv);
+        auto const view = rtvs_ . cpu(probe_rtv);
         list . OMSetRenderTargets(1U, &view, FALSE, nullptr);
         list . SetGraphicsRootDescriptorTable(4U, srvs_ . gpu(ray_nodes_srv));
         list . SetGraphicsRootDescriptorTable(5U, srvs_ . gpu(ray_triangles_srv));

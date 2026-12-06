@@ -6,10 +6,10 @@
 
 namespace tajs::graphics
     {
-    std::vector <std::byte> load_shader(const std::filesystem::path & path)
+    std::vector <std::byte> load_shader(std::filesystem::path const & path)
         {
         std::ifstream input(path, std::ios::binary | std::ios::ate);
-        const auto    length = static_cast <std::streamoff>(input . tellg());
+        auto const    length = static_cast <std::streamoff>(input . tellg());
         if (length <= 0)
             {
             core::log_path(core::LogLevel::Error, "shaders", "Could not open shader bytecode", path);

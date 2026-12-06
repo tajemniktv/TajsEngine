@@ -11,7 +11,7 @@ namespace tajs::graphics
     {
     std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> upload_static_buffers(
             Device &                             device,
-            std::span <const StaticBufferUpload> requests
+            std::span <StaticBufferUpload const> requests
             )
         {
         if (requests . empty())
@@ -24,7 +24,7 @@ namespace tajs::graphics
         std::vector <ID3D12Resource *> keep_alive;
         keep_alive . reserve(requests . size() + 1U);
         std::size_t bytes = 0U;
-        for (const auto & request : requests)
+        for (auto const & request : requests)
             {
             if (request . bytes . empty())
                 {
@@ -48,15 +48,15 @@ namespace tajs::graphics
             }
 
         auto              staging = device . stage_upload(bytes);
-        const D3D12_RANGE no_read{0U, 0U};
+        D3D12_RANGE const no_read{0U, 0U};
         void *            mapped = nullptr;
         check(staging -> Map(0U, &no_read, &mapped), "Map static upload arena");
         auto * output = static_cast <std::byte *>(mapped);
-        for (const auto & request : requests)
+        for (auto const & request : requests)
             {
             output = std::ranges::copy(request . bytes, output) . out;
             }
-        const D3D12_RANGE written{0U, bytes};
+        D3D12_RANGE const written{0U, bytes};
         staging -> Unmap(0U, &written);
         keep_alive . push_back(staging . Get());
         device . retain_upload_targets(keep_alive);
@@ -66,7 +66,7 @@ namespace tajs::graphics
         std::size_t offset = 0U;
         for (std::size_t index = 0U; index < buffers . size(); ++index)
             {
-            const auto & request     = requests[index];
+            auto const & request     = requests[index];
             auto *       destination = buffers[index] . Get();
             // The copy promotes this DEFAULT buffer from COMMON to COPY_DEST.
             list . CopyBufferRegion(destination, 0U, staging . Get(), offset, request . bytes . size());

@@ -24,28 +24,28 @@ namespace tajs::platform
         constexpr std::size_t max_file_bytes   = max_header_bytes + 4U * max_extent + 8U * max_pixels;
         constexpr unsigned    rgba_components  = 4U;
         using RgbePixel                        = std::array <std::uint8_t, rgba_components>;
-        using Bytes                            = std::span <const std::uint8_t>;
+        using Bytes                            = std::span <std::uint8_t const>;
 
-        const auto rgbe_scale = []
+        auto const rgbe_scale = []
             {
             std::array < float, 256U > scales{};
             for (unsigned exponent = 1U; exponent < scales . size(); ++exponent)
                 {
-                scales[exponent] = std::ldexp(1.0f, static_cast <int>(exponent) - 136);
+                scales[exponent] = std::ldexp(1.0F, static_cast <int>(exponent) - 136);
                 }
             return scales;
             }();
 
         std::string_view header_line(Bytes & data, std::size_t & remaining_header)
             {
-            const auto available = data . first(std::min(data . size(), remaining_header));
-            const auto newline   = std::ranges::find(available, static_cast <std::uint8_t>('\n'));
+            auto const available = data . first(std::min(data . size(), remaining_header));
+            auto const newline   = std::ranges::find(available, static_cast <std::uint8_t>('\n'));
             if (newline == available . end())
                 {
                 throw std::runtime_error("The Radiance HDR header is incomplete or exceeds 64 KiB.");
                 }
-            const auto       length = static_cast <std::size_t>(newline - available . begin());
-            std::string_view line(reinterpret_cast <const char *>(data . data()), length);
+            auto const       length = static_cast <std::size_t>(newline - available . begin());
+            std::string_view line(reinterpret_cast <char const *>(data . data()), length);
             data             = data . subspan(length + 1U);
             remaining_header -= length + 1U;
             if (line . ends_with('\r'))
@@ -71,14 +71,14 @@ namespace tajs::platform
                 throw std::runtime_error("Invalid axis in the Radiance HDR resolution line.");
                 }
             unsigned   extent          = 0U;
-            const auto end             = dimension . data() + dimension . size();
-            const auto [parsed, error] = std::from_chars(dimension . data(), end, extent);
+            auto const end             = dimension . data() + dimension . size();
+            auto const [parsed, error] = std::from_chars(dimension . data(), end, extent);
             if (error != std::errc{} || parsed != end || extent == 0U || extent > max_extent)
                 {
                 throw std::runtime_error("Radiance HDR dimensions must be between 1 and 16384 pixels.");
                 }
             // Canonical storage increases X to the right and rows downward, opposite to Radiance's Y axis.
-            const bool horizontal = axis[1U] == 'X';
+            bool const horizontal = axis[1U] == 'X';
             return {extent, horizontal, horizontal ? axis[0U] == '-' : axis[0U] == '+'};
             }
 
@@ -91,8 +91,8 @@ namespace tajs::platform
                 {
                 throw std::runtime_error("Invalid Radiance HDR resolution line.");
                 }
-            const auto major = parse_axis(major_axis, major_size);
-            const auto minor = parse_axis(minor_axis, minor_size);
+            auto const major = parse_axis(major_axis, major_size);
+            auto const minor = parse_axis(minor_axis, minor_size);
             if (major . horizontal == minor . horizontal)
                 {
                 throw std::runtime_error("The Radiance HDR resolution line must contain an X and a Y axis.");
@@ -106,14 +106,14 @@ namespace tajs::platform
                 {
                 throw std::runtime_error("Truncated Radiance HDR scanline.");
                 }
-            const auto bytes = data . first(length);
+            auto const bytes = data . first(length);
             data             = data . subspan(length);
             return bytes;
             }
 
         RgbePixel consume_pixel(Bytes & data)
             {
-            const auto pixel = consume(data, rgba_components);
+            auto const pixel = consume(data, rgba_components);
             return {pixel[0U], pixel[1U], pixel[2U], pixel[3U]};
             }
 
@@ -130,12 +130,12 @@ namespace tajs::platform
                         {
                         throw std::runtime_error("Invalid legacy Radiance HDR run marker.");
                         }
-                    const auto repeat = static_cast <std::uint64_t>(pixel[3U]) << repeat_shift;
+                    auto const repeat = static_cast <std::uint64_t>(pixel[3U]) << repeat_shift;
                     if (repeat > scanline . size() - filled)
                         {
                         throw std::runtime_error("Legacy Radiance HDR run extends beyond the scanline.");
                         }
-                    const auto previous = scanline[filled - 1U];
+                    auto const previous = scanline[filled - 1U];
                     std::fill_n(scanline . data() + filled, static_cast <std::size_t>(repeat), previous);
                     filled       += static_cast <std::size_t>(repeat);
                     repeat_shift += 8U;
@@ -155,14 +155,14 @@ namespace tajs::platform
 
         void decode_scanline(Bytes & data, std::span <RgbePixel> scanline)
             {
-            const auto first = consume_pixel(data);
+            auto const first = consume_pixel(data);
             if (scanline . size() < 8U || first[0U] != 2U || first[1U] != 2U || first[2U] >= 128U)
                 {
                 decode_legacy(data, scanline, first);
                 return;
                 }
 
-            const auto length = (static_cast <unsigned>(first[2U]) << 8U) | static_cast <unsigned>(first[3U]);
+            auto const length = (static_cast <unsigned>(first[2U]) << 8U) | static_cast <unsigned>(first[3U]);
             if (length != scanline . size())
                 {
                 throw std::runtime_error("Radiance HDR scanline length does not match the resolution.");
@@ -172,14 +172,14 @@ namespace tajs::platform
                 std::size_t filled = 0U;
                 while (filled < scanline . size())
                     {
-                    const unsigned code     = consume(data, 1U)[0U];
-                    const bool     repeated = code > 128U;
-                    const unsigned count    = repeated ? code - 128U : code;
+                    unsigned const code     = consume(data, 1U)[0U];
+                    bool const     repeated = code > 128U;
+                    unsigned const count    = repeated ? code - 128U : code;
                     if (count == 0U || count > scanline . size() - filled)
                         {
                         throw std::runtime_error("Invalid Radiance HDR run or literal packet.");
                         }
-                    const auto values = consume(data, repeated ? 1U : count);
+                    auto const values = consume(data, repeated ? 1U : count);
                     for (unsigned i = 0U; i < count; ++i)
                         {
                         scanline[filled++][channel] = values[repeated ? 0U : i];
@@ -189,14 +189,14 @@ namespace tajs::platform
             }
         } // namespace
 
-    LinearImage decode_radiance_hdr(std::span <const std::uint8_t> encoded)
+    LinearImage decode_radiance_hdr(std::span <std::uint8_t const> encoded)
         {
         if (encoded . size() > max_file_bytes)
             {
             throw std::invalid_argument("The Radiance HDR file exceeds the supported encoded size.");
             }
         auto       header_budget = max_header_bytes;
-        const auto magic         = header_line(encoded, header_budget);
+        auto const magic         = header_line(encoded, header_budget);
         if (magic != "#?RADIANCE" && magic != "#?RGBE")
             {
             throw std::invalid_argument("Expected a Radiance RGBE .hdr file.");
@@ -217,8 +217,8 @@ namespace tajs::platform
             {
             throw std::invalid_argument("The Radiance HDR header is missing the 32-bit_rle_rgbe format declaration.");
             }
-        const auto [major, minor] = parse_resolution(header_line(encoded, header_budget));
-        const auto pixels         = static_cast <std::size_t>(major . extent) * minor . extent;
+        auto const [major, minor] = parse_resolution(header_line(encoded, header_budget));
+        auto const pixels         = static_cast <std::size_t>(major . extent) * minor . extent;
         if (pixels > max_pixels)
             {
             throw std::invalid_argument("The Radiance HDR image exceeds the 32 Mi-pixel decode limit.");
@@ -237,15 +237,15 @@ namespace tajs::platform
         for (unsigned row = 0U; row < major . extent; ++row)
             {
             decode_scanline(encoded, scanline);
-            const auto major_coordinate = major . coordinate(row);
+            auto const major_coordinate = major . coordinate(row);
             for (unsigned column = 0U; column < minor . extent; ++column)
                 {
-                const auto   minor_coordinate = minor . coordinate(column);
-                const auto   x                = major . horizontal ? major_coordinate : minor_coordinate;
-                const auto   y                = major . horizontal ? minor_coordinate : major_coordinate;
-                const auto   target           = (static_cast <std::size_t>(y) * image . width + x) * rgba_components;
-                const auto & source           = scanline[column];
-                const float  scale            = rgbe_scale[source[3U]];
+                auto const   minor_coordinate = minor . coordinate(column);
+                auto const   x                = major . horizontal ? major_coordinate : minor_coordinate;
+                auto const   y                = major . horizontal ? minor_coordinate : major_coordinate;
+                auto const   target           = (static_cast <std::size_t>(y) * image . width + x) * rgba_components;
+                auto const & source           = scanline[column];
+                float const  scale            = rgbe_scale[source[3U]];
                 // RGBE stores the mantissa bin. Radiance reconstructs its midpoint.
                 image . pixels[target]      = (static_cast <float>(source[0U]) + 0.5f) * scale;
                 image . pixels[target + 1U] = (static_cast <float>(source[1U]) + 0.5f) * scale;
@@ -256,14 +256,14 @@ namespace tajs::platform
         return image;
         }
 
-    LinearImage read_radiance_hdr(const std::filesystem::path & path) try
+    LinearImage read_radiance_hdr(std::filesystem::path const & path) try
         {
         std::ifstream input(path, std::ios::binary | std::ios::ate);
         if (!input)
             {
             throw std::runtime_error("Could not open the Radiance HDR image.");
             }
-        const auto length = static_cast <std::streamoff>(input . tellg());
+        auto const length = static_cast <std::streamoff>(input . tellg());
         if (length <= 0 || static_cast <std::uint64_t>(length) > max_file_bytes)
             {
             throw std::invalid_argument("The Radiance HDR file is empty or exceeds the supported encoded size.");
@@ -278,16 +278,16 @@ namespace tajs::platform
         core::log_path(core::LogLevel::Info, "assets", "Loaded Radiance HDR image", path);
         return image;
         }
-    catch (const std::exception & error)
+    catch (std::exception const & error)
         {
         core::log_path(core::LogLevel::Error, "assets", "Could not load Radiance HDR image", path, error . what());
         throw;
         }
 
-    void write_pfm(const std::filesystem::path & path, const LinearImage & image)
+    void write_pfm(std::filesystem::path const & path, LinearImage const & image)
         {
         static_assert(std::endian::native == std::endian::little && sizeof(float) == 4U && std::numeric_limits <float>::is_iec559);
-        const auto pixels = static_cast <std::size_t>(image . width) * image . height;
+        auto const pixels = static_cast <std::size_t>(image . width) * image . height;
         if (pixels == 0U || image . pixels . size() % rgba_components != 0U || image . pixels . size() / rgba_components != pixels)
             {
             throw std::invalid_argument("PFM image dimensions do not match the number of RGBA float samples.");
@@ -304,7 +304,7 @@ namespace tajs::platform
         std::vector <float> row(static_cast <std::size_t>(image . width) * rgb_components);
         for (unsigned y = image . height; y != 0U; --y)
             {
-            const auto offset = static_cast <std::size_t>(y - 1U) * image . width * rgba_components;
+            auto const offset = static_cast <std::size_t>(y - 1U) * image . width * rgba_components;
             for (unsigned x = 0U; x < image . width; ++x)
                 {
                 std::copy_n(
@@ -313,7 +313,7 @@ namespace tajs::platform
                             row . data() + static_cast <std::size_t>(x) * rgb_components
                            );
                 }
-            if (!output . write(reinterpret_cast <const char *>(row . data()), static_cast <std::streamsize>(row . size() * sizeof(float))))
+            if (!output . write(reinterpret_cast <char const *>(row . data()), static_cast <std::streamsize>(row . size() * sizeof(float))))
                 {
                 throw std::runtime_error("Could not write the raw PFM image data.");
                 }

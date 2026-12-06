@@ -119,7 +119,7 @@ namespace tajs::renderer
                 },
                 };
 
-        D3D12_SHADER_BYTECODE bytecode(const std::vector <std::byte> & shader)
+        D3D12_SHADER_BYTECODE bytecode(std::vector <std::byte> const & shader)
             {
             return {shader . data(), shader . size()};
             }
@@ -127,9 +127,9 @@ namespace tajs::renderer
 
     FramePipelines::FramePipelines(
             graphics::Device &               graphics,
-            const std::filesystem::path &    assets,
+            std::filesystem::path const &    assets,
             unsigned                         material_capacity,
-            const graphics::DescriptorHeap & material_samplers
+            graphics::DescriptorHeap const & material_samplers
             )
         {
         auto &                 device = graphics . native();
@@ -148,8 +148,8 @@ namespace tajs::renderer
             texture . DescriptorTable  = {1U, &texture_ranges[index]};
             texture . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
             }
-        const bool                   extended = material_capacity > MaterialTextures::tier1_capacity;
-        const D3D12_DESCRIPTOR_RANGE materials{
+        bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
+        D3D12_DESCRIPTOR_RANGE const materials{
                 D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                 extended ? UINT_MAX : material_capacity,
                 0U,
@@ -159,14 +159,14 @@ namespace tajs::renderer
         parameters[6] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[6] . DescriptorTable  = {1U, &materials};
         parameters[6] . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        const D3D12_DESCRIPTOR_RANGE scene_views{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, scene_table_size, 116U, 0U, 0U};
+        D3D12_DESCRIPTOR_RANGE const scene_views{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, scene_table_size, 116U, 0U, 0U};
         parameters[8] . ParameterType                         = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[8] . DescriptorTable                       = {1U, &scene_views};
         parameters[8] . ShaderVisibility                      = D3D12_SHADER_VISIBILITY_PIXEL;
         parameters[surface_instances_root] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
         parameters[surface_instances_root] . Descriptor       = {0U, 2U};
         parameters[surface_instances_root] . ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
-        const D3D12_STATIC_SAMPLER_DESC sampler{
+        D3D12_STATIC_SAMPLER_DESC const sampler{
                 .Filter           = D3D12_FILTER_MIN_MAG_MIP_POINT,
                 .AddressU         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 .AddressV         = D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
@@ -181,14 +181,14 @@ namespace tajs::renderer
                 .RegisterSpace    = 0U,
                 .ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL
                 };
-        const D3D12_TEXTURE_ADDRESS_MODE address_modes[] = {
+        D3D12_TEXTURE_ADDRESS_MODE const address_modes[] = {
                 D3D12_TEXTURE_ADDRESS_MODE_WRAP,
                 D3D12_TEXTURE_ADDRESS_MODE_CLAMP,
                 D3D12_TEXTURE_ADDRESS_MODE_MIRROR
                 };
         for (unsigned index = 0U; index < material_sampler_count; ++index)
             {
-            const D3D12_SAMPLER_DESC material{
+            D3D12_SAMPLER_DESC const material{
                     .Filter         = D3D12_FILTER_MIN_MAG_MIP_LINEAR,
                     .AddressU       = address_modes[index / 3U],
                     .AddressV       = address_modes[index % 3U],
@@ -202,7 +202,7 @@ namespace tajs::renderer
                     };
             device . CreateSampler(&material, material_samplers . cpu(index));
             }
-        const D3D12_DESCRIPTOR_RANGE material_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, material_sampler_count, 1U, 0U, 0U};
+        D3D12_DESCRIPTOR_RANGE const material_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, material_sampler_count, 1U, 0U, 0U};
         parameters[7] . ParameterType                     = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
         parameters[7] . DescriptorTable                   = {1U, &material_sampler_range};
         parameters[7] . ShaderVisibility                  = D3D12_SHADER_VISIBILITY_PIXEL;
@@ -210,8 +210,8 @@ namespace tajs::renderer
         environment_sampler . Filter                      = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
         environment_sampler . AddressU                    = D3D12_TEXTURE_ADDRESS_MODE_WRAP;
         environment_sampler . ShaderRegister              = 10U;
-        const D3D12_STATIC_SAMPLER_DESC static_samplers[] = {sampler, environment_sampler};
-        const D3D12_ROOT_SIGNATURE_DESC signature{
+        D3D12_STATIC_SAMPLER_DESC const static_samplers[] = {sampler, environment_sampler};
+        D3D12_ROOT_SIGNATURE_DESC const signature{
                 static_cast <UINT>(std::size(parameters)),
                 parameters,
                 static_cast <UINT>(std::size(static_samplers)),
@@ -219,7 +219,7 @@ namespace tajs::renderer
                 D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                 };
         ComPtr <ID3DBlob> serialized, errors;
-        const HRESULT     signature_result = D3D12SerializeRootSignature(
+        HRESULT const     signature_result = D3D12SerializeRootSignature(
                                                                          &signature,
                                                                          D3D_ROOT_SIGNATURE_VERSION_1,
                                                                          &serialized,
@@ -228,7 +228,7 @@ namespace tajs::renderer
         if (FAILED(signature_result) && errors != nullptr)
             {
             throw std::runtime_error(
-                                     std::string(static_cast <const char *>(errors -> GetBufferPointer()), errors -> GetBufferSize())
+                                     std::string(static_cast <char const *>(errors -> GetBufferPointer()), errors -> GetBufferSize())
                                     );
             }
         check(signature_result, "Serialize frame root signature");
@@ -242,7 +242,7 @@ namespace tajs::renderer
               "Create frame root signature"
              );
 
-        const auto load_material_shader = [&](std::filesystem::path file)
+        auto const load_material_shader = [&](std::filesystem::path file)
             {
             if (extended)
                 {
@@ -250,28 +250,28 @@ namespace tajs::renderer
                 }
             return load_shader(assets / file);
             };
-        const auto shadow_vs             = load_shader(assets / "ShadowVertex.dxil");
-        const auto shadow_ps             = load_material_shader("ShadowCoverage.dxil");
-        const auto local_shadow_vs       = load_shader(assets / "LocalShadowVertex.dxil");
-        const auto view_vs               = load_shader(assets / "ViewVertex.dxil");
-        const auto lighting_ps           = load_material_shader("Shade.dxil");
-        const auto preview_vs            = load_shader(assets / "PreviewVertex.dxil");
-        const auto preview_ps            = load_shader(assets / "PreviewPixel.dxil");
-        const auto outline_vs            = load_shader(assets / "OutlineVertex.dxil");
-        const auto outline_ps            = load_shader(assets / "OutlinePixel.dxil");
-        const auto overlay_vs            = load_shader(assets / "OverlayVertex.dxil");
-        const auto overlay_ps            = load_shader(assets / "OverlayPixel.dxil");
-        const auto occlusion_ps          = load_shader(assets / "AmbientOcclusion.dxil");
-        const auto ray_ao_ps             = load_material_shader("RayAmbientOcclusion.dxil");
-        const auto surface_vs            = load_shader(assets / "SurfaceVertex.dxil");
-        const auto surface_ps            = load_material_shader("SurfaceProducts.dxil");
-        const auto reflections_ps        = load_shader(assets / "ScreenReflections.dxil");
-        const auto hybrid_reflections_ps = load_material_shader("HybridReflections.dxil");
-        const auto temporal_ps           = load_shader(assets / "TemporalResolve.dxil");
-        const auto probes_ps             = load_material_shader("UpdateDiffuseProbes.dxil");
-        const auto material_ps           = load_material_shader("MaterialPreview.dxil");
-        const auto sky_ps                = load_shader(assets / "SkyPreview.dxil");
-        const auto path_ps               = load_material_shader("TraceReference.dxil");
+        auto const shadow_vs             = load_shader(assets / "ShadowVertex.dxil");
+        auto const shadow_ps             = load_material_shader("ShadowCoverage.dxil");
+        auto const local_shadow_vs       = load_shader(assets / "LocalShadowVertex.dxil");
+        auto const view_vs               = load_shader(assets / "ViewVertex.dxil");
+        auto const lighting_ps           = load_material_shader("Shade.dxil");
+        auto const preview_vs            = load_shader(assets / "PreviewVertex.dxil");
+        auto const preview_ps            = load_shader(assets / "PreviewPixel.dxil");
+        auto const outline_vs            = load_shader(assets / "OutlineVertex.dxil");
+        auto const outline_ps            = load_shader(assets / "OutlinePixel.dxil");
+        auto const overlay_vs            = load_shader(assets / "OverlayVertex.dxil");
+        auto const overlay_ps            = load_shader(assets / "OverlayPixel.dxil");
+        auto const occlusion_ps          = load_shader(assets / "AmbientOcclusion.dxil");
+        auto const ray_ao_ps             = load_material_shader("RayAmbientOcclusion.dxil");
+        auto const surface_vs            = load_shader(assets / "SurfaceVertex.dxil");
+        auto const surface_ps            = load_material_shader("SurfaceProducts.dxil");
+        auto const reflections_ps        = load_shader(assets / "ScreenReflections.dxil");
+        auto const hybrid_reflections_ps = load_material_shader("HybridReflections.dxil");
+        auto const temporal_ps           = load_shader(assets / "TemporalResolve.dxil");
+        auto const probes_ps             = load_material_shader("UpdateDiffuseProbes.dxil");
+        auto const material_ps           = load_material_shader("MaterialPreview.dxil");
+        auto const sky_ps                = load_shader(assets / "SkyPreview.dxil");
+        auto const path_ps               = load_material_shader("TraceReference.dxil");
 
         D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
         desc . pRootSignature                     = root_ . Get();
@@ -318,7 +318,7 @@ namespace tajs::renderer
         desc . RTVFormats[0]                      = visibility_format;
         for (unsigned index = 0U; index < techniques . size(); ++index)
             {
-            const auto shader          = load_material_shader(techniques[index] . shader_file);
+            auto const shader          = load_material_shader(techniques[index] . shader_file);
             auto       visibility_desc = desc;
             visibility_desc . PS       = bytecode(shader);
             if (static_cast <Technique>(index) == Technique::RayTraced)

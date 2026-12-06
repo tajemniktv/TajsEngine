@@ -21,14 +21,14 @@ namespace tajs::renderer
                 std::vector <std::byte>                  materials;
                 };
 
-            RayScene(graphics::Device & graphics, const graphics::DescriptorHeap & srvs);
+            RayScene(graphics::Device & graphics, graphics::DescriptorHeap const & srvs);
             Publication prepare(
-                    std::span <const RayInstanceInput>           placements,
-                    std::span <const InstanceData>               instances,
+                    std::span <RayInstanceInput const>           placements,
+                    std::span <InstanceData const>               instances,
                     std::vector <graphics::StaticBufferUpload> & uploads,
                     SceneUploadStats &                           stats
                     );
-            void retiring_resources(const Publication & publication, std::vector <ID3D12Resource *> & resources) const;
+            void retiring_resources(Publication const & publication, std::vector <ID3D12Resource *> & resources) const;
             void publish(Publication publication, std::span <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers);
 
             void invalidate() { ready_ = false; }
@@ -37,7 +37,7 @@ namespace tajs::renderer
 
         private:
             graphics::Device &                                      graphics_;
-            const graphics::DescriptorHeap &                        srvs_;
+            graphics::DescriptorHeap const &                        srvs_;
             RayAcceleration                                         acceleration_;
             std::vector <std::byte>                                 material_bytes_;
             std::array <Microsoft::WRL::ComPtr <ID3D12Resource>, 5> resources_;
