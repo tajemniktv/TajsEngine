@@ -85,9 +85,13 @@ namespace tajs::editor
             std::optional <unsigned> active_axis() const
                 {
                 if (auto const * axis = std::get_if <AxisDrag>(&constraint))
+                    {
                     return axis -> axis;
+                    }
                 if (auto const * rotation = std::get_if <RotationDrag>(&constraint))
+                    {
                     return rotation -> axis;
+                    }
                 return std::nullopt;
                 }
             };
@@ -162,7 +166,9 @@ namespace tajs::editor
                                                   {
                                                   if (auto const result = automation_ .
                                                           object(wparam, lparam, workspace_ . semantic_tree()))
+                                                      {
                                                       return result;
+                                                      }
                                                   }
                                               if (message == platform::UiAutomation::action_message)
                                                   {
@@ -182,7 +188,7 @@ namespace tajs::editor
                                                           action == Action::Undo || action == Action::Redo))
                                                       {
                                                       ui::InputEvent edit_key{ui::InputType::KeyDown, {}};
-                                                      edit_key . key     = action == Action::Undo ? 'Z' : 'Y';
+                                                      edit_key . key     = static_cast <std::uint32_t>(action == Action::Undo ? L'Z' : L'Y');
                                                       edit_key . control = true;
                                                       workspace_ . input(edit_key);
                                                       }
@@ -682,7 +688,9 @@ namespace tajs::editor
                     std::ranges::sort(native_levels_, {}, &scene::NativeLevelEntry::path);
                     project_ . scenes . clear();
                     for (auto const & level : native_levels_)
+                        {
                         project_ . scenes . push_back(level . path);
+                        }
                     workspace_ . set_project_levels(native_levels_);
                     }
 
@@ -1188,7 +1196,9 @@ namespace tajs::editor
                         }
                     change_native_assets(std::move(edited), result . asset, refresh || use_as_environment, std::move(document));
                     for (auto const & note : result . diagnostics)
+                        {
                         core::log(core::LogLevel::Warning, "assets", note);
+                        }
                     workspace_ . set_status(
                                             result . diagnostics . empty() ?
                                                 (refresh ? L"Reimported " : L"Imported ") + source . filename() . wstring() :
@@ -2511,7 +2521,9 @@ namespace tajs::editor
                         if (transform_tool_ == TransformTool::Move)
                             {
                             if (auto const gizmo = viewport_gizmo(viewport))
+                                {
                                 begin_plane_drag(*gizmo, pixel, viewport);
+                                }
                             }
                         }
                     else if (move_)

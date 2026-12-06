@@ -777,7 +777,7 @@ namespace tajs::editor
                      );
                 }
             y                        += transform_header;
-            auto const transform_row = [&](std::wstring name, std::array <Field, 3> ids)
+            auto const transform_row = [&](std::wstring const & name, std::array <Field, 3> ids)
                 {
                 label(list, key("transform.row", static_cast <unsigned>(ids[0ULL])), {3.0F, y, labels_width - 4.0F, 24.0F}, name, muted);
                 for (unsigned i = 0U; i < axes . size(); ++i)
@@ -806,7 +806,7 @@ namespace tajs::editor
             }
         if (light && section(2U, L"Lighting"))
             {
-            auto const light_row = [&](Field id, std::wstring title)
+            auto const light_row = [&](Field id, std::wstring const & title)
                 {
                 label(list, key("light.label", static_cast <unsigned>(id)), {3.0F, y, w * .56f, 25.0F}, title);
                 property_field(id, {w * .57f, y, w * .42f, 25.0F}, title);
@@ -866,7 +866,7 @@ namespace tajs::editor
 
     void Workspace::State::refresh_log()
         {
-        auto const new_history = core::read_log_history(log_sequence);
+        auto new_history = core::read_log_history(log_sequence);
         if (new_history)
             {
             logs = std::move(new_history -> records);
@@ -964,7 +964,9 @@ namespace tajs::editor
                    {
                    std::vector <std::wstring> values;
                    for (auto const & r : logs)
+                       {
                        values . push_back(wide(r . subsystem));
+                       }
                    std::ranges::sort(values);
                    values . erase(std::unique(values . begin(), values . end()), values . end());
                    std::vector <MenuItem> items{
@@ -1118,8 +1120,12 @@ namespace tajs::editor
         label(dock, "diagnostics.provider", {12.0F, 33.0F, b . width - 24.0F, 24.0F}, L"Provider: " + provider, muted);
         std::vector <unsigned> measured;
         for (unsigned i = 0U; i < timings . available . size(); ++i)
+            {
             if (timings . available[i])
+                {
                 measured . push_back(i);
+                }
+            }
         if (measured . empty())
             {
             label(dock, "diagnostics.empty", {12.0F, 61.0F, b . width - 24.0F, 25.0F}, L"Waiting for a completed render frame", muted);
@@ -1152,7 +1158,7 @@ namespace tajs::editor
 
     void Workspace::State::render_setting_row(
             Item &                                             list,
-            std::string                                        id,
+            std::string const &                                id,
             float                                              y,
             float                                              w,
             std::size_t                                        index,
@@ -1250,7 +1256,7 @@ namespace tajs::editor
                id + ".override",
                {w - 76.0F, y + 27.0F, 76.0F, 21.0F},
                overridden ? L"Reset" : L"Override",
-               [commit, overridden, value] { commit(overridden ? std::nullopt : std::optional(value)); }
+               [commit = std::move(commit), overridden, value] { commit(overridden ? std::nullopt : std::optional(value)); }
               );
         }
 
@@ -1914,10 +1920,14 @@ namespace tajs::editor
             item . on_action = {};
             item . on_input  = {};
             for (auto const & child : item . children)
+                {
                 self(self, *child);
+                }
             };
         for (auto const & child : root . children)
+            {
             inactivate(inactivate, *child);
+            }
         auto backdrop          = node("modal.backdrop", Role::None, {0.0F, 0.0F, width, height});
         backdrop . block_input = true;
         backdrop . on_paint    = [](Item const & self, DrawList & out)
@@ -1998,7 +2008,7 @@ namespace tajs::editor
                                {w - 120.0F, y, 104.0F, 27.0F},
                                title,
                                wide(core::format_setting_value(value)),
-                               [this, definition = &setting](std::wstring input)
+                               [this, definition = &setting](std::wstring const & input)
                                    {
                                    try
                                        {
@@ -2065,7 +2075,7 @@ namespace tajs::editor
                            {x, y + 20.0F, column - 5.0F, 26.0F},
                            names[i],
                            number(modal -> color .* channel),
-                           [this, channel](std::wstring value)
+                           [this, channel](std::wstring const & value)
                                {
                                wchar_t *  end       = nullptr;
                                auto const component = std::wcstof(value . c_str(), &end);

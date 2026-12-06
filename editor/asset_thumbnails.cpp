@@ -40,7 +40,9 @@ namespace tajs::editor
         std::uint8_t display(float value)
             {
             if (std::isnan(value))
-                return 0;
+                {
+                return 0U;
+                }
             value            = std::clamp(value, 0.0F, 1.0F);
             float const srgb = value <= 0.0031308F ? 12.92F * value : 1.055F * std::pow(value, 1.0F / 2.4F) - 0.055F;
             return static_cast <std::uint8_t>(std::lround(255.0F * srgb));
@@ -79,7 +81,9 @@ namespace tajs::editor
             std::vector <float> depth(extent * extent, INFINITY);
             std::size_t         triangles = 0ULL;
             for (auto const & instance : meshes)
+                {
                 triangles += instance . geometry -> indices . size() / 3ULL;
+                }
             // Large imports stay bounded and share the same thumbnail view.
             auto const  stride   = std::max <std::size_t>(1, (triangles + 159'999ULL) / 160'000ULL);
             std::size_t triangle = 0ULL;
@@ -113,12 +117,14 @@ namespace tajs::editor
                     auto const min_y = std::floor(std::min({a . y, b . y, c . y}));
                     auto const max_y = std::ceil(std::max({a . y, b . y, c . y}));
                     constexpr auto last_pixel = static_cast <float>(extent - 1);
-                    if (max_x < 0 || min_x > last_pixel || max_y < 0 || min_y > last_pixel)
+                    if (max_x < 0.0F || min_x > last_pixel || max_y < 0.0F || min_y > last_pixel)
+                        {
                         continue;
-                    auto const left   = static_cast <int>(std::max(0.0f, min_x));
-                    auto const right  = static_cast <int>(std::min(last_pixel, max_x));
-                    auto const top    = static_cast <int>(std::max(0.0f, min_y));
-                    auto const bottom = static_cast <int>(std::min(last_pixel, max_y));
+                        }
+                    auto const left   = static_cast <std::size_t>(std::max(0.0F, min_x));
+                    auto const right  = static_cast <std::size_t>(std::min(last_pixel, max_x));
+                    auto const top    = static_cast <std::size_t>(std::max(0.0F, min_y));
+                    auto const bottom = static_cast <std::size_t>(std::min(last_pixel, max_y));
                     auto const normal = XMVector3Normalize(XMVector3Cross(points[1ULL] - points[0ULL], points[2ULL] - points[0ULL]));
                     float const light = 0.26f + 0.74f * std::abs(XMVectorGetX(XMVector3Dot(normal, XMVectorSet(0.27f, 0.69f, -0.67f, 0.0F))));
                     auto const base = instance . color;
@@ -128,21 +134,25 @@ namespace tajs::editor
                             display(base . z * light),
                             std::uint8_t{255}
                             };
-                    for (int y = top; y <= bottom; ++y)
+                    for (auto y = top; y <= bottom; ++y)
                         {
-                        for (int x = left; x <= right; ++x)
+                        for (auto x = left; x <= right; ++x)
                             {
                             auto const  sample_x = static_cast <float>(x) + .5f;
                             auto const  sample_y = static_cast <float>(y) + .5f;
                             float const u = edge(sample_x, sample_y, b, c) / area;
                             float const v = edge(sample_x, sample_y, c, a) / area;
                             float const w = 1.0F - u - v;
-                            if (!(u >= 0 && v >= 0 && w >= 0))
+                            if (!(u >= 0.0F && v >= 0.0F && w >= 0.0F))
+                                {
                                 continue;
+                                }
                             float const z     = u * a . z + v * b . z + w * c . z;
-                            auto const  pixel = static_cast <std::size_t>(y * extent + x);
+                            auto const  pixel = y * static_cast <std::size_t>(extent) + x;
                             if (!std::isfinite(z) || z >= depth[pixel])
+                                {
                                 continue;
+                                }
                             depth[pixel] = z;
                             std::ranges::copy(color, result . pixels . data() + pixel * 4);
                             }
@@ -156,7 +166,9 @@ namespace tajs::editor
             {
             auto const row_bytes = static_cast <std::size_t>(image . width) * 4;
             if (image . width > extent || image . height > extent || image . pixels . size() != row_bytes * image . height)
+                {
                 throw std::invalid_argument("Invalid asset thumbnail image dimensions.");
+                }
             platform::RgbaImage result{extent, extent, std::vector <std::uint8_t>(extent * extent * 4)};
             auto const          source = std::span(image . pixels);
             auto const          x = (extent - image . width) / 2U;

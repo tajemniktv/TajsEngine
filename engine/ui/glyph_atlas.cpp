@@ -108,7 +108,9 @@ namespace tajs::ui
         {
         GlyphKey const key{font, index, em, dpi};
         if (auto const found = glyphs_ . find(key); found != glyphs_ . end())
+            {
             return found -> second;
+            }
         fonts_ . try_emplace(font, font);
         Glyph glyph;
         DWRITE_GLYPH_RUN                 single{font, em, 1U, &index, nullptr, nullptr, FALSE, 0U};

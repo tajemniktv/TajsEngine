@@ -55,7 +55,9 @@ namespace tajs::editor
         std::wstring asset_name(assets::AssetDatabase const & database, AssetId id, std::wstring_view empty)
             {
             if (auto const * record = database . find(id))
+                {
                 return wide(record -> name);
+                }
             return id ? L"Missing asset" : std::wstring(empty);
             }
 
@@ -206,7 +208,7 @@ namespace tajs::editor
     void Workspace::State::open_asset_choices(
             std::string                               popup_id,
             std::string_view                          anchor,
-            std::function <bool(AssetRecord const &)> filter,
+            std::function <bool(AssetRecord const &)> const & filter,
             std::function <void(AssetId)>             choose,
             std::vector <MenuItem>                    extra
             )
@@ -760,7 +762,9 @@ namespace tajs::editor
                     {
                     inspect_asset(id);
                     if (auto const * current = native_assets . find(id))
+                        {
                         open_asset_actions(*current, self . bounds);
+                        }
                     return InputReply::Handled;
                     }
                 if (event . type == InputType::PointerDown && event . button == PointerButton::Left && event . clicks > 1U)
@@ -947,7 +951,7 @@ namespace tajs::editor
             {
             auto const id    = "details.component." + component;
             auto &     entry = label(card, id, {6, y, area . width - 63, 26}, title, active ? accent : text);
-            entry . value    = information;
+            entry . value    = std::move(information);
             entry . on_paint = [icon, active](Item const & item, DrawList & out)
                 {
                 auto const b = item . bounds;
@@ -1480,10 +1484,12 @@ namespace tajs::editor
             {
             std::size_t triangles = 0;
             for (auto const & primitive : mesh -> primitives)
+                {
                 if (primitive . mesh)
                     {
-                    triangles += primitive . mesh -> indices . size() / 3;
+                    triangles += primitive . mesh -> indices . size() / 3ULL;
                     }
+                }
             readout("asset_inspector.triangles", L"Triangles", std::to_wstring(triangles));
             static constexpr std::array collision_modes{L"None", L"Mesh bounds", L"Mesh triangles"};
             label(list, "asset_inspector.collision.label", {4, y, w * .40f - 8, 25.0F}, L"Shared collision");
@@ -1983,7 +1989,9 @@ namespace tajs::editor
                                                              );
                                             }
                                         if (auto const * anchor = tree . find(key))
+                                            {
                                             open_menu("menu.asset.texture_setting", anchor -> bounds, std::move(items));
+                                            }
                                         }
                                    ),
                              Icon::None,

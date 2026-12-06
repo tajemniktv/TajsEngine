@@ -204,7 +204,9 @@ namespace tajs::editor
                 }
             };
         for (auto const & section : world . sections)
+            {
             consider(section . id, section_hit(ray, section));
+            }
         for (auto const & light : world . local_lights)
             {
             BoundingSphere const marker{light . position, scene::local_light_marker_radius};

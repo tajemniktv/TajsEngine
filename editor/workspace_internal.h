@@ -210,7 +210,7 @@ namespace tajs::editor
         void build_project_settings(Item & dialog, float width, float height);
         void render_setting_row(
                 Item &                                             list,
-                std::string                                        id,
+                std::string const &                                id,
                 float                                              y,
                 float                                              width,
                 std::size_t                                        index,
@@ -237,7 +237,7 @@ namespace tajs::editor
         void         open_asset_choices(
                 std::string                                       menu,
                 std::string_view                                  anchor,
-                std::function <bool(assets::AssetRecord const &)> filter,
+                std::function <bool(assets::AssetRecord const &)> const & filter,
                 std::function <void(assets::AssetId)>             choose,
                 std::vector <MenuItem>                            extra = {}
                 );

@@ -382,11 +382,13 @@ namespace tajs::ui
                     float const height  = std::max(0.0F, (bounds . height + gap) / static_cast <float>(rows) - gap);
                     for (std::size_t i = 0ULL; i < children . size(); ++i)
                         {
+                        auto const row    = i / columns;
+                        auto const column = i % columns;
                         arrange_widget(
                                        *children[i],
                                        {
-                                       bounds . x + static_cast <float>(i % columns) * (width + gap),
-                                       bounds . y + static_cast <float>(i / columns) * (height + gap),
+                                       bounds . x + static_cast <float>(column) * (width + gap),
+                                       bounds . y + static_cast <float>(row) * (height + gap),
                                        width,
                                        height
                                        }
@@ -805,7 +807,7 @@ namespace tajs::ui
             send(old, {.type = InputType::PointerLeave, .position = position});
             }
         hover_id_ = next;
-        if (!hover_id_ . empty())
+        if (widget != nullptr && !hover_id_ . empty())
             {
             widget -> hovered = true;
             send(widget, {.type = InputType::PointerEnter, .position = position});
@@ -819,13 +821,14 @@ namespace tajs::ui
             {
             old -> captured = false;
             }
-        capture_id_ = widget ? widget -> id : std::string{};
-        if (!capture_id_ . empty())
+        if (widget != nullptr && !widget -> id . empty())
             {
+            capture_id_ = widget -> id;
             widget -> captured = true;
             }
         else
             {
+            capture_id_ . clear();
             splitter_origin_ . reset();
             capture_button_ = PointerButton::None;
             }

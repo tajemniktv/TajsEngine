@@ -331,7 +331,7 @@ namespace tajs::editor
                        );
                 }
             };
-        item . on_input = [this, value, commit, live_edit](Item & self, InputEvent const & event)
+        item . on_input = [this, value = std::move(value), commit, live_edit](Item & self, InputEvent const & event)
             {
             auto const b = Box{self . bounds . x + 6.0F, self . bounds . y, self . bounds . width - 12.0F, self . bounds . height};
             if (event . type == InputType::FocusGained ||
@@ -564,7 +564,7 @@ namespace tajs::editor
             request(false);
             return InputReply::Handled;
             };
-        item . on_action = [this, commit](Item & self, ui::Action action, std::wstring_view value)
+        item . on_action = [this, commit = std::move(commit)](Item & self, ui::Action action, std::wstring_view value)
             {
             if (action != ui::Action::SetValue)
                 {
@@ -656,7 +656,7 @@ namespace tajs::editor
                 }
             return InputReply::Ignored;
             };
-        item . on_action = [value, commit](Item &, ui::Action action, std::wstring_view input)
+        item . on_action = [value, commit = std::move(commit)](Item &, ui::Action action, std::wstring_view input)
             {
             if (action == ui::Action::Increment || action == ui::Action::Decrement)
                 {
@@ -1486,7 +1486,9 @@ namespace tajs::editor
             }
         else
             if (auto const entry = std::ranges::find(menu, true, &MenuItem::enabled); entry != menu . end())
+                {
                 pending_focus = entry -> id;
+                }
         request();
         }
 
@@ -1638,19 +1640,33 @@ namespace tajs::editor
         build_header(root);
         build_viewport(root);
         if (auto const b = box(regions_ . outliner); b . width > 0.0F)
+            {
             build_outliner(root, b);
+            }
         if (auto const b = box(regions_ . details); b . width > 0.0F && page == Panel::Inspector)
+            {
             build_details(root, b);
+            }
         if (auto const b = box(regions_ . details); b . width > 0.0F && page == Panel::AssetInspector)
+            {
             build_asset_inspector(root, b);
+            }
         if (auto const b = box(regions_ . details); b . width > 0.0F && page == Panel::SceneSettings)
+            {
             build_settings(root, b);
+            }
         if (auto const b = box(regions_ . assets); b . width > 0.0F)
+            {
             build_content(root, b);
+            }
         if (auto const b = box(regions_ . output_log); b . width > 0.0F)
+            {
             build_log(root, b);
+            }
         if (auto const b = box(regions_ . diagnostics); b . width > 0.0F)
+            {
             build_diagnostics(root, b);
+            }
         build_chrome(root);
         build_modal(root);
         build_menu(root);
@@ -1813,8 +1829,12 @@ namespace tajs::editor
             auto const selected  = items[row];
             unsigned   preceding = 0U;
             for (std::size_t i = 0ULL; i < selected; ++i)
+                {
                 if (s . menu_matches(s . menu[i]))
+                    {
                     ++preceding;
+                    }
+                }
             auto const menu_top = static_cast <float>(preceding) * 28.0F;
             auto const menu_end = static_cast <float>(preceding + 1U) * 28.0F;
             s . menu_y        = std::clamp(s . menu_y, std::max(0.0F, menu_end - 360.0F), menu_top);
@@ -1879,27 +1899,29 @@ namespace tajs::editor
             {
             state_ -> refresh_log();
             }
-        auto & s             = *state_;
-        using Clock          = std::chrono::steady_clock;
-        auto const   now     = Clock::now();
-        auto const * hover   = s . tree . hovered();
-        bool const   has_tip = hover && s . tooltips . contains(hover -> id);
-        if (has_tip && hover -> id != s . hovered_tooltip)
+        auto & s = *state_;
+        auto const * hover = s . tree . hovered();
+        if (hover == nullptr || !s . tooltips . contains(hover -> id))
+            {
+            if (!s . hovered_tooltip . empty())
+                {
+                s . hovered_tooltip . clear();
+                s . tooltip_visible = false;
+                s . request(false);
+                }
+            return;
+            }
+        auto const now = std::chrono::steady_clock::now();
+        if (hover -> id != s . hovered_tooltip)
             {
             s . hovered_tooltip = hover -> id;
             s . hover_time      = now;
             s . tooltip_visible = false;
             s . request(false);
             }
-        else if (has_tip && !s . tooltip_visible && now - s . hover_time >= std::chrono::milliseconds(480))
+        else if (!s . tooltip_visible && now - s . hover_time >= std::chrono::milliseconds(480))
             {
             s . tooltip_visible = true;
-            s . request(false);
-            }
-        else if (!has_tip && !s . hovered_tooltip . empty())
-            {
-            s . hovered_tooltip . clear();
-            s . tooltip_visible = false;
             s . request(false);
             }
         }
@@ -2039,7 +2061,9 @@ namespace tajs::editor
             {
             auto const ms = std::accumulate(timings . milliseconds . begin(), timings . milliseconds . end(), 0.0);
             if (ms > 0.0)
+                {
                 gpu_timing = std::format(L"GPU {:.2f} ms", ms);
+                }
             if (fps > 0.0F && plan . requested . output != renderer::Output::PathReference)
                 {
                 timing = std::format(L"{:.0f} FPS  \u00b7  {:.2f} ms", fps, 1000.0F / fps);
@@ -2223,7 +2247,9 @@ namespace tajs::editor
             };
         auto anchor = Rect{171.0F, 8.0F, 72.0F, 28.0F};
         if (auto const * add = s . tree . find("title.add"))
+            {
             anchor = add -> bounds;
+            }
         s . open_menu(
                       "menu.add",
                       anchor,

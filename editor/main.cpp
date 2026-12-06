@@ -439,11 +439,15 @@ namespace
             out << property . key << "\tboolean\t-\ttrue\n";
             }
         for (auto const key : local_rotation_properties)
+            {
             out << key << "\tnumber\tdegrees\tfalse\n";
+            }
         for (auto const & group : {local_scale_properties, mesh_scale_properties, light_color_properties, light_direction_properties})
             {
             for (auto const key : group)
+                {
                 out << key << "\tnumber\t-\tfalse\n";
+                }
             }
         out << "light.intensity\tnumber\tcd or lx\tfalse\n"
                 "light.range\tnumber\tm\tfalse\n"
@@ -468,11 +472,17 @@ namespace
                     << value . restart_required << '\t' << value . description << '\n';
             };
         for (auto const & value : tajs::editor::editor_setting_schema())
+            {
             row(value);
+            }
         for (auto const & value : assets::derived_data_setting_schema())
+            {
             row(value);
+            }
         for (auto const & value : tajs::scene::render_setting_schema())
+            {
             row(value);
+            }
         }
 
     void write_render_settings_list(std::filesystem::path const & source)
@@ -587,7 +597,9 @@ namespace
         bool const                    importing = !options . import_asset . empty() || options . import_target . has_value();
         std::vector <assets::AssetId> needed;
         for (auto const & edit : options . asset_edits)
+            {
             needed . push_back(edit . id);
+            }
         std::optional <scene::NativeLevelSnapshot> opened;
         if (options . place_asset)
             {
@@ -614,7 +626,7 @@ namespace
                 {
                 throw std::invalid_argument("Select an asset with an import source.");
                 }
-            auto const source  = !options . import_asset . empty() ? options . import_asset : target -> source;
+            auto const & source = options . import_asset . empty() && target != nullptr ? target -> source : options . import_asset;
             auto const path    = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
             bool const managed = options . managed_source || std::ranges::any_of(
                                                                                  database . records(),
@@ -689,7 +701,9 @@ namespace
             scene::write_project_changes(project, before, database, revisions);
             }
         for (auto const & note : imported . diagnostics)
+            {
             std::cerr << note << '\n';
+            }
         if (imported . asset)
             {
             std::cout << "imported\t" << assets::asset_id_string(imported . asset) << '\n';

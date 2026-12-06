@@ -14,7 +14,6 @@ namespace tajs::editor
             DockSide WorkspacePreferences::* side;
             int                              minimum_width;
             RECT WorkspaceLayout::*          region;
-            wchar_t const *                  label;
             };
 
         constexpr std::array dock_panels{
@@ -23,24 +22,21 @@ namespace tajs::editor
                 &WorkspacePreferences::outliner_visible,
                 &WorkspacePreferences::outliner_dock,
                 WorkspaceLayout::minimum_outliner,
-                &WorkspaceLayout::outliner,
-                L"Outliner"
+                &WorkspaceLayout::outliner
                 },
                 DockPanelInfo{
                 DockPanel::Details,
                 &WorkspacePreferences::details_visible,
                 &WorkspacePreferences::details_dock,
                 WorkspaceLayout::minimum_details,
-                &WorkspaceLayout::details,
-                L"Details"
+                &WorkspaceLayout::details
                 },
                 DockPanelInfo{
                 DockPanel::Content,
                 &WorkspacePreferences::assets_visible,
                 &WorkspacePreferences::content_dock,
                 WorkspaceLayout::minimum_content,
-                &WorkspaceLayout::assets,
-                L"Content"
+                &WorkspaceLayout::assets
                 },
                 };
 
