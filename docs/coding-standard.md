@@ -71,7 +71,7 @@ in narrow numerical contexts.
   when they describe an invariant; do not change GPU buffer initialization or
   zero-fill costs without checking the calling contract.
 - Prefer enum class, override, explicit converting constructors where appropriate,
-  and [[nodiscard]] for results callers must handle. Use noexcept only when
+  and `[[nodiscard]]` for results callers must handle. Use noexcept only when
   correct; do not turn exceptions into termination to satisfy an inspection.
 - Prefer direct algorithms, ranges and structured bindings when clearer; use auto
   when type is obvious or deliberately generic, explicit types for widths,
