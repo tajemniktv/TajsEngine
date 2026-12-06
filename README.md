@@ -117,7 +117,7 @@ in EV changes the display mapping. Linear PFM capture records computed luminance
 
 ### Rendering and capture
 
-Lab’s Cornell scene combines point and spot lights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate
+Lab’s Cornell scene combines point and spotlights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate
 scene-linear radiance. Scene Settings controls the sample limit, bounce limit, and Radiance HDR environment. The reference covers the
 current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the
 same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many
@@ -145,6 +145,6 @@ opaque or alpha-masked surfaces. The editor exposes base color, roughness, metal
 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF
 wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion
 disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is
-installed. Levels support Static Mesh, camera, environment, directional light, point light, and spot light components. Software ray shadows
+installed. Levels support Static Mesh, camera, environment, directional light, point light, and spotlight components. Software ray shadows
 and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera
 image. See the [renderer and project notes](docs/architecture.md) for implementation details.
