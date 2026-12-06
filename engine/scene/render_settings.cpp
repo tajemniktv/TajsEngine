@@ -240,7 +240,7 @@ namespace tajs::scene
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = text . find_first_not_of(whitespace);
-            return first == text . npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
+            return first == std::string_view::npos ? std::string_view{} : text . substr(first, text . find_last_not_of(whitespace) - first + 1U);
             }
 
         void resolve_layer(EffectiveRenderSettings & settings, RenderSettingsLayer const & layer, RenderSettingScope scope)
@@ -322,8 +322,8 @@ namespace tajs::scene
         validate_render_settings(apply_render_settings_layer({}, settings . defaults));
         for (auto const & [name, layer] : settings . profiles)
             {
-            if (trim(name) . empty() || trim(name) != name || name . find_first_of("\r\n\t") != name . npos ||
-                name . find('\0') != name . npos)
+            if (trim(name) . empty() || trim(name) != name || name . find_first_of("\r\n\t") != std::string::npos ||
+                name . find('\0') != std::string::npos)
                 {
                 throw std::invalid_argument("A quality profile needs a non-empty name on one line.");
                 }

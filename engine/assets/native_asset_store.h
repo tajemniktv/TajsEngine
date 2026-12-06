@@ -43,17 +43,17 @@ namespace tajs::assets
     class NativeAssetStore
         {
         public:
-            NativeAssetStore(std::filesystem::path project_root, std::vector <std::filesystem::path> content_roots);
+            NativeAssetStore(std::filesystem::path const & project_root, std::vector <std::filesystem::path> const & content_roots);
 
             void                               rebuild();
             void                               with_read_lock(std::function <void()> const & read) const;
-            std::span <NativeAssetEntry const> entries() const { return entries_; }
-            NativeAssetEntry const *           find(AssetId id) const;
-            AssetDatabase                      load_catalog() const;
-            AssetRecord                        load(AssetId id) const;
-            std::vector <AssetRecord>          load_closure(std::span <AssetId const> roots) const;
-            std::vector <AssetId>              references_to(AssetId id) const;
-            std::filesystem::path              edited_path(AssetId id, std::string_view name, std::filesystem::path const & folder) const;
+            [[nodiscard]] std::span <NativeAssetEntry const> entries() const { return entries_; }
+            [[nodiscard]] NativeAssetEntry const *           find(AssetId id) const;
+            [[nodiscard]] AssetDatabase                      load_catalog() const;
+            [[nodiscard]] AssetRecord                        load(AssetId id) const;
+            [[nodiscard]] std::vector <AssetRecord>          load_closure(std::span <AssetId const> roots) const;
+            [[nodiscard]] std::vector <AssetId>              references_to(AssetId id) const;
+            [[nodiscard]] std::filesystem::path              edited_path(AssetId id, std::string_view name, std::filesystem::path const & folder) const;
 
             // Check saved documents outside the batch under the same lock used to publish the batch.
             void write(
@@ -75,14 +75,14 @@ namespace tajs::assets
 
         private:
             void                     scan();
-            std::filesystem::path    asset_path(std::filesystem::path const & path) const;
-            std::filesystem::path    folder_for(std::filesystem::path const & asset) const;
-            NativeAssetEntry const & require(AssetId id) const;
-            NativeAssetEntry const & require(AssetId id, std::uint64_t expected_revision) const;
+            [[nodiscard]] std::filesystem::path    asset_path(std::filesystem::path const & path) const;
+            [[nodiscard]] std::filesystem::path    folder_for(std::filesystem::path const & asset) const;
+            [[nodiscard]] NativeAssetEntry const & require(AssetId id) const;
+            [[nodiscard]] NativeAssetEntry const & require(AssetId id, std::uint64_t expected_revision) const;
             void                     check_unchanged(AssetId id, std::uint64_t expected_revision) const;
-            std::string              read_current_manifest(NativeAssetEntry const & entry) const;
-            AssetRecord              decode_entry(NativeAssetEntry const & entry) const;
-            AssetRecord              defer_entry(NativeAssetEntry const & entry) const;
+            [[nodiscard]] std::string              read_current_manifest(NativeAssetEntry const & entry) const;
+            [[nodiscard]] AssetRecord              decode_entry(NativeAssetEntry const & entry) const;
+            [[nodiscard]] AssetRecord              defer_entry(NativeAssetEntry const & entry) const;
             void                     write_locked(
                     std::span <NativeAssetWrite const>                      assets,
                     std::span <NativeDocumentWrite const>                   documents,

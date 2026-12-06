@@ -50,18 +50,18 @@ namespace tajs::scene
         public:
             explicit NativeProject(std::filesystem::path const & descriptor_path);
 
-            NativeProjectDescriptor const &  descriptor() const { return descriptor_; }
-            std::filesystem::path const &    path() const { return path_; }
-            std::filesystem::path            levels_directory() const;
-            assets::NativeAssetStore const & asset_store() const { return assets_; }
-            assets::NativeAssetStore &       asset_store() { return assets_; }
+            [[nodiscard]] NativeProjectDescriptor const &  descriptor() const { return descriptor_; }
+            [[nodiscard]] std::filesystem::path const &    path() const { return path_; }
+            [[nodiscard]] std::filesystem::path            levels_directory() const;
+            [[nodiscard]] assets::NativeAssetStore const & asset_store() const { return assets_; }
+            [[nodiscard]] assets::NativeAssetStore &       asset_store() { return assets_; }
 
-            std::vector <NativeLevelEntry> levels() const;
-            std::filesystem::path          startup_level() const;
-            RenderSettings                 level_render_defaults() const;
-            assets::NativeDocumentWrite    settings_write(ProjectRenderSettings const & settings) const;
+            [[nodiscard]] std::vector <NativeLevelEntry> levels() const;
+            [[nodiscard]] std::filesystem::path          startup_level() const;
+            [[nodiscard]] RenderSettings                 level_render_defaults() const;
+            [[nodiscard]] assets::NativeDocumentWrite    settings_write(ProjectRenderSettings const & settings) const;
             void                           accept_settings_write(ProjectRenderSettings settings, std::string contents);
-            NativeLevelSnapshot            read_level(std::filesystem::path const & path) const;
+            [[nodiscard]] NativeLevelSnapshot            read_level(std::filesystem::path const & path) const;
             assets::NativeDocumentWrite    level_write(
                     std::filesystem::path const & path,
                     NativeLevel const &           level,

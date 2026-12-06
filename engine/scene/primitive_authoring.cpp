@@ -4,7 +4,6 @@
 #include <cwchar>
 #include <format>
 #include <span>
-#include <stdexcept>
 #include <type_traits>
 
 namespace tajs::scene
@@ -28,7 +27,7 @@ namespace tajs::scene
                                     '_'
                                    );
             auto const first = name . find_first_not_of(" .");
-            if (first == name . npos)
+            if (first == std::string::npos)
                 {
                 return std::string(fallback);
                 }
@@ -94,8 +93,8 @@ namespace tajs::scene
                 {
                 continue;
                 }
-            auto const & primitive = mesh -> primitives . front();
-            if (primitive . authored_outward_normals && primitive . cylindrical_bounds == column &&
+            if (auto const & primitive = mesh -> primitives . front();
+                primitive . authored_outward_normals && primitive . cylindrical_bounds == column &&
                 (primitive . mesh == geometry || (primitive . mesh && same_geometry(*primitive . mesh, *geometry))))
                 {
                 return record . id;

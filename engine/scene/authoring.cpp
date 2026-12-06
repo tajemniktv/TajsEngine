@@ -46,7 +46,7 @@ namespace tajs::scene
             {
             constexpr std::string_view whitespace = " \t\r\n";
             auto const                 first      = text . find_first_not_of(whitespace);
-            if (first == text . npos)
+            if (first == std::string_view::npos)
                 {
                 throw std::invalid_argument("Enter a number for this property.");
                 }
@@ -57,8 +57,8 @@ namespace tajs::scene
                 }
             auto const end = text . data() + text . size();
             float      result{};
-            auto const [parsed, error] = std::from_chars(text . data(), end, result);
-            if (error != std::errc{} || parsed != end || !std::isfinite(result))
+            if (auto const [parsed, error] = std::from_chars(text . data(), end, result);
+                error != std::errc{} || parsed != end || !std::isfinite(result))
                 {
                 throw std::invalid_argument("Enter a finite number for this property.");
                 }
@@ -73,8 +73,8 @@ namespace tajs::scene
         DirectX::XMFLOAT3 color(std::string_view value)
             {
             auto const first  = value . find(',');
-            auto const second = first == value . npos ? value . npos : value . find(',', first + 1U);
-            if (second == value . npos || value . find(',', second + 1U) != value . npos)
+            auto const second = first == std::string_view::npos ? std::string_view::npos : value . find(',', first + 1U);
+            if (second == std::string_view::npos || value . find(',', second + 1U) != std::string_view::npos)
                 {
                 throw std::invalid_argument("Enter three linear RGB channels separated by commas.");
                 }
@@ -88,8 +88,7 @@ namespace tajs::scene
 
     MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value)
         {
-        auto const & metadata = material_property_metadata(property);
-        switch (metadata . kind)
+        switch (auto const & metadata = material_property_metadata(property); metadata . kind)
             {
             case MaterialPropertyKind::Number:
                 return material_number(metadata, value);
@@ -109,7 +108,7 @@ namespace tajs::scene
 
     bool set_entity_name(LevelDocument & document, EntityId entity, std::string_view name)
         {
-        if (name . find_first_of("\r\n") != name . npos || name . find('\0') != name . npos)
+        if (name . find_first_of("\r\n") != std::string_view::npos || name . find('\0') != std::string_view::npos)
             {
             throw std::invalid_argument("An entity name must fit on one line.");
             }
@@ -136,8 +135,8 @@ namespace tajs::scene
 
     bool apply_property_edit(LevelDocument & document, PropertyEdit const & edit)
         {
-        auto const mesh_property = std::ranges::find(static_mesh_properties, edit . property, &StaticMeshProperty::key);
-        if (mesh_property != static_mesh_properties . end())
+        if (auto const mesh_property = std::ranges::find(static_mesh_properties, edit . property, &StaticMeshProperty::key);
+            mesh_property != static_mesh_properties . end())
             {
             auto & mesh = find_entity(document, edit . entity) . components . static_mesh;
             if (!mesh)
@@ -164,8 +163,8 @@ namespace tajs::scene
                 {
                 return set_entity_name(document, edit . entity, value);
                 }
-            auto const component = std::ranges::find(local_position_properties, edit . property);
-            if (component != local_position_properties . end())
+            if (auto const component = std::ranges::find(local_position_properties, edit . property);
+                component != local_position_properties . end())
                 {
                 return set_local_position_component(
                                                     document,
@@ -194,9 +193,9 @@ namespace tajs::scene
                                             number(value)
                                            );
                 }
-            auto &     entity = find_entity(document, edit . entity);
-            auto const scale  = std::ranges::find(mesh_scale_properties, edit . property);
-            if (scale != mesh_scale_properties . end() && entity . components . static_mesh)
+            auto & entity = find_entity(document, edit . entity);
+            if (auto const scale = std::ranges::find(mesh_scale_properties, edit . property);
+                scale != mesh_scale_properties . end() && entity . components . static_mesh)
                 {
                 float const next = number(value);
                 if (next <= 0.0F)
@@ -411,8 +410,8 @@ namespace tajs::scene
         validate_environment(environment);
         if (environment . texture)
             {
-            auto const * record = database . find(environment . texture);
-            if (record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
+            if (auto const * record = database . find(environment . texture);
+                record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
                 {
                 throw std::invalid_argument("Select an environment texture asset.");
                 }

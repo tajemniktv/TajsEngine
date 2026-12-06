@@ -64,7 +64,7 @@ namespace tajs::scene
             {
             throw std::runtime_error("The distance exceeds the supported meter range.");
             }
-        float const distance = static_cast <float>(meters);
+        auto const distance = static_cast <float>(meters);
         if (distance == 0 && value != 0)
             {
             throw std::runtime_error("The distance is too small to represent in meters.");

@@ -51,8 +51,7 @@ namespace tajs::scene
             {
             return;
             }
-        auto const * draft = parked_level(next . level);
-        if (draft)
+        if (auto const * draft = parked_level(next . level))
             {
             next . document  = draft -> document;
             next . selection = draft -> selection;
@@ -136,23 +135,32 @@ namespace tajs::scene
             {
             return false;
             }
-        auto &       entry     = from . back();
-        auto         staged    = entry . snapshot;
-        bool const   switching = staged . level != current . level;
-        auto const * other     = switching ? parked_level(staged . level) : nullptr;
-        if (switching && other == nullptr)
+        auto &     entry          = from . back();
+        auto       staged         = entry . snapshot;
+        bool const switching      = staged . level != current . level;
+        auto       next_entity_id = current . document . next_entity_id;
+        if (switching)
             {
-            throw std::logic_error("The history entry needs a parked Level.");
+            auto const * other = parked_level(staged . level);
+            if (other == nullptr)
+                {
+                throw std::logic_error("The history entry needs a parked Level.");
+                }
+            next_entity_id = other -> document . next_entity_id;
             }
-        auto const & present               = switching ? other -> document : current . document;
-        staged . document . next_entity_id = std::max(present . next_entity_id, staged . document . next_entity_id);
+        staged . document . next_entity_id = std::max(next_entity_id, staged . document . next_entity_id);
         apply_inherited_settings(staged);
         to . emplace_back();
+        bool parked_current = false;
         try
             {
             if (switching)
                 {
-                parked_ . try_emplace(current . level);
+                parked_current = parked_ . try_emplace(current . level) . second;
+                if (!parked_current)
+                    {
+                    throw std::logic_error("The active Level is already parked.");
+                    }
                 }
             if (prepare)
                 {
@@ -161,7 +169,7 @@ namespace tajs::scene
             }
         catch (...)
             {
-            if (switching)
+            if (parked_current)
                 {
                 parked_ . erase(current . level);
                 }

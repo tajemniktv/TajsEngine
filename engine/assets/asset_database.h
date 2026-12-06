@@ -33,7 +33,7 @@ namespace tajs::assets
         std::string id;
         std::string source_key;
 
-        std::string const & identifier() const { return id . empty() ? name : id; }
+        [[nodiscard]] std::string const & identifier() const { return id . empty() ? name : id; }
         };
 
     struct StaticMeshPrimitive
@@ -174,15 +174,15 @@ namespace tajs::assets
         std::shared_ptr <DeferredAssetPayload const> deferred_payload{};
         std::optional <ImportProvenance>             import_provenance;
 
-        bool                                         is_deferred() const { return !payload && deferred_payload; }
-        bool                                         has_payload() const { return payload || deferred_payload; }
-        AssetKind                                    kind() const;
-        std::vector <AssetId>                        dependencies() const;
-        std::optional <CompositionRole>              composition_role() const;
-        std::shared_ptr <AssetPayload const> const & payload_data() const;
-        bool                                         shares_payload(AssetRecord const & other) const;
+        [[nodiscard]] bool                                         is_deferred() const { return !payload && deferred_payload; }
+        [[nodiscard]] bool                                         has_payload() const { return payload || deferred_payload; }
+        [[nodiscard]] AssetKind                                    kind() const;
+        [[nodiscard]] std::vector <AssetId>                        dependencies() const;
+        [[nodiscard]] std::optional <CompositionRole>              composition_role() const;
+        [[nodiscard]] std::shared_ptr <AssetPayload const> const & payload_data() const;
+        [[nodiscard]] bool                                         shares_payload(AssetRecord const & other) const;
 
-        template <class T> T const * get() const
+        template <class T> [[nodiscard]] T const * get() const
             {
             if (is_deferred() && deferred_payload -> kind != kind_of <T>())
                 return nullptr;
@@ -207,9 +207,9 @@ namespace tajs::assets
         {
         public:
             // Copies share immutable payloads and can stage a batch before publication.
-            std::span <AssetRecord const> records() const { return records_; }
-            AssetRecord const *           find(AssetId id) const;
-            AssetRecord const *           find(std::filesystem::path const & source, std::string_view source_key) const;
+            [[nodiscard]] std::span <AssetRecord const> records() const { return records_; }
+            [[nodiscard]] AssetRecord const *           find(AssetId id) const;
+            [[nodiscard]] AssetRecord const *           find(std::filesystem::path const & source, std::string_view source_key) const;
             AssetId                       create(
                     std::string                      name,
                     AssetPayload                     payload,
@@ -224,19 +224,19 @@ namespace tajs::assets
             void                  move(AssetId id, std::filesystem::path folder);
             AssetId               duplicate(AssetId id, std::string name);
             void                  erase(AssetId id);
-            std::vector <AssetId> references_to(AssetId id) const;
+            [[nodiscard]] std::vector <AssetId> references_to(AssetId id) const;
 
             // Missing values reset the instance override, or restore the engine default on a material.
             bool                 set_material_parameter(AssetId id, std::string_view property, std::optional <std::string_view> value);
             void                 set_material_texture(AssetId id, std::string_view property, std::optional <AssetTextureBinding> binding);
-            TextureBinding       resolve_texture_binding(AssetTextureBinding const & binding) const;
-            SurfaceMaterial      resolve_material(AssetId id) const;
-            MaterialAsset        resolve_authored_material(AssetId id) const;
+            [[nodiscard]] TextureBinding       resolve_texture_binding(AssetTextureBinding const & binding) const;
+            [[nodiscard]] SurfaceMaterial      resolve_material(AssetId id) const;
+            [[nodiscard]] MaterialAsset        resolve_authored_material(AssetId id) const;
             void                 validate() const;
             static AssetDatabase from_records(std::span <AssetRecord const> records);
 
         private:
-            AssetRecord const & require(AssetId id) const;
+            [[nodiscard]] AssetRecord const & require(AssetId id) const;
             void                check_edit(AssetRecord const & record) const;
             void                insert(AssetRecord record);
 

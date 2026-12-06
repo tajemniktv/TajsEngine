@@ -220,6 +220,17 @@ void project_history() {
     history.commit(active, std::move(draft), true);
 
     history.visit(active, {.document = create_default_level(), .level = third});
+    auto stale_active = active;
+    stale_active.level = first;
+    bool rejected = false;
+    try {
+        history.restore(stale_active, HistoryDirection::Undo);
+    } catch (const std::logic_error &) {
+        rejected = true;
+    }
+    const auto *parked = history.parked_level(first);
+    expect(rejected && parked && parked->revision == first_revision && history.can_undo() && !history.can_redo(),
+           "Undo must preserve a parked Level when the caller's active ID is stale.");
     expect(history.restore(active, HistoryDirection::Undo) && active.level == second &&
                active.document.objects.front().name != "Second Level camera",
            "Project undo must navigate to the last edited Level.");

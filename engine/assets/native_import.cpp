@@ -53,7 +53,7 @@ namespace tajs::assets
 
             bool preserve_existing(std::optional <ImportProvenance> const & previous, std::string_view key)
                 {
-                if (!provenance || provenance -> allow_index_matches || key . find(":index:") == key . npos ||
+                if (!provenance || provenance -> allow_index_matches || key . find(":index:") == std::string_view::npos ||
                     (previous && previous -> fingerprint == provenance -> fingerprint))
                     {
                     return false;
@@ -149,8 +149,8 @@ namespace tajs::assets
                 }
             if (texture . extent . width == 0U)
                 {
-                auto const extent = platform::texture_image_dimensions(texture . image -> encoded);
-                texture . extent  = {extent . width, extent . height};
+                auto const [width, height] = platform::texture_image_dimensions(texture . image -> encoded);
+                texture . extent = {width, height};
                 }
             return store(database, run, std::move(key), std::move(name), L"Textures", std::move(texture), refresh);
             }
@@ -404,10 +404,10 @@ namespace tajs::assets
                 throw std::invalid_argument("Expected a texture asset kind.");
                 }
             static_cast <void>(platform::decode_texture_image(bytes, 1U));
-            auto const extent = platform::texture_image_dimensions(bytes);
+            auto const [width, height] = platform::texture_image_dimensions(bytes);
             return Texture2DAsset{
                     .image  = std::make_shared <ImageAsset const>(ImageAsset{std::move(bytes)}),
-                    .extent = {extent . width, extent . height}
+                    .extent = {width, height}
                     };
             }
 
@@ -446,8 +446,7 @@ namespace tajs::assets
 
         void ensure_plain_directory(fs::path const & directory)
             {
-            auto const status = GetFileAttributesW(directory . c_str());
-            if (status != INVALID_FILE_ATTRIBUTES)
+            if (auto const status = GetFileAttributesW(directory . c_str()); status != INVALID_FILE_ATTRIBUTES)
                 {
                 if ((status & FILE_ATTRIBUTE_DIRECTORY) == 0U || (status & FILE_ATTRIBUTE_REPARSE_POINT) != 0U)
                     {
@@ -517,8 +516,7 @@ namespace tajs::assets
                     parent /= part;
                     ensure_plain_directory(parent);
                     }
-                auto const status = GetFileAttributesW(target . c_str());
-                if (status != INVALID_FILE_ATTRIBUTES)
+                if (auto const status = GetFileAttributesW(target . c_str()); status != INVALID_FILE_ATTRIBUTES)
                     {
                     if ((status & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) != 0U ||
                         hash_asset_bytes(read_source_snapshot_file(target)) != file . fingerprint)
@@ -534,9 +532,9 @@ namespace tajs::assets
                     }
                 platform::write_atomic_file(
                                             target,
-                                            [&](std::ostream & file)
+                                            [&](std::ostream & output)
                                                 {
-                                                file . write(
+                                                output . write(
                                                              reinterpret_cast <char const *>(bytes . data()),
                                                              static_cast <std::streamsize>(bytes . size())
                                                             );
@@ -640,8 +638,7 @@ namespace tajs::assets
         if (selected == nullptr)
             {
             auto const assets = database . records();
-            auto const found  = std::ranges::find_if(assets, assets_from_source);
-            if (found != assets . end())
+            if (auto const found = std::ranges::find_if(assets, assets_from_source); found != assets . end())
                 {
                 selected = &*found;
                 }

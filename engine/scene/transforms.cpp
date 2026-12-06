@@ -1,6 +1,5 @@
 #include "engine/scene/document.h"
 
-#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <format>
@@ -182,8 +181,7 @@ namespace tajs::scene
         indices_ . reserve(objects . size());
         for (std::size_t row = 0U; row < objects . size(); ++row)
             {
-            auto const id = objects[row] . id;
-            if (id != 0U && !indices_ . emplace(id, row) . second)
+            if (auto const id = objects[row] . id; id != 0U && !indices_ . emplace(id, row) . second)
                 {
                 throw std::invalid_argument(std::format("Duplicate entity ID {}.", id));
                 }
@@ -295,8 +293,7 @@ namespace tajs::scene
         std::vector <std::pair <std::size_t, XMFLOAT4X4>> children;
         for (std::size_t index = 0U; index < document . objects . size(); ++index)
             {
-            auto const & object = document . objects[index];
-            if (object . parent == entity)
+            if (auto const & object = document . objects[index]; object . parent == entity)
                 {
                 auto const promoted = local_transform(object) * removed;
                 if (!invertible(promoted))

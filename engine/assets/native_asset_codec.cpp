@@ -32,7 +32,7 @@ namespace tajs::assets
         constexpr std::uint64_t                    schema_version          = 2U;
         constexpr std::uint64_t                    mesh_bulk_version       = 1U;
         constexpr std::size_t                      first_texture           = static_cast <std::size_t>(MaterialProperty::BaseColorTexture);
-        auto const                                 all_material_properties = ~MaterialMask{};
+        constexpr auto                             all_material_properties = ~MaterialMask{};
         constexpr std::array <std::string_view, 6U> asset_kinds{
                 "static_mesh",
                 "material",
@@ -112,7 +112,7 @@ namespace tajs::assets
         std::filesystem::path read_path(Json const & value)
             {
             auto const utf8 = value . get <std::string>();
-            if (utf8 . find('\0') != utf8 . npos)
+            if (utf8 . find('\0') != std::string::npos)
                 {
                 throw std::runtime_error("An asset path contains a null character.");
                 }
@@ -136,9 +136,8 @@ namespace tajs::assets
             metadata . kind     = read_enum <AssetKind>(document . at("kind"), asset_kinds);
             metadata . name     = document . at("name") . get <std::string>();
             metadata . revision = read_unsigned(document . at("revision"));
-            if (metadata . revision == 0U || metadata . name . find_first_not_of(" \t") == metadata . name . npos ||
-                metadata . name . find_first_of("\r\n/\\") != metadata . name . npos || metadata . name . find('\0') != metadata . name .
-                npos)
+            if (metadata . revision == 0U || metadata . name . find_first_not_of(" \t") == std::string::npos ||
+                metadata . name . find_first_of("\r\n/\\") != std::string::npos || metadata . name . find('\0') != std::string::npos)
                 {
                 throw std::runtime_error("Invalid native asset name or revision.");
                 }
@@ -165,7 +164,7 @@ namespace tajs::assets
                             };
                     auto const is_hash = [](std::string_view value)
                         {
-                        return value . size() == 64U && value . find_first_not_of(hex_digits) == value . npos;
+                        return value . size() == 64U && value . find_first_not_of(hex_digits) == std::string_view::npos;
                         };
                     if (provenance . importer_version == 0U || provenance . importer . empty() || provenance . original_source . empty() ||
                         (!provenance . fingerprint . empty() && !is_hash(provenance . fingerprint)) ||
@@ -274,7 +273,7 @@ namespace tajs::assets
 
         std::filesystem::path bulk_path(std::filesystem::path const & project_root, std::string_view hash, bool create_directory)
             {
-            if (project_root . empty() || hash . size() != 64U || hash . find_first_not_of(hex_digits) != hash . npos)
+            if (project_root . empty() || hash . size() != 64U || hash . find_first_not_of(hex_digits) != std::string_view::npos)
                 {
                 throw std::runtime_error("Invalid native asset bulk location or digest.");
                 }
@@ -417,9 +416,8 @@ namespace tajs::assets
                     continue;
                     }
                 result[key] = std::visit(
-                                         [](auto const & value) -> Json
+                                         []<class T>(T const & value) -> Json
                                              {
-                                             using T = std::decay_t <decltype(value)>;
                                              if constexpr (std::is_same_v <T, DirectX::XMFLOAT3>)
                                                  {
                                                  return Json::array({value . x, value . y, value . z});
@@ -487,8 +485,8 @@ namespace tajs::assets
             for (auto const & slot : read_array(payload . at("material_slots")))
                 {
                 auto const name = slot . at("name") . get <std::string>();
-                if (name . find_first_not_of(" \t") == name . npos || name . find_first_of("\r\n") != name . npos ||
-                    name . find('\0') != name . npos || !slot_names . insert(name) . second)
+                if (name . find_first_not_of(" \t") == std::string::npos || name . find_first_of("\r\n") != std::string::npos ||
+                    name . find('\0') != std::string::npos || !slot_names . insert(name) . second)
                     {
                     throw std::runtime_error("A native mesh needs distinct, single-line slot names.");
                     }
@@ -501,7 +499,7 @@ namespace tajs::assets
                                    }
                                   );
                 auto const & id = result . back() . identifier();
-                if (!slot_ids . insert(id) . second || id . find_first_not_of(" \t\r\n") == id . npos || id . find('\0') != id . npos)
+                if (!slot_ids . insert(id) . second || id . find_first_not_of(" \t\r\n") == std::string::npos || id . find('\0') != std::string::npos)
                     {
                     throw std::runtime_error("A native mesh needs distinct material slot IDs.");
                     }
@@ -734,9 +732,8 @@ namespace tajs::assets
         Json write_payload(AssetPayload const & payload, std::filesystem::path const & project_root)
             {
             return std::visit(
-                              [&](auto const & asset) -> Json
+                              [&]<class T>(T const & asset) -> Json
                                   {
-                                  using T = std::decay_t <decltype(asset)>;
                                   if constexpr (std::is_same_v <T, StaticMeshAsset>)
                                       {
                                       return write_mesh(asset, project_root);

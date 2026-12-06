@@ -47,20 +47,20 @@ namespace tajs::scene
                 {
                 assignments . push_back(slot . material);
                 }
-            for (auto const & assignment : component . materials)
+            for (auto const & [slot_id, material] : component . materials)
                 {
-                auto const slot = std::ranges::find(mesh -> slots, assignment . slot, &assets::MaterialSlot::identifier);
+                auto const slot = std::ranges::find(mesh -> slots, slot_id, &assets::MaterialSlot::identifier);
                 if (slot == mesh -> slots . end())
                     {
                     throw std::invalid_argument(
                                                 std::format(
                                                             "Entity {} overrides unknown material slot '{}'.",
                                                             entity . id,
-                                                            assignment . slot
+                                                            slot_id
                                                            )
                                                );
                     }
-                assignments[static_cast <std::size_t>(slot - mesh -> slots . begin())] = assignment . material;
+                assignments[static_cast <std::size_t>(slot - mesh -> slots . begin())] = material;
                 }
 
             std::vector <ResolvedPrimitive> result;
@@ -207,16 +207,16 @@ namespace tajs::scene
             if (auto const & environment = object . components . environment; environment && environment -> texture &&
                                                                               object . id != document . active_environment)
                 {
-                auto const * record = database . find(environment -> texture);
-                if (record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
+                if (auto const * record = database . find(environment -> texture);
+                    record == nullptr || record -> kind() != assets::AssetKind::EnvironmentTexture)
                     {
                     throw std::invalid_argument("An environment needs an Environment Texture asset.");
                     }
                 }
             if (auto const & collider = object . components . collider; collider && collider -> mesh)
                 {
-                auto const * record = database . find(collider -> mesh);
-                if (record == nullptr || record -> kind() != assets::AssetKind::StaticMesh)
+                if (auto const * record = database . find(collider -> mesh);
+                    record == nullptr || record -> kind() != assets::AssetKind::StaticMesh)
                     {
                     throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
                     }

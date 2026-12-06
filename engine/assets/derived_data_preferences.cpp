@@ -140,9 +140,8 @@ namespace tajs::assets
                     continue;
                     }
                 auto const value = std::visit(
-                                              [&](auto const & default_value) -> core::SettingValue
+                                              [&]<class Field>(Field const &) -> core::SettingValue
                                                   {
-                                                  using Field = std::remove_cvref_t <decltype(default_value)>;
                                                   if constexpr (std::is_same_v <Field, fs::path>)
                                                       {
                                                       return core::parse_setting_value(setting, entry -> get <std::string>());
@@ -234,12 +233,12 @@ namespace tajs::assets
             }
         try
             {
-            auto options = effective_derived_data_options(loaded . preferences);
+            auto const options = effective_derived_data_options(loaded . preferences);
             if (options . enabled && !derived_data_directory_usable(options))
                 {
                 core::log_path(core::LogLevel::Warning, "settings", "Derived data cache location is unavailable", options . directory);
                 }
-            set_derived_data_options(std::move(options));
+            set_derived_data_options(options);
             }
         catch (std::exception const & error)
             {

@@ -65,7 +65,7 @@ namespace tajs::assets
             std::uint32_t result = 0U;
             for (std::size_t i = 0U; i < bytes . size(); ++i)
                 {
-                result |= std::uint32_t(bytes[i]) << (i * 8U);
+                result |= static_cast <std::uint32_t>(bytes[i]) << (i * 8U);
                 }
             return result;
             }
@@ -124,7 +124,7 @@ namespace tajs::assets
                         {
                         auto const count = static_cast <ULONG>((std::min)(
                                                                           bytes . size(),
-                                                                          std::size_t((std::numeric_limits <ULONG>::max)())
+                                                                          static_cast <std::size_t>((std::numeric_limits <ULONG>::max)())
                                                                          ));
                         valid_ = BCryptHashData(handle_, const_cast <PUCHAR>(bytes . data()), count, 0U) >= 0;
                         bytes  = bytes . subspan(count);
@@ -137,7 +137,7 @@ namespace tajs::assets
                     update(bytes);
                     }
 
-                std::optional <Digest> finish() const
+                [[nodiscard]] std::optional <Digest> finish() const
                     {
                     Digest result{};
                     if (!valid_ || BCryptFinishHash(handle_, result . data(), static_cast <ULONG>(result . size()), 0U) < 0)
@@ -195,7 +195,7 @@ namespace tajs::assets
                 {
                 name . remove_prefix(prefix . size());
                 constexpr auto hash_length = Digest{} . size() * 2U;
-                if (name . size() < hash_length || name . substr(0U, hash_length) . find_first_not_of(hex) != name . npos)
+                if (name . size() < hash_length || name . substr(0U, hash_length) . find_first_not_of(hex) != std::wstring_view::npos)
                     {
                     return false;
                     }
@@ -212,9 +212,9 @@ namespace tajs::assets
                 name . remove_prefix(suffix . size() + 1U);
                 name . remove_suffix(4U);
                 auto const dot = name . find(L'.');
-                return dot != name . npos && dot > 0U && dot + 1U < name . size() &&
-                       name . substr(0U, dot) . find_first_not_of(digits) == name . npos &&
-                       name . substr(dot + 1U) . find_first_not_of(digits) == name . npos;
+                return dot != std::wstring_view::npos && dot > 0U && dot + 1U < name . size() &&
+                       name . substr(0U, dot) . find_first_not_of(digits) == std::wstring_view::npos &&
+                       name . substr(dot + 1U) . find_first_not_of(digits) == std::wstring_view::npos;
                 }
             constexpr std::wstring_view legacy_prefix = L"rgba8-v1-";
             constexpr std::wstring_view legacy_suffix = L".rgba8";
@@ -225,8 +225,7 @@ namespace tajs::assets
             name . remove_prefix(legacy_prefix . size());
             name . remove_suffix(legacy_suffix . size());
             return name . size() > 65U && name[64U] == L'-' &&
-                   name . substr(0U, 64U) . find_first_not_of(hex) == name . npos && name . substr(65U) . find_first_not_of(digits) == name .
-                   npos;
+                   name . substr(0U, 64U) . find_first_not_of(hex) == std::wstring_view::npos && name . substr(65U) . find_first_not_of(digits) == std::wstring_view::npos;
             }
 
         bool contains_bulk_directory(std::filesystem::path const & path)
@@ -268,11 +267,9 @@ namespace tajs::assets
             std::filesystem::path first_existing;
             for (auto ancestor = directory; !ancestor . empty(); ancestor = ancestor . parent_path())
                 {
-                auto const flags = GetFileAttributesW(ancestor . c_str());
-                if (flags == INVALID_FILE_ATTRIBUTES)
+                if (auto const flags = GetFileAttributesW(ancestor . c_str()); flags == INVALID_FILE_ATTRIBUTES)
                     {
-                    auto const reason = GetLastError();
-                    if (reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)
+                    if (auto const reason = GetLastError(); reason != ERROR_FILE_NOT_FOUND && reason != ERROR_PATH_NOT_FOUND)
                         {
                         return {};
                         }
@@ -299,8 +296,8 @@ namespace tajs::assets
                     return {};
                     }
                 std::wstring long_path(length, L'\0');
-                auto const   written = GetLongPathNameW(first_existing . c_str(), long_path . data(), length);
-                if (written == 0U || written >= length || contains_bulk_directory(long_path . substr(0U, written)))
+                if (auto const written = GetLongPathNameW(first_existing . c_str(), long_path . data(), length);
+                    written == 0U || written >= length || contains_bulk_directory(long_path . substr(0U, written)))
                     {
                     return {};
                     }
@@ -679,7 +676,7 @@ namespace tajs::assets
             wchar_t *   value  = nullptr;
             std::size_t length = 0U;
             auto const status = _wdupenv_s(&value, &length, name);
-            std::unique_ptr <wchar_t, decltype(&std::free)> storage(value, &std::free);
+            std::unique_ptr <wchar_t, decltype(&std::free)> const storage(value, &std::free);
             return status == 0 && storage ? std::filesystem::path(storage . get()) : std::filesystem::path{};
             }
 
@@ -694,8 +691,7 @@ namespace tajs::assets
                 {
                 return;
                 }
-            DirectoryLock const lock(directory);
-            if (lock)
+            if (DirectoryLock const lock(directory); lock)
                 {
                 static_cast <void>(make_space(directory, {}, options . budget_bytes));
                 }
@@ -734,10 +730,10 @@ namespace tajs::assets
         return state . options;
         }
 
-    void set_derived_data_options(DerivedDataOptions options)
+    void set_derived_data_options(DerivedDataOptions const & options)
         {
-        auto & state = option_state();
         {
+            auto & state = option_state();
             std::scoped_lock const lock(state . mutex);
             state . options = options;
         }

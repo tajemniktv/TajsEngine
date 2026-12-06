@@ -23,7 +23,7 @@ namespace tajs::assets
         };
 
     DerivedDataOptions derived_data_options();
-    void               set_derived_data_options(DerivedDataOptions options);
+    void               set_derived_data_options(DerivedDataOptions const & options);
 
     struct DerivedDataKey
         {

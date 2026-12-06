@@ -33,7 +33,8 @@ namespace tajs::assets
                 {
                 throw std::runtime_error("Could not create an asset ID.");
                 }
-            AssetId id{(std::uint64_t(guid . Data1) << 32) | (std::uint64_t(guid . Data2) << 16) | guid . Data3, 0U};
+            AssetId id{(static_cast <std::uint64_t>(guid . Data1) << 32U) |
+                       (static_cast <std::uint64_t>(guid . Data2) << 16U) | guid . Data3, 0U};
             for (auto const byte : guid . Data4)
                 {
                 id . low = (id . low << 8) | byte;
@@ -80,8 +81,7 @@ namespace tajs::assets
 
         MaterialProperty find_property(std::string_view key)
             {
-            constexpr std::string_view prefix = "material.";
-            if (key . starts_with(prefix))
+            if (constexpr std::string_view prefix = "material."; key . starts_with(prefix))
                 {
                 key . remove_prefix(prefix . size());
                 }
@@ -100,8 +100,8 @@ namespace tajs::assets
 
         void check_text(std::string_view text, char const * message)
             {
-            if (text . find_first_not_of(" \t") == text . npos || text . find_first_of("\r\n") != text . npos ||
-                text . find('\0') != text . npos)
+            if (text . find_first_not_of(" \t") == std::string_view::npos || text . find_first_of("\r\n") != std::string_view::npos ||
+                text . find('\0') != std::string_view::npos)
                 {
                 throw std::invalid_argument(message);
                 }
@@ -152,7 +152,7 @@ namespace tajs::assets
             }
 
         using MaterialMask                = std::bitset <scene::material_property_count>;
-        MaterialMask const all_parameters = ~MaterialMask{};
+        constexpr MaterialMask all_parameters = ~MaterialMask{};
 
         void check_material(MaterialAsset const & material, MaterialMask const & active)
             {
@@ -183,9 +183,8 @@ namespace tajs::assets
         void check_payload(AssetPayload const & payload)
             {
             std::visit(
-                       [](auto const & asset)
+                       []<class T>(T const & asset)
                            {
-                           using T = std::decay_t <decltype(asset)>;
                            if constexpr (std::is_same_v <T, StaticMeshAsset>)
                                {
                                if (asset . primitives . empty() || asset . slots . empty() || asset . collision >
@@ -398,7 +397,7 @@ namespace tajs::assets
                 throw std::runtime_error("Invalid asset record identity.");
                 }
             check_text(record . name, "An asset needs a single-line name.");
-            if (record . name . find_first_of("/\\") != record . name . npos)
+            if (record . name . find_first_of("/\\") != std::string::npos)
                 {
                 throw std::invalid_argument("Use Move to put an asset in a different folder.");
                 }
@@ -646,7 +645,8 @@ namespace tajs::assets
             }
         std::erase(ids, AssetId{});
         std::ranges::sort(ids);
-        ids . erase(std::unique(ids . begin(), ids . end()), ids . end());
+        auto const duplicates = std::ranges::unique(ids);
+        ids . erase(duplicates . begin(), duplicates . end());
         return ids;
         }
 
@@ -841,8 +841,7 @@ namespace tajs::assets
         std::vector <AssetId> results;
         for (auto const & record : records_)
             {
-            auto const dependencies = record . dependencies();
-            if (std::ranges::binary_search(dependencies, id))
+            if (auto const dependencies = record . dependencies(); std::ranges::binary_search(dependencies, id))
                 {
                 results . push_back(record . id);
                 }
@@ -852,7 +851,7 @@ namespace tajs::assets
 
     void AssetDatabase::erase(AssetId id)
         {
-        require(id);
+        static_cast <void>(require(id));
         if (!references_to(id) . empty())
             {
             throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
@@ -1089,9 +1088,11 @@ namespace tajs::assets
                 template <std::unsigned_integral T> void integer(T value)
                     {
                     std::array <std::uint8_t, sizeof(T)> bytes{};
-                    for (std::size_t i = 0U; i < bytes . size(); ++i)
+                    auto remaining = static_cast <std::uint64_t>(value);
+                    for (auto & byte : bytes)
                         {
-                        bytes[i] = static_cast <std::uint8_t>(std::uint64_t(value) >> (i * 8U));
+                        byte = static_cast <std::uint8_t>(remaining & 0xffU);
+                        remaining >>= 8U;
                         }
                     raw(bytes . data(), bytes . size());
                     }
@@ -1154,7 +1155,7 @@ namespace tajs::assets
                     std::uint64_t value = 0U;
                     for (std::size_t i = 0U; i < bytes . size(); ++i)
                         {
-                        value |= std::uint64_t(bytes[i]) << (i * 8U);
+                        value |= static_cast <std::uint64_t>(bytes[i]) << (i * 8U);
                         }
                     return static_cast <T>(value);
                     }
@@ -1204,7 +1205,7 @@ namespace tajs::assets
                     return result;
                     }
 
-                bool at_end() const { return remaining_ == 0U; }
+                [[nodiscard]] bool at_end() const { return remaining_ == 0U; }
 
             private:
                 std::istream & stream_;

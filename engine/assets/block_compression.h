@@ -56,8 +56,7 @@ namespace tajs::assets::block_compression
                 {
                 if (mask && pixel[3] < 128)
                     continue;
-                auto const distance = color_error(reference, pixel, channels);
-                if (distance > best)
+                if (auto const distance = color_error(reference, pixel, channels); distance > best)
                     {
                     best     = distance;
                     endpoint = &pixel;
@@ -108,8 +107,7 @@ namespace tajs::assets::block_compression
                 int best = std::numeric_limits <int>::max();
                 for (unsigned j = 0; j < (three_colors ? 3U : 4U); ++j)
                     {
-                    auto const error = color_error(block[i], palette[j], 3);
-                    if (error < best)
+                    if (auto const error = color_error(block[i], palette[j], 3); error < best)
                         {
                         best     = error;
                         selector = j;
@@ -181,8 +179,7 @@ namespace tajs::assets::block_compression
             int best = std::numeric_limits <int>::max();
             for (unsigned j = 0; j < palette . size(); ++j)
                 {
-                auto const error = color_error(block[i], palette[j], 4);
-                if (error < best)
+                if (auto const error = color_error(block[i], palette[j], 4); error < best)
                     {
                     best       = error;
                     indices[i] = j;

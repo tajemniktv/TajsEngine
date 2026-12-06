@@ -30,9 +30,9 @@ namespace tajs::scene
         static constexpr float default_vertical_fov_degrees = 56.25F;
         float                  vertical_fov_degrees         = default_vertical_fov_degrees;
 
-        DirectX::XMVECTOR forward() const;
-        DirectX::XMMATRIX view() const;
-        DirectX::XMMATRIX projection(float aspect) const;
+        [[nodiscard]] DirectX::XMVECTOR forward() const;
+        [[nodiscard]] DirectX::XMMATRIX view() const;
+        [[nodiscard]] DirectX::XMMATRIX projection(float aspect) const;
         void              move(float forward_distance, float right_distance, float up_distance);
         void              turn(float yaw_delta, float pitch_delta);
         };
@@ -204,9 +204,9 @@ namespace tajs::scene
         {
         public:
             explicit                    SceneTransforms(LevelDocument const & document);
-            std::optional <std::size_t> index(EntityId id) const;
-            DirectX::XMMATRIX           world(std::size_t index) const;
-            DirectX::XMFLOAT3           position(std::size_t index) const;
+            [[nodiscard]] std::optional <std::size_t> index(EntityId id) const;
+            [[nodiscard]] DirectX::XMMATRIX           world(std::size_t index) const;
+            [[nodiscard]] DirectX::XMFLOAT3           position(std::size_t index) const;
 
         private:
             std::unordered_map <EntityId, std::size_t> indices_;

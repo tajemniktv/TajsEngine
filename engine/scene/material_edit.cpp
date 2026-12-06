@@ -116,7 +116,7 @@ namespace tajs::scene
         void validate(XMFLOAT3 color, MaterialProperty property)
             {
             bool const allow_hdr = material_property_metadata(property) . range == MaterialPropertyRange::Nonnegative;
-            for (float channel : {color . x, color . y, color . z})
+            for (float const channel : {color . x, color . y, color . z})
                 {
                 if (!std::isfinite(channel) || channel < 0.0F || (!allow_hdr && channel > 1.0F))
                     {

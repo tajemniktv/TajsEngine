@@ -2,9 +2,10 @@
 
 #include "engine/scene/render_settings.h"
 
-#include <array>
+#include <cstdint>
+#include <string>
 #include <string_view>
-#include <variant>
+#include <vector>
 
 namespace tajs::scene
     {

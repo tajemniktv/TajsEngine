@@ -85,8 +85,7 @@ namespace tajs::assets
 
         DWORD file_attributes(fs::path const & path)
             {
-            DWORD const attributes = GetFileAttributesW(path . c_str());
-            if (attributes != INVALID_FILE_ATTRIBUTES)
+            if (DWORD const attributes = GetFileAttributesW(path . c_str()); attributes != INVALID_FILE_ATTRIBUTES)
                 {
                 return attributes;
                 }
@@ -129,8 +128,7 @@ namespace tajs::assets
             auto current = root;
             for (auto const & part : relative)
                 {
-                auto const & name = part . native();
-                if (name . empty() || name . ends_with(L'.') || name . ends_with(L' ') ||
+                if (auto const & name = part . native(); name . empty() || name . ends_with(L'.') || name . ends_with(L' ') ||
                     std::ranges::any_of(name, invalid_filename_character) || reserved_filename(part))
                     {
                     throw std::invalid_argument("Invalid project path component: " + path_text(part));
@@ -222,8 +220,8 @@ namespace tajs::assets
                         {
                         file_error("Open project authoring lock", root, GetLastError());
                         }
-                    DWORD const acquired = WaitForSingleObject(handle_, INFINITE);
-                    if (acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
+                    if (DWORD const acquired = WaitForSingleObject(handle_, INFINITE);
+                        acquired != WAIT_OBJECT_0 && acquired != WAIT_ABANDONED)
                         {
                         DWORD const error = GetLastError();
                         CloseHandle(handle_);
@@ -366,8 +364,8 @@ namespace tajs::assets
             name . remove_prefix(4U);
             auto const suffix = name . find(L'.');
             auto const index  = name . substr(0U, suffix);
-            return !index . empty() && index . find_first_not_of(L"0123456789") == index . npos &&
-                   (suffix == name . npos || name . ends_with(L".tmp"));
+            return !index . empty() && index . find_first_not_of(L"0123456789") == std::wstring_view::npos &&
+                   (suffix == std::wstring_view::npos || name . ends_with(L".tmp"));
             }
 
         void recover_transaction(fs::path const & root)
@@ -414,8 +412,7 @@ namespace tajs::assets
                     {
                     auto const   index  = remaining - 1U;
                     auto const & edit   = edits[index];
-                    auto const   backup = staged_path(directory, L"old-", index);
-                    if (edit . previous . empty() || present(backup))
+                    if (auto const backup = staged_path(directory, L"old-", index); edit . previous . empty() || present(backup))
                         {
                         if (!edit . destination . empty() && !present(staged_path(directory, L"new-", index)))
                             {
@@ -518,7 +515,7 @@ namespace tajs::assets
             }
         } // namespace
 
-    NativeAssetStore::NativeAssetStore(fs::path project_root, std::vector <fs::path> content_roots)
+    NativeAssetStore::NativeAssetStore(fs::path const & project_root, std::vector <fs::path> const & content_roots)
         {
         if (project_root . empty())
             {
@@ -617,8 +614,7 @@ namespace tajs::assets
         for (std::size_t i = 0U; i < entries . size(); ++i)
             {
             auto const & entry             = entries[i];
-            auto const   [position, added] = indices . emplace(entry . metadata . id, i);
-            if (!added)
+            if (auto const [position, added] = indices . emplace(entry . metadata . id, i); !added)
                 {
                 throw std::runtime_error(
                                          std::format(

@@ -48,13 +48,13 @@ namespace tajs::scene
 
             void reset(AuthoringSnapshot & current, AuthoringSnapshot initial);
             void visit(AuthoringSnapshot & current, AuthoringSnapshot next, Prepare const & prepare = {});
-            LevelDraft const * parked_level(assets::AssetId level) const;
+            [[nodiscard]] LevelDraft const * parked_level(assets::AssetId level) const;
             void commit(AuthoringSnapshot & current, AuthoringSnapshot next, bool level_changed, Prepare const & prepare = {});
             // A host may publish many transient previews during one gesture. Record only its starting state.
             void commit_preview(AuthoringSnapshot & current, AuthoringSnapshot before);
             bool restore(AuthoringSnapshot & current, HistoryDirection direction, Prepare const & prepare = {});
-            bool can_undo() const { return !undo_ . empty(); }
-            bool can_redo() const { return !redo_ . empty(); }
+            [[nodiscard]] bool can_undo() const { return !undo_ . empty(); }
+            [[nodiscard]] bool can_redo() const { return !redo_ . empty(); }
 
         private:
             struct Entry

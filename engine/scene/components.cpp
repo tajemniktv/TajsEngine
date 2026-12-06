@@ -132,9 +132,9 @@ namespace tajs::scene
                     {
                     throw std::invalid_argument("A static mesh requires an asset ID and finite, positive placement scale.");
                     }
-                auto const & basis       = component . basis;
-                auto const   determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
-                if (!std::isfinite(determinant) || determinant == 0.0F ||
+                auto const & basis = component . basis;
+                if (auto const determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
+                    !std::isfinite(determinant) || determinant == 0.0F ||
                     basis . _14 != 0.0F || basis . _24 != 0.0F || basis . _34 != 0.0F ||
                     basis . _41 != 0.0F || basis . _42 != 0.0F || basis . _43 != 0.0F || basis . _44 != 1.0F)
                     {
@@ -187,8 +187,8 @@ namespace tajs::scene
             }
         if (document . active_sun != 0U)
             {
-            auto const & light = require_entity(document, document . active_sun) . components . light;
-            if (!light || light -> kind != LightKind::Directional)
+            if (auto const & light = require_entity(document, document . active_sun) . components . light;
+                !light || light -> kind != LightKind::Directional)
                 {
                 throw std::invalid_argument("The active sun entity needs a directional light component.");
                 }
@@ -296,8 +296,8 @@ namespace tajs::scene
 
     Environment const & scene_environment(LevelDocument const & document)
         {
-        static Environment const empty;
-        auto const *             environment = authored_environment(document);
+        static constexpr Environment empty{};
+        auto const * environment = authored_environment(document);
         return environment != nullptr ? *environment : empty;
         }
 

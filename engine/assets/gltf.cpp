@@ -201,8 +201,7 @@ namespace tajs::assets
             auto const coded_size = encoded . size();
             if (auto const padding = encoded . find('='); padding != std::string_view::npos)
                 {
-                auto const suffix = encoded . substr(padding);
-                if (coded_size % 4U != 0U || (suffix != "=" && suffix != "=="))
+                if (auto const suffix = encoded . substr(padding); coded_size % 4U != 0U || (suffix != "=" && suffix != "=="))
                     {
                     throw std::runtime_error("Malformed base64 padding in a glTF data URI.");
                     }
@@ -284,8 +283,7 @@ namespace tajs::assets
                         {
                         return;
                         }
-                    auto const path = relative_uri_path(uri) . lexically_normal();
-                    if (!observed_ . contains(path))
+                    if (auto const path = relative_uri_path(uri) . lexically_normal(); !observed_ . contains(path))
                         {
                         static_cast <void>(read(value));
                         }
@@ -530,7 +528,7 @@ namespace tajs::assets
                       payload_(payload),
                       images_(data . images_count) {}
 
-                auto const & images() const { return images_; }
+                [[nodiscard]] auto const & images() const { return images_; }
 
                 SurfaceMaterial read(cgltf_material const * source)
                     {
@@ -935,7 +933,7 @@ namespace tajs::assets
 
             {
                 auto const  values   = read_attribute(*positions, cgltf_type_vec3, vertex_count);
-                float const infinity = std::numeric_limits <float>::infinity();
+                constexpr float infinity = std::numeric_limits <float>::infinity();
                 auto        minimum  = XMVectorReplicate(infinity);
                 auto        maximum  = XMVectorReplicate(-infinity);
                 for (std::size_t index = 0U; index < vertex_count; ++index)
@@ -1297,7 +1295,7 @@ namespace tajs::assets
             {
             observe(path . filename(), bytes);
             }
-        cgltf_options const options{};
+        constexpr cgltf_options options{};
         cgltf_data *        parsed = nullptr;
         if (auto const result = cgltf_parse(&options, bytes . data(), bytes . size(), &parsed); result != cgltf_result_success)
             {
@@ -1327,16 +1325,15 @@ namespace tajs::assets
                 };
         for (auto const * extension : std::span(data -> extensions_required, data -> extensions_required_count))
             {
-            auto const name = decoded_json_string(extension);
-            if (!std::ranges::contains(supported_extensions, name))
+            if (auto const name = decoded_json_string(extension); !std::ranges::contains(supported_extensions, name))
                 {
                 throw std::runtime_error("Required glTF extension is unsupported: " + name);
                 }
             }
         for (auto const * extension : std::span(data -> extensions_used, data -> extensions_used_count))
             {
-            auto const name = decoded_json_string(extension);
-            if (name . starts_with("KHR_materials_") && !std::ranges::contains(supported_extensions, name))
+            if (auto const name = decoded_json_string(extension);
+                name . starts_with("KHR_materials_") && !std::ranges::contains(supported_extensions, name))
                 {
                 core::log_format(
                                  core::LogLevel::Warning,
