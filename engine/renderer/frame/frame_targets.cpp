@@ -186,7 +186,7 @@ namespace tajs::renderer
         // The common preview's floating t0 stays valid; SurfaceId reads its uint texture through t124.
         shader_view(device, *motion_ . Get(), motion_format, srvs_ . cpu(static_cast <unsigned>(Output::SurfaceId)));
         shader_view(device, *geometric_normals_ . Get(), scene_color_format, srvs_ . cpu(geometric_normal_srv));
-        for (unsigned index = static_cast <unsigned>(Output::BaseColor); index <= static_cast <unsigned>(Output::Emission); ++index)
+        for (auto index = static_cast <unsigned>(Output::BaseColor); index <= static_cast <unsigned>(Output::Emission); ++index)
             {
             shader_view(device, *material_preview_ . Get(), lighting_format, srvs_ . cpu(index));
             }

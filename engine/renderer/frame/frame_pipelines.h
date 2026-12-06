@@ -13,7 +13,7 @@ namespace tajs::renderer
     struct FramePipelines
         {
         FramePipelines(
-                graphics::Device &               device,
+                graphics::Device &               graphics,
                 std::filesystem::path const &    assets,
                 unsigned                         material_capacity,
                 graphics::DescriptorHeap const & material_samplers

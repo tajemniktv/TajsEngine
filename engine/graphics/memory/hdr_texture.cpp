@@ -104,7 +104,8 @@ namespace tajs::graphics
                 auto *       row    = destination + static_cast <std::size_t>(y) * layout . Footprint . RowPitch;
                 if (format == half_format)
                     {
-                    XMConvertFloatToHalfStream(reinterpret_cast <HALF *>(row), sizeof(HALF), source, sizeof(float), row_samples);
+                    auto * half_row = reinterpret_cast <HALF *>(row);
+                    static_cast <void>(XMConvertFloatToHalfStream(half_row, sizeof(HALF), source, sizeof(float), row_samples));
                     }
                 else
                     {
@@ -179,7 +180,7 @@ namespace tajs::graphics
     LinearImage read_hdr_texture(Device & device, ID3D12Resource & resource, D3D12_RESOURCE_STATES current_state, unsigned mip)
         {
         auto const description = resource . GetDesc();
-        if (description . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || description . DepthOrArraySize != UINT16{1U} ||
+        if (description . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast <UINT>(description . DepthOrArraySize) != 1U ||
             description . SampleDesc . Count != 1U || (description . Format != half_format && description . Format != full_format) ||
             mip >= description . MipLevels)
             {
@@ -234,13 +235,8 @@ namespace tajs::graphics
             auto const * source_row      = read_start + static_cast <std::size_t>(y) * layout . Footprint . RowPitch;
             if (description . Format == half_format)
                 {
-                XMConvertHalfToFloatStream(
-                                           destination_row,
-                                           sizeof(float),
-                                           reinterpret_cast <HALF const *>(source_row),
-                                           sizeof(HALF),
-                                           row_samples
-                                          );
+                auto const * half_row = reinterpret_cast <HALF const *>(source_row);
+                static_cast <void>(XMConvertHalfToFloatStream(destination_row, sizeof(float), half_row, sizeof(HALF), row_samples));
                 }
             else
                 {

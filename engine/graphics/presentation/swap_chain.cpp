@@ -16,7 +16,7 @@ namespace tajs::graphics
         Microsoft::WRL::ComPtr <IDXGIFactory5> presentation;
         BOOL                                   tearing = FALSE;
         if (SUCCEEDED(factory . QueryInterface(IID_PPV_ARGS(&presentation))) &&
-            SUCCEEDED(presentation -> CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, UINT{sizeof(tearing)})) &&
+            SUCCEEDED(presentation -> CheckFeatureSupport(DXGI_FEATURE_PRESENT_ALLOW_TEARING, &tearing, d3d_uint <sizeof(tearing)>())) &&
             tearing != FALSE)
             {
             flags_ = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
@@ -54,7 +54,7 @@ namespace tajs::graphics
             }
         check(result, "Create window swap chain");
         flags_ = desc . Flags;
-        check(factory . MakeWindowAssociation(window, DXGI_MWA_NO_ALT_ENTER), "Set window association");
+        check(factory . MakeWindowAssociation(window, d3d_uint <DXGI_MWA_NO_ALT_ENTER>()), "Set window association");
         check(swap_chain . As(&swap_chain_), "Get the swap chain interface");
         if ((flags_ & waitable) != 0U)
             {
@@ -77,7 +77,8 @@ namespace tajs::graphics
             }
         // The Device only permits resize after command and present retirement.
         buffers_ = {};
-        width_   = height_ = 0U;
+        width_   = 0U;
+        height_  = 0U;
         check(swap_chain_ -> ResizeBuffers(static_cast <UINT>(buffers_ . size()), width, height, format_, flags_), "Resize swap chain");
         acquire_buffers(width, height);
         }

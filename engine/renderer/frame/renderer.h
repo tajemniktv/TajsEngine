@@ -37,7 +37,7 @@ namespace tajs::renderer
             // Scene publication and resizes take place between lists.
             void             record(
                     scene::Camera const &             camera,
-                    FrameOptions                      options,
+                    FrameOptions                      requested,
                     scene::Bounds const *             selection = nullptr,
                     std::span <OverlayTriangle const> overlay   = {}
                     );
@@ -53,7 +53,7 @@ namespace tajs::renderer
             graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const { return scene_ . sampled_image(image); }
             void draw(
                     scene::Camera const &             camera,
-                    FrameOptions                      options,
+                    FrameOptions                      requested,
                     FrameDestination                  destination = FrameDestination::Offscreen,
                     scene::Bounds const *             selection   = nullptr,
                     std::span <OverlayTriangle const> overlay     = {}
@@ -77,8 +77,8 @@ namespace tajs::renderer
                     DirectX::XMMATRIX const &   inverse_view,
                     FrameOptions                options
                     );
-            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions options, DirectX::XMMATRIX const & inverse_view);
-            void draw_sky(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & inverse_view);
+            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions frame, DirectX::XMMATRIX const & inverse_view);
+            void draw_sky(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & inverse_view) const;
             void draw_reflections(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & view_projection, bool hybrid);
             void draw_material_preview(ID3D12GraphicsCommandList & list, Output output);
 

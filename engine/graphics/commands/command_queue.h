@@ -14,22 +14,22 @@ namespace tajs::graphics
         public:
             explicit CommandQueue(ID3D12Device & device);
 
-            ID3D12CommandQueue &        native() const { return *queue_ . Get(); }
-            std::uint64_t               timestamp_frequency() const;
+            [[nodiscard]] ID3D12CommandQueue &        native() const { return *queue_ . Get(); }
+            [[nodiscard]] std::uint64_t               timestamp_frequency() const;
             ID3D12GraphicsCommandList & begin();
             ID3D12GraphicsCommandList * try_begin();
-            ID3D12GraphicsCommandList & recording_list() const;
+            [[nodiscard]] ID3D12GraphicsCommandList & recording_list() const;
             void                        execute();
             static constexpr unsigned   slot_count = 3;
-            unsigned                    slot() const { return slot_; }
+            [[nodiscard]] unsigned                    slot() const { return slot_; }
             void                        prepare_slot();
             void                        keep_alive(std::span <ID3D12Resource *const> resources);
             void                        defer_release(std::span <ID3D12Resource *const> resources);
-            std::size_t                 retired_resource_count() const;
+            [[nodiscard]] std::size_t                 retired_resource_count() const;
             void                        retire(bool wait);
-            std::uint64_t               last_submission() const { return fence_ . latest(); }
-            bool                        submission_complete(std::uint64_t submission) const { return fence_ . completed() >= submission; }
-            bool                        all_complete() const;
+            [[nodiscard]] std::uint64_t               last_submission() const { return fence_ . latest(); }
+            [[nodiscard]] bool                        submission_complete(std::uint64_t submission) const { return fence_ . completed() >= submission; }
+            [[nodiscard]] bool                        all_complete() const;
             void                        wait_idle();
 
         private:

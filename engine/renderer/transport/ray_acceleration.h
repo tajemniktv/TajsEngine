@@ -58,8 +58,8 @@ namespace tajs::renderer
     class RayBlas
         {
         public:
-            std::span <RayBvhNode const>          nodes() const { return nodes_; }
-            std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
+            [[nodiscard]] std::span <RayBvhNode const>          nodes() const { return nodes_; }
+            [[nodiscard]] std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
 
         private:
             friend std::shared_ptr <RayBlas const> build_ray_blas(
@@ -112,17 +112,17 @@ namespace tajs::renderer
         public:
             RayAccelerationUpdate set_instances(std::span <RayInstanceInput const> inputs);
 
-            std::span <RayBvhNode const>          blas_nodes() const { return blas_nodes_; }
-            std::span <RayBvhNode const>          tlas_nodes() const { return tlas_nodes_; }
-            std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
-            std::span <RayGpuInstance const>      instances() const { return instances_; }
+            [[nodiscard]] std::span <RayBvhNode const>          blas_nodes() const { return blas_nodes_; }
+            [[nodiscard]] std::span <RayBvhNode const>          tlas_nodes() const { return tlas_nodes_; }
+            [[nodiscard]] std::span <RayGeometryTriangle const> triangles() const { return triangles_; }
+            [[nodiscard]] std::span <RayGpuInstance const>      instances() const { return instances_; }
 
             // Geometry-only queries. Surface evaluation, sidedness and cutout are supplied by the consumer.
-            std::optional <RayHit> trace_nearest(RayQuery const & ray) const;
-            bool                   trace_any(RayQuery const & ray) const;
+            [[nodiscard]] std::optional <RayHit> trace_nearest(RayQuery const & ray) const;
+            [[nodiscard]] bool                   trace_any(RayQuery const & ray) const;
 
         private:
-            std::optional <RayHit> trace(RayQuery const & ray, bool first_hit) const;
+            [[nodiscard]] std::optional <RayHit> trace(RayQuery const & ray, bool first_hit) const;
 
             std::vector <RayInstanceInput>                      sources_;
             std::unordered_map <RayBlas const *, std::uint32_t> roots_;

@@ -98,8 +98,8 @@ namespace tajs::renderer
             probe_dimensions_ = dimensions;
             valid_            = false;
             }
-        static_assert(sizeof(XMFLOAT4) == 4 * sizeof(float));
-        if (!std::ranges::equal(std::as_bytes(std::span(&origin_spacing, 1)), std::as_bytes(std::span(&probe_origin_spacing_, 1))) ||
+        static_assert(sizeof(XMFLOAT4) == 4U * sizeof(float));
+        if (!std::ranges::equal(std::as_bytes(std::span(&origin_spacing, 1U)), std::as_bytes(std::span(&probe_origin_spacing_, 1U))) ||
             probe_radius_ != radius)
             {
             probe_origin_spacing_ = origin_spacing;

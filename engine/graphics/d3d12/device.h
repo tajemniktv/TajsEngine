@@ -10,6 +10,7 @@
 
 #include <cstddef>
 #include <cstdint>
+#include <limits>
 #include <optional>
 #include <span>
 #include <vector>
@@ -17,6 +18,13 @@
 namespace tajs::graphics
     {
     void check(HRESULT result, char const * operation);
+
+    template <std::size_t Value>
+    consteval UINT d3d_uint()
+        {
+        static_assert(Value <= std::numeric_limits <UINT>::max());
+        return static_cast <UINT>(Value);
+        }
 
     struct VideoMemoryBudget
         {

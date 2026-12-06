@@ -14,6 +14,46 @@ namespace tajs::renderer
         {
         using graphics::TextureColorSpace;
 
+        struct MaterialBinding
+            {
+            assets::TextureBinding assets::SurfaceMaterial::* member;
+            TextureColorSpace                                  color_space;
+            bool                                               normal = false;
+            };
+
+        constexpr MaterialBinding material_bindings[] = {
+                {&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::Srgb},
+                {&assets::SurfaceMaterial::metallic_roughness_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::normal_texture, TextureColorSpace::Linear, true},
+                {&assets::SurfaceMaterial::occlusion_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::emissive_texture, TextureColorSpace::Srgb},
+                {&assets::SurfaceMaterial::specular_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::specular_color_texture, TextureColorSpace::Srgb},
+                {&assets::SurfaceMaterial::coat_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::coat_roughness_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::coat_normal_texture, TextureColorSpace::Linear, true},
+                {&assets::SurfaceMaterial::sheen_color_texture, TextureColorSpace::Srgb},
+                {&assets::SurfaceMaterial::sheen_roughness_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::transmission_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::thickness_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::diffuse_transmission_texture, TextureColorSpace::Linear},
+                {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::Srgb}
+                };
+
+        void validate_sampler(assets::TextureBinding const & binding)
+            {
+            using assets::TextureAddress;
+            if (binding . texcoord > 1U)
+                {
+                throw std::invalid_argument("A material texture binding requires texture coordinate set 0 or 1.");
+                }
+            if (binding . address_u < TextureAddress::Repeat || binding . address_u > TextureAddress::Mirror ||
+                binding . address_v < TextureAddress::Repeat || binding . address_v > TextureAddress::Mirror)
+                {
+                throw std::invalid_argument("A material texture binding has an invalid address mode.");
+                }
+            }
+
         struct Request
             {
             std::shared_ptr <assets::ImageAsset const> image;
@@ -35,7 +75,7 @@ namespace tajs::renderer
         {
         return std::hash <assets::ImageAsset const *>{}(key . image) ^
                (static_cast <std::size_t>(key . color_space) << 1) ^ (static_cast <std::size_t>(key . compression) << 2) ^
-               static_cast <std::size_t>(key . mipmaps);
+               (key . mipmaps ? 1U : 0U);
         }
 
     std::uint32_t MaterialTextures::Publication::binding(
@@ -47,6 +87,7 @@ namespace tajs::renderer
             {
             return 0U;
             }
+        validate_sampler(binding);
         auto const slot  = slots . find(texture_key(binding, color_space));
         auto const index = slot == slots . end() ? 0U : slot -> second;
         if (index == 0U)
@@ -54,7 +95,8 @@ namespace tajs::renderer
             throw std::logic_error("A material references a texture outside the publication.");
             }
         auto const sampler   = 3U * static_cast <unsigned>(binding . address_u) + static_cast <unsigned>(binding . address_v);
-        auto const normal_xy = binding . compression == assets::TextureCompression::BC5 ? 1U << 21U : 0U;
+        constexpr std::uint32_t normal_xy_flag = std::uint32_t{1U} << 21U;
+        auto const normal_xy = binding . compression == assets::TextureCompression::BC5 ? normal_xy_flag : 0U;
         return index | (binding . texcoord << 16U) | (sampler << 17U) | normal_xy;
         }
 
@@ -62,7 +104,7 @@ namespace tajs::renderer
         {
         D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
         graphics::check(
-                        device . native() . CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, UINT{sizeof(options)}),
+                        device . native() . CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, graphics::d3d_uint <sizeof(options)>()),
                         "Read D3D12 resource binding tier"
                        );
         return options . ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
@@ -73,7 +115,9 @@ namespace tajs::renderer
         for (auto const & entry : current_ . entries)
             {
             if (entry . image . get() == &image && entry . texture . resource != nullptr)
+                {
                 return &entry . texture;
+                }
             }
         return nullptr;
         }
@@ -96,11 +140,26 @@ namespace tajs::renderer
             }
         }
 
+    void MaterialTextures::validate_bindings(std::span <SceneInstance const> instances)
+        {
+        for (auto const & instance : instances)
+            {
+            for (auto const & slot : material_bindings)
+                {
+                auto const & binding = instance . material .* slot . member;
+                if (binding . image != nullptr)
+                    {
+                    validate_sampler(binding);
+                    }
+                }
+            }
+        }
+
     MaterialTextures::Publication MaterialTextures::prepare(std::span <SceneInstance const> instances)
         {
         std::vector <Request> requests;
         Publication           publication;
-        auto const            add = [&](assets::TextureBinding const & binding, TextureColorSpace color_space, bool normal = false)
+        auto const            add = [&](assets::TextureBinding const & binding, TextureColorSpace color_space, bool normal)
             {
             if (binding . image == nullptr)
                 {
@@ -124,23 +183,10 @@ namespace tajs::renderer
             };
         for (auto const & instance : instances)
             {
-            auto const & m = instance . material;
-            add(m . base_color_texture, TextureColorSpace::Srgb);
-            add(m . metallic_roughness_texture, TextureColorSpace::Linear);
-            add(m . normal_texture, TextureColorSpace::Linear, true);
-            add(m . occlusion_texture, TextureColorSpace::Linear);
-            add(m . emissive_texture, TextureColorSpace::Srgb);
-            add(m . specular_texture, TextureColorSpace::Linear);
-            add(m . specular_color_texture, TextureColorSpace::Srgb);
-            add(m . coat_texture, TextureColorSpace::Linear);
-            add(m . coat_roughness_texture, TextureColorSpace::Linear);
-            add(m . coat_normal_texture, TextureColorSpace::Linear, true);
-            add(m . sheen_color_texture, TextureColorSpace::Srgb);
-            add(m . sheen_roughness_texture, TextureColorSpace::Linear);
-            add(m . transmission_texture, TextureColorSpace::Linear);
-            add(m . thickness_texture, TextureColorSpace::Linear);
-            add(m . diffuse_transmission_texture, TextureColorSpace::Linear);
-            add(m . diffuse_transmission_color_texture, TextureColorSpace::Srgb);
+            for (auto const & slot : material_bindings)
+                {
+                add(instance . material .* slot . member, slot . color_space, slot . normal);
+                }
             }
 
         publication . entries . resize(std::max(current_ . entries . size(), requests . size() + 1U));

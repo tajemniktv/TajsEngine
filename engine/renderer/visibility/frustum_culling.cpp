@@ -21,7 +21,7 @@ namespace tajs::renderer
         using DirectX::XMFLOAT4X4;
         using Microsoft::WRL::ComPtr;
 
-        constexpr unsigned argument_stride{sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)};
+        constexpr auto     argument_stride = graphics::d3d_uint <sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)>();
         constexpr auto     original_state       = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
         constexpr auto     compute_input_state  = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
         constexpr auto     compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
@@ -68,7 +68,7 @@ namespace tajs::renderer
         : device_(device),
           instance_stride_(instance_stride)
         {
-        constexpr unsigned max_element_stride{D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES};
+        constexpr auto max_element_stride = graphics::d3d_uint <D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES>();
         if (instance_stride_ == 0U || instance_stride_ % 4U != 0U || instance_stride_ > max_element_stride)
             {
             throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
@@ -119,7 +119,7 @@ namespace tajs::renderer
     FrustumCulling::Publication FrustumCulling::prepare(std::span <const CullingBounds> bounds, std::span <const CullingBatch> batches)
         {
         if (bounds . size() > std::numeric_limits <unsigned>::max() / instance_stride_ ||
-            batches . size() > unsigned{D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION})
+            batches . size() > graphics::d3d_uint <D3D12_CS_DISPATCH_MAX_THREAD_GROUPS_PER_DIMENSION>())
             {
             throw std::invalid_argument("The scene exceeds the supported culling buffer or batch count.");
             }
@@ -153,8 +153,8 @@ namespace tajs::renderer
         bool const              resized        = stream_bytes != stream_bytes_ || batch_count != batch_count_;
         if (bounds . empty())
             {
-            next_instances . Reset();
-            next_arguments . Reset();
+            static_cast <void>(next_instances . Reset());
+            static_cast <void>(next_arguments . Reset());
             }
         else
             {

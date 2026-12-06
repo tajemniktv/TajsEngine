@@ -19,7 +19,7 @@ namespace tajs::graphics
 
     Fence::~Fence()
         {
-        CloseHandle(event_);
+        static_cast <void>(CloseHandle(event_));
         }
 
     std::uint64_t Fence::signal(ID3D12CommandQueue & queue)
@@ -62,7 +62,7 @@ namespace tajs::graphics
         for (auto now = GetTickCount64(); now < deadline; now = GetTickCount64())
             {
             DWORD const wait_result = WaitForSingleObject(event_, static_cast <DWORD>(deadline - now));
-            DWORD const wait_error  = wait_result == WAIT_FAILED ? GetLastError() : ERROR_SUCCESS;
+            DWORD const wait_error  = wait_result == WAIT_FAILED ? GetLastError() : static_cast <DWORD>(ERROR_SUCCESS);
             // A stale event from a previous timeout or device removal can wake the wait early.
             auto const  observed    = completed();
             check_device_removed(device_, "Wait for graphics fence");
@@ -74,7 +74,7 @@ namespace tajs::graphics
                 {
                 return;
                 }
-            if (wait_result != WAIT_OBJECT_0)
+            if (wait_result != static_cast <DWORD>(WAIT_OBJECT_0))
                 {
                 break;
                 }

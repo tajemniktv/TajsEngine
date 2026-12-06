@@ -6,6 +6,7 @@
 #include "engine/renderer/geometry/scene.h"
 #include "engine/renderer/materials/material_textures.h"
 
+#include <limits>
 #include <stdexcept>
 #include <string>
 
@@ -16,6 +17,7 @@ namespace tajs::renderer
         using namespace DirectX;
         using namespace frame_layout;
         using graphics::check;
+        using graphics::d3d_uint;
         using graphics::Device;
         using graphics::load_shader;
         using Microsoft::WRL::ComPtr;
@@ -26,29 +28,29 @@ namespace tajs::renderer
         constexpr auto                     float3_format   = DXGI_FORMAT_R32G32B32_FLOAT;
         constexpr auto                     float4_format   = DXGI_FORMAT_R32G32B32A32_FLOAT;
         constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
-                {"POSITION", 0U, float3_format, 0U, UINT{offsetof(Vertex, position)}, per_vertex, 0U},
-                {"NORMAL", 0U, float3_format, 0U, UINT{offsetof(Vertex, normal)}, per_vertex, 0U},
-                {"TEXCOORD", 0U, float2_format, 0U, UINT{offsetof(Vertex, uv)}, per_vertex, 0U},
-                {"TANGENT", 0U, float4_format, 0U, UINT{offsetof(Vertex, tangent)}, per_vertex, 0U},
-                {"TEXCOORD", 1U, float2_format, 0U, UINT{offsetof(Vertex, uv1)}, per_vertex, 0U},
-                {"TRANSFORM", 0U, float3_format, 1U, UINT{offsetof(InstanceData, axes)}, per_instance, 1U},
-                {"TRANSFORM", 1U, float3_format, 1U, UINT{offsetof(InstanceData, axes) + sizeof(XMFLOAT3)}, per_instance, 1U},
-                {"TRANSFORM", 2U, float3_format, 1U, UINT{offsetof(InstanceData, axes) + 2U * sizeof(XMFLOAT3)}, per_instance, 1U},
-                {"NORMAL", 1U, float3_format, 1U, UINT{offsetof(InstanceData, normal_axes)}, per_instance, 1U},
-                {"NORMAL", 2U, float3_format, 1U, UINT{offsetof(InstanceData, normal_axes) + sizeof(XMFLOAT3)}, per_instance, 1U},
-                {"NORMAL", 3U, float3_format, 1U, UINT{offsetof(InstanceData, normal_axes) + 2U * sizeof(XMFLOAT3)}, per_instance, 1U},
-                {"INSTANCE", 0U, float3_format, 1U, UINT{offsetof(InstanceData, origin)}, per_instance, 1U},
-                {"INSTANCE", 1U, DXGI_FORMAT_R32_UINT, 1U, UINT{offsetof(InstanceData, source_row_orientation)}, per_instance, 1U},
-                {"COLOR", 0U, float4_format, 1U, UINT{offsetof(InstanceData, color_opacity)}, per_instance, 1U},
-                {"MATERIAL", 0U, float4_format, 1U, UINT{offsetof(InstanceData, material_factors)}, per_instance, 1U},
-                {"MATERIAL", 1U, float4_format, 1U, UINT{offsetof(InstanceData, emission_cutoff)}, per_instance, 1U},
-                {"MATERIAL", 2U, DXGI_FORMAT_R32G32B32A32_UINT, 1U, UINT{offsetof(InstanceData, textures)}, per_instance, 1U},
+                {"POSITION", 0U, float3_format, 0U, d3d_uint <offsetof(Vertex, position)>(), per_vertex, 0U},
+                {"NORMAL", 0U, float3_format, 0U, d3d_uint <offsetof(Vertex, normal)>(), per_vertex, 0U},
+                {"TEXCOORD", 0U, float2_format, 0U, d3d_uint <offsetof(Vertex, uv)>(), per_vertex, 0U},
+                {"TANGENT", 0U, float4_format, 0U, d3d_uint <offsetof(Vertex, tangent)>(), per_vertex, 0U},
+                {"TEXCOORD", 1U, float2_format, 0U, d3d_uint <offsetof(Vertex, uv1)>(), per_vertex, 0U},
+                {"TRANSFORM", 0U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes)>(), per_instance, 1U},
+                {"TRANSFORM", 1U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes) + sizeof(XMFLOAT3)>(), per_instance, 1U},
+                {"TRANSFORM", 2U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes) + 2U * sizeof(XMFLOAT3)>(), per_instance, 1U},
+                {"NORMAL", 1U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes)>(), per_instance, 1U},
+                {"NORMAL", 2U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes) + sizeof(XMFLOAT3)>(), per_instance, 1U},
+                {"NORMAL", 3U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes) + 2U * sizeof(XMFLOAT3)>(), per_instance, 1U},
+                {"INSTANCE", 0U, float3_format, 1U, d3d_uint <offsetof(InstanceData, origin)>(), per_instance, 1U},
+                {"INSTANCE", 1U, DXGI_FORMAT_R32_UINT, 1U, d3d_uint <offsetof(InstanceData, source_row_orientation)>(), per_instance, 1U},
+                {"COLOR", 0U, float4_format, 1U, d3d_uint <offsetof(InstanceData, color_opacity)>(), per_instance, 1U},
+                {"MATERIAL", 0U, float4_format, 1U, d3d_uint <offsetof(InstanceData, material_factors)>(), per_instance, 1U},
+                {"MATERIAL", 1U, float4_format, 1U, d3d_uint <offsetof(InstanceData, emission_cutoff)>(), per_instance, 1U},
+                {"MATERIAL", 2U, DXGI_FORMAT_R32G32B32A32_UINT, 1U, d3d_uint <offsetof(InstanceData, textures)>(), per_instance, 1U},
                 {
                 "MATERIAL",
                 3U,
                 DXGI_FORMAT_R32G32_UINT,
                 1U,
-                UINT{offsetof(InstanceData, textures) + 4U * sizeof(std::uint32_t)},
+                d3d_uint <offsetof(InstanceData, textures) + 4U * sizeof(std::uint32_t)>(),
                 per_instance,
                 1U
                 },
@@ -57,18 +59,18 @@ namespace tajs::renderer
                 4U,
                 float4_format,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, dielectric)},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, dielectric)>(),
                 per_instance,
                 1U
                 },
-                {"MATERIAL", 5U, float4_format, 1U, UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, coat)}, per_instance, 1U},
-                {"MATERIAL", 6U, float4_format, 1U, UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, sheen)}, per_instance, 1U},
+                {"MATERIAL", 5U, float4_format, 1U, d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, coat)>(), per_instance, 1U},
+                {"MATERIAL", 6U, float4_format, 1U, d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, sheen)>(), per_instance, 1U},
                 {
                 "MATERIAL",
                 7U,
                 float4_format,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, transmission)},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, transmission)>(),
                 per_instance,
                 1U
                 },
@@ -77,7 +79,7 @@ namespace tajs::renderer
                 8U,
                 float4_format,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, attenuation)},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, attenuation)>(),
                 per_instance,
                 1U
                 },
@@ -86,7 +88,7 @@ namespace tajs::renderer
                 9U,
                 float4_format,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, diffuse_transmission)},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, diffuse_transmission)>(),
                 per_instance,
                 1U
                 },
@@ -95,7 +97,7 @@ namespace tajs::renderer
                 10U,
                 DXGI_FORMAT_R32G32B32A32_UINT,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps)},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps)>(),
                 per_instance,
                 1U
                 },
@@ -104,7 +106,7 @@ namespace tajs::renderer
                 11U,
                 DXGI_FORMAT_R32G32B32A32_UINT,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 16U},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 16U>(),
                 per_instance,
                 1U
                 },
@@ -113,7 +115,7 @@ namespace tajs::renderer
                 12U,
                 DXGI_FORMAT_R32G32B32A32_UINT,
                 1U,
-                UINT{offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 32U},
+                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 32U>(),
                 per_instance,
                 1U
                 },
@@ -151,7 +153,7 @@ namespace tajs::renderer
         bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
         D3D12_DESCRIPTOR_RANGE const materials{
                 D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                extended ? UINT_MAX : material_capacity,
+                extended ? std::numeric_limits <UINT>::max() : material_capacity,
                 0U,
                 1U,
                 0U
@@ -227,9 +229,9 @@ namespace tajs::renderer
                                                                         );
         if (FAILED(signature_result) && errors != nullptr)
             {
-            throw std::runtime_error(
-                                     std::string(static_cast <char const *>(errors -> GetBufferPointer()), errors -> GetBufferSize())
-                                    );
+            auto const * message = static_cast <char const *>(errors -> GetBufferPointer());
+            auto const size = errors -> GetBufferSize();
+            throw std::runtime_error(std::string(message, size));
             }
         check(signature_result, "Serialize frame root signature");
         check(
@@ -246,7 +248,7 @@ namespace tajs::renderer
             {
             if (extended)
                 {
-                file . replace_filename(file . stem() . wstring() + L"-extended.dxil");
+                static_cast <void>(file . replace_filename(file . stem() . wstring() + L"-extended.dxil"));
                 }
             return load_shader(assets / file);
             };
@@ -275,16 +277,20 @@ namespace tajs::renderer
 
         D3D12_GRAPHICS_PIPELINE_STATE_DESC desc{};
         desc . pRootSignature                     = root_ . Get();
-        desc . SampleMask                         = UINT_MAX;
+        desc . SampleMask                         = std::numeric_limits <UINT>::max();
         desc . RasterizerState . FillMode         = D3D12_FILL_MODE_SOLID;
         desc . RasterizerState . CullMode         = D3D12_CULL_MODE_NONE;
         desc . RasterizerState . DepthClipEnable  = TRUE;
         auto & blend                              = desc . BlendState . RenderTarget[0];
-        blend . SrcBlend                          = blend . SrcBlendAlpha  = D3D12_BLEND_ONE;
-        blend . DestBlend                         = blend . DestBlendAlpha = D3D12_BLEND_ZERO;
-        blend . BlendOp                           = blend . BlendOpAlpha   = D3D12_BLEND_OP_ADD;
+        blend . SrcBlend                          = D3D12_BLEND_ONE;
+        blend . SrcBlendAlpha                     = D3D12_BLEND_ONE;
+        blend . DestBlend                         = D3D12_BLEND_ZERO;
+        blend . DestBlendAlpha                    = D3D12_BLEND_ZERO;
+        blend . BlendOp                           = D3D12_BLEND_OP_ADD;
+        blend . BlendOpAlpha                      = D3D12_BLEND_OP_ADD;
         blend . LogicOp                           = D3D12_LOGIC_OP_NOOP;
-            blend . RenderTargetWriteMask             = UINT8{D3D12_COLOR_WRITE_ENABLE_ALL};
+        static_assert(D3D12_COLOR_WRITE_ENABLE_ALL <= std::numeric_limits <UINT8>::max());
+        blend . RenderTargetWriteMask             = static_cast <UINT8>(D3D12_COLOR_WRITE_ENABLE_ALL);
         desc . DepthStencilState . DepthEnable    = TRUE;
         desc . DepthStencilState . DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         desc . DepthStencilState . DepthFunc      = D3D12_COMPARISON_FUNC_LESS;

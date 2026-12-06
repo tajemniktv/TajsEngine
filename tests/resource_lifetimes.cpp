@@ -6,9 +6,11 @@
 #include <exception>
 #include <future>
 #include <iostream>
+#include <memory>
 #include <stdexcept>
 #include <string_view>
 #include <thread>
+#include <utility>
 
 namespace {
 using namespace tajs;
@@ -57,6 +59,28 @@ void run(const std::filesystem::path &assets_dir, bool warp, bool validate) {
     test::publish(viewer, document, false);
     viewer.draw(document.camera, frame);
     const auto original = viewer.capture();
+
+    const auto reject_bad_binding = [&](const auto &edit) {
+        auto malformed = document;
+        auto &section = malformed.sections.front();
+        section.mesh = std::make_shared<assets::MeshAsset>(*section.mesh);
+        edit(section.material.base_color_texture);
+        const auto submission = device.last_submission();
+        const auto staged = device.upload_staging_stats().staged_bytes;
+        bool rejected = false;
+        try {
+            test::publish(viewer, std::move(malformed), false);
+        } catch (const std::invalid_argument &) {
+            rejected = true;
+        }
+        require(rejected, "A malformed material texture sampler must be rejected.");
+        require(device.last_submission() == submission && device.upload_staging_stats().staged_bytes == staged,
+                "Malformed material texture samplers must be rejected before uploading new meshes.");
+    };
+    reject_bad_binding([](auto &binding) { binding.texcoord = 2U; });
+    reject_bad_binding([](auto &binding) { binding.address_v = static_cast<assets::TextureAddress>(-1); });
+    viewer.draw(document.camera, frame);
+    require(viewer.capture() == original, "Rejected sampler edits must preserve the published material.");
 
     auto recolored_document = document;
     for (auto &object : recolored_document.sections) {

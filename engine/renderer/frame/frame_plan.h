@@ -101,9 +101,9 @@ namespace tajs::renderer
         bool                                                         update_local_shadows      = false;
         bool                                                         composite_reflections     = false;
 
-        FramePass const & pass(Stage stage) const { return passes[static_cast <unsigned>(stage)]; }
-        bool              executes(Stage stage) const { return pass(stage) . execute; }
-        bool              available() const { return output_producer . effective != FrameProvider::Unavailable; }
+        [[nodiscard]] FramePass const & pass(Stage stage) const { return passes[static_cast <unsigned>(stage)]; }
+        [[nodiscard]] bool              executes(Stage stage) const { return pass(stage) . execute; }
+        [[nodiscard]] bool              available() const { return output_producer . effective != FrameProvider::Unavailable; }
         void              set_probes_cached(bool cached);
         void              set_reference_saturated(bool saturated);
         };

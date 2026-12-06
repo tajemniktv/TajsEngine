@@ -43,11 +43,11 @@ namespace tajs::renderer
 
             // Publish contiguous ranges covering the instance stream before beginning a frame.
             Publication prepare(std::span <CullingBounds const> bounds, std::span <CullingBatch const> batches);
-            std::array <ID3D12Resource *, 4> retired_resources(Publication const & publication) const;
+            [[nodiscard]] std::array <ID3D12Resource *, 4> retired_resources(Publication const & publication) const;
             void publish(Publication publication);
             // The input enters and leaves in VERTEX_AND_CONSTANT_BUFFER state. Record once per view before drawing.
             void record(ID3D12GraphicsCommandList & list, DirectX::XMFLOAT4X4 const & view_projection, ID3D12Resource & instances);
-            D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
+            [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
             void draw(ID3D12GraphicsCommandList & list, unsigned batch_index) const;
 
         private:

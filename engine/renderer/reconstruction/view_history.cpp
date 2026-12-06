@@ -20,8 +20,8 @@ namespace tajs::renderer
 
         bool same_view(XMFLOAT4X4 const & left, XMFLOAT4X4 const & right)
             {
-            static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
-            return std::ranges::equal(std::as_bytes(std::span(&left, 1)), std::as_bytes(std::span(&right, 1)));
+            static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
+            return std::ranges::equal(std::as_bytes(std::span(&left, 1U)), std::as_bytes(std::span(&right, 1U)));
             }
 
         float radical_inverse(unsigned value, unsigned base)

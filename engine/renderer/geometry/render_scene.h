@@ -36,14 +36,14 @@ namespace tajs::renderer
             void                                reset_surface_history();
             void                                draw(ID3D12GraphicsCommandList & list, bool use_culling) const;
             void                                draw_shadows(ID3D12GraphicsCommandList & list) const;
-            bool                                has_instances() const { return instance_buffer_ != nullptr; }
-            bool                                has_ray_geometry() const { return rays_ . has_geometry(); }
-            bool                                ray_ready() const { return rays_ . ready(); }
-            scene::Bounds const &               bounds() const { return world_bounds_; }
-            bool                                has_environment() const { return environment_texture_ . resource != nullptr; }
-            scene::EvaluatedEnvironment const & environment() const { return environment_; }
+            [[nodiscard]] bool                                has_instances() const { return instance_buffer_ != nullptr; }
+            [[nodiscard]] bool                                has_ray_geometry() const { return rays_ . has_geometry(); }
+            [[nodiscard]] bool                                ray_ready() const { return rays_ . ready(); }
+            [[nodiscard]] scene::Bounds const &               bounds() const { return world_bounds_; }
+            [[nodiscard]] bool                                has_environment() const { return environment_texture_ . resource != nullptr; }
+            [[nodiscard]] scene::EvaluatedEnvironment const & environment() const { return environment_; }
 
-            graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const
+            [[nodiscard]] graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const
                 {
                 return material_textures_ . sampled_image(image);
                 }

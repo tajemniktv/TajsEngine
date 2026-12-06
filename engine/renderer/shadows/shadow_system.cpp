@@ -58,10 +58,10 @@ namespace tajs::renderer
         auto const  projection = XMMatrixOrthographicLH(2.0F * radius, 2.0F * radius, radius * 0.9F, radius * 3.1F);
         XMFLOAT4X4  light_view_projection{};
         XMStoreFloat4x4(&light_view_projection, view * projection);
-        static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
+        static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
         if (casters_changed || !std::ranges::equal(
-                                                   std::as_bytes(std::span(&light_view_projection_, 1)),
-                                                   std::as_bytes(std::span(&light_view_projection, 1))
+                                                   std::as_bytes(std::span(&light_view_projection_, 1U)),
+                                                   std::as_bytes(std::span(&light_view_projection, 1U))
                                                   ))
             {
             directional_ready_ = false;

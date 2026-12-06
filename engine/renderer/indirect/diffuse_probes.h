@@ -24,10 +24,10 @@ namespace tajs::renderer
             void                                  record(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const;
             void                                  invalidate() { valid_ = false; }
             void                                  finish_update() { valid_ = true; }
-            bool                                  needs_update() const { return !valid_; }
-            DirectX::XMFLOAT4 const &             origin_spacing() const { return probe_origin_spacing_; }
-            std::array <std::uint32_t, 3> const & dimensions() const { return probe_dimensions_; }
-            float                                 radius() const { return probe_radius_; }
+            [[nodiscard]] bool                                  needs_update() const { return !valid_; }
+            [[nodiscard]] DirectX::XMFLOAT4 const &             origin_spacing() const { return probe_origin_spacing_; }
+            [[nodiscard]] std::array <std::uint32_t, 3> const & dimensions() const { return probe_dimensions_; }
+            [[nodiscard]] float                                 radius() const { return probe_radius_; }
 
         private:
             graphics::Device &                      graphics_;

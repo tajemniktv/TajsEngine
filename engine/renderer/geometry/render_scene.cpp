@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -29,7 +30,7 @@ namespace tajs::renderer
             {
             auto const vertex_bytes = std::as_bytes(vertices);
             auto const index_bytes  = std::as_bytes(indices);
-            if (vertex_bytes . size() > UINT_MAX || index_bytes . size() > UINT_MAX)
+            if (vertex_bytes . size() > std::numeric_limits <UINT>::max() || index_bytes . size() > std::numeric_limits <UINT>::max())
                 {
                 throw std::length_error("A mesh exceeds the D3D12 vertex or index view limit.");
                 }
@@ -48,11 +49,11 @@ namespace tajs::renderer
 
         bool same_geometry(SceneInstance const & left, SceneInstance const & right)
             {
-            static_assert(sizeof(XMFLOAT4X4) == 16 * sizeof(float));
-            static_assert(sizeof(scene::Bounds) == 6 * sizeof(float));
+            static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
+            static_assert(sizeof(scene::Bounds) == 6U * sizeof(float));
             return same_mesh(left, right) &&
-                   std::ranges::equal(std::as_bytes(std::span(&left . transform, 1)), std::as_bytes(std::span(&right . transform, 1))) &&
-                   std::ranges::equal(std::as_bytes(std::span(&left . bounds, 1)), std::as_bytes(std::span(&right . bounds, 1)));
+                   std::ranges::equal(std::as_bytes(std::span(&left . transform, 1U)), std::as_bytes(std::span(&right . transform, 1U))) &&
+                   std::ranges::equal(std::as_bytes(std::span(&left . bounds, 1U)), std::as_bytes(std::span(&right . bounds, 1U)));
             }
 
         std::uint32_t sidedness(SceneInstance const & instance)
@@ -111,7 +112,7 @@ namespace tajs::renderer
         bool same_instance_data(InstanceData const & left, InstanceData const & right)
             {
             static_assert(sizeof(InstanceData) == 160U + sizeof(GpuMaterialLayers));
-            return std::ranges::equal(std::as_bytes(std::span(&left, 1)), std::as_bytes(std::span(&right, 1)));
+            return std::ranges::equal(std::as_bytes(std::span(&left, 1U)), std::as_bytes(std::span(&right, 1U)));
             }
 
         bool same_surface(SceneInstance const & left, SceneInstance const & right)
@@ -123,8 +124,8 @@ namespace tajs::renderer
             {
             constexpr auto start = offsetof(InstanceData, color_opacity);
             return std::ranges::equal(
-                                      std::as_bytes(std::span(&left, 1)) . subspan(start),
-                                      std::as_bytes(std::span(&right, 1)) . subspan(start)
+                                      std::as_bytes(std::span(&left, 1U)) . subspan(start),
+                                      std::as_bytes(std::span(&right, 1U)) . subspan(start)
                                      );
             }
 
@@ -208,7 +209,7 @@ namespace tajs::renderer
         : graphics_(graphics),
           srvs_(srvs),
           material_textures_(graphics, srvs, material_texture_srv, material_capacity),
-          culling_(graphics, assets, unsigned{sizeof(InstanceData)}),
+          culling_(graphics, assets, graphics::d3d_uint <sizeof(InstanceData)>()),
           rays_(graphics, srvs)
         {
         auto &                          device = graphics . native();
@@ -219,8 +220,8 @@ namespace tajs::renderer
                 .Texture2D               = {0U, 1U, 0U, 0.0F}
                 };
         device . CreateShaderResourceView(nullptr, &null_environment, srvs_ . cpu(environment_srv));
-        structured_view(device, nullptr, 1U, unsigned{sizeof(AnalyticLight)}, srvs_ . cpu(lights_srv));
-        structured_view(device, nullptr, 1U, unsigned{sizeof(XMFLOAT4X4)}, srvs_ . cpu(local_matrices_srv));
+        structured_view(device, nullptr, 1U, graphics::d3d_uint <sizeof(AnalyticLight)>(), srvs_ . cpu(lights_srv));
+        structured_view(device, nullptr, 1U, graphics::d3d_uint <sizeof(XMFLOAT4X4)>(), srvs_ . cpu(local_matrices_srv));
         core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
         }
 
@@ -237,7 +238,7 @@ namespace tajs::renderer
         mesh . vertex_view = {
                 mesh . vertices -> GetGPUVirtualAddress(),
                 static_cast <UINT>(mesh . vertices -> GetDesc() . Width),
-                UINT{sizeof(Vertex)}
+                graphics::d3d_uint <sizeof(Vertex)>()
                 };
         mesh . index_view = {
                 mesh . indices -> GetGPUVirtualAddress(),
@@ -250,10 +251,11 @@ namespace tajs::renderer
     ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem & shadows)
         {
         auto & sections = world . sections;
-        if (sections . size() > UINT_MAX / sizeof(InstanceData))
+        if (sections . size() > std::numeric_limits <UINT>::max() / sizeof(InstanceData))
             {
             throw std::length_error("The scene exceeds the D3D12 instance view limit.");
             }
+        MaterialTextures::validate_bindings(sections);
         auto       lights              = build_lights(world);
         auto const direction_to_light  = lights . front() . direction;
         auto       pending_environment = std::move(world . environment);
@@ -300,7 +302,7 @@ namespace tajs::renderer
             auto const existing = meshes_ . find(source);
             if (existing != meshes_ . end())
                 {
-                new_meshes . emplace(source, existing -> second);
+                static_cast <void>(new_meshes . emplace(source, existing -> second));
                 continue;
                 }
             if (source -> indices . size() % 3U != 0U || std::ranges::any_of(
@@ -313,10 +315,10 @@ namespace tajs::renderer
                 {
                 throw std::invalid_argument("An evaluated mesh section has invalid triangle indices.");
                 }
-            new_meshes . try_emplace(source);
+            static_cast <void>(new_meshes . try_emplace(source));
             new_mesh_sources . push_back(source);
             auto const requests = mesh_uploads(source -> vertices, source -> indices);
-            mesh_requests . insert(mesh_requests . end(), requests . begin(), requests . end());
+            static_cast <void>(mesh_requests . insert(mesh_requests . end(), requests . begin(), requests . end()));
             }
         auto mesh_buffers = graphics::upload_static_buffers(graphics_, mesh_requests);
         for (std::size_t index = 0U; index < new_mesh_sources . size(); ++index)
@@ -449,7 +451,7 @@ namespace tajs::renderer
         bool const local_storage_changed = std::max(1U, static_cast <unsigned>(local_shadow_views . size())) != local_shadows . layers();
         if (local_storage_changed)
             {
-            pending_atlas . emplace(graphics_, std::exchange(local_shadow_views, {}));
+            static_cast <void>(pending_atlas . emplace(graphics_, std::exchange(local_shadow_views, {})));
             }
         std::optional <FrustumCulling::Publication> culling_publication;
         if (geometry_changed)
@@ -460,14 +462,14 @@ namespace tajs::renderer
         if (surfaces_changed && !previous_surfaces_ . empty())
             {
             // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
-            still_present . emplace();
+            static_cast <void>(still_present . emplace());
             for (auto const & instance : sections)
                 {
                 SurfaceKey const key{instance . id, instance . primitive};
                 auto const       found = previous_surfaces_ . find(key);
                 if (found != previous_surfaces_ . end() && found -> second . mesh == instance . mesh)
                     {
-                    still_present -> emplace(key, found -> second);
+                    static_cast <void>(still_present -> emplace(key, found -> second));
                     }
                 }
             }
@@ -500,7 +502,7 @@ namespace tajs::renderer
         if (culling_publication)
             {
             auto const resources = culling_ . retired_resources(*culling_publication);
-            retiring . insert(retiring . end(), resources . begin(), resources . end());
+            static_cast <void>(retiring . insert(retiring . end(), resources . begin(), resources . end()));
             }
         material_textures_ . retiring_resources(textures, retiring);
         if (ray_publication)
@@ -601,7 +603,7 @@ namespace tajs::renderer
                             graphics_ . native(),
                             light_buffer_ . Get(),
                             static_cast <unsigned>(lights . size()),
-                            unsigned{sizeof(AnalyticLight)},
+                            graphics::d3d_uint <sizeof(AnalyticLight)>(),
                             srvs_ . cpu(lights_srv)
                            );
             local_shadow_matrices_ = has_local_views ? std::move(buffers[light_buffer_index + 1U]) : ComPtr <ID3D12Resource>{};
@@ -609,7 +611,7 @@ namespace tajs::renderer
                             graphics_ . native(),
                             local_shadow_matrices_ . Get(),
                             std::max(1U, static_cast <unsigned>(local_shadows . matrices() . size())),
-                            unsigned{sizeof(XMFLOAT4X4)},
+                            graphics::d3d_uint <sizeof(XMFLOAT4X4)>(),
                             srvs_ . cpu(local_matrices_srv)
                            );
             local_shadows . write_srv(srvs_ . cpu(local_depth_srv));
@@ -702,7 +704,7 @@ namespace tajs::renderer
             {
             if (instance . id != 0U)
                 {
-                next . emplace(SurfaceKey{instance . id, instance . primitive}, PreviousSurface{instance . mesh, instance . transform});
+                static_cast <void>(next . emplace(SurfaceKey{instance . id, instance . primitive}, PreviousSurface{instance . mesh, instance . transform}));
                 }
             }
         previous_surfaces_         = std::move(next);
@@ -736,7 +738,7 @@ namespace tajs::renderer
                                                            D3D12_VERTEX_BUFFER_VIEW{
                                                            instance_buffer_ -> GetGPUVirtualAddress(),
                                                            static_cast <UINT>(instances_ . size() * sizeof(InstanceData)),
-                UINT{sizeof(InstanceData)}
+                graphics::d3d_uint <sizeof(InstanceData)>()
                                                            };
         list . IASetVertexBuffers(1U, 1U, &instance_view);
         for (unsigned index = 0U; index < batches . size(); ++index)

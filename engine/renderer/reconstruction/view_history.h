@@ -34,10 +34,10 @@ namespace tajs::renderer
                     bool                        accumulated,
                     bool                        temporal
                     );
-            unsigned                    path_samples() const { return path_samples_; }
-            bool                        temporal_pending() const { return temporal_settle_ != 0; }
-            bool                        temporal_valid() const { return temporal_frames_ != 0; }
-            DirectX::XMFLOAT4X4 const & previous_view() const { return temporal_previous_view_; }
+            [[nodiscard]] unsigned                    path_samples() const { return path_samples_; }
+            [[nodiscard]] bool                        temporal_pending() const { return temporal_settle_ != 0; }
+            [[nodiscard]] bool                        temporal_valid() const { return temporal_frames_ != 0; }
+            [[nodiscard]] DirectX::XMFLOAT4X4 const & previous_view() const { return temporal_previous_view_; }
 
             void record_path(
                     ID3D12GraphicsCommandList & list,
@@ -45,9 +45,9 @@ namespace tajs::renderer
                     ID3D12PipelineState &       pipeline
                     ) const;
             void             record_temporal(ID3D12GraphicsCommandList & list, ID3D12PipelineState & pipeline) const;
-            unsigned         preview_srv(bool path, bool accumulate) const;
-            ID3D12Resource * resolved_path() const;
-            ID3D12Resource * resolved_temporal() const;
+            [[nodiscard]] unsigned         preview_srv(bool path, bool accumulate) const;
+            [[nodiscard]] ID3D12Resource * resolved_path() const;
+            [[nodiscard]] ID3D12Resource * resolved_temporal() const;
 
         private:
             void ensure_path_history();

@@ -62,12 +62,12 @@ namespace tajs::renderer
 
         struct PreviewConstants
             {
-            std::uint32_t                  mode = 0;
-            float                          exposure_ev = 0.0f;
-            std::uint32_t                  reflections = 0;
-            float                          camera_near = 0.0f;
-            float                          camera_far = 0.0f;
-            float                          reflection_strength = 0.0f;
+            std::uint32_t                  mode = 0U;
+            float                          exposure_ev = 0.0F;
+            std::uint32_t                  reflections = 0U;
+            float                          camera_near = 0.0F;
+            float                          camera_far = 0.0F;
+            float                          reflection_strength = 0.0F;
             std::array <std::uint32_t, 10U> padding{};
             };
 
@@ -135,7 +135,7 @@ namespace tajs::renderer
         frame_slots_ . reserve(graphics::CommandQueue::slot_count);
         for (unsigned index = 0U; index < graphics::CommandQueue::slot_count; ++index)
             {
-            frame_slots_ . emplace_back(graphics);
+            static_cast <void>(frame_slots_ . emplace_back(graphics));
             }
         D3D12_SHADER_RESOURCE_VIEW_DESC const unused{
                 .Format                  = scene_color_format,
@@ -250,7 +250,7 @@ namespace tajs::renderer
             graphics_ . resize_swap_chain(targets_ . width_, targets_ . height_);
             }
         auto const slot = graphics_ . command_slot();
-        graphics_ . begin();
+        static_cast <void>(graphics_ . begin());
         record(camera, requested, selection, present ? overlay : std::span <OverlayTriangle const>{});
         if (present)
             {
@@ -315,7 +315,7 @@ namespace tajs::renderer
         frame . reflection_distance = options . reflection_range;
         frame . camera_clip_distances = {camera . near_distance_m, camera . far_distance_m, 0.0F, 0.0F};
         frame . previous_surface_view_projection = previous_surface_view_;
-        frame . surface_controls = {1.0f / width, 1.0f / height, previous_surface_valid_ ? 1.0f : 0.0f, 0.0f};
+        frame . surface_controls = {1.0F / width, 1.0F / height, previous_surface_valid_ ? 1.0F : 0.0F, 0.0F};
         float const yaw = XMConvertToRadians(scene_ . environment() . yaw_degrees);
         frame . environment_controls = {
                 std::cos(yaw),
@@ -452,7 +452,7 @@ namespace tajs::renderer
             }
         history_ . finish_frame(frame . view_projection, options, accumulate, temporal);
         last_preview_inputs_ = preview;
-        last_plan_           = std::move(plan);
+        last_plan_           = plan;
         }
 
     void Renderer::record_preview_overlay(Bounds const * selection, std::span <OverlayTriangle const> overlay)
@@ -684,7 +684,7 @@ namespace tajs::renderer
                           );
         }
 
-    void Renderer::draw_sky(ID3D12GraphicsCommandList & list, XMMATRIX const & inverse_view)
+    void Renderer::draw_sky(ID3D12GraphicsCommandList & list, XMMATRIX const & inverse_view) const
         {
         XMFLOAT4X4 matrix{};
         XMStoreFloat4x4(&matrix, inverse_view);

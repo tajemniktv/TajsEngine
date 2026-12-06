@@ -47,14 +47,15 @@ namespace tajs::renderer
                 Slots               slots;
                 unsigned            uploads = 0;
 
-                std::uint32_t binding(assets::TextureBinding const & binding, graphics::TextureColorSpace color_space) const;
+                [[nodiscard]] std::uint32_t binding(assets::TextureBinding const & binding, graphics::TextureColorSpace color_space) const;
                 };
 
             MaterialTextures(graphics::Device & device, graphics::DescriptorHeap const & heap, unsigned first_slot, unsigned capacity);
+            static void validate_bindings(std::span <SceneInstance const> instances);
             Publication prepare(std::span <SceneInstance const> instances);
             void retiring_resources(Publication const & publication, std::vector <ID3D12Resource *> & resources) const;
             void publish(Publication publication);
-            graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const;
+            [[nodiscard]] graphics::SampledTexture const * sampled_image(assets::ImageAsset const & image) const;
 
         private:
             void write_descriptor(unsigned index, Entry const & entry) const;

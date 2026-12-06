@@ -61,7 +61,7 @@ namespace tajs::graphics
             {
             if (resource != nullptr)
                 {
-                kept . emplace_back(resource);
+                static_cast <void>(kept . emplace_back(resource));
                 }
             }
         }
@@ -94,7 +94,7 @@ namespace tajs::graphics
             {
             if (resource != nullptr)
                 {
-                kept . emplace_back(resource);
+                static_cast <void>(kept . emplace_back(resource));
                 }
             }
         }

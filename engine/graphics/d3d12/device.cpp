@@ -82,10 +82,10 @@ namespace tajs::graphics
             check(device_ . As(&info_), "Get D3D12 debug messages");
             }
 
-        commands_ . emplace(*device_ . Get());
+        static_cast <void>(commands_ . emplace(*device_ . Get()));
         if (window != nullptr)
             {
-            swap_chain_ . emplace(native(), *factory . Get(), commands_ -> native(), window, color_format);
+            static_cast <void>(swap_chain_ . emplace(native(), *factory . Get(), commands_ -> native(), window, color_format));
             }
         core::log_format(
                          core::LogLevel::Info,
@@ -416,7 +416,7 @@ namespace tajs::graphics
     std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
         {
         auto const desc = image . GetDesc();
-        if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || desc . DepthOrArraySize != UINT16{1U} ||
+        if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast <UINT>(desc . DepthOrArraySize) != 1U ||
             desc . SampleDesc . Count != 1U)
             {
             throw std::invalid_argument("Readback requires a non-array 2D texture with one sample per pixel.");

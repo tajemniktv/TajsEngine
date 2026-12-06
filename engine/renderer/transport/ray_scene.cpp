@@ -16,10 +16,10 @@ namespace tajs::renderer
         static_assert(material_stride == 72U + sizeof(GpuMaterialLayers));
         constexpr unsigned slots[]   = {ray_nodes_srv, ray_triangles_srv, ray_blas_srv, ray_instances_srv, ray_materials_srv};
         constexpr unsigned strides[] = {
-                unsigned{sizeof(RayBvhNode)},
-                unsigned{sizeof(RayGeometryTriangle)},
-                unsigned{sizeof(RayBvhNode)},
-                unsigned{sizeof(RayGpuInstance)},
+                graphics::d3d_uint <sizeof(RayBvhNode)>(),
+                graphics::d3d_uint <sizeof(RayGeometryTriangle)>(),
+                graphics::d3d_uint <sizeof(RayBvhNode)>(),
+                graphics::d3d_uint <sizeof(RayGpuInstance)>(),
                 material_stride
                 };
         constexpr wchar_t const * names[] = {
@@ -52,7 +52,7 @@ namespace tajs::renderer
         for (auto const & instance : instances)
             {
             auto const bytes = std::as_bytes(std::span(&instance, 1U)) . subspan(material_offset);
-            publication . materials . insert(publication . materials . end(), bytes . begin(), bytes . end());
+            static_cast <void>(publication . materials . insert(publication . materials . end(), bytes . begin(), bytes . end()));
             }
 
         bool const restore        = rebuild_buffers_;
@@ -113,7 +113,7 @@ namespace tajs::renderer
                     }
                 else
                     {
-                    resources_[index] . Reset();
+                    static_cast <void>(resources_[index] . Reset());
                     }
                 structured_view(
                                 graphics_ . native(),

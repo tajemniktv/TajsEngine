@@ -54,7 +54,7 @@ namespace tajs::renderer
                 XMStoreFloat3(&high, XMVectorMax(XMLoadFloat3(&high), XMLoadFloat3(&maximum)));
                 }
 
-            XMFLOAT3 center() const
+            [[nodiscard]] XMFLOAT3 center() const
                 {
                 XMFLOAT3 result{};
                 XMStoreFloat3(&result, XMLoadFloat3(&low) * 0.5F + XMLoadFloat3(&high) * 0.5F);
@@ -115,8 +115,8 @@ namespace tajs::renderer
             auto const middle = (items . end() - items . begin()) / 2;
             std::ranges::nth_element(items, items . begin() + middle, {}, key);
             auto const split                          = static_cast <std::size_t>(middle);
-            auto const left                           = build_node(tree, items . first(split), depth + 1, leaf_size);
-            auto const right                          = build_node(tree, items . subspan(split), depth + 1, leaf_size);
+            auto const left                           = build_node(tree, items . first(split), depth + 1U, leaf_size);
+            auto const right                          = build_node(tree, items . subspan(split), depth + 1U, leaf_size);
             tree . nodes[node_index] . left_or_first  = left;
             tree . nodes[node_index] . right_or_count = right;
             return node_index;
@@ -129,7 +129,7 @@ namespace tajs::renderer
                 {
                 tree . nodes . reserve(leaf_size == 1U ? items . size() * 2U - 1U : items . size() / 2U + 1U);
                 tree . leaf_order . reserve(items . size());
-                build_node(tree, items, 0U, leaf_size);
+                static_cast <void>(build_node(tree, items, 0U, leaf_size));
                 }
             return tree;
             }
@@ -242,7 +242,7 @@ namespace tajs::renderer
                     }
                 nodes . push_back(node);
                 }
-            triangles . insert(triangles . end(), mesh_triangles . begin(), mesh_triangles . end());
+            static_cast <void>(triangles . insert(triangles . end(), mesh_triangles . begin(), mesh_triangles . end()));
             }
 
         void set_bounds(RayBvhNode & node, Bounds const & bounds)
@@ -335,7 +335,7 @@ namespace tajs::renderer
                 std::uint32_t node;
                 float         entry;
                 };
-            float entry = 0.0f;
+            float entry = 0.0F;
             if (!intersect_bounds(ray, nodes[root], maximum, entry))
                 {
                 return false;
@@ -361,8 +361,8 @@ namespace tajs::renderer
                     }
                 auto const left  = node . left_or_first;
                 auto const right = node . right_or_count;
-                float      left_entry  = 0.0f;
-                float      right_entry = 0.0f;
+                float      left_entry  = 0.0F;
+                float      right_entry = 0.0F;
                 bool const intersects_left  = intersect_bounds(ray, nodes[left], maximum, left_entry);
                 bool const intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry);
                 if (intersects_left && intersects_right)
@@ -533,7 +533,7 @@ namespace tajs::renderer
                 {
                 throw std::invalid_argument("A ray instance requires a mesh BLAS.");
                 }
-            referenced . insert(input . blas . get());
+            static_cast <void>(referenced . insert(input . blas . get()));
             }
         bool const repack = referenced . size() != roots_ . size() ||
                             !std::ranges::all_of(referenced, [this](auto const * blas) { return roots_ . contains(blas); });
@@ -623,7 +623,7 @@ namespace tajs::renderer
                                  {
                                  for (std::uint32_t index = first; index < first + count; ++index)
                                      {
-                                     float    distance = 0.0f;
+                                     float    distance = 0.0F;
                                      XMFLOAT2 uv{};
                                      if (intersect_triangle(local, triangles_[index], maximum, distance, uv))
                                          {

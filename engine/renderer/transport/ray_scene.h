@@ -32,8 +32,8 @@ namespace tajs::renderer
             void publish(Publication publication, std::span <Microsoft::WRL::ComPtr <ID3D12Resource>> buffers);
 
             void invalidate() { ready_ = false; }
-            bool ready() const { return ready_; }
-            bool has_geometry() const { return ready_ && resources_ . front() != nullptr; }
+            [[nodiscard]] bool ready() const { return ready_; }
+            [[nodiscard]] bool has_geometry() const { return ready_ && resources_ . front() != nullptr; }
 
         private:
             graphics::Device &                                      graphics_;
