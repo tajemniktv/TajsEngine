@@ -39,11 +39,21 @@ XMVECTOR normalized_direction(FXMVECTOR vector) {
     return XMVector3Normalize(vector / extent);
 }
 
-void validate_camera_component(Camera const& camera) {
-    validate_camera_clip(camera);
-    if (!valid_point(camera.position) || !std::isfinite(camera.yaw) || !std::isfinite(camera.pitch)) {
-        throw std::invalid_argument("Camera component offsets must be finite.");
+Camera evaluate_camera(SceneObject const& entity, FXMMATRIX world) {
+    if (!entity.components.camera) {
+        throw std::invalid_argument("The entity needs a Camera component.");
     }
+    auto const& optics = *entity.components.camera;
+    Camera      camera{.near_distance_m = optics.near_distance_m,
+                       .far_distance_m = optics.far_distance_m,
+                       .vertical_fov_degrees = optics.vertical_fov_degrees};
+    XMStoreFloat3(&camera.position, world.r[3]);
+    if (!valid_point(camera.position)) {
+        throw std::invalid_argument("Entity transform produces an invalid camera position.");
+    }
+    auto const forward = normalized_direction(world.r[2]);
+    camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
+    return camera;
 }
 
 template <typename Document, typename Component>
@@ -95,16 +105,8 @@ void validate_components(LevelDocument const& document) {
     for (auto const& entity : document.objects) {
         auto const& parts = entity.components;
         if (parts.static_mesh) {
-            auto const& component = *parts.static_mesh;
-            if (!component.mesh || !valid_point(component.scale) || component.scale.x <= 0.0F || component.scale.y <= 0.0F ||
-                component.scale.z <= 0.0F) {
-                throw std::invalid_argument("A static mesh requires an asset ID and finite, positive placement scale.");
-            }
-            auto const& basis = component.basis;
-            if (auto const determinant = XMVectorGetX(XMMatrixDeterminant(XMLoadFloat4x4(&basis)));
-                !std::isfinite(determinant) || determinant == 0.0F || basis._14 != 0.0F || basis._24 != 0.0F || basis._34 != 0.0F ||
-                basis._41 != 0.0F || basis._42 != 0.0F || basis._43 != 0.0F || basis._44 != 1.0F) {
-                throw std::invalid_argument("A static mesh requires an invertible affine basis without translation.");
+            if (!parts.static_mesh->mesh) {
+                throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
             }
             std::unordered_set<std::string_view> slots;
             for (auto const& override : parts.static_mesh->materials) {
@@ -117,7 +119,7 @@ void validate_components(LevelDocument const& document) {
             validate_light(parts.light->kind, parts.light->properties);
         }
         if (parts.camera) {
-            validate_camera_component(*parts.camera);
+            validate_camera_clip(*parts.camera);
         }
         if (parts.environment) {
             validate_environment(*parts.environment);
@@ -193,22 +195,20 @@ Camera evaluate_scene_camera(LevelDocument const& document, SceneTransforms cons
         return {};
     }
     auto const& entity = require_entity(document, document.active_camera);
-    auto        camera = entity.components.camera.value();
-    auto const  world = transforms.world(static_cast<std::size_t>(&entity - document.objects.data()));
-    XMStoreFloat3(&camera.position, XMVector3TransformCoord(XMLoadFloat3(&camera.position), world));
-    if (!valid_point(camera.position)) {
-        throw std::invalid_argument("Entity transform produces an invalid camera position.");
-    }
-    auto const forward = normalized_direction(XMVector3TransformNormal(camera.forward(), world));
-    camera.yaw = 0.0F;
-    camera.pitch = 0.0F;
-    camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
-    return camera;
+    return evaluate_camera(entity, transforms.world(static_cast<std::size_t>(&entity - document.objects.data())));
 }
 
-Camera* authored_camera(LevelDocument& document) { return active_component(document, document.active_camera, &EntityComponents::camera); }
+Camera evaluate_entity_camera(LevelDocument const& document, EntityId const entity) {
+    auto const&           object = require_entity(document, entity);
+    SceneTransforms const transforms(document);
+    return evaluate_camera(object, transforms.world(static_cast<std::size_t>(&object - document.objects.data())));
+}
 
-Camera const* authored_camera(LevelDocument const& document) {
+CameraComponent* authored_camera(LevelDocument& document) {
+    return active_component(document, document.active_camera, &EntityComponents::camera);
+}
+
+CameraComponent const* authored_camera(LevelDocument const& document) {
     return active_component(document, document.active_camera, &EntityComponents::camera);
 }
 
@@ -240,8 +240,7 @@ DirectionalLight evaluate_scene_sun(LevelDocument const& document, SceneTransfor
     auto const&      light = entity.components.light.value().properties;
     auto const       world = transforms.world(static_cast<std::size_t>(&entity - document.objects.data()));
     DirectionalLight result{.direction_to_light = {}, .color = light.color, .illuminance = light.intensity, .shadows = light.shadows};
-    auto const       local = normalized_direction(XMLoadFloat3(&light.direction));
-    XMStoreFloat3(&result.direction_to_light, -normalized_direction(XMVector3TransformNormal(local, world)));
+    XMStoreFloat3(&result.direction_to_light, -normalized_direction(world.r[2]));
     return result;
 }
 

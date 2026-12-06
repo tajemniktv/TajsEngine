@@ -8,6 +8,7 @@
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/ui/tajs_ui.h"
 
+#include <array>
 #include <memory>
 #include <functional>
 #include <span>
@@ -18,6 +19,13 @@ class Window;
 
 namespace tajs::editor {
 constexpr int no_selection = -1;
+
+enum class AssetPreviewState { Loading, Ready, Unavailable };
+
+struct AssetPreviewStatus {
+    AssetPreviewState state;
+    std::string       diagnostic;
+};
 
 struct ProjectLevels {
     std::string                        name;
@@ -31,17 +39,11 @@ enum class Field : unsigned {
     X,
     Y,
     Z,
-    Width,
-    Height,
-    Depth,
     LightRed,
     LightGreen,
     LightBlue,
     LightIntensity,
     LightRange,
-    LightDirectionX,
-    LightDirectionY,
-    LightDirectionZ,
     SpotInner,
     SpotOuter,
     RotationX,
@@ -53,14 +55,13 @@ enum class Field : unsigned {
     Count
 };
 
-enum class RenderParameter : unsigned { EnvironmentStrength = 5, EnvironmentYaw, CameraNear = 9, CameraFar };
-
 struct Event {
     Action          action;
     int             index = 0;
     std::wstring    value{};
     scene::EntityId entity = 0;
     std::uint64_t   scene_session = 0;
+    scene::EntityId target_entity = 0;
 };
 
 enum class AssetAction {
@@ -84,15 +85,34 @@ enum class AssetAction {
     OpenLevel,
     SetEnvironment,
     AddComponent,
+    CreateEntity,
     RemoveComponent,
     MakeActive,
+    ViewFromCamera,
+    AlignCameraToView,
+    AssignMesh,
     UpdateComposition,
+    SetCompositionProperty,
     SetEntityProperty,
     CreateSlotInstance,
     SetMeshCollision,
     FindReferences,
+    NavigateReference,
+    OpenAssetDocument,
+    DetachAssetDocument,
+    DockAssetDocument,
     Relink,
-    SetMeshBuildSetting
+    SetMeshBuildSetting,
+    BrowseRefresh,
+    BrowseOpen,
+    BrowseCreateFolder,
+    BrowseRename,
+    BrowseDuplicate,
+    BrowseDelete,
+    BrowseMove,
+    RelocateLevel,
+    DuplicateLevel,
+    DeleteLevel
 };
 
 struct AssetEvent {
@@ -105,8 +125,21 @@ struct AssetEvent {
     scene::EntityId                            entity = 0;
     std::uint64_t                              scene_session = 0;
     std::optional<assets::AssetTextureBinding> texture_binding{};
-    assets::CompositionRole                    composition_role = assets::CompositionRole::Blueprint;
     bool                                       managed_source = false;
+    std::filesystem::path                      path{}, destination{};
+    std::optional<ui::Point>                   viewport_drop{};
+    std::optional<scene::ProjectReference>     project_reference{};
+};
+
+struct ContentAssetPath {
+    assets::AssetId       id;
+    std::filesystem::path path;
+};
+
+struct AssetDocumentViewState {
+    float               y = 0.F;
+    std::array<bool, 3> sections{true, false, true};
+    scene::EntityId     composition_entity = 0;
 };
 
 class Workspace {
@@ -129,13 +162,12 @@ public:
     void update_drag(scene::SceneObject const& object, bool dirty);
     void set_transform_options(bool local, bool snap);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
-                  renderer::FrameOptions frame, EditorPreferences const& preferences, scene::LevelDocument const& document);
+                  renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value);
-    void set_render_settings(scene::LevelDocument const& document, scene::ProjectRenderSettings const& project, bool project_open);
     void set_system_load(platform::SystemLoad value);
     void set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned path_samples, float fps);
 
-    enum class Panel { Inspector, SceneSettings, AssetInspector };
+    enum class Panel { Inspector, AssetInspector };
 
     void show_panel(Panel page);
     void show_project_scenes(ProjectLevels const& project, std::filesystem::path const& active_scene, bool from_tabs);
@@ -146,17 +178,29 @@ public:
     void toggle_output_log();
     void toggle_diagnostics();
     void show_add_menu();
-    void show_layout_menu();
     void show_view_picker();
     void toggle_viewport_focus();
     void search_outliner();
     void restore_layout(WorkspacePreferences preferences);
     [[nodiscard]] WorkspacePreferences const& layout_preferences() const;
     void set_project_levels(std::span<scene::NativeLevelEntry const> levels);
+    void set_project_content(std::vector<std::filesystem::path> mounts, std::vector<ContentAssetPath> paths, assets::AssetId startup);
+    void remap_content_paths(std::filesystem::path const& source, std::filesystem::path const& destination);
     [[nodiscard]] assets::AssetId reference_target() const;
-    void set_project_references(assets::AssetId target, std::optional<std::vector<scene::ProjectReference>> references);
+    void set_project_references(assets::AssetId target, std::optional<std::vector<scene::ProjectReference>> references, bool show);
+    void show_reference_entity();
+    void open_asset_document(assets::AssetId asset);
+    void close_asset_document(assets::AssetId asset);
+    void show_level_document();
+    void show_asset_tool(assets::AssetId asset);
+    [[nodiscard]] AssetDocumentViewState asset_document_view(assets::AssetId asset) const;
+    void restore_asset_document_view(assets::AssetId asset, AssetDocumentViewState view);
+    [[nodiscard]] bool editing_asset_document() const;
     void set_native_assets(assets::AssetDatabase const& database, assets::AssetId selected = {}, bool reset_selection = false);
     [[nodiscard]] ui::TextureId native_asset_thumbnail(assets::AssetId id) const;
+    [[nodiscard]] assets::AssetId native_asset_for_thumbnail(ui::TextureId token) const;
+    void set_asset_preview_lookup(std::function<AssetPreviewStatus(assets::AssetId)> lookup);
+    void refresh_asset_previews();
     void set_assets_busy(bool busy);
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
@@ -171,6 +215,7 @@ public:
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);
+    [[nodiscard]] bool content_interactive(ui::Point point);
     [[nodiscard]] bool caption_interactive(ui::Point point) const;
     [[nodiscard]] bool caption_maximize(ui::Point point) const;
     [[nodiscard]] std::optional<ui::Rect> text_caret() const;

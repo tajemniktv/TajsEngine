@@ -11,6 +11,7 @@
 #include <cstddef>
 #include <cstdint>
 #include <limits>
+#include <memory>
 #include <optional>
 #include <span>
 #include <vector>
@@ -56,6 +57,7 @@ public:
     ID3D12GraphicsCommandList* try_begin_frame();
     ID3D12GraphicsCommandList& recording_list() const { return commands_->recording_list(); }
     void submit(bool present_frame = false, bool wait = true);
+    void submit(SwapChain& surface, bool wait);
     std::uint64_t last_submission() const { return commands_->last_submission(); }
     bool submission_complete(std::uint64_t const submission) const { return commands_->submission_complete(submission); }
     void wait_idle();
@@ -67,8 +69,10 @@ public:
     // Borrowed from the swap chain. Window hosts wait before starting each presented frame.
     HANDLE frame_ready_event() const;
     void set_vsync(bool const enabled) { vsync_ = enabled; }
+    std::unique_ptr<SwapChain> create_presentation_surface(HWND window);
     // Bracket composition in the active list. The host binds and clears the returned RTV.
     D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer();
+    D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer(SwapChain& surface);
     void end_back_buffer();
     void copy_to_back_buffer(ID3D12Resource& image);
 
@@ -86,14 +90,16 @@ public:
                            D3D12_RESOURCE_STATES after);
 
 private:
+    void submit_to(SwapChain const* surface, bool wait);
     void validate(bool clear);
 
     Microsoft::WRL::ComPtr<ID3D12Device>                                         device_;
+    Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;
     UINT64                                                                       validation_cursor_ = 0;
     bool                                                                         vsync_ = true;
-    bool                                                                         back_buffer_recording_ = false;
+    SwapChain*                                                                   back_buffer_recording_ = nullptr;
     std::optional<CommandQueue>                                                  commands_;
     std::optional<SwapChain>                                                     swap_chain_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;

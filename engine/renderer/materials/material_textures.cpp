@@ -121,7 +121,8 @@ void MaterialTextures::validate_bindings(std::span<SceneInstance const> const in
     }
 }
 
-MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance const> const instances) {
+MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance const> const instances,
+                                                        MaterialTextures const*              shared_resources) {
     std::vector<Request> requests;
     Publication          publication;
     auto const           add = [&](assets::TextureBinding const& binding, TextureColorSpace const color_space, bool const normal) {
@@ -166,9 +167,16 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         while (publication.entries[free_slot].image) {
             ++free_slot;
         }
-        publication.entries[free_slot] = {.image = image, .key = key, .texture = {}};
-        slot = free_slot;
-        new_slots.push_back(free_slot++);
+        slot = free_slot++;
+        if (shared_resources != nullptr) {
+            auto const shared = shared_resources->current_.slots.find(key);
+            if (shared != shared_resources->current_.slots.end()) {
+                publication.entries[slot] = shared_resources->current_.entries[shared->second];
+                continue;
+            }
+        }
+        publication.entries[slot] = {.image = image, .key = key, .texture = {}};
+        new_slots.push_back(slot);
     }
     if (new_slots.empty()) {
         return publication;

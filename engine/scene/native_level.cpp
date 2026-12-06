@@ -20,6 +20,7 @@ using DirectX::XMFLOAT3;
 using DirectX::XMFLOAT4X4;
 
 constexpr unsigned         schema_version = 1U;
+constexpr unsigned         graph_schema_version = 2U;
 constexpr std::string_view level_format = "tajs-level";
 
 void require_object(Json const& value) {
@@ -127,21 +128,13 @@ void require_schema(Json const& object) {
     }
 }
 
-Json write_camera(Camera const& camera) {
-    return {{"position", write_point(camera.position)},
-            {"yaw_radians", camera.yaw},
-            {"pitch_radians", camera.pitch},
-            {"near_m", camera.near_distance_m},
-            {"far_m", camera.far_distance_m},
-            {"vertical_fov_degrees", camera.vertical_fov_degrees}};
+Json write_camera(CameraComponent const& camera) {
+    return {{"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
 }
 
-Camera read_camera(Json const& value) {
-    require_object(value);
-    Camera camera;
-    read_point_field(value, "position", camera.position);
-    read_field(value, "yaw_radians", camera.yaw);
-    read_field(value, "pitch_radians", camera.pitch);
+CameraComponent read_camera(Json const& value) {
+    require_fields(value, {"near_m", "far_m", "vertical_fov_degrees"});
+    CameraComponent camera;
     read_field(value, "near_m", camera.near_distance_m);
     read_field(value, "far_m", camera.far_distance_m);
     read_field(value, "vertical_fov_degrees", camera.vertical_fov_degrees);
@@ -155,14 +148,13 @@ Json write_light(LightComponent const& light) {
             {"color", write_point(properties.color)},
             {"intensity", properties.intensity},
             {"range_m", properties.range},
-            {"direction", write_point(properties.direction)},
             {"inner_degrees", properties.inner_degrees},
             {"outer_degrees", properties.outer_degrees},
             {"shadows", properties.shadows}};
 }
 
 LightComponent read_light(Json const& value) {
-    require_object(value);
+    require_fields(value, {"kind", "color", "intensity", "range_m", "inner_degrees", "outer_degrees", "shadows"});
     auto const     kind = value.at("kind").get<std::string>();
     LightComponent light;
     if (kind == "directional") {
@@ -174,7 +166,6 @@ LightComponent read_light(Json const& value) {
     }
     auto& properties = light.properties;
     read_point_field(value, "color", properties.color);
-    read_point_field(value, "direction", properties.direction);
     read_field(value, "intensity", properties.intensity);
     read_field(value, "range_m", properties.range);
     read_field(value, "inner_degrees", properties.inner_degrees);
@@ -242,8 +233,6 @@ Json write_mesh(StaticMeshComponent const& component) {
     if (!component.collision_enabled) {
         value["collision_enabled"] = false;
     }
-    write_basis(value, "basis", component.basis);
-    value["scale"] = write_point(component.scale);
     if (!component.materials.empty()) {
         auto& materials = value["materials"] = Json::object();
         for (auto const& slot : component.materials) {
@@ -254,14 +243,12 @@ Json write_mesh(StaticMeshComponent const& component) {
 }
 
 StaticMeshComponent read_mesh(Json const& value) {
-    require_fields(value, {"mesh", "materials", "basis", "scale", "visible", "casts_shadows", "collision_enabled"});
+    require_fields(value, {"mesh", "materials", "visible", "casts_shadows", "collision_enabled"});
     StaticMeshComponent component;
     component.mesh = read_id(value.at("mesh"));
     read_field(value, "visible", component.visible);
     read_field(value, "casts_shadows", component.casts_shadows);
     read_field(value, "collision_enabled", component.collision_enabled);
-    read_basis(value, "basis", component.basis);
-    read_point_field(value, "scale", component.scale);
     if (auto const materials = value.find("materials"); materials != value.end()) {
         require_object(*materials);
         for (auto const& [slot, id] : materials->items()) {
@@ -374,30 +361,30 @@ Json write_graph(LevelDocument const& document) {
     for (auto const& entity : document.objects) {
         entities.push_back(write_entity(entity));
     }
-    return {{"schema_version", schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
+    return {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
 }
 
 Json const& graph_entities(Json const& graph) {
     require_fields(graph, {"schema_version", "next_entity_id", "entities"});
-    require_schema(graph);
+    if (read_unsigned<unsigned>(graph.at("schema_version")) != graph_schema_version) {
+        throw std::invalid_argument("Unsupported native graph schema version.");
+    }
     auto const& entities = graph.at("entities");
     require_array(entities);
     return entities;
 }
 
-LevelDocument read_graph(Json const& graph) {
-    auto const&   entities = graph_entities(graph);
-    LevelDocument document;
+void read_graph(Json const& graph, LevelDocument& document) {
+    auto const& entities = graph_entities(graph);
     document.next_entity_id = read_unsigned(graph.at("next_entity_id"));
     document.objects.reserve(entities.size());
     for (auto const& entity : entities) {
         document.objects.push_back(read_entity(entity));
     }
-    return document;
 }
 
 Json write_level_settings(LevelDocument const& document) {
-    Json value = {{"render", write_render_settings({.values = document.render_settings, .fields = document.render_overrides})}};
+    Json value = Json::object();
     if (document.active_camera != 0U) {
         value["active_camera"] = document.active_camera;
     }
@@ -411,12 +398,7 @@ Json write_level_settings(LevelDocument const& document) {
 }
 
 void read_level_settings(Json const& value, LevelDocument& document) {
-    require_fields(value, {"render", "active_camera", "active_sun", "active_environment"});
-    if (auto const render = value.find("render"); render != value.end()) {
-        auto layer = read_render_settings(*render);
-        document.render_settings = layer.values;
-        document.render_overrides = layer.fields;
-    }
+    require_fields(value, {"active_camera", "active_sun", "active_environment"});
     read_field(value, "active_camera", document.active_camera);
     read_field(value, "active_sun", document.active_sun);
     read_field(value, "active_environment", document.active_environment);
@@ -496,18 +478,6 @@ RenderSettingsLayer decode_render_settings(std::string_view const source) {
     return layer;
 }
 
-void set_level_render_settings(LevelDocument& document, RenderSettings const& values) {
-    validate_render_settings(values);
-    auto const& schema = render_setting_schema();
-    for (std::size_t index = 0U; index < schema.size(); ++index) {
-        bool const changed = std::visit([&](auto field) { return document.render_settings.*field != values.*field; }, schema[index].member);
-        if (changed) {
-            static_cast<void>(document.render_overrides.set(index));
-        }
-    }
-    document.render_settings = values;
-}
-
 std::string encode_native_level(NativeLevel const& level) {
     if (!level.id || level.revision == 0U) {
         throw std::invalid_argument("A native level needs a nonzero ID and positive revision.");
@@ -524,10 +494,11 @@ std::string encode_native_level(NativeLevel const& level) {
 }
 
 NativeLevel decode_native_level(std::string_view const source) {
-    auto const level = parse_json(source);
-    auto       header = read_header(level);
-    auto       document = read_graph(level.at("graph"));
+    auto const    level = parse_json(source);
+    auto          header = read_header(level);
+    LevelDocument document;
     read_level_settings(level.at("settings"), document);
+    read_graph(level.at("graph"), document);
     static_cast<void>(validate_scene_metadata(document));
     return {.id = header.id, .name = std::move(header.name), .revision = header.revision, .document = std::move(document)};
 }
@@ -535,7 +506,7 @@ NativeLevel decode_native_level(std::string_view const source) {
 NativeLevelMetadata inspect_native_level(std::string_view const source) {
     auto const level = parse_json(source);
     auto       metadata = read_header(level);
-    require_fields(level.at("settings"), {"render", "active_camera", "active_sun", "active_environment"});
+    require_fields(level.at("settings"), {"active_camera", "active_sun", "active_environment"});
     auto references = graph_references(level.at("graph"));
     metadata.dependencies = std::move(references.dependencies);
     metadata.mesh_slots = std::move(references.mesh_slots);
@@ -548,7 +519,8 @@ std::string encode_native_graph(LevelDocument const& document) {
 }
 
 LevelDocument decode_native_graph(std::string_view const source) {
-    auto document = read_graph(parse_json(source));
+    LevelDocument document;
+    read_graph(parse_json(source), document);
     static_cast<void>(validate_scene_metadata(document));
     return document;
 }

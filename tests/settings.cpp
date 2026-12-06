@@ -83,6 +83,15 @@ void check_cache(const std::filesystem::path& root) {
 }
 
 void check_render() {
+    const auto& schema = scene::render_setting_schema();
+    const auto  accepts = [](const auto& definition, core::SettingScope scope) {
+        return (definition.scopes & static_cast<core::SettingScopeMask>(scope)) != 0U;
+    };
+    expect(std::ranges::none_of(schema, [&](const auto& definition) { return accepts(definition, core::SettingScope::Level); }),
+           "Render settings must have no Level scope.");
+    const auto bounces = std::ranges::find(schema, "reference_bounces", &scene::RenderSettingDefinition::key);
+    expect(bounces != schema.end() && accepts(*bounces, core::SettingScope::Session),
+           "The Path Reference bounce limit should permit per-capture overrides.");
     scene::RenderSettingsLayer settings;
     expect(scene::edit_render_setting(settings, "ao_radius_m", "125 cm") && settings.values.ao_radius == 1.25f,
            "Render settings should convert supported distance input before validation.");

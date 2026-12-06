@@ -99,12 +99,9 @@ struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;
 };
 
-enum class CompositionRole { Blueprint, Scene };
-
 struct CompositionAsset {
     std::string          graph;
     std::vector<AssetId> references;
-    CompositionRole      role = CompositionRole::Blueprint;
 };
 
 using AssetPayload =
@@ -129,12 +126,11 @@ class DeferredAssetPayload {
 public:
     using Loader = std::function<std::shared_ptr<AssetPayload const>()>;
 
-    DeferredAssetPayload(AssetKind kind, std::vector<AssetId> dependencies, std::optional<CompositionRole> role, Loader loader);
+    DeferredAssetPayload(AssetKind kind, std::vector<AssetId> dependencies, Loader loader);
     std::shared_ptr<AssetPayload const> const& data() const;
 
-    AssetKind const                      kind;
-    std::vector<AssetId> const           dependencies;
-    std::optional<CompositionRole> const role;
+    AssetKind const            kind;
+    std::vector<AssetId> const dependencies;
 
 private:
     mutable std::once_flag                      load_once_;
@@ -158,7 +154,6 @@ struct AssetRecord {
     [[nodiscard]] bool has_payload() const { return payload || deferred_payload; }
     [[nodiscard]] AssetKind kind() const;
     [[nodiscard]] std::vector<AssetId> dependencies() const;
-    [[nodiscard]] std::optional<CompositionRole> composition_role() const;
     [[nodiscard]] std::shared_ptr<AssetPayload const> const& payload_data() const;
     [[nodiscard]] bool shares_payload(AssetRecord const& other) const;
 

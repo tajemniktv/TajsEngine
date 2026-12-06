@@ -383,9 +383,8 @@ std::string_view asset_kind_name(AssetKind kind) {
     return names.at(static_cast<std::size_t>(kind));
 }
 
-DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies,
-                                           std::optional<CompositionRole> composition_role, Loader loader)
-    : kind(asset_kind), dependencies(std::move(asset_dependencies)), role(composition_role), loader_(std::move(loader)) {}
+DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies, Loader loader)
+    : kind(asset_kind), dependencies(std::move(asset_dependencies)), loader_(std::move(loader)) {}
 
 std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
     std::call_once(load_once_, [this] {
@@ -397,7 +396,7 @@ std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
             check_payload(*value);
             AssetRecord decoded;
             decoded.payload = value;
-            if (decoded.dependencies() != dependencies || decoded.composition_role() != role) {
+            if (decoded.dependencies() != dependencies) {
                 throw std::runtime_error("Asset payload does not match its indexed metadata.");
             }
             data_ = std::move(value);
@@ -426,16 +425,6 @@ std::shared_ptr<AssetPayload const> const& AssetRecord::payload_data() const { r
 
 bool AssetRecord::shares_payload(AssetRecord const& other) const {
     return payload || other.payload ? payload == other.payload : deferred_payload == other.deferred_payload;
-}
-
-std::optional<CompositionRole> AssetRecord::composition_role() const {
-    if (is_deferred()) {
-        return deferred_payload->role;
-    }
-    if (auto const* composition = get<CompositionAsset>()) {
-        return composition->role;
-    }
-    return std::nullopt;
 }
 
 std::vector<AssetId> AssetRecord::dependencies() const {

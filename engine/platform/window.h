@@ -22,7 +22,7 @@ struct PointerEvent {
 
 class Window {
 public:
-    explicit Window(HMENU menu);
+    explicit Window(HMENU menu, HWND owner = nullptr);
     ~Window();
     Window(Window const&) = delete;
     Window& operator=(Window const&) = delete;
@@ -37,6 +37,8 @@ public:
     void use_client_caption(PointTest draggable, PointTest maximize_button);
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
+    using FileDrop = std::function<void(POINT, std::vector<std::filesystem::path>)>;
+    void set_file_drop_handler(FileDrop handler);
     void set_scene_region(RECT const region) { scene_region_ = region; }
     void focus_scene() { scene_focused_ = true; }
     void set_shortcuts(std::span<ACCEL> shortcuts);
@@ -58,6 +60,7 @@ public:
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_environment() const;
     [[nodiscard]] std::filesystem::path select_capture(std::wstring const& filename) const;
+    void open_document(std::filesystem::path const& path) const;
 
 private:
     std::filesystem::path file_dialog(bool save, wchar_t const* filter, wchar_t const* extension, std::wstring const& filename) const;
@@ -77,6 +80,7 @@ private:
     UiHandler                 ui_input_;
     PointTest                 scene_hit_;
     CaretQuery                caret_;
+    FileDrop                  file_drop_;
     RECT                      scene_region_{};
     HACCEL                    shortcuts_ = nullptr;
     std::array<bool, 256>     pressed_{};
@@ -89,8 +93,11 @@ private:
     };
 
     std::optional<AbsoluteMouseSample> absolute_mouse_;
+    std::optional<RECT>                look_previous_clip_;
+    std::optional<POINT>               look_cursor_position_;
     bool                               raw_mouse_registered_ = false;
     bool                               looking_ = false;
+    bool                               tool_window_ = false;
     bool                               dragging_ = false;
     bool                               ui_capture_ = false;
     bool                               track_mouse_ = false;

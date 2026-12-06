@@ -376,8 +376,10 @@ void verify_indirect(renderer::Renderer& viewer, const std::filesystem::path& en
 void verify_lab_material_check(renderer::Renderer& viewer) {
     const auto fixture = scene::open_level(test::lab_level("MaterialChecks.tlevel"));
     const auto document = scene::evaluate_world(fixture.document, fixture.assets);
-    auto       frame = renderer::frame_options(fixture.document.render_settings);
+    auto       frame = renderer::frame_options(fixture.render_settings);
     frame.output = renderer::Output::PathReference;
+    frame.reference_samples = 8;
+    frame.reference_bounces = 4;
     viewer.resize(width, height);
     test::publish(viewer, document, true);
     for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {

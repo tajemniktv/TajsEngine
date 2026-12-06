@@ -67,8 +67,9 @@ struct GlyphAtlas::Sink final : IDWriteTextRenderer {
         return S_OK;
     }
 
-    HRESULT STDMETHODCALLTYPE DrawInlineObject(void*, FLOAT, FLOAT, IDWriteInlineObject*, BOOL, BOOL, IUnknown*) noexcept override {
-        return S_OK;
+    HRESULT STDMETHODCALLTYPE DrawInlineObject(void* context, FLOAT x, FLOAT y, IDWriteInlineObject* object, BOOL sideways,
+                                               BOOL right_to_left, IUnknown* effect) noexcept override {
+        return object->Draw(context, this, x, y, sideways, right_to_left, effect);
     }
 
 private:
@@ -172,8 +173,8 @@ void GlyphAtlas::shape(DrawCommand const& text, float const dpi, std::vector<Gly
     if (!std::isfinite(dpi) || dpi <= 0.0F) {
         throw std::invalid_argument("UI glyph scale must be positive and finite.");
     }
-    auto const layout =
-        text_layout(text.text, {.width = text.bounds.width, .height = text.bounds.height}, text.font_size, text.semibold, text.font);
+    auto const    layout = text_layout(text.text, {.width = text.bounds.width, .height = text.bounds.height}, text.font_size, text.semibold,
+                                       text.font, text.text_overflow);
     Sink          sink(*this, dpi, output);
     HRESULT const result = layout->Draw(nullptr, &sink, text.bounds.x, text.bounds.y);
     if (sink.error) {

@@ -25,6 +25,7 @@ struct CaptureOptions {
     // Hosts can withhold the ray scene to exercise actual renderer fallbacks.
     bool                               publish_ray_scene = true;
     unsigned                           path_samples = 0;
+    std::optional<unsigned>            path_bounces{};
     unsigned                           width = 1280;
     unsigned                           height = 720;
     std::optional<renderer::Output>    output;

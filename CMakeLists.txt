@@ -39,6 +39,7 @@ endif()
 
 add_executable(TajsEngine
     editor/main.cpp
+    editor/asset_document_window.cpp
     editor/asset_thumbnails.cpp
     editor/editor.cpp
     editor/editor_commands.cpp
@@ -50,6 +51,7 @@ add_executable(TajsEngine
     editor/ui_script.cpp
     editor/workspace.cpp
     editor/workspace_assets.cpp
+    editor/workspace_content.cpp
     editor/workspace_layout.cpp
     editor/workspace_panels.cpp
 )

@@ -3,6 +3,8 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_options.h"
 
+#include <filesystem>
+
 namespace tajs::graphics {
 class Device;
 }

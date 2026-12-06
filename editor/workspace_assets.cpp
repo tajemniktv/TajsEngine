@@ -22,12 +22,8 @@ using assets::AssetRecord;
 
 namespace {
 std::wstring_view kind_label(AssetKind kind) {
-    constexpr std::array labels{L"Static mesh", L"Material", L"Material instance", L"Texture 2D", L"Environment texture", L"Blueprint"};
+    constexpr std::array labels{L"Static mesh", L"Material", L"Material instance", L"Texture 2D", L"Environment texture", L"Composition"};
     return labels.at(static_cast<unsigned>(kind));
-}
-
-std::wstring_view kind_label(AssetRecord const& record) {
-    return record.composition_role() == assets::CompositionRole::Scene ? L"Scene" : kind_label(record.kind());
 }
 
 bool material_kind(AssetKind kind) { return kind == AssetKind::Material || kind == AssetKind::MaterialInstance; }
@@ -48,6 +44,18 @@ Color display_color(DirectX::XMFLOAT3 color) {
     };
     return {.r = channel(color.x), .g = channel(color.y), .b = channel(color.z), .a = 1.0F};
 }
+
+std::wstring preview_value(AssetPreviewStatus const& status) {
+    switch (status.state) {
+        case AssetPreviewState::Loading:
+            return L"Loading";
+        case AssetPreviewState::Ready:
+            return L"Ready";
+        case AssetPreviewState::Unavailable:
+            return status.diagnostic.empty() ? L"Unavailable" : wide(status.diagnostic);
+    }
+    return {};
+}
 } // namespace
 
 std::vector<AssetEvent> Workspace::take_asset_events() { return std::exchange(state_->asset_events, {}); }
@@ -62,14 +70,144 @@ void Workspace::set_project_levels(std::span<scene::NativeLevelEntry const> leve
     state_->request();
 }
 
-AssetId Workspace::reference_target() const { return state_->show_asset_references ? state_->active_asset : AssetId{}; }
+AssetId Workspace::reference_target() const { return state_->reference_asset; }
 
-void Workspace::set_project_references(AssetId target, std::optional<std::vector<scene::ProjectReference>> references) {
+void Workspace::set_project_references(AssetId target, std::optional<std::vector<scene::ProjectReference>> references, bool const show) {
     auto& s = *state_;
-    if (s.show_asset_references && s.active_asset == target) {
+    if (show) {
+        s.reference_asset = target;
+        s.reference_results_y = 0.F;
+        s.pending_focus = "references.close";
+    }
+    if (s.reference_asset == target) {
         s.project_references = std::move(references);
         s.request();
     }
+}
+
+void Workspace::show_reference_entity() {
+    auto& s = *state_;
+    s.active_asset_document = {};
+    s.page = Panel::Inspector;
+    s.focus_viewport = false;
+    auto next = s.layout;
+    next.details_visible = true;
+    (next.details_dock == DockSide::Left ? next.left_dock_tab : next.right_dock_tab) = DockPanel::Details;
+    s.apply_layout(next);
+    s.request();
+}
+
+void Workspace::open_asset_document(AssetId asset) {
+    auto& s = *state_;
+    if (!s.native_assets.find(asset)) {
+        return;
+    }
+    if (!std::ranges::contains(s.asset_documents, asset)) {
+        s.asset_documents.push_back(asset);
+    }
+    s.active_asset_document = asset;
+    s.commit_edit(false);
+    s.tree.focus({});
+    s.request();
+}
+
+void Workspace::close_asset_document(AssetId asset) {
+    auto& s = *state_;
+    static_cast<void>(std::erase(s.asset_documents, asset));
+    if (s.active_asset_document == asset) {
+        s.active_asset_document = s.asset_documents.empty() ? AssetId{} : s.asset_documents.back();
+    }
+    s.request();
+}
+
+void Workspace::show_level_document() {
+    auto& s = *state_;
+    if (std::exchange(s.active_asset_document, {})) {
+        s.commit_edit(false);
+        s.tree.focus({});
+        s.request();
+    }
+}
+
+void Workspace::show_asset_tool(AssetId asset) {
+    auto& s = *state_;
+    s.asset_tool = asset;
+    s.request();
+}
+
+AssetDocumentViewState Workspace::asset_document_view(AssetId asset) const {
+    auto const& views = state_->asset_views;
+    if (auto const view = views.find(asset); view != views.end()) {
+        return {view->second.y, view->second.sections, view->second.selected_composition_entity};
+    }
+    return {};
+}
+
+void Workspace::restore_asset_document_view(AssetId asset, AssetDocumentViewState view) {
+    auto& host = state_->asset_views[asset];
+    host.y = view.y;
+    host.sections = view.sections;
+    host.selected_composition_entity = view.composition_entity;
+    state_->request();
+}
+
+bool Workspace::editing_asset_document() const { return state_->active_asset_document || state_->asset_tool; }
+
+void Workspace::State::build_reference_results(Item& root) {
+    if (!reference_asset) {
+        return;
+    }
+    auto const viewport = box(regions_.viewport);
+    if (viewport.width < 130.F || viewport.height < 90.F) {
+        return;
+    }
+    constexpr float row_height = 35.F;
+    auto const      count = project_references ? project_references->size() : 0U;
+    auto const      panel_width = std::min(560.F, viewport.width - 16.F);
+    auto const      body_height =
+        std::min(6.F * row_height, std::min(viewport.height - 53.F, row_height * static_cast<float>(std::max<std::size_t>(1U, count))));
+    auto const panel_height = body_height + 43.F;
+    auto& panel = region(root, "reference_results", Role::Panel,
+                         {.x = viewport.x + 8.F, .y = viewport.bottom() - panel_height - 8.F, .width = panel_width, .height = panel_height},
+                         L"Reference results", header);
+    panel.block_input = true;
+    label(panel, "references.title", {.x = 9.F, .y = 5.F, .width = panel_width - 46.F, .height = 24.F},
+          L"References to " + asset_name(native_assets, reference_asset, L"asset"), text, true);
+    style_button(button(panel, "references.close", {.x = panel_width - 32.F, .y = 5.F, .width = 26.F, .height = 24.F},
+                        L"Close reference results",
+                        [this] {
+                            reference_asset = {};
+                            project_references.reset();
+                            pending_viewport_focus = true;
+                            request();
+                        }),
+                 Icon::Close, false, true, true);
+    Box const area{.x = 6.F, .y = 34.F, .width = panel_width - 17.F, .height = body_height};
+    if (count == 0U) {
+        label(panel, "references.empty", area, project_references ? L"No authored references found" : L"Reference results unavailable",
+              muted);
+        return;
+    }
+    float const extent = static_cast<float>(count) * row_height;
+    auto&       list = scroll(panel, "references.results", area, L"Reference results", reference_results_y, extent);
+    auto const  range = visible_items(count, row_height, reference_results_y, body_height);
+    for (std::size_t i = range.begin; i < range.end; ++i) {
+        auto const& ref = (*project_references)[i];
+        auto const  kind = ref.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
+        auto const  identity =
+            std::format("references.result.{}.{}.{}.{}", kind, assets::asset_id_string(ref.owner), ref.entity, ref.property);
+        auto const title =
+            (ref.entity ? wide(ref.name) + L" / " + wide(ref.entity_name) : wide(ref.name)) + L"  \u00b7  " + wide(ref.property);
+        auto& item = button(
+            list, identity,
+            {.x = 0.F, .y = static_cast<float>(i) * row_height - reference_results_y, .width = area.width, .height = row_height - 2.F},
+            title, [this, ref] { send_asset({.action = AssetAction::NavigateReference, .project_reference = ref}); }, true, false,
+            Role::Button, wide(ref.property));
+        style_button(item, ref.entity ? Icon::Hierarchy : Icon::Box, false, false, true);
+        tooltips[identity] = ref.path.empty() ? title : title + L"  " + ref.path.generic_wstring();
+    }
+    scrollbar(panel, "references.scroll", {.x = panel_width - 10.F, .y = area.y, .width = 9.F, .height = area.height}, reference_results_y,
+              extent);
 }
 
 void Workspace::set_native_assets(assets::AssetDatabase const& database, AssetId selected, bool const reset_selection) {
@@ -78,19 +216,34 @@ void Workspace::set_native_assets(assets::AssetDatabase const& database, AssetId
         s.native_asset_filter = State::AssetFilter::All;
         s.active_asset = {};
         s.assets_y = 0.0F;
-        s.asset_details_y = 0.0F;
-        s.image_metadata_source.reset();
-        s.show_asset_references = false;
+        s.asset_documents.clear();
+        s.active_asset_document = {};
+        s.tree.cancel();
+        s.tree.focus({});
+        s.asset_views.clear();
+        s.reference_asset = {};
         s.project_references.reset();
         if (s.page == Panel::AssetInspector) {
             s.page = Panel::Inspector;
         }
     }
     s.native_assets = database;
-    std::erase_if(s.asset_thumbnails, [&](auto const& entry) { return !database.find(entry.first); });
+    static_cast<void>(std::erase_if(s.asset_documents, [&](AssetId id) { return !database.find(id); }));
+    if (!database.find(s.active_asset_document)) {
+        s.active_asset_document = {};
+    }
+    std::erase_if(s.asset_thumbnails, [&](auto const& entry) {
+        if (database.find(entry.first) != nullptr) {
+            return false;
+        }
+        static_cast<void>(s.thumbnail_assets.erase(entry.second));
+        return true;
+    });
     for (auto const& record : database.records()) {
         if (!s.asset_thumbnails.contains(record.id)) {
-            s.asset_thumbnails.emplace(record.id, s.next_asset_thumbnail++);
+            auto const token = s.next_asset_thumbnail++;
+            s.asset_thumbnails.emplace(record.id, token);
+            s.thumbnail_assets.emplace(token, record.id);
         }
     }
     if (!database.find(s.active_asset)) {
@@ -116,20 +269,52 @@ TextureId Workspace::State::asset_thumbnail(AssetId id) const {
 
 TextureId Workspace::native_asset_thumbnail(AssetId id) const { return state_->asset_thumbnail(id); }
 
+AssetId Workspace::native_asset_for_thumbnail(TextureId token) const {
+    auto const found = state_->thumbnail_assets.find(token);
+    return found == state_->thumbnail_assets.end() ? AssetId{} : found->second;
+}
+
+void Workspace::set_asset_preview_lookup(std::function<AssetPreviewStatus(AssetId)> lookup) {
+    state_->preview_lookup = std::move(lookup);
+    state_->request();
+}
+
+void Workspace::refresh_asset_previews() { state_->request(); }
+
+AssetPreviewStatus Workspace::State::asset_preview(AssetId id) const {
+    return preview_lookup ? preview_lookup(id) : AssetPreviewStatus{AssetPreviewState::Unavailable, {}};
+}
+
+void Workspace::State::paint_asset_preview(DrawList& out, Box bounds, AssetId asset, Icon icon, float icon_size) const {
+    auto const preview = asset_preview(asset);
+    auto const token = asset_thumbnail(asset);
+    if (token == 0U || preview.state == AssetPreviewState::Unavailable) {
+        draw_icon(out, bounds, icon, muted, icon_size);
+        return;
+    }
+    if (preview.state == AssetPreviewState::Loading) {
+        caption(out, bounds, L"Loading", muted);
+    }
+    auto const side = std::min(bounds.width, bounds.height);
+    Box const  image{
+        .x = bounds.x + (bounds.width - side) * .5F, .y = bounds.y + (bounds.height - side) * .5F, .width = side, .height = side};
+    out.image(image, token, {.x = 0.F, .y = 0.F, .width = 1.F, .height = 1.F}, {.r = 1.F, .g = 1.F, .b = 1.F, .a = 1.F}, 6.F);
+}
+
 void Workspace::State::inspect_asset(AssetId id) {
     if (!native_assets.find(id)) {
         return;
     }
-    if (active_asset != id) {
-        asset_details_y = 0.0F;
-        show_asset_references = false;
-        project_references.reset();
+    if (asset_tool) {
+        if (id != asset_tool) {
+            send_asset({.action = AssetAction::OpenAssetDocument, .asset = id});
+        }
+        return;
     }
     active_asset = id;
     focus_viewport = false;
     auto next = layout;
     next.details_visible = true;
-    next.scene_settings = false;
     if (next.details_dock == DockSide::Left) {
         next.left_dock_tab = DockPanel::Details;
     } else {
@@ -179,6 +364,9 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     auto const            kind = record.kind();
     auto const            send_intent = [this, id](AssetAction action) { send_asset({.action = action, .asset = id}); };
     std::vector<MenuItem> items;
+    items.push_back({.id = "asset.open_document", .label = L"Open asset editor", .choose = [send_intent] {
+                         send_intent(AssetAction::OpenAssetDocument);
+                     }});
     if (placeable_kind(kind)) {
         items.push_back({.id = "asset.place",
                          .label = kind == AssetKind::Composition ? L"Place editable copy" : L"Place in level",
@@ -187,7 +375,7 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     if (kind == AssetKind::Composition) {
         auto const entity = object ? object->id : 0ULL;
         items.push_back(
-            {.id = "asset.update_prefab",
+            {.id = "asset.update_composition",
              .label = L"Update from selected hierarchy",
              .choose = [this, id, entity] { send_asset({.action = AssetAction::UpdateComposition, .asset = id, .entity = entity}); },
              .enabled = entity != 0ULL});
@@ -229,13 +417,8 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
                          .choose = [send_intent] { send_intent(AssetAction::Relink); },
                          .enabled = !assets_busy});
     }
-    items.push_back({.id = "asset.references", .label = L"Find references", .choose = [this, id] {
-                         inspect_asset(id);
-                         show_asset_references = true;
-                         asset_details_y = 0.0F;
-                         send_asset({.action = AssetAction::FindReferences, .asset = id});
-                         request();
-                     }});
+    items.push_back(
+        {.id = "asset.references", .label = L"Find references", .choose = [send_intent] { send_intent(AssetAction::FindReferences); }});
     items.push_back({.id = "asset.delete", .label = L"Delete asset", .choose = [this, name, send_intent] {
                          auto& prompt = modal.emplace();
                          prompt.title = L"Delete asset";
@@ -259,7 +442,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     bool const           sidebar = b.width >= 560.0F && b.height - toolbar_y >= 155.0F;
     float const          sidebar_width = sidebar ? 130.F : 0.0F;
     float const          start = sidebar_width + 9.0F;
-    constexpr std::array categories{L"All assets", L"Meshes", L"Materials", L"Textures", L"Scenes & Blueprints", L"Levels"};
+    constexpr std::array categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels"};
     constexpr std::array category_icons{Icon::Folder, Icon::Box, Icon::Material, Icon::Image, Icon::Hierarchy, Icon::Log};
     auto const           select_category = [this](unsigned index) {
         native_asset_filter = static_cast<AssetFilter>(index);
@@ -320,12 +503,9 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     };
     tool("content.asset_create", L"Create or import asset", 0U, Icon::Plus, [this, b, controls_x, search_y] {
         auto const entity = object ? object->id : 0ULL;
-        auto const create = [this, entity](AssetKind kind, std::wstring name,
-                                           assets::CompositionRole role = assets::CompositionRole::Blueprint) {
-            auto const label = role == assets::CompositionRole::Scene ? L"Scene" : kind_label(kind);
-            ask_asset_text(L"Create " + std::wstring(label), std::move(name), [this, kind, entity, role](std::wstring value) {
-                send_asset(
-                    {.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity, .composition_role = role});
+        auto const create = [this, entity](AssetKind kind, std::wstring name) {
+            ask_asset_text(L"Create " + std::wstring(kind_label(kind)), std::move(name), [this, kind, entity](std::wstring value) {
+                send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity});
             });
         };
         std::vector<MenuItem> items{
@@ -333,38 +513,37 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
              .label = L"New material",
              .choose = [create] { create(AssetKind::Material, L"Material"); }},
             {.id = "content.asset_new.composition",
-             .label = L"Blueprint from selected hierarchy",
-             .choose = [create] { create(AssetKind::Composition, L"Blueprint"); },
+             .label = L"Composition from selected hierarchy",
+             .choose = [create] { create(AssetKind::Composition, L"Composition"); },
              .enabled = entity != 0ULL},
-            {.id = "content.asset_new.scene",
-             .label = L"Scene from selected hierarchy",
-             .choose = [create] { create(AssetKind::Composition, L"Scene", assets::CompositionRole::Scene); },
-             .enabled = entity != 0ULL && active_scene.extension() == L".tlevel"},
-            {.id = "content.asset_import.mesh",
-             .label = L"Import glTF / GLB",
-             .choose = [this] { send_asset({.action = AssetAction::Import}); },
-             .enabled = !assets_busy},
-            {.id = "content.asset_import.image",
-             .label = L"Import texture",
-             .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D}); },
-             .enabled = !assets_busy},
-            {.id = "content.asset_import.hdr",
-             .label = L"Import environment map",
-             .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture}); },
-             .enabled = !assets_busy},
-            {.id = "content.asset_import.managed_mesh",
-             .label = L"Import glTF / GLB with managed source",
-             .choose = [this] { send_asset({.action = AssetAction::Import, .managed_source = true}); },
-             .enabled = project_open && !assets_busy},
-            {.id = "content.asset_import.managed_image",
-             .label = L"Import texture with managed source",
-             .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .managed_source = true}); },
-             .enabled = project_open && !assets_busy},
-            {.id = "content.asset_import.managed_hdr",
-             .label = L"Import environment map with managed source",
-             .choose =
-                 [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .managed_source = true}); },
-             .enabled = project_open && !assets_busy},
+            {.id = "content.import",
+             .label = L"Import asset",
+             .enabled = !assets_busy,
+             .children = {{.id = "content.asset_import.mesh",
+                           .label = L"glTF / GLB",
+                           .choose = [this] { send_asset({.action = AssetAction::Import}); }},
+                          {.id = "content.asset_import.image",
+                           .label = L"Texture",
+                           .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D}); }},
+                          {.id = "content.asset_import.hdr",
+                           .label = L"Environment map",
+                           .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture}); }}}},
+            {.id = "content.import_managed",
+             .label = L"Import with managed source",
+             .enabled = project_open && !assets_busy,
+             .children =
+                 {{.id = "content.asset_import.managed_mesh",
+                   .label = L"glTF / GLB",
+                   .choose = [this] { send_asset({.action = AssetAction::Import, .managed_source = true}); }},
+                  {.id = "content.asset_import.managed_image",
+                   .label = L"Texture",
+                   .choose = [this] { send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .managed_source = true}); }},
+                  {.id = "content.asset_import.managed_hdr",
+                   .label = L"Environment map",
+                   .choose =
+                       [this] {
+                           send_asset({.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .managed_source = true});
+                       }}}},
         };
         open_menu("menu.content.asset_create", {.x = b.x + controls_x, .y = b.y + search_y, .width = 26.0F, .height = 25.0F},
                   std::move(items));
@@ -386,6 +565,14 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             request();
         },
         !grid);
+
+    if (!content_mounts.empty()) {
+        build_content_entries(
+            dock, b,
+            {.x = start, .y = search_y + 31.0F, .width = b.width - start - 15.0F, .height = std::max(0.0F, b.height - search_y - 38.0F)},
+            grid);
+        return;
+    }
 
     if (native_asset_filter == AssetFilter::Levels) {
         Box const area{
@@ -436,7 +623,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
     for (auto const& record : native_assets.records()) {
         if (fits_filter(record.kind()) &&
             (matches(wide(record.name), asset_search) || matches(record.folder.generic_wstring(), asset_search) ||
-             matches(kind_label(record), asset_search))) {
+             matches(kind_label(record.kind()), asset_search))) {
             matching.push_back(&record);
         }
     }
@@ -474,7 +661,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         auto&       widget = button(
             list, "content.asset." + assets::asset_id_string(id), tile, wide(record.name), [this, id] { inspect_asset(id); }, true,
             selected_asset, grid ? Role::GridItem : Role::TreeItem);
-        widget.value = std::wstring(kind_label(record));
+        widget.value = std::wstring(kind_label(record.kind()));
         auto original = widget.on_input;
         widget.on_input = [this, id, kind, original = std::move(original)](Item& self, InputEvent const& event) {
             if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
@@ -491,12 +678,14 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             }
             return original(self, event);
         };
-        auto const preview = asset_thumbnail(id);
+        if (auto const preview = asset_preview(id); grid && !preview.diagnostic.empty()) {
+            tooltips[widget.id] = wide(preview.diagnostic);
+        }
         auto const icon = material_kind(kind)              ? Icon::Material
                           : kind == AssetKind::StaticMesh  ? Icon::Box
                           : kind == AssetKind::Composition ? Icon::Hierarchy
                                                            : Icon::Image;
-        widget.on_paint = [grid, selected_asset, icon, preview](Item const& item, DrawList& out) {
+        widget.on_paint = [this, grid, selected_asset, icon, id](Item const& item, DrawList& out) {
             auto const tile = item.bounds;
             if (grid || selected_asset || item.hovered || item.focused) {
                 out.rectangle(tile, selected_asset || item.hovered ? selected : header, 7.0F,
@@ -504,11 +693,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             }
             if (grid) {
                 Box const thumb{.x = tile.x + tile.width * .5F - 24.0F, .y = tile.y + 5.0F, .width = 48.0F, .height = 44.0F};
-                draw_icon(out, thumb, icon, muted, 24.0F);
-                if (preview) {
-                    out.image(thumb, preview, {.x = 0.0F, .y = 0.0F, .width = 1.0F, .height = 1.0F},
-                              {.r = 1.0F, .g = 1.0F, .b = 1.0F, .a = 1.0F}, 6.0F);
-                }
+                paint_asset_preview(out, thumb, id, icon, 24.F);
                 caption(out, {.x = tile.x + 8.0F, .y = tile.y + 47.0F, .width = tile.width - 16.0F, .height = 20.0F}, item.label);
                 caption(out, {.x = tile.x + 8.0F, .y = tile.y + 65.0F, .width = tile.width - 16.0F, .height = 16.0F}, item.value, muted);
             } else {
@@ -523,149 +708,53 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
               extent);
 }
 
-float Workspace::State::entity_components_height(scene::SceneObject const& object) {
-    auto const&    components = object.components;
-    unsigned const count = static_cast<unsigned>(components.static_mesh.has_value()) + static_cast<unsigned>(components.light.has_value()) +
-                           static_cast<unsigned>(components.camera.has_value()) +
-                           static_cast<unsigned>(components.environment.has_value()) +
-                           static_cast<unsigned>(components.collider.has_value()) + static_cast<unsigned>(components.script.has_value());
-    return 36.0F + 32.0F * static_cast<float>(count);
-}
-
-void Workspace::State::build_entity_components(Item& parent, Box area, scene::SceneObject const& selected_object) {
-    auto&       card = region(parent, "details.components", Role::Group, area, L"Components", header);
+void Workspace::State::build_add_component(Item& parent, Box area, scene::SceneObject const& selected_object) {
+    auto&       card = region(parent, "details.components", Role::Group, area, L"Add component", header);
     auto const  entity = selected_object.id;
     auto const& components = selected_object.components;
-    label(card, "details.components.title", {.x = 7.0F, .y = 2.0F, .width = area.width - 43.0F, .height = 26.0F}, L"Components", text,
+    label(card, "details.components.title", {.x = 7.0F, .y = 2.0F, .width = area.width - 43.0F, .height = 26.0F}, L"Add component", text,
           true);
-    style_button(
-        button(
-            card, "details.components.add", {.x = area.width - 32.0F, .y = 2.0F, .width = 26.0F, .height = 26.0F}, L"Add component",
-            [this, entity, components] {
-                auto const add = [this, entity](std::string property) {
-                    send_asset({.action = AssetAction::AddComponent, .property = std::move(property), .entity = entity});
-                };
-                auto const* anchor = tree.find("details.components.add");
-                if (!anchor) {
-                    return;
-                }
-                open_menu(
-                    "menu.entity.add_component", anchor->bounds,
-                    {{.id = "component.add.static-mesh",
-                      .label = components.static_mesh ? L"Replace static mesh asset" : L"Static Mesh Component",
-                      .choose =
-                          [this, entity] {
-                              open_asset_choices(
-                                  "menu.entity.mesh_asset", "details.components.add",
-                                  [](AssetRecord const& candidate) { return candidate.kind() == AssetKind::StaticMesh; },
-                                  [this, entity](AssetId mesh) {
-                                      send_asset({.action = AssetAction::AddComponent,
-                                                  .reference = mesh,
-                                                  .property = "static-mesh",
-                                                  .entity = entity});
-                                  });
-                          },
-                      .enabled = std::ranges::any_of(native_assets.records(),
-                                                     [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; })},
-                     {.id = "component.add.point-light",
-                      .label = L"Point light",
-                      .choose = [add] { add("point-light"); },
-                      .enabled = !components.light},
-                     {.id = "component.add.spot-light",
-                      .label = L"Spot light",
-                      .choose = [add] { add("spot-light"); },
-                      .enabled = !components.light},
-                     {.id = "component.add.directional-light",
-                      .label = L"Directional light",
-                      .choose = [add] { add("directional-light"); },
-                      .enabled = !components.light},
-                     {.id = "component.add.camera", .label = L"Camera", .choose = [add] { add("camera"); }, .enabled = !components.camera},
-                     {.id = "component.add.environment",
-                      .label = L"Environment",
-                      .choose = [add] { add("environment"); },
-                      .enabled = !components.environment},
-                     {.id = "component.add.collider",
-                      .label = L"Collider",
-                      .choose = [add] { add("collider"); },
-                      .enabled = !components.collider},
-                     {.id = "component.add.script",
-                      .label = L"Script reference",
-                      .choose =
-                          [this, entity] {
-                              ask_asset_text(L"Script source path", {}, [this, entity](std::wstring value) {
-                                  send_asset({.action = AssetAction::AddComponent,
-                                              .property = "script",
-                                              .value = std::move(value),
-                                              .entity = entity});
-                              });
-                          },
-                      .enabled = !components.script}});
-            }),
-        Icon::Plus, false, true, true);
-    float      y = 32.0F;
-    auto const attached = [&](std::string const& component, std::wstring const& title, std::wstring information, Icon icon,
-                              bool const selectable = false, bool active = false) {
-        auto const id = "details.component." + component;
-        auto& entry = label(card, id, {.x = 6.0F, .y = y, .width = area.width - 63.0F, .height = 26.0F}, title, active ? accent : text);
-        entry.value = std::move(information);
-        entry.on_paint = [icon, active](Item const& item, DrawList& out) {
-            auto const b = item.bounds;
-            draw_icon(out, {.x = b.x, .y = b.y, .width = 20.0F, .height = b.height}, icon, active ? accent : muted, 14.0F);
-            caption(out, {.x = b.x + 25.0F, .y = b.y - 2.0F, .width = b.width - 27.0F, .height = 16.0F}, item.label, active ? accent : text,
-                    true);
-            caption(out, {.x = b.x + 25.0F, .y = b.y + 15.0F, .width = b.width - 27.0F, .height = 13.0F}, item.value, muted);
-        };
-        if (selectable) {
-            style_button(
-                button(
-                    card, id + ".active", {.x = area.width - 56.0F, .y = y, .width = 24.0F, .height = 24.0F},
-                    active ? L"Active " + title : L"Make active " + title,
-                    [this, entity, component] { send_asset({.action = AssetAction::MakeActive, .property = component, .entity = entity}); },
-                    !active, active),
-                Icon::Check, active, true, true);
-        }
-        style_button(button(card, id + ".remove", {.x = area.width - 30.0F, .y = y, .width = 24.0F, .height = 24.0F}, L"Remove " + title,
-                            [this, entity, component] {
-                                send_asset({.action = AssetAction::RemoveComponent, .property = component, .entity = entity});
-                            }),
-                     Icon::Close, false, true, true);
-        y += 32.0F;
-    };
-    if (components.static_mesh) {
-        attached("static-mesh", L"Static Mesh Component", asset_name(native_assets, components.static_mesh->mesh, L"No mesh assigned"),
-                 Icon::Box);
-    }
-    if (components.light) {
-        auto const& light = *components.light;
-        bool const  directional = light.kind == scene::LightKind::Directional;
-        bool const  spot = light.kind == scene::LightKind::Spot;
-        attached(directional ? "directional-light"
-                 : spot      ? "spot-light"
-                             : "point-light",
-                 directional ? L"Directional light"
-                 : spot      ? L"Spot light"
-                             : L"Point light",
-                 number(light.properties.intensity) + (directional ? L" lx" : L" cd"),
-                 directional ? Icon::Sun
-                 : spot      ? Icon::Spot
-                             : Icon::Light,
-                 directional, active_sun_entity == entity);
-    }
-    if (components.camera) {
-        attached("camera", L"Camera", number(components.camera->vertical_fov_degrees) + L"\u00b0 vertical FOV", Icon::Camera, true,
-                 active_camera_entity == entity);
-    }
-    if (components.environment) {
-        auto const configured = asset_name(native_assets, components.environment->texture, L"Default environment");
-        attached("environment", L"Environment", configured, Icon::Globe, true, active_environment_entity == entity);
-    }
-    if (components.collider) {
-        constexpr std::array shapes{L"Box", L"Sphere", L"Mesh"};
-        attached("collider", L"Collider", shapes.at(static_cast<unsigned>(components.collider->kind)), Icon::Box);
-    }
-    if (components.script) {
-        attached("script", L"Script reference", components.script->source.generic_wstring(), Icon::Log);
-    }
+    style_button(button(card, "details.components.add", {.x = area.width - 32.0F, .y = 2.0F, .width = 26.0F, .height = 26.0F},
+                        L"Add component",
+                        [this, entity, components] {
+                            auto const* anchor = tree.find("details.components.add");
+                            if (!anchor) {
+                                return;
+                            }
+                            auto const mesh_asset = [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; };
+                            bool const have_mesh = std::ranges::any_of(native_assets.records(), mesh_asset);
+                            std::vector<MenuItem> items;
+                            items.reserve(scene::component_descriptors.size());
+                            for (auto const& descriptor : scene::component_descriptors) {
+                                auto const family = descriptor.family;
+                                auto const send = [this, entity, key = descriptor.key](AssetId                     reference = {},
+                                                                                       std::optional<std::wstring> value = std::nullopt) {
+                                    send_asset({.action = AssetAction::AddComponent,
+                                                .reference = reference,
+                                                .property = std::string(key),
+                                                .value = std::move(value),
+                                                .entity = entity});
+                                };
+                                items.push_back({.id = "component.add." + std::string(descriptor.key),
+                                                 .label = wide(descriptor.label),
+                                                 .choose =
+                                                     [this, family, mesh_asset, send] {
+                                                         if (family == scene::ComponentFamily::StaticMesh) {
+                                                             open_asset_choices("menu.entity.mesh_asset", "details.components.add",
+                                                                                mesh_asset, [send](AssetId mesh) { send(mesh); });
+                                                         } else if (family == scene::ComponentFamily::Script) {
+                                                             ask_asset_text(L"Script source path", {},
+                                                                            [send](std::wstring value) { send({}, std::move(value)); });
+                                                         } else {
+                                                             send();
+                                                         }
+                                                     },
+                                                 .enabled = !scene::has_component(components, family) &&
+                                                            (family != scene::ComponentFamily::StaticMesh || have_mesh)});
+                            }
+                            open_menu("menu.entity.add_component", anchor->bounds, std::move(items));
+                        }),
+                 Icon::Plus, false, true, true);
 }
 
 void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObject const& selected_object) {
@@ -692,19 +781,20 @@ void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObje
         auto const  material = inherited ? slot.material : current->material;
         float const y = 29.0F + static_cast<float>(i) * 28.0F;
         auto const  field_id = key("details.mesh_component.material", i);
+        auto const  assign = [this, i, entity, slot_id = slot.identifier()](AssetId reference) {
+            send_asset({.action = AssetAction::AssignMaterial,
+                        .asset = reference,
+                        .reference = reference,
+                        .property = slot_id,
+                        .slot = i,
+                        .entity = entity});
+        };
+        asset_drop_targets.push_back({field_id, material_kind, assign});
         label(slots, field_id + ".label", {.x = 6.0F, .y = y, .width = area.width * .42F - 10.0F, .height = 24.0F}, wide(slot.name));
         auto& choose = button(
             slots, field_id, {.x = area.width * .42f, .y = y, .width = area.width * .58f - 6.0F, .height = 24.0F},
             asset_name(native_assets, material, L"Default material"),
-            [this, field_id, i, entity, material, slot_id = slot.identifier()] {
-                auto const assign = [this, i, entity, slot_id](AssetId reference) {
-                    send_asset({.action = AssetAction::AssignMaterial,
-                                .asset = reference,
-                                .reference = reference,
-                                .property = slot_id,
-                                .slot = i,
-                                .entity = entity});
-                };
+            [this, field_id, entity, material, slot_id = slot.identifier(), assign] {
                 open_asset_choices("menu.details.mesh_material", field_id,
                                    [](AssetRecord const& candidate) { return material_kind(candidate.kind()); }, assign,
                                    {{.id = "asset.choice.inspect_material",
@@ -749,20 +839,146 @@ void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObje
     }
 }
 
-void Workspace::State::build_asset_inspector(Item& root, Box b) {
-    auto const* record = native_assets.find(active_asset);
+void Workspace::State::build_asset_document_tabs(Item& root, Box b) {
+    auto& tabs = region(root, "asset_documents.tabs", Role::TabList, b, L"Asset documents", header);
+    style_button(button(
+                     tabs, "asset_documents.level", {.x = 4.F, .y = 3.F, .width = 76.F, .height = 26.F}, L"Level",
+                     [this] {
+                         active_asset_document = {};
+                         commit_edit(false);
+                         pending_viewport_focus = true;
+                         request();
+                     },
+                     true, !active_asset_document, Role::Tab),
+                 Icon::Hierarchy, !active_asset_document, false, true);
+    float      x = 86.F;
+    auto const cell_width = std::clamp((b.width - x - 34.F) / static_cast<float>(asset_documents.size()), 74.F, 170.F);
+    for (auto const id : asset_documents) {
+        if (x + cell_width > b.width - 31.F) {
+            break;
+        }
+        auto const name = asset_name(native_assets, id, L"Asset");
+        auto const key = "asset_document." + assets::asset_id_string(id);
+        bool const selected = active_asset_document == id;
+        style_button(button(
+                         tabs, key, {.x = x, .y = 3.F, .width = cell_width - 22.F, .height = 26.F}, name,
+                         [this, id] {
+                             commit_edit(false);
+                             active_asset_document = id;
+                             request();
+                         },
+                         true, selected, Role::Tab),
+                     Icon::None, selected, false, true);
+        style_button(button(tabs, key + ".close", {.x = x + cell_width - 21.F, .y = 3.F, .width = 20.F, .height = 26.F},
+                            L"Close " + name + L" tab",
+                            [this, id] {
+                                commit_edit(false);
+                                static_cast<void>(std::erase(asset_documents, id));
+                                if (active_asset_document == id) {
+                                    active_asset_document = asset_documents.empty() ? AssetId{} : asset_documents.back();
+                                }
+                                request();
+                            }),
+                     Icon::Close, false, true, true);
+        x += cell_width;
+    }
+    style_button(button(tabs, "asset_documents.choose", {.x = b.width - 29.F, .y = 3.F, .width = 25.F, .height = 26.F},
+                        L"Open asset documents",
+                        [this] {
+                            auto const* anchor = tree.find("asset_documents.choose");
+                            if (!anchor) {
+                                return;
+                            }
+                            std::vector<MenuItem> choices;
+                            for (auto const id : asset_documents) {
+                                choices.push_back({.id = "asset_documents.choose." + assets::asset_id_string(id),
+                                                   .label = asset_name(native_assets, id, L"Asset"),
+                                                   .choose = [this, id] {
+                                                       active_asset_document = id;
+                                                       request();
+                                                   }});
+                            }
+                            open_menu("menu.asset_documents", anchor->bounds, std::move(choices), true);
+                        }),
+                 Icon::More, false, true, true);
+}
+
+void Workspace::State::build_asset_document(Item& root, Box b, AssetId asset, bool const detached) {
+    auto const* record = native_assets.find(asset);
+    if (!record || b.width <= 0.F || b.height <= 64.F) {
+        return;
+    }
+    auto&      document = region(root, "asset_document", Role::Panel, b, L"Asset editor");
+    auto const right_controls = b.width - 127.F;
+    style_button(button(document, "asset_document.host", {.x = right_controls, .y = 5.F, .width = 120.F, .height = 26.F},
+                        detached ? L"Dock in workspace" : L"Detach to window",
+                        [this, asset, detached] {
+                            commit_edit(false);
+                            send_asset(
+                                {.action = detached ? AssetAction::DockAssetDocument : AssetAction::DetachAssetDocument, .asset = asset});
+                        }),
+                 Icon::Layout, false, false, true);
+    style_button(button(document, "asset_document.save", {.x = 7.F, .y = 5.F, .width = 75.F, .height = 26.F}, L"Save",
+                        [this] { send_asset({.action = AssetAction::Save}); }),
+                 Icon::Save);
+    style_button(button(
+                     document, "asset_document.undo", {.x = 85.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Undo",
+                     [this] { send({.action = Action::Undo}); }, can_undo),
+                 Icon::Undo, false, true, true);
+    style_button(button(
+                     document, "asset_document.redo", {.x = 115.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Redo",
+                     [this] { send({.action = Action::Redo}); }, can_redo),
+                 Icon::Redo, false, true, true);
+    auto const body_top = 37.F;
+    auto const status_height = detached && !status.empty() ? 25.F : 0.F;
+    auto const body_height = b.height - body_top - 7.F - status_height;
+    auto const preview_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
+    if (preview_width > 0.F) {
+        auto       item = node("asset_document.preview", Role::Image,
+                               {.x = 7.F, .y = body_top, .width = preview_width - 14.F, .height = body_height}, L"Asset preview");
+        auto const status = asset_preview(asset);
+        item.value = preview_value(status);
+        if (!status.diagnostic.empty()) {
+            tooltips[item.id] = item.value;
+        }
+        item.on_paint = [this, asset, kind = record->kind()](Item const& self, DrawList& out) {
+            auto const bounds = self.bounds;
+            surface(out, bounds, canvas, true);
+            auto const icon = material_kind(kind) ? Icon::Material : kind == AssetKind::Texture2D ? Icon::Image : Icon::Box;
+            paint_asset_preview(out, {.x = bounds.x + 4.F, .y = bounds.y + 4.F, .width = bounds.width - 8.F, .height = bounds.height - 8.F},
+                                asset, icon, 34.F);
+        };
+        document.add(std::move(item));
+    }
+    if (status_height > 0.F) {
+        label(document, "asset_document.status",
+              {.x = 8.F, .y = b.height - status_height, .width = b.width - 16.F, .height = status_height}, status, muted);
+    }
+    build_asset_inspector(
+        document, {.x = preview_width + 6.F, .y = body_top, .width = b.width - preview_width - 12.F, .height = body_height}, asset, true);
+}
+
+void Workspace::State::build_asset_inspector(Item& root, Box b) { build_asset_inspector(root, b, active_asset, false); }
+
+void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, bool const document) {
+    auto const* record = native_assets.find(asset);
     if (!record) {
         return;
     }
     auto const id = record->id;
     auto&      dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Asset inspector");
     label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 141.0F, .height = 28.0F}, L"Asset", text, true);
-    style_button(button(dock, "asset_inspector.entity", {.x = b.width - 122.0F, .y = 5.0F, .width = 80.0F, .height = 25.0F}, L"Entity",
-                        [this] {
-                            page = Panel::Inspector;
-                            request();
-                        }),
-                 Icon::List, false, false, true);
+    if (!document) {
+        style_button(button(dock, "asset_inspector.entity", {.x = b.width - 153.0F, .y = 5.0F, .width = 25.0F, .height = 25.0F}, L"Entity",
+                            [this] {
+                                page = Panel::Inspector;
+                                request();
+                            }),
+                     Icon::Hierarchy, false, true, true);
+        style_button(button(dock, "asset_inspector.open", {.x = b.width - 122.0F, .y = 5.0F, .width = 80.0F, .height = 25.0F}, L"Open",
+                            [this, id] { send_asset({.action = AssetAction::OpenAssetDocument, .asset = id}); }),
+                     Icon::List, false, false, true);
+    }
     style_button(button(dock, "asset_inspector.actions", {.x = b.width - 38.0F, .y = 5.0F, .width = 27.0F, .height = 25.0F},
                         L"Asset actions",
                         [this, id] {
@@ -796,35 +1012,57 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
     auto const*     environment_asset = record->get<assets::EnvironmentTextureAsset>();
     auto const*     composition = record->get<assets::CompositionAsset>();
     auto const      record_name = wide(record->name);
-    auto const      preview = asset_thumbnail(id);
-    auto const      kind_text = std::wstring(kind_label(*record));
+    auto const      kind_text = std::wstring(kind_label(record->kind()));
     Box const       area{.x = 9.0F, .y = 37.0F, .width = b.width - 22.0F, .height = std::max(0.f, b.height - 44.0F)};
     constexpr float row = 28.0F;
-    auto const      section_for = [](unsigned const index) {
-        if (index >= static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture)) {
-            return 2U;
-        }
+    auto&           view = asset_views[id];
+    using MaterialProperty = scene::MaterialProperty;
+    constexpr auto       first_binding = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
+    constexpr std::array binding_properties{MaterialProperty::BaseColor,
+                                            MaterialProperty::Metallic,
+                                            MaterialProperty::NormalScale,
+                                            MaterialProperty::OcclusionStrength,
+                                            MaterialProperty::Emission,
+                                            MaterialProperty::SpecularFactor,
+                                            MaterialProperty::SpecularColor,
+                                            MaterialProperty::Coat,
+                                            MaterialProperty::CoatRoughness,
+                                            MaterialProperty::CoatNormalScale,
+                                            MaterialProperty::SheenColor,
+                                            MaterialProperty::SheenRoughness,
+                                            MaterialProperty::Transmission,
+                                            MaterialProperty::Thickness,
+                                            MaterialProperty::DiffuseTransmission,
+                                            MaterialProperty::DiffuseTransmissionColor};
+    static_assert(binding_properties.size() == scene::material_texture_count);
+    auto const section_for = [](unsigned const index) {
         if (index <= static_cast<unsigned>(scene::MaterialProperty::DoubleSided) ||
             index == static_cast<unsigned>(scene::MaterialProperty::Unlit)) {
             return 0U;
         }
         return 1U;
     };
-    auto const dependencies = record->dependencies();
-    bool const can_act = placeable_kind(kind) || environment_asset;
-    float      extent = 71.0F + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
-    if (show_asset_references) {
-        extent += row * static_cast<float>(project_references ? std::max<std::size_t>(1, project_references->size()) : 1ULL);
-    }
+    auto const            dependencies = record->dependencies();
+    bool const            can_act = placeable_kind(kind) || environment_asset;
+    float                 extent = 71.0F + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
+    std::vector<unsigned> material_order;
     if (mesh) {
         extent += row * (4.f + (mesh->collision == assets::SharedCollision::Bounds ? 1.f : 0.f) + static_cast<float>(mesh->slots.size()));
     }
     if (material) {
-        extent += row * (4.f + (instance ? 1.f : 0.f));
-        for (unsigned i = 0U; i < scene::material_property_count; ++i) {
-            auto const group = section_for(i);
-            if (asset_material_sections[group]) {
-                extent += group == 2U ? 39.0F : row;
+        extent += row * (3.f + (instance ? 1.f : 0.f));
+        for (unsigned i = 0U; i < first_binding; ++i) {
+            material_order.push_back(i);
+            if (view.sections[section_for(i)]) {
+                extent += row;
+            }
+            for (unsigned binding = 0U; binding < binding_properties.size(); ++binding) {
+                if (binding_properties[binding] == static_cast<MaterialProperty>(i)) {
+                    material_order.push_back(first_binding + binding);
+                    if (view.sections[section_for(i)]) {
+                        extent += 39.0F;
+                    }
+                }
             }
         }
     }
@@ -834,30 +1072,40 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
     if (environment_asset || composition) {
         extent += row;
     }
+    if (document && composition) {
+        auto const& payload = record->payload_data();
+        if (!view.composition_graph || view.composition_source.lock() != payload) {
+            view.composition_graph = scene::decode_native_graph(composition->graph);
+            view.composition_source = payload;
+        }
+        if (!view.composition_graph->objects.empty()) {
+            extent += row * 5.F;
+        }
+    }
     if (!dependencies.empty()) {
         extent += row * static_cast<float>(dependencies.size() + 1ULL);
     }
 
-    auto&       list = scroll(dock, "asset_inspector.properties", area, L"Asset properties", asset_details_y, extent);
-    float       y = -asset_details_y;
+    auto&       list = scroll(dock, "asset_inspector.properties", area, L"Asset properties", view.y, extent);
+    float       y = -view.y;
     float const w = area.width - 7;
     auto&       card =
         region(list, "asset_inspector.identity", Role::Group, {.x = 0.0F, .y = y, .width = w, .height = 64.0F}, record_name, header);
-    auto const swatch = material ? std::optional(display_color(authored.surface.base_color)) : std::nullopt;
-    auto       visual =
+    auto visual =
         node("asset_inspector.preview", Role::Image, {.x = 6.0F, .y = 6.0F, .width = 51.0F, .height = 51.0F}, kind_text + L" preview");
-    visual.on_paint = [swatch, preview, kind](Item const& item, DrawList& out) {
+    auto const status = asset_preview(id);
+    visual.value = preview_value(status);
+    if (!status.diagnostic.empty()) {
+        tooltips[visual.id] = visual.value;
+    }
+    visual.on_paint = [this, id, kind](Item const& item, DrawList& out) {
         auto const b = item.bounds;
-        auto const glyph = swatch                           ? Icon::Material
+        auto const glyph = material_kind(kind)              ? Icon::Material
                            : kind == AssetKind::StaticMesh  ? Icon::Box
                            : kind == AssetKind::Composition ? Icon::Hierarchy
                                                             : Icon::Image;
         surface(out, b, panel, true);
-        draw_icon(out, b, glyph, swatch.value_or(muted), 25.0F);
-        if (preview) {
-            out.image(b, preview, {.x = 0.0F, .y = 0.0F, .width = 1.0F, .height = 1.0F}, {.r = 1.0F, .g = 1.0F, .b = 1.0F, .a = 1.0F},
-                      8.0F);
-        }
+        paint_asset_preview(out, b, id, glyph, 25.F);
     };
     card.add(std::move(visual));
     label(card, "asset_inspector.name", {.x = 65.0F, .y = 7.0F, .width = w - 73.0F, .height = 26.0F}, record_name, text, true);
@@ -885,48 +1133,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
                      Icon::Plus);
         y += row;
     }
-    style_button(button(list, "asset_inspector.references", {.x = 0.0F, .y = y, .width = w, .height = 25.0F},
-                        show_asset_references ? L"Hide references" : L"Find references",
-                        [this, id] {
-                            show_asset_references = !show_asset_references;
-                            if (show_asset_references) {
-                                send_asset({.action = AssetAction::FindReferences, .asset = id});
-                            }
-                            request();
-                        }),
-                 Icon::Link, show_asset_references, false, true);
+    style_button(button(list, "asset_inspector.references", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Find references",
+                        [this, id] { send_asset({.action = AssetAction::FindReferences, .asset = id}); }),
+                 Icon::Link, false, false, true);
     y += row;
-    if (show_asset_references) {
-        if (!project_references || project_references->empty()) {
-            label(list, "asset_inspector.references.none", {.x = 5.0F, .y = y, .width = w - 10.0F, .height = 25.0F},
-                  project_references ? L"No references in this project" : L"References unavailable", muted);
-            y += row;
-        }
-        if (project_references) {
-            for (auto const& ref : *project_references) {
-                auto const name = wide(ref.name);
-                Box const  entry{.x = 0.0F, .y = y, .width = w, .height = 25.0F};
-                if (ref.kind == scene::ProjectReferenceKind::Asset) {
-                    style_button(button(list, "asset_inspector.ref." + assets::asset_id_string(ref.owner), entry, name,
-                                        [this, owner = ref.owner] { inspect_asset(owner); }),
-                                 Icon::Box, false, false, true);
-                } else if (ref.entity) {
-                    style_button(button(list, key("asset_inspector.entity_ref", ref.entity), entry, name,
-                                        [this, entity = ref.entity] {
-                                            page = Panel::Inspector;
-                                            send({.action = Action::SelectObject, .entity = entity}, true);
-                                            request();
-                                        }),
-                                 Icon::Hierarchy, false, false, true);
-                } else {
-                    style_button(button(list, "asset_inspector.level_ref." + assets::asset_id_string(ref.owner), entry, name + L" (Level)",
-                                        [this, owner = ref.owner] { send_asset({.action = AssetAction::OpenLevel, .asset = owner}); }),
-                                 Icon::Log, false, false, true);
-                }
-                y += row;
-            }
-        }
-    }
 
     if (mesh) {
         std::size_t triangles = 0;
@@ -1017,13 +1227,14 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
                 Icon::Link, false, false, false, true);
             y += row;
         }
-        constexpr std::array section_names{L"Surface", L"Optics", L"Textures"};
+        constexpr std::array section_names{L"Surface", L"Optics"};
         for (unsigned group = 0U; group < section_names.size(); ++group) {
-            bool const open = asset_material_sections[group];
+            bool const open = view.sections[group];
             auto&      section = button(
                 list, key("asset_inspector.section", group), {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, section_names[group],
-                [this, group] {
-                    asset_material_sections[group] = !asset_material_sections[group];
+                [this, id, group] {
+                    auto& sections = asset_views.at(id).sections;
+                    sections[group] = !sections[group];
                     request();
                 },
                 true, false, Role::Toggle, open ? L"Expanded" : L"Collapsed");
@@ -1032,8 +1243,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
             if (!open) {
                 continue;
             }
-            for (unsigned i = 0U; i < scene::material_property_count; ++i) {
-                if (section_for(i) != group) {
+            for (auto const i : material_order) {
+                bool const is_binding = i >= first_binding;
+                auto const owner = is_binding ? static_cast<unsigned>(binding_properties[i - first_binding]) : i;
+                if (section_for(owner) != group) {
                     continue;
                 }
                 auto const  property_id = static_cast<scene::MaterialProperty>(i);
@@ -1044,72 +1257,82 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
                 auto const  value_color = inherited ? muted : instance ? accent : text;
                 auto const  title =
                     std::wstring(metadata.label) + (metadata.unit == scene::MaterialPropertyUnit::Luminance ? L" (cd/m\u00b2)" : L"");
-                if (group == 2) {
-                    constexpr auto first = static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture);
-                    auto const     binding = authored.textures.at(i - first);
+                if (is_binding) {
+                    auto const binding = authored.textures.at(i - first_binding);
+                    auto const apply = [this, id, property](assets::AssetTextureBinding value) {
+                        send_asset({.action = AssetAction::SetMaterialTexture,
+                                    .asset = id,
+                                    .reference = value.texture,
+                                    .property = property,
+                                    .value = std::wstring{},
+                                    .texture_binding = value});
+                    };
+                    auto const assign = [apply, binding](AssetId reference) {
+                        auto value = binding;
+                        value.texture = reference;
+                        apply(value);
+                    };
+                    auto const texture_kind = [](AssetKind kind) { return kind == AssetKind::Texture2D; };
+                    asset_drop_targets.push_back({widget_id, texture_kind, assign});
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = w - 4.0F, .height = 15.0F}, title, value_color);
-                    style_button(
-                        button(
-                            list, widget_id, {.x = 0.0F, .y = y + 16.0F, .width = w, .height = 22.0F},
-                            asset_name(native_assets, binding.texture, L"None"),
-                            [this, widget_id, id, property, binding, inherited] {
-                                auto const apply = [this, id, property](assets::AssetTextureBinding value) {
-                                    send_asset({.action = AssetAction::SetMaterialTexture,
-                                                .asset = id,
-                                                .reference = value.texture,
-                                                .property = property,
-                                                .value = std::wstring{},
-                                                .texture_binding = value});
-                                };
-                                std::vector<MenuItem> options{
-                                    {.id = "asset.binding.clear", .label = L"Clear texture", .choose = [apply] { apply({}); }},
-                                    {.id = "asset.binding.reset",
-                                     .label = L"Reset texture binding",
-                                     .choose =
-                                         [this, id, property] {
-                                             send_asset({.action = AssetAction::SetMaterialTexture, .asset = id, .property = property});
-                                         },
-                                     .enabled = !inherited},
-                                };
-                                if (binding.texture) {
-                                    for (unsigned channel = 0U; channel < 2U; ++channel) {
-                                        auto mapped = binding;
-                                        mapped.texcoord = channel;
-                                        options.push_back({.id = key("asset.binding.uv", channel),
-                                                           .label = L"Use UV " + std::to_wstring(channel),
-                                                           .choose = [apply, mapped] { apply(mapped); },
-                                                           .enabled = binding.texcoord != channel});
-                                    }
-                                    constexpr std::array address_modes{L"Repeat", L"Clamp", L"Mirror"};
-                                    for (unsigned mode = 0U; mode < address_modes.size(); ++mode) {
-                                        auto const address = static_cast<assets::TextureAddress>(mode);
-                                        auto       u = binding;
-                                        auto       v = binding;
-                                        u.address_u = address;
-                                        v.address_v = address;
-                                        options.push_back({.id = key("asset.binding.u", mode),
-                                                           .label = std::wstring(L"U wrap: ") + address_modes[mode],
-                                                           .choose = [apply, u] { apply(u); },
-                                                           .enabled = address != binding.address_u});
-                                        options.push_back({.id = key("asset.binding.v", mode),
-                                                           .label = std::wstring(L"V wrap: ") + address_modes[mode],
-                                                           .choose = [apply, v] { apply(v); },
-                                                           .enabled = address != binding.address_v});
-                                    }
-                                }
-                                open_asset_choices(
-                                    "menu.asset.texture_binding", widget_id,
-                                    [](AssetRecord const& candidate) { return candidate.kind() == AssetKind::Texture2D; },
-                                    [apply, binding](AssetId reference) {
-                                        auto value = binding;
-                                        value.texture = reference;
-                                        apply(value);
-                                    },
-                                    std::move(options));
-                            },
-                            true, false, Role::Button,
-                            (inherited ? L"Inherited" : L"Authored") + std::wstring(L" | UV ") + std::to_wstring(binding.texcoord)),
-                        Icon::Image, false, false, false, true);
+                    auto& select =
+                        button(list, widget_id, {.x = 0.0F, .y = y + 16.0F, .width = w - 66.0F, .height = 22.0F},
+                               asset_name(native_assets, binding.texture, L"Choose texture…"),
+                               [this, widget_id, id, property, inherited, binding, apply, assign, texture_kind] {
+                                   open_asset_choices(
+                                       "menu.asset.texture", widget_id,
+                                       [texture_kind](AssetRecord const& record) { return texture_kind(record.kind()); }, assign,
+                                       {{.id = "asset.binding.clear",
+                                         .label = L"Clear texture",
+                                         .choose = [apply] { apply({}); },
+                                         .enabled = static_cast<bool>(binding.texture)},
+                                        {.id = "asset.binding.reset",
+                                         .label = L"Reset texture binding",
+                                         .choose =
+                                             [this, id, property] {
+                                                 send_asset({.action = AssetAction::SetMaterialTexture, .asset = id, .property = property});
+                                             },
+                                         .enabled = !inherited}});
+                               });
+                    style_button(select, Icon::Image, false, false, false, true);
+                    auto const options_id = widget_id + ".sampling";
+                    auto&      options = button(
+                        list, options_id, {.x = w - 62.0F, .y = y + 16.0F, .width = 62.0F, .height = 22.0F},
+                        L"UV " + std::to_wstring(binding.texcoord),
+                        [this, options_id, binding, apply] {
+                            auto const* anchor = tree.find(options_id);
+                            if (!anchor) {
+                                return;
+                            }
+                            std::vector<MenuItem> settings;
+                            for (unsigned channel = 0U; channel < 2U; ++channel) {
+                                auto value = binding;
+                                value.texcoord = channel;
+                                settings.push_back({.id = key("asset.binding.uv", channel),
+                                                    .label = L"UV channel " + std::to_wstring(channel),
+                                                    .choose = [apply, value] { apply(value); },
+                                                    .enabled = binding.texcoord != channel});
+                            }
+                            constexpr std::array address_modes{L"Repeat", L"Clamp", L"Mirror"};
+                            for (unsigned mode = 0U; mode < address_modes.size(); ++mode) {
+                                auto const address = static_cast<assets::TextureAddress>(mode);
+                                auto       u = binding;
+                                u.address_u = address;
+                                auto v = binding;
+                                v.address_v = address;
+                                settings.push_back({.id = key("asset.binding.u", mode),
+                                                    .label = std::wstring(L"U wrap · ") + address_modes[mode],
+                                                    .choose = [apply, u] { apply(u); },
+                                                    .enabled = address != binding.address_u});
+                                settings.push_back({.id = key("asset.binding.v", mode),
+                                                    .label = std::wstring(L"V wrap · ") + address_modes[mode],
+                                                    .choose = [apply, v] { apply(v); },
+                                                    .enabled = address != binding.address_v});
+                            }
+                            open_menu("menu.asset.texture_sampling", anchor->bounds, std::move(settings));
+                        },
+                        static_cast<bool>(binding.texture));
+                    style_button(options, Icon::None, false, false, false, true);
                     y += 39.0F;
                     continue;
                 }
@@ -1163,26 +1386,26 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
         }
     }
     if (image) {
-        if (image_metadata_source.lock() != image->image || image_dimensions.empty()) {
-            image_metadata_source = image->image;
-            image_dimensions = L"Unavailable";
-            image_width = image_height = 0;
+        if (view.image_source.lock() != image->image || view.image_dimensions.empty()) {
+            view.image_source = image->image;
+            view.image_dimensions = L"Unavailable";
+            view.image_width = view.image_height = 0;
             if (image->extent.width) {
-                image_width = image->extent.width;
-                image_height = image->extent.height;
-                image_dimensions = std::format(L"{} \u00d7 {}", image_width, image_height);
+                view.image_width = image->extent.width;
+                view.image_height = image->extent.height;
+                view.image_dimensions = std::format(L"{} \u00d7 {}", view.image_width, view.image_height);
             } else if (image->image) {
                 try {
                     auto const dimensions = platform::texture_image_dimensions(image->image->encoded);
-                    image_width = dimensions.width;
-                    image_height = dimensions.height;
-                    image_dimensions = std::format(L"{} \u00d7 {}", dimensions.width, dimensions.height);
+                    view.image_width = dimensions.width;
+                    view.image_height = dimensions.height;
+                    view.image_dimensions = std::format(L"{} \u00d7 {}", dimensions.width, dimensions.height);
                 } catch (std::exception const&) {
                     // Keep other import settings inspectable even if the preview cannot be decoded.
                 }
             }
         }
-        readout("asset_inspector.image_dimensions", L"Resolution", image_dimensions);
+        readout("asset_inspector.image_dimensions", L"Resolution", view.image_dimensions);
         readout("asset_inspector.texture_size", L"Encoded size",
                 image->image ? std::to_wstring(image->image->encoded.size()) + L" bytes" : L"No image");
         auto const texture_setting = [&](std::string const& key, std::wstring label_text, auto names, auto values, unsigned setting,
@@ -1208,7 +1431,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
                         std::array{L"automatic", L"srgb", L"linear"}, static_cast<unsigned>(image->color_space),
                         AssetAction::SetTextureColorSpace);
         constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7"};
-        auto const           supports_blocks = image_width > 0U && image_height > 0U && image_width % 4U == 0U && image_height % 4U == 0U;
+        auto const           supports_blocks =
+            view.image_width > 0U && view.image_height > 0U && view.image_width % 4U == 0U && view.image_height % 4U == 0U;
         label(list, "asset_inspector.compression.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Compression");
         style_button(button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
                             compressions.at(static_cast<unsigned>(image->compression)),
@@ -1266,7 +1490,60 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
         readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
     }
     if (composition) {
-        readout("asset_inspector.prefab_refs", L"Asset references", std::to_wstring(composition->references.size()));
+        readout("asset_inspector.composition_refs", L"Asset references", std::to_wstring(composition->references.size()));
+        if (document && view.composition_graph && !view.composition_graph->objects.empty()) {
+            auto const& objects = view.composition_graph->objects;
+            auto        selected_entity = std::ranges::find(objects, view.selected_composition_entity, &scene::SceneObject::id);
+            if (selected_entity == objects.end()) {
+                selected_entity = objects.begin();
+                view.selected_composition_entity = selected_entity->id;
+            }
+            constexpr std::string_view selector = "asset_inspector.composition_entity";
+            style_button(button(list, std::string(selector), {.x = 0.F, .y = y, .width = w, .height = row - 2.F},
+                                L"Entity  " + wide(selected_entity->name),
+                                [this, id, selector] {
+                                    auto const* anchor = tree.find(selector);
+                                    if (!anchor) {
+                                        return;
+                                    }
+                                    auto const&           graph = *asset_views.at(id).composition_graph;
+                                    std::vector<MenuItem> entities;
+                                    for (auto const& entity : graph.objects) {
+                                        auto const parent = std::ranges::find(graph.objects, entity.parent, &scene::SceneObject::id);
+                                        auto       title = parent == graph.objects.end() ? wide(entity.name)
+                                                                                         : wide(parent->name) + L" / " + wide(entity.name);
+                                        entities.push_back({.id = key("asset_inspector.composition_entity", entity.id),
+                                                            .label = std::move(title),
+                                                            .choose = [this, id, entity = entity.id] {
+                                                                asset_views.at(id).selected_composition_entity = entity;
+                                                                request();
+                                                            }});
+                                    }
+                                    open_menu("menu.composition_entities", anchor->bounds, std::move(entities), true);
+                                }),
+                         Icon::Hierarchy, false, false, true, true);
+            y += row;
+            auto const field = [&](std::string property, std::wstring title, std::wstring value) {
+                auto const widget_id = "asset_inspector.composition." + property;
+                label(list, widget_id + ".title", {.x = 5.F, .y = y, .width = w * .43F - 8.F, .height = row - 2.F}, title);
+                edit_field(list, widget_id, {.x = w * .43F, .y = y, .width = w * .57F, .height = row - 2.F}, std::move(title),
+                           std::move(value), [this, id, entity = selected_entity->id, property = std::move(property)](std::wstring text) {
+                               send_asset({.action = AssetAction::SetCompositionProperty,
+                                           .asset = id,
+                                           .property = property,
+                                           .value = std::move(text),
+                                           .entity = entity});
+                           });
+                y += row;
+            };
+            field("name", L"Name", wide(selected_entity->name));
+            auto const& position = selected_entity->position;
+            auto const  values = std::array{position.x, position.y, position.z};
+            for (unsigned i = 0; i < values.size(); ++i) {
+                field(std::string(scene::local_position_properties[i]), std::wstring(L"Position ") + L"XYZ"[i],
+                      scene::format_distance_meters(values[i], meters));
+            }
+        }
     }
     if (!dependencies.empty()) {
         label(list, "asset_inspector.dependencies", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Dependencies", text, true);
@@ -1279,7 +1556,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b) {
             y += row;
         }
     }
-    scrollbar(dock, "asset_inspector.scroll", {.x = b.width - 11.0F, .y = area.y, .width = 9.0F, .height = area.height}, asset_details_y,
-              extent);
+    scrollbar(dock, "asset_inspector.scroll", {.x = b.width - 11.0F, .y = area.y, .width = 9.0F, .height = area.height}, view.y, extent);
 }
 } // namespace tajs::editor

@@ -33,7 +33,6 @@ constexpr std::size_t                      first_texture = static_cast<std::size
 constexpr auto                             all_material_properties = ~MaterialMask{};
 constexpr std::array<std::string_view, 6U> asset_kinds{"static_mesh",         "material",   "material_instance", "texture_2d",
                                                        "environment_texture", "composition"};
-constexpr std::array<std::string_view, 2U> composition_roles{"blueprint", "scene"};
 constexpr std::array<std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
 constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
@@ -142,9 +141,6 @@ NativeAssetMetadata read_metadata(Json const& document) {
             }
             metadata.import_provenance = std::move(provenance);
         }
-    }
-    if (metadata.kind == AssetKind::Composition) {
-        metadata.composition_role = read_enum<CompositionRole>(document.at("role"), composition_roles);
     }
     if (auto const payload = document.find("payload"); metadata.kind == AssetKind::Texture2D && payload != document.end()) {
         if (auto const extent = payload->find("extent"); extent != payload->end()) {
@@ -550,8 +546,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
         case AssetKind::Composition: {
             auto graph = payload.at("graph").dump();
             auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
-            return CompositionAsset{
-                .graph = std::move(graph), .references = std::move(references), .role = metadata.composition_role.value()};
+            return CompositionAsset{.graph = std::move(graph), .references = std::move(references)};
         }
     }
     throw std::runtime_error("Unknown native asset kind.");
@@ -643,9 +638,6 @@ std::string encode_native_asset(AssetRecord const& record, std::filesystem::path
                 source["imported_graph"] = provenance->imported_graph;
             }
         }
-    }
-    if (auto const* composition = record.get<CompositionAsset>()) {
-        document["role"] = composition_roles.at(static_cast<std::size_t>(composition->role));
     }
     static_cast<void>(read_metadata(document));
     document["payload"] = write_payload(*record.payload_data(), project_root);

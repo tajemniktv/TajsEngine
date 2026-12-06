@@ -27,6 +27,7 @@ constexpr std::array commands{
     EditorCommand{.action = MoveTool, .label = L"Move tool"},
     EditorCommand{.action = RotateTool, .label = L"Rotate tool"},
     EditorCommand{.action = ScaleTool, .label = L"Scale tool"},
+    EditorCommand{.action = CombinedTool, .label = L"Combined transform"},
     EditorCommand{.action = ToggleTransformSnap, .label = L"Toggle transform snapping"},
     EditorCommand{.action = FrameSelection, .label = L"Frame selection"},
     EditorCommand{.action = DeleteObject, .label = L"Delete selection"},

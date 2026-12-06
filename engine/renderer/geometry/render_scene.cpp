@@ -193,7 +193,8 @@ RenderScene::ResidentMesh RenderScene::resident_mesh(ComPtr<ID3D12Resource> vert
     return mesh;
 }
 
-ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows) {
+ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows,
+                                      RenderScene const* shared_resources) {
     auto& sections = world.sections;
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
@@ -212,8 +213,12 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
         throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
     }
     if (environment_source_changed && pending_environment.encoded) {
-        auto const image = platform::decode_radiance_hdr(*pending_environment.encoded);
-        next_environment = graphics::upload_hdr_texture(graphics_, image, L"Scene HDR environment");
+        if (shared_resources != nullptr && shared_resources->environment_.encoded == pending_environment.encoded) {
+            next_environment = shared_resources->environment_texture_;
+        } else {
+            auto const image = platform::decode_radiance_hdr(*pending_environment.encoded);
+            next_environment = graphics::upload_hdr_texture(graphics_, image, L"Scene HDR environment");
+        }
     }
     auto                                      local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
     auto&                                     local_shadows = shadows.local_maps();
@@ -235,6 +240,13 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
         if (auto const existing = meshes_.find(source); existing != meshes_.end()) {
             static_cast<void>(new_meshes.emplace(source, existing->second));
             continue;
+        }
+        if (shared_resources != nullptr) {
+            auto const shared = shared_resources->meshes_.find(source);
+            if (shared != shared_resources->meshes_.end()) {
+                static_cast<void>(new_meshes.emplace(source, shared->second));
+                continue;
+            }
         }
         if (source->indices.size() % 3U != 0U ||
             std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
@@ -281,7 +293,7 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     if (geometry_changed || caster_flags_changed) {
         shadow_batches = caster_batches(geometry_changed ? batches : batches_, sections);
     }
-    auto textures = material_textures_.prepare(sections);
+    auto textures = material_textures_.prepare(sections, shared_resources ? &shared_resources->material_textures_ : nullptr);
     stats.texture_uploads = textures.uploads;
     std::vector<InstanceData> new_data;
     new_data.reserve(sections.size());

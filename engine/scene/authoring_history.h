@@ -43,6 +43,11 @@ public:
     void reset(AuthoringSnapshot& current, AuthoringSnapshot initial);
     void visit(AuthoringSnapshot& current, AuthoringSnapshot next, Prepare const& prepare = {});
     [[nodiscard]] LevelDraft const* parked_level(assets::AssetId level) const;
+    void forget_parked_level(assets::AssetId level);
+    using AssetCatalog = std::shared_ptr<assets::AssetDatabase const>;
+    // Stage replacement catalogs before a path-only publication, retaining shared snapshots.
+    void remap_asset_catalogs(AuthoringSnapshot& current, AssetCatalog& saved,
+                              std::function<AssetCatalog(AssetCatalog const&)> const& remap, std::function<void()> const& publish);
     void commit(AuthoringSnapshot& current, AuthoringSnapshot next, bool level_changed, Prepare const& prepare = {});
     // A host may publish many transient previews during one gesture. Record only its starting state.
     void commit_preview(AuthoringSnapshot& current, AuthoringSnapshot before);

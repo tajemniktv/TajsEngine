@@ -74,7 +74,7 @@ void extract_geometry(EvaluatedWorld& world, SceneObject const& object, FXMMATRI
     if (!component.visible) {
         return;
     }
-    auto const transform = geometry_transform(component, node_transform);
+    auto const transform = node_transform;
     XMFLOAT4X4 placement{};
     XMStoreFloat4x4(&placement, transform);
     unsigned section = 0U;
@@ -97,10 +97,9 @@ void extract_light(EvaluatedWorld& world, SceneObject const& object, SceneTransf
         return;
     }
     auto const kind = component->kind;
-    auto       light = component->properties;
+    LocalLight light{component->properties};
     if (kind == LightKind::Spot) {
-        auto const  local_direction = XMVector3Normalize(XMLoadFloat3(&light.direction));
-        auto const  transformed = XMVector3TransformNormal(local_direction, transforms.world(index));
+        auto const  transformed = transforms.world(index).r[2];
         auto const  absolute = XMVectorAbs(transformed);
         float const maximum = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
         if (!std::isfinite(maximum) || maximum == 0.0F) {

@@ -77,7 +77,7 @@ void native_assets(const std::filesystem::path& folder) {
         assets.create("Chair", StaticMeshAsset{{{triangle, 0}}, {{"Seat", smooth}}, SharedCollision::Bounds, true, 0.25f}, "Models");
     tajs::scene::LevelDocument composition;
     const auto                 root = tajs::scene::place_mesh(composition, chair, "Chair");
-    const auto                 prefab = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Blueprints");
+    const auto composition_asset = assets.create("Chair and lamp", tajs::scene::capture_composition(composition, root), "Compositions");
 
     const auto previous = assets;
     const auto dark_revision = assets.find(dark)->revision;
@@ -95,7 +95,8 @@ void native_assets(const std::filesystem::path& folder) {
     expect(duplicate != texture && assets.find(duplicate)->source.empty() && assets.find(duplicate)->get<Texture2DAsset>()->image == image,
            "Asset duplication lost ID or immutable data semantics.");
     expect(previous.find(wood)->name == "Wood" && assets.find(wood)->name == "Oak", "An edit mutated the prior snapshot.");
-    expect(assets.references_to(chair) == std::vector<AssetId>{prefab} && assets.references_to(texture) == std::vector<AssetId>{wood},
+    expect(assets.references_to(chair) == std::vector<AssetId>{composition_asset} &&
+               assets.references_to(texture) == std::vector<AssetId>{wood},
            "Direct asset dependencies were not reported.");
 
     assets.rename(texture, "Oak normal after rename");

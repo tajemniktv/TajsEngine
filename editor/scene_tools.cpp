@@ -176,27 +176,50 @@ scene::EntityId pick_object(scene::EvaluatedWorld const& world, scene::Camera co
     return selected;
 }
 
-scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::EntityId entity, FXMMATRIX transform) {
-    std::optional<scene::Bounds> result;
-    for (auto const& section : world.sections) {
-        if (section.id != entity) {
-            continue;
+scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::LevelDocument const& document,
+                            scene::SceneTransforms const& transforms, std::size_t entity) {
+    auto const                                                        root = document.objects.at(entity).id;
+    std::unordered_map<scene::EntityId, std::vector<scene::EntityId>> children;
+    for (auto const& object : document.objects) {
+        children[object.parent].push_back(object.id);
+    }
+    std::vector subtree{root};
+    for (std::size_t i = 0ULL; i < subtree.size(); ++i) {
+        if (auto const found = children.find(subtree[i]); found != children.end()) {
+            subtree.insert(subtree.end(), found->second.begin(), found->second.end());
         }
+    }
+    std::unordered_set<scene::EntityId> const members(subtree.begin(), subtree.end());
+    std::optional<scene::Bounds>              result;
+    auto const                                include = [&](scene::Bounds const& bounds) {
         if (!result) {
-            result = section.bounds;
+            result = bounds;
         } else {
-            XMStoreFloat3(&result->min, XMVectorMin(XMLoadFloat3(&result->min), XMLoadFloat3(&section.bounds.min)));
-            XMStoreFloat3(&result->max, XMVectorMax(XMLoadFloat3(&result->max), XMLoadFloat3(&section.bounds.max)));
+            XMStoreFloat3(&result->min, XMVectorMin(XMLoadFloat3(&result->min), XMLoadFloat3(&bounds.min)));
+            XMStoreFloat3(&result->max, XMVectorMax(XMLoadFloat3(&result->max), XMLoadFloat3(&bounds.max)));
+        }
+    };
+    for (auto const& section : world.sections) {
+        if (members.contains(section.id)) {
+            include(section.bounds);
         }
     }
-    if (result) {
-        return *result;
+    auto const marker = [&](std::size_t i) {
+        auto const    position = transforms.position(i);
+        auto const    extent = XMVectorReplicate(scene::local_light_marker_radius);
+        scene::Bounds point{};
+        XMStoreFloat3(&point.min, XMLoadFloat3(&position) - extent);
+        XMStoreFloat3(&point.max, XMLoadFloat3(&position) + extent);
+        return point;
+    };
+    for (auto const child : subtree) {
+        auto const  index = *transforms.index(child);
+        auto const& parts = document.objects[index].components;
+        if (parts.camera || parts.light || parts.collider) {
+            include(marker(index));
+        }
     }
-    auto const    extent = XMVectorReplicate(scene::local_light_marker_radius);
-    scene::Bounds point{};
-    XMStoreFloat3(&point.min, transform.r[3] - extent);
-    XMStoreFloat3(&point.max, transform.r[3] + extent);
-    return point;
+    return result.value_or(marker(entity));
 }
 
 std::optional<XMFLOAT3> viewport_plane_point(scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport, XMFLOAT3 point,

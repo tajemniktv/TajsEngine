@@ -35,7 +35,7 @@ void draw_list() {
     list.push_clip({50, 60, 90, 80});
     list.rectangle({0, 0, 30, 30}, rgb(0xffffff));
     list.image({20, 40, 100, 100}, 42, {0.25f, 0, 0.5f, 1}, rgb(0xffffff), 8);
-    list.text({18, 70, 80, 20}, L"Surface", 14, rgb(0xccaaff), true);
+    list.text({18, 70, 80, 20}, L"Surface", 14, rgb(0xccaaff), true, Font::Interface, TextOverflow::Ellipsis);
     list.pop_clip();
     const auto stroke = rgb(0xcaaaef, 0.75f);
     list.rectangle({10, 10, 20, 20}, rgb(0xffffff, 0), 9, stroke);
@@ -44,8 +44,9 @@ void draw_list() {
     expect(commands[0].type == DrawType::Image && commands[0].texture == 42 && commands[0].bounds == Rect{20, 40, 100, 100} &&
                commands[0].clip == Rect{50, 60, 60, 50} && commands[0].uv == Rect{0.25f, 0, 0.5f, 1} && commands[0].radius == 8,
            "clip preserves rounded image mapping");
-    expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold,
-           "text owns the text run and weight");
+    expect(commands[1].type == DrawType::Text && commands[1].text == L"Surface" && commands[1].semibold &&
+               commands[1].text_overflow == TextOverflow::Ellipsis,
+           "text owns the text run, weight and overflow policy");
     expect(commands[2].clip == Rect{10, 10, 100, 100}, "popping a clip restores the parent clip");
     expect(commands[2].radius == 9 && commands[2].stroke == stroke && commands[2].color.a == 0,
            "a stroke remains visible and independently colored over a transparent fill");
@@ -293,6 +294,53 @@ void splitter_and_grid() {
     expect(tree.find("grid")->bounds.width == 100.0f, "splitter cancel restores its initial layout");
 }
 
+void text_overflow_and_drag() {
+    std::wstring_view const label = L"Project material with a long descriptive name";
+    auto const              clip = measure_text(label, 90.0F, 13.0F, false, TextOverflow::Clip);
+    auto const              wrap = measure_text(label, 90.0F, 13.0F);
+    expect(clip.width > 90.0F && wrap.width <= 90.0F && wrap.height > clip.height * 2.0F,
+           "wrapped measurement uses its width while editable lines stay single-line");
+    auto const      trimmed = text_layout(label, {90.0F, 22.0F}, 13.0F, false, Font::Interface, TextOverflow::Ellipsis);
+    DWRITE_TRIMMING trimming{};
+    Microsoft::WRL::ComPtr<IDWriteInlineObject> ellipsis;
+    expect(SUCCEEDED(trimmed->GetTrimming(&trimming, ellipsis.GetAddressOf())) && ellipsis &&
+               trimming.granularity == DWRITE_TRIMMING_GRANULARITY_CHARACTER,
+           "single-line labels shape a native ellipsis");
+
+    PointerDrag          gesture;
+    unsigned             clicks = 0U;
+    std::optional<Point> highlight;
+    std::optional<Point> placed;
+    auto const           workspace = [&] {
+        auto root = node("workspace");
+        auto tab = node("asset.tab", {10, 10, 100, 24});
+        bind_button(tab, [&] { ++clicks; });
+        bind_drag(tab, gesture, [&](std::optional<Point> point) { highlight = point; }, [&](Point point) { placed = point; });
+        root.add(std::move(tab));
+        return root;
+    };
+    Tree tree;
+    tree.replace(workspace());
+    tree.arrange({0, 0, 300, 200});
+    tree.dispatch(mouse(InputType::PointerDown, 20, 20, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 22, 20));
+    tree.dispatch(mouse(InputType::PointerUp, 22, 20, PointerButton::Left));
+    expect(clicks == 1 && !placed && !highlight, "subthreshold motion remains an ordinary click");
+
+    tree.dispatch(mouse(InputType::PointerDown, 20, 20, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 142, 32));
+    expect(highlight == Point{142, 32}, "drag exposes a prospective target before release");
+    tree.replace(workspace());
+    tree.arrange({0, 0, 300, 200});
+    tree.dispatch(mouse(InputType::PointerUp, 146, 38, PointerButton::Left));
+    expect(placed == Point{146, 38} && !highlight && clicks == 1, "rebuilt tree dispatches the drop and suppresses click");
+    placed.reset();
+    tree.dispatch(mouse(InputType::PointerDown, 20, 20, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 150, 80));
+    tree.dispatch({.type = InputType::KeyDown, .key = 0x1b});
+    expect(!placed && !highlight && !tree.captured(), "Escape clears the drag target without dropping");
+}
+
 void overlay_and_column() {
     Tree tree;
     auto root = node("root");
@@ -325,6 +373,7 @@ int main() {
         layout_and_scroll();
         pointer_and_semantics();
         splitter_and_grid();
+        text_overflow_and_drag();
         overlay_and_column();
         return 0;
     } catch (const std::exception& error) {

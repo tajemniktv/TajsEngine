@@ -1,6 +1,6 @@
 # Editor UI
 
-The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The workspace is drawn into the application window's D3D12 swap chain. File selection uses the Windows file picker.
+The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The main workspace and detached asset editors each present through their own swap chain on the shared D3D12 device. File selection uses the Windows file picker.
 
 ## Design tokens and components
 
@@ -23,21 +23,23 @@ Launching the editor without a project opens an untitled Level. Save it to creat
 
 `editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Global shortcuts, viewport shortcuts, buttons, menus, and semantic widget actions share the same action IDs. The editing session manages drafts and history and sends authored mutations through the shared authoring API.
 
-The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current Level. The Details panel, Outliner highlight, and viewport outline follow the same selection. Hiding an entity in the viewport is a local display action. It can leave that entity selected in the Outliner. Switching Levels clears selection, and undo or redo restores the selection stored with the edit.
+The Outliner and viewport share one entity selection. Entity IDs identify the target and array positions are resolved against the current Level. The Details panel, Outliner highlight, and viewport outline follow the same selection. The Outliner eye hides an entity and its descendants in this editor viewport. **Visible** in the Static Mesh Component is authored and applies to saved Levels and captures. Switching Levels clears selection, and undo or redo restores the selection stored with the edit.
 
 While a text input is focused, Ctrl+Z edits its buffer. Outside text inputs, Ctrl+Z and Ctrl+Y operate on the open project's authoring history. Undo and Redo are also available under **File**.
 
-The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), or **Scale** (**T**) and drag an axis or ring. In Move, the center handle translates in the selected XZ plane. In Scale, the center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
+The axis marker in the lower left shows the camera's orientation in world space. Choose **Move** (**G**), **Rotate** (**R**), **Scale** (**T**) or **Combined** (**U**). In Combined, drag a line to move, a ring to rotate or an endpoint to scale. The Move and Combined center handles translate in the selected XZ plane. The Scale center handle scales all axes. **World / Local** (**L**) selects the axes. **Snap** (**X**) applies increments of 0.25 m, 15 degrees, and 10 percent to the drag. A completed drag is one undo step.
 
-Details exposes parent-local position, XYZ rotation in degrees, and entity scale. These transforms affect descendants. The mesh-local scale control affects only a Static Mesh Component's geometry. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
+Details exposes parent-local position, XYZ rotation in degrees, and entity scale. These transforms place the entity's components and affect descendants. Cameras, spotlights and directional lights aim along their entity's local +Z axis. Put a component on its own child entity when it needs an independent pose or scale. The editor preserves shear in the stored affine basis, including shear introduced by preserving world transforms when reparenting. Reflections are displayed as signed Z scale. The viewport overlays stay out of PNG and offscreen captures.
+
+Viewport navigation and camera bookmarks belong to the editor session for each Level. Activating a Camera changes the authored Level camera used for offscreen captures. **Look through camera** copies the selected Camera's current view to the viewport. **Align camera to viewport** edits the selected Camera entity's transform and keeps its authored lens settings.
 
 ## Property editing and transactions
 
 `engine/scene/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the scene authoring functions.
 
-Details shows entity transforms, attached components, and material slot assignments. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a group is local UI state and leaves Level history intact.
+**Add entity** makes a new entity from a template. **Add component** attaches a capability to the selected entity while keeping its ID and transform. An entity can carry one component of each family. The light variants share one Light component slot. Details shows attached components in collapsible sections. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a section is local UI state and leaves Level history intact.
 
-**Surface**, **Optics**, and **Textures** share a scrollable inspector. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides. Texture bindings have direct **Choose**, **Clear**, and **Reset** controls.
+The material editor places texture bindings beside their related **Surface** and **Optics** parameters. The texture picker assigns, clears or resets the reference. Use the adjacent UV control for sampling options. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides.
 
 Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the TajsUI color editor. The linear channels retain HDR values. Distance fields follow the editor's units preference.
 
@@ -53,8 +55,20 @@ Both edit flags can appear in the same batch, and edits apply in command-line or
 
 ## Workspace docking
 
-Use the **Layout** menu in the title bar to place the Outliner and Details in either side dock. **Scene settings** opens from the same bar. Content shows asset cards in the bottom drawer and a list in a side dock. The drawer strip switches between **Content**, **Output Log**, and **Diagnostics**. With Outliner active on the left, the bottom drawer spans both the Outliner and the viewport. Resizing, selecting a side dock tab, and changing placement or visibility update the workspace preferences. **Focus** temporarily hides the panels.
+Drag Outliner and Details tabs onto either side of the viewport or onto a side dock's tab strip. Content can also dock in the bottom drawer. Place Content, Output Log, and Diagnostics in the same drawer area and switch between them from the drawer strip. Drag a tab onto another tab to reorder it. Drag a divider to resize the area. **Focus view** temporarily hides the panels. The Preferences menu can restore the default layout.
 
-The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes, and missing counters appear as a dash. Frame timing and path sample progress remain in the viewport. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
+The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes. The viewport displays editor presentation FPS, completed renderer GPU time and Path Reference sample progress separately. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
-Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. The Content drawer generates cached display thumbnails through a separate preview camera and lighting context. These previews do not use the scene renderer or reset its history. Workspace layout is saved with editor preferences independently of scene save and undo.
+Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. Workspace layout is saved with editor preferences independently of Level save and undo.
+
+## Content and asset documents
+
+Content starts at the project's first content root. Use the breadcrumb menu to visit ancestor folders or switch roots. Search within the current folder and its descendants, and use the asset-type filter to narrow the results. Files, folders, assets and Levels appear in both grid and list views. Double-click or press Enter to open an entry. The context menu offers file operations and appropriate native asset actions. Native Level moves and renames preserve identity, while duplicates get a new Level ID. Deleting the startup Level requires selecting a replacement.
+
+Save project drafts before renaming or moving a folder that contains native documents. Open Levels and native asset references follow the move. Use the individual asset and Level commands to duplicate or delete native documents. A source file moved with its folder may need **Relink source** before reimport.
+
+Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
+
+Open asset editors as docked document tabs or detach them to separate windows. All hosts edit the same project's assets and share its save and undo history. Use Details for quick contextual edits. A Composition document can edit names and local positions in its reusable graph. Existing editable placements keep their own entity data.
+
+The Content Browser and asset inspectors share one bounded preview cache. Meshes, materials, and Compositions render with a dedicated camera and lighting on the editor's graphics device. Matching resident geometry and images can be shared with the Level viewport. Texture previews fit the native aspect ratio and show transparency over a checkerboard. Preview requests rerun when the asset or a dependency changes. Unavailable previews offer a diagnostic in the tooltip and Output Log.

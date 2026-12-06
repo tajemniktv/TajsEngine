@@ -2,10 +2,12 @@
 #include "engine/scene/components.h"
 
 #include <algorithm>
+#include <array>
 #include <cwchar>
 #include <format>
 #include <limits>
 #include <stdexcept>
+#include <tuple>
 #include <utility>
 
 namespace tajs::scene {
@@ -28,12 +30,41 @@ std::uint64_t next_revision(std::uint64_t const revision) {
     }
     return revision + 1U;
 }
+
+void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId const target, std::vector<ProjectReference>& refs) {
+    for (auto const& entity : draft.document->objects) {
+        auto const add = [&](assets::AssetId const asset, std::string property) {
+            if (asset == target) {
+                refs.push_back({.kind = ProjectReferenceKind::Level,
+                                .owner = draft.id,
+                                .name = draft.name,
+                                .path = draft.path,
+                                .entity = entity.id,
+                                .entity_name = entity.name,
+                                .property = std::move(property)});
+            }
+        };
+        if (auto const& mesh = entity.components.static_mesh) {
+            add(mesh->mesh, "Static Mesh");
+            for (auto const& material : mesh->materials) {
+                if (material.material == target) {
+                    add(material.material, "Material slot " + material.slot);
+                }
+            }
+        }
+        if (auto const& environment = entity.components.environment) {
+            add(environment->texture, "Environment texture");
+        }
+        if (auto const& collider = entity.components.collider) {
+            add(collider->mesh, "Collider mesh");
+        }
+    }
+}
 } // namespace
 
 std::vector<ProjectReference> find_project_references(NativeProject const* project, assets::AssetId const target,
-                                                      assets::AssetDatabase const* draft_assets, LevelDocument const* draft_level,
-                                                      std::filesystem::path const&       draft_level_path,
-                                                      std::span<ProjectLevelDraft const> other_drafts) {
+                                                      assets::AssetDatabase const*       draft_assets,
+                                                      std::span<ProjectLevelDraft const> drafts) {
     std::vector<ProjectReference> result;
     if (!target) {
         return result;
@@ -47,45 +78,32 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
                 result.push_back({.kind = ProjectReferenceKind::Asset,
                                   .owner = owner,
                                   .name = record.name,
-                                  .path = saved != nullptr ? saved->path : std::filesystem::path{}});
+                                  .path = saved != nullptr ? saved->path : std::filesystem::path{},
+                                  .property = std::string(assets::asset_kind_name(record.kind()))});
             }
         } else if (store != nullptr) {
             for (auto const owner : store->references_to(target)) {
                 auto const& entry = *store->find(owner);
-                result.push_back({.kind = ProjectReferenceKind::Asset, .owner = owner, .name = entry.metadata.name, .path = entry.path});
+                result.push_back({.kind = ProjectReferenceKind::Asset,
+                                  .owner = owner,
+                                  .name = entry.metadata.name,
+                                  .path = entry.path,
+                                  .property = std::string(assets::asset_kind_name(entry.metadata.kind))});
             }
         }
-        assets::AssetId draft_level_id{};
         if (project != nullptr) {
             for (auto const& level : project->levels()) {
-                if (draft_level != nullptr && same_path(draft_level_path, level.path)) {
-                    draft_level_id = level.metadata.id;
+                if (!std::ranges::contains(level.metadata.dependencies, target) || std::ranges::any_of(drafts, [&](auto const& draft) {
+                        return draft.id == level.metadata.id || same_path(draft.path, level.path);
+                    })) {
                     continue;
                 }
-                if (std::ranges::any_of(other_drafts, [&](auto const& draft) { return same_path(draft.path, level.path); })) {
-                    continue;
-                }
-                if (std::ranges::contains(level.metadata.dependencies, target)) {
-                    result.push_back(
-                        {.kind = ProjectReferenceKind::Level, .owner = level.metadata.id, .name = level.metadata.name, .path = level.path});
-                }
+                auto const snapshot = project->read_level(level.path);
+                collect_entity_references({level.metadata.id, level.metadata.name, level.path, &snapshot.level.document}, target, result);
             }
         }
-        for (auto const& draft : other_drafts) {
-            if (std::ranges::contains(scene_asset_references(*draft.document), target)) {
-                result.push_back({.kind = ProjectReferenceKind::Level, .owner = draft.id, .name = draft.name, .path = draft.path});
-            }
-        }
-        if (draft_level != nullptr) {
-            for (auto const& entity : draft_level->objects) {
-                if (std::ranges::contains(entity_asset_references(entity), target)) {
-                    result.push_back({.kind = ProjectReferenceKind::Level,
-                                      .owner = draft_level_id,
-                                      .name = entity.name,
-                                      .path = draft_level_path,
-                                      .entity = entity.id});
-                }
-            }
+        for (auto const& draft : drafts) {
+            collect_entity_references(draft, target, result);
         }
     };
     if (project != nullptr) {
@@ -93,6 +111,10 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
     } else {
         index();
     }
+    std::ranges::sort(result, [](ProjectReference const& left, ProjectReference const& right) {
+        return std::tie(left.kind, left.name, left.owner, left.entity, left.property) <
+               std::tie(right.kind, right.name, right.owner, right.entity, right.property);
+    });
     return result;
 }
 
@@ -110,10 +132,63 @@ NativeLevelSnapshot PreparedLevelSave::take_snapshot() {
     return {.level = std::move(level), .path = std::move(write.path), .contents = std::move(write.contents)};
 }
 
+PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeLevelSnapshot const& source,
+                                           std::filesystem::path const& destination, std::optional<std::string> name) {
+    auto level = source.level;
+    if (name) {
+        level.name = std::move(*name);
+    }
+    level.revision = next_revision(source.level.revision);
+    assets::NativeDocumentWrite write{.path = project.checked_level_path(destination),
+                                      .expected_contents = source.contents,
+                                      .contents = encode_native_level(level),
+                                      .previous_path = project.checked_level_path(source.path)};
+    return {.level = std::move(level), .write = std::move(write)};
+}
+
+PreparedLevelSave prepare_level_duplicate(NativeProject const& project, NativeLevelSnapshot const& source,
+                                          std::filesystem::path const& destination, std::optional<std::string> name) {
+    auto const path = project.checked_level_path(destination);
+    auto       level = source.level;
+    level.id = assets::new_asset_id();
+    level.revision = 1U;
+    level.name = name.value_or(path_text(path.stem()));
+    auto write = project.level_write(path, level);
+    write.previous_path = project.checked_level_path(source.path);
+    write.expected_contents = source.contents;
+    write.copy_source = true;
+    return {.level = std::move(level), .write = std::move(write)};
+}
+
+void delete_project_level(NativeProject& project, NativeLevelSnapshot const& source, assets::AssetId const new_startup) {
+    auto&      store = project.asset_store();
+    auto const saved = inspect_native_level(source.contents);
+    if (saved.id != source.level.id || saved.revision != source.level.revision) {
+        throw std::invalid_argument("Use the saved Level snapshot when removing a document.");
+    }
+    store.with_read_lock([&] {
+        auto const deleting_startup = source.level.id == project.descriptor().startup_level;
+        if (deleting_startup && (!new_startup || new_startup == source.level.id)) {
+            throw std::invalid_argument("Choose a replacement before deleting the startup Level.");
+        }
+        if (!deleting_startup && new_startup) {
+            throw std::invalid_argument("A startup replacement applies only when deleting the startup Level.");
+        }
+        auto const startup = deleting_startup ? new_startup : project.descriptor().startup_level;
+        std::array writes{project.startup_level_write(startup),
+                          assets::NativeDocumentWrite{.path = {},
+                                                      .expected_contents = source.contents,
+                                                      .contents = {},
+                                                      .previous_path = project.checked_level_path(source.path)}};
+        store.write({}, writes);
+        project.accept_startup_level_write(startup, std::move(writes.front().contents));
+    });
+}
+
 PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
                                      NativeLevelSnapshot const* opened) {
-    auto const  path = std::filesystem::weakly_canonical(std::filesystem::absolute(destination));
-    auto const* expected = opened && opened->path == path ? opened : nullptr;
+    auto const  path = project.checked_level_path(destination);
+    auto const* expected = opened && same_path(opened->path, path) ? opened : nullptr;
     auto const  stem = path.stem().u8string();
     NativeLevel level{.id = expected != nullptr ? expected->level.id : assets::new_asset_id(),
                       .name = expected != nullptr ? expected->level.name : std::string(stem.begin(), stem.end()),
@@ -180,7 +255,12 @@ void write_project_changes(NativeProject& project, assets::AssetDatabase const& 
         if (!saved_levels.has_value()) {
             std::vector<std::filesystem::path> staged_paths;
             for (auto const& document : documents) {
-                staged_paths.push_back(std::filesystem::weakly_canonical(project.path().parent_path() / document.path));
+                if (!document.path.empty()) {
+                    staged_paths.push_back(std::filesystem::weakly_canonical(project.path().parent_path() / document.path));
+                }
+                if (!document.previous_path.empty() && !document.copy_source) {
+                    staged_paths.push_back(std::filesystem::weakly_canonical(project.path().parent_path() / document.previous_path));
+                }
             }
             saved_levels = project.levels();
             static_cast<void>(std::erase_if(*saved_levels, [&](NativeLevelEntry const& entry) {

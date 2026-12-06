@@ -72,23 +72,30 @@ void check_project_slots(const fs::path& base) {
             std::ranges::any_of(references,
                                 [&](const auto& ref) {
                                     return ref.kind == scene::ProjectReferenceKind::Level && ref.owner == saved.level.id &&
-                                           ref.path == saved.path && !ref.entity;
+                                           ref.path == saved.path && ref.entity == entity_id && ref.entity_name == "Closed placement" &&
+                                           ref.property == "Static Mesh";
                                 }) &&
             std::ranges::any_of(
                 references, [&](const auto& ref) { return ref.kind == scene::ProjectReferenceKind::Asset && ref.owner == composition; }),
         "Project reference queries must include closed Levels and compositions without loading bulk.");
     const scene::LevelDocument removed;
-    const auto                 draft_refs = scene::find_project_references(&project, mesh, &baseline, &removed, saved.path);
+    const std::array           removal_draft{scene::ProjectLevelDraft{saved.level.id, saved.level.name, saved.path, &removed}};
+    const auto                 draft_refs = scene::find_project_references(&project, mesh, &baseline, removal_draft);
     require(draft_refs.size() == 1 && draft_refs.front().owner == composition,
             "The active draft must replace its saved Level in project reference results.");
-    const auto active_refs = scene::find_project_references(&project, mesh, &baseline, &level, saved.path);
-    require(active_refs.size() == 2 && std::ranges::any_of(active_refs,
-                                                           [&](const auto& ref) {
-                                                               return ref.kind == scene::ProjectReferenceKind::Level &&
-                                                                      ref.owner == saved.level.id && ref.entity == entity_id &&
-                                                                      ref.name == "Closed placement";
-                                                           }),
-            "An open Level reference must identify its draft entity.");
+    const auto       other_level = assets::new_asset_id();
+    const std::array open_drafts{scene::ProjectLevelDraft{saved.level.id, "Edited", saved.path, &level},
+                                 scene::ProjectLevelDraft{other_level, "Unsaved", {}, &level}};
+    const auto       active_refs = scene::find_project_references(&project, material, &baseline, open_drafts);
+    for (auto const owner : {saved.level.id, other_level}) {
+        require(std::ranges::any_of(active_refs,
+                                    [&](const auto& ref) {
+                                        return ref.kind == scene::ProjectReferenceKind::Level && ref.owner == owner &&
+                                               ref.entity == entity_id && ref.entity_name == "Closed placement" &&
+                                               ref.property == "Material slot panel";
+                                    }),
+                "References must identify their owning draft when entity IDs overlap across Levels.");
+    }
     fs::rename(root / L"offline-bulk", root / L"Bulk");
 
     auto invalid_material = level;
@@ -270,7 +277,127 @@ void check_configurable_roots(const fs::path& base) {
     scene::NativeProject reopened(descriptor);
     require(reopened.asset_store().find(material) && reopened.asset_store().find(material)->path == root / L"Library/Secondary.tasset",
             "Metadata discovery must include the secondary authored root.");
+    auto const saved_assets = reopened.asset_store().load_catalog();
+    auto       drafts = saved_assets;
+    drafts.move(material, reopened.asset_store().asset_folder(root / L"Game/Art"));
+    auto revisions = scene::project_asset_revisions(reopened);
+    scene::write_project_changes(reopened, saved_assets, drafts, revisions);
+    require(reopened.asset_store().find(material)->path == root / L"Game/Art/Secondary.tasset",
+            "A staged asset move from the secondary root lost the selected primary root.");
+    auto copied = drafts;
+    copied.move(material, reopened.asset_store().asset_folder(root / L"Library/Art"));
+    auto const copy = copied.duplicate(material, "Secondary copy");
+    scene::write_project_changes(reopened, drafts, copied, revisions);
+    require(reopened.asset_store().find(material)->path == root / L"Library/Art/Secondary.tasset" &&
+                reopened.asset_store().find(copy)->path == root / L"Library/Art/Secondary copy.tasset",
+            "A staged move or duplicate lost its secondary root.");
     expect_failure([&] { scene::create_native_project(root / L"unsafe/X.tproject", "Unsafe", {{L"Bulk"}, {}}); }, "separate");
+}
+
+void check_level_file_operations(fs::path const& base) {
+    auto const root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
+    auto const descriptor = root / L"Study.tproject";
+    scene::create_native_project(descriptor, "Level organization", {{L"Content", L"Library"}, L"Maps"});
+    scene::NativeProject project(descriptor);
+    auto const           original = project.read_level(project.startup_level());
+    require(original.path == root / L"Maps/Main.tlevel", "The separate Levels mount was ignored.");
+
+    assets::AssetDatabase const catalog;
+    auto                        revisions = scene::project_asset_revisions(project);
+    auto const                  publish = [&](scene::PreparedLevelSave prepared) {
+        scene::write_project_changes(project, catalog, catalog, revisions, std::span(&prepared.write, 1U));
+        return prepared.take_snapshot();
+    };
+    auto const copy_path = root / L"Content/Example/Copy.tlevel";
+    auto const copy = publish(scene::prepare_level_duplicate(project, original, copy_path));
+    require(copy.level.id != original.level.id && copy.level.name == "Copy" &&
+                copy.level.document.objects.size() == original.level.document.objects.size() &&
+                project.read_level(original.path).contents == original.contents,
+            "Duplicating a Level must copy its authored graph and leave the source intact.");
+    expect_failure([&] { static_cast<void>(publish(scene::prepare_level_duplicate(project, original, copy_path))); }, "already exists");
+    expect_failure([&] { static_cast<void>(scene::prepare_level_duplicate(project, original, root / L"Sources/Hidden.tlevel")); },
+                   "content or Levels root");
+
+    auto const move_path = root / L"Library/Nested/Stage.tlevel";
+    auto const moved = publish(scene::prepare_level_relocation(project, original, move_path));
+    require(moved.level.id == original.level.id && moved.level.name == original.level.name &&
+                moved.level.revision == original.level.revision + 1 && project.startup_level() == move_path && !fs::exists(original.path),
+            "Moving a Level must preserve its displayed name, identity, and startup designation.");
+    auto const stale_target = root / L"Maps/Stale.tlevel";
+    expect_failure([&] { static_cast<void>(publish(scene::prepare_level_duplicate(project, original, stale_target))); },
+                   "changed since editing began");
+    expect_failure([&] { static_cast<void>(publish(scene::prepare_level_relocation(project, original, stale_target))); },
+                   "changed since editing began");
+    expect_failure([&] { scene::delete_project_level(project, original, copy.level.id); }, "changed since editing began");
+    require(!fs::exists(stale_target) && project.startup_level() == move_path && fs::exists(copy_path),
+            "A stale operation changed a Level or its project's startup selection.");
+
+    auto const rename_path = move_path.parent_path() / L"stage.tlevel";
+    auto const renamed = publish(scene::prepare_level_relocation(project, moved, rename_path, "Renamed Level"));
+    require(renamed.level.id == original.level.id && project.startup_level().filename() == L"stage.tlevel" &&
+                project.read_level(rename_path).level.name == "Renamed Level",
+            "A case-only file rename must keep the native ID and update the display name.");
+    expect_failure([&] { scene::delete_project_level(project, renamed); }, "Choose a replacement");
+    expect_failure([&] { scene::delete_project_level(project, renamed, assets::new_asset_id()); }, "Choose a saved Level");
+    scene::delete_project_level(project, renamed, copy.level.id);
+    scene::NativeProject reopened(descriptor);
+    require(project.startup_level() == copy_path && reopened.startup_level() == copy_path && !fs::exists(rename_path) &&
+                reopened.levels().size() == 1U,
+            "Startup Level replacement and deletion must publish together and reopen consistently.");
+}
+
+void check_content_folder_relocation(fs::path const& base) {
+    auto const root = fs::absolute(base / fs::path(assets::asset_id_string(assets::new_asset_id())));
+    auto const descriptor = root / L"Study.tproject";
+    scene::create_native_project(descriptor, "Folder organization", {{L"Content", L"Library"}, L"Maps"});
+    scene::NativeProject  project(descriptor);
+    auto const            source = root / L"Content/Group";
+    auto const            destination = root / L"Library/Relocated";
+    auto const            initial = project.read_level(project.startup_level());
+    assets::AssetDatabase catalog;
+    auto const            mesh = catalog.create(
+        "Mesh", assets::StaticMeshAsset{.primitives = {{.mesh = triangle(), .slot = 0}}, .slots = {{.name = "Surface", .id = "surface"}}});
+    auto prepared = scene::prepare_level_relocation(project, initial, source / L"Main.tlevel");
+    static_cast<void>(scene::place_mesh(prepared.level.document, mesh, "Shared mesh"));
+    prepared.write.contents = scene::encode_native_level(prepared.level);
+    assets::NativeAssetWrite const publish_mesh{*catalog.find(mesh), std::nullopt, source / L"Sub/Mesh.tasset"};
+    auto&                          store = project.asset_store();
+    store.write(std::span(&publish_mesh, 1), std::span(&prepared.write, 1));
+    auto const opened = prepared.take_snapshot();
+    std::array opened_levels{&opened};
+    write_text(source / L"Sub/notes.txt", "ordinary file");
+    static_cast<void>(fs::create_directory(root / L"Library"));
+    static_cast<void>(fs::create_directory(root / L"Library/Occupied"));
+
+    expect_failure([&] { project.relocate_content_folder(source, root / L"Library/Occupied"); }, "unused name");
+    expect_failure([&] { project.relocate_content_folder(source, source / L"Sub/Recurse"); }, "inside itself");
+    expect_failure([&] { project.relocate_content_folder(source, root / L"Maps/Undiscoverable"); }, "inside the project content roots");
+    expect_failure([&] { project.relocate_content_folder(root / L"Maps", root / L"Library/Not Maps"); }, "configured Levels root");
+    auto stale = opened;
+    stale.contents.push_back(' ');
+    std::array stale_levels{static_cast<scene::NativeLevelSnapshot const*>(&stale)};
+    expect_failure([&] { project.relocate_content_folder(source, destination, stale_levels); }, "changed on disk");
+    require(fs::exists(opened.path) && !fs::exists(destination), "A rejected folder relocation changed project files.");
+
+    auto const revision = store.load(mesh).revision;
+    project.relocate_content_folder(source, destination, opened_levels);
+    auto const current = project.read_level(project.startup_level());
+    require(!fs::exists(source) && current.path == destination / L"Main.tlevel" && current.contents == opened.contents &&
+                current.level.id == initial.level.id && store.find(mesh)->path == destination / L"Sub/Mesh.tasset" &&
+                store.load(mesh).revision == revision,
+            "Moving a mixed folder must preserve Level bytes, asset revisions and startup identity while rebasing registry paths.");
+    std::ifstream notes(destination / L"Sub/notes.txt");
+    std::string   first_line;
+    std::getline(notes, first_line);
+    require(first_line == "ordinary file", "Moving a mixed folder must also preserve its ordinary files.");
+    notes.close();
+
+    auto const case_only = destination.parent_path() / L"relocated";
+    project.relocate_content_folder(destination, case_only);
+    auto const reopened = scene::open_level(descriptor);
+    require(store.find(mesh)->path == case_only / L"Sub/Mesh.tasset" && project.startup_level() == case_only / L"Main.tlevel" &&
+                scene::evaluate_world(reopened.document, reopened.assets).sections.size() == 1,
+            "A case-only folder rename must still reopen using the same mesh and Level identity.");
 }
 
 } // namespace
@@ -281,6 +408,8 @@ int wmain(int argc, wchar_t** argv) {
             throw std::invalid_argument("Expected the test scratch directory.");
         check_project_slots(argv[1]);
         check_configurable_roots(argv[1]);
+        check_level_file_operations(argv[1]);
+        check_content_folder_relocation(argv[1]);
         run(argv[1]);
         return 0;
     } catch (const std::exception& error) {

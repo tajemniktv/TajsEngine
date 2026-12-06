@@ -62,7 +62,7 @@ void verify_temporal(renderer::Renderer& renderer) {
     require(document.sections.size() == 7 && document.local_lights.size() == 2,
             "Opening the Lab project must resolve the Cornell startup Level.");
     test::publish(renderer, document, false);
-    auto frame = renderer::frame_options(level.document.render_settings);
+    auto frame = renderer::frame_options(level.render_settings);
     frame.temporal_antialiasing = true;
     renderer.draw(document.camera, frame);
     require(renderer.temporal_pending(), "Enabling TAA should request history samples.");

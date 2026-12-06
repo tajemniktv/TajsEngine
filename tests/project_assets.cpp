@@ -182,8 +182,8 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     const auto    initial =
         assets::apply_native_import(database, assets::read_native_import(original, assets::AssetKind::StaticMesh, true),
                                     {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed});
-    const auto  blueprint = initial.asset;
-    const auto& record = *database.find(blueprint);
+    const auto  composition = initial.asset;
+    const auto& record = *database.find(composition);
     const auto  group = record.import_provenance->group;
     const auto  snapshot = record.source;
     const auto  fingerprint = record.import_provenance->fingerprint;
@@ -199,36 +199,36 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     std::filesystem::rename(fixture / "Original", fixture / "Original offline");
     NativeProject reopened(project_path);
     database = reopened.asset_store().load_catalog();
-    require(database.find(blueprint)->import_provenance->fingerprint == fingerprint &&
+    require(database.find(composition)->import_provenance->fingerprint == fingerprint &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1},
             "Saved source provenance and native image dimensions must round-trip.");
     const auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
-                                                    {.project_root = project_path.parent_path(), .existing = blueprint});
-    require(repeat.asset == blueprint && !repeat.replace_hierarchy,
+                                                    {.project_root = project_path.parent_path(), .existing = composition});
+    require(repeat.asset == composition && !repeat.replace_hierarchy,
             "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
 
-    auto edited = *database.find(blueprint)->get<assets::CompositionAsset>();
+    auto edited = *database.find(composition)->get<assets::CompositionAsset>();
     auto graph = decode_native_graph(edited.graph);
     graph.objects.front().name = "Designer root";
     edited.graph = encode_native_graph(graph);
-    database.replace(blueprint, edited);
+    database.replace(composition, edited);
     auto relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Composition, true),
-                                              {.project_root = project_path.parent_path(), .existing = blueprint, .relink = true});
-    require(relink.asset == blueprint && relink.replace_hierarchy && database.find(blueprint)->import_provenance->group == group &&
-                database.find(blueprint)->source != snapshot &&
+                                              {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
+    require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
+                database.find(composition)->source != snapshot &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&
-                database.find(blueprint)->get<assets::CompositionAsset>()->graph == edited.graph && database.find(removed_mesh) &&
+                database.find(composition)->get<assets::CompositionAsset>()->graph == edited.graph && database.find(removed_mesh) &&
                 std::ranges::any_of(relink.diagnostics,
                                     [](const auto& message) { return message.find("Source object missing") != std::string::npos; }) &&
                 std::ranges::any_of(relink.diagnostics,
                                     [](const auto& message) { return message.find("Index-only source match") != std::string::npos; }),
             "Relink must preserve identities, compatible authored edits, and missing or ambiguous assets.");
     assets::replace_imported_hierarchy(database, std::move(*relink.replace_hierarchy));
-    require(database.find(blueprint)->get<assets::CompositionAsset>()->graph != edited.graph,
-            "Explicit hierarchy replacement must publish the staged Blueprint.");
-    const auto updated_snapshot = database.find(blueprint)->source;
+    require(database.find(composition)->get<assets::CompositionAsset>()->graph != edited.graph,
+            "Explicit hierarchy replacement must publish the staged Composition.");
+    const auto updated_snapshot = database.find(composition)->source;
     assets::apply_native_import(database, assets::read_native_import(updated_snapshot, assets::AssetKind::Composition, true),
-                                {.project_root = project_path.parent_path(), .existing = blueprint, .allow_index_matches = true});
+                                {.project_root = project_path.parent_path(), .existing = composition, .allow_index_matches = true});
     require(database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{2, 1},
             "Opting into index-only matches must refresh the image and derive its new dimensions.");
 }

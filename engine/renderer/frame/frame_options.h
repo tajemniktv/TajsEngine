@@ -1,8 +1,11 @@
 #pragma once
 
-#include "engine/scene/document.h"
-
 #include <array>
+#include <cstddef>
+
+namespace tajs::scene {
+struct RenderSettings;
+}
 
 namespace tajs::renderer {
 enum class FrameDestination { Offscreen, Window };

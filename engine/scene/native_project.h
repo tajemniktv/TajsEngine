@@ -3,6 +3,8 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/scene/native_level.h"
 
+#include <span>
+
 namespace tajs::scene {
 inline constexpr auto native_levels_path = L"Content/Levels";
 
@@ -33,6 +35,7 @@ struct NativeLevelSnapshot {
 struct OpenedLevel {
     LevelDocument         document;
     assets::AssetDatabase assets;
+    RenderSettings        render_settings{};
 };
 
 bool is_native_project(std::filesystem::path const& path);
@@ -46,16 +49,22 @@ public:
     [[nodiscard]] NativeProjectDescriptor const& descriptor() const { return descriptor_; }
     [[nodiscard]] std::filesystem::path const& path() const { return path_; }
     [[nodiscard]] std::filesystem::path levels_directory() const;
+    [[nodiscard]] std::filesystem::path checked_content_path(std::filesystem::path const& path) const;
+    [[nodiscard]] std::filesystem::path checked_level_path(std::filesystem::path const& path) const;
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
     [[nodiscard]] assets::NativeAssetStore& asset_store() { return assets_; }
 
     [[nodiscard]] std::vector<NativeLevelEntry> levels() const;
     [[nodiscard]] std::filesystem::path startup_level() const;
-    [[nodiscard]] RenderSettings level_render_defaults() const;
+    [[nodiscard]] RenderSettings effective_render_settings() const;
     [[nodiscard]] assets::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
     // Installs the prepared snapshot after the project transaction has committed.
     void accept_settings_write(ProjectRenderSettings&& settings, std::string&& contents) noexcept;
+    [[nodiscard]] assets::NativeDocumentWrite startup_level_write(assets::AssetId replacement) const;
+    void accept_startup_level_write(assets::AssetId replacement, std::string&& contents) noexcept;
     [[nodiscard]] NativeLevelSnapshot read_level(std::filesystem::path const& source) const;
+    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
+                                 std::span<NativeLevelSnapshot const* const> opened_levels = {});
     assets::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,
                                             NativeLevelSnapshot const* expected = nullptr) const;
     void check_level_references(assets::AssetId asset, std::filesystem::path const& ignored_level = {}) const;
@@ -69,6 +78,7 @@ private:
 
     explicit NativeProject(OpenDescriptor opened);
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
+    [[nodiscard]] std::vector<std::filesystem::path> level_roots() const;
 
     std::filesystem::path    path_;
     assets::NativeAssetStore assets_;

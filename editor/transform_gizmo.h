@@ -47,7 +47,10 @@ std::optional<RotationDrag> begin_rotation_drag(TransformGizmo const& gizmo, sce
 std::optional<float> rotation_drag_angle(RotationDrag const& constraint, DirectX::XMFLOAT3 origin, scene::Camera const& camera,
                                          DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport);
 bool hit_gizmo_center(TransformGizmo const& gizmo, DirectX::XMFLOAT2 pixel);
+bool hit_scale_handle(TransformGizmo const& gizmo, DirectX::XMFLOAT2 pixel);
 void draw_transform_gizmo(TransformGizmo const& gizmo, DirectX::XMFLOAT2 viewport, TransformTool tool, std::optional<unsigned> active_axis,
                           std::vector<renderer::OverlayTriangle>& triangles);
 void draw_view_orientation(scene::Camera const& camera, DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
+void draw_component_guides(scene::LevelDocument const& document, scene::EntityId entity, scene::Camera const& view,
+                           DirectX::XMFLOAT2 viewport, std::vector<renderer::OverlayTriangle>& triangles);
 } // namespace tajs::editor

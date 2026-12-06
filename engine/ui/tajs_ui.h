@@ -62,6 +62,8 @@ enum class DrawType { Rectangle, Image, Text };
 
 enum class Font { Interface, Symbol };
 
+enum class TextOverflow { Clip, Ellipsis, Wrap };
+
 struct DrawCommand {
     DrawType     type;
     Rect         bounds;
@@ -75,6 +77,7 @@ struct DrawCommand {
     float        radius = 0;
     Color        stroke{.r = 0, .g = 0, .b = 0, .a = 0};
     Font         font = Font::Interface;
+    TextOverflow text_overflow = TextOverflow::Clip;
 };
 
 // Commands retain painter order. Backends can batch compatible adjacent items.
@@ -86,7 +89,8 @@ public:
     void rectangle(Rect bounds, Color color, float radius = 0, Color stroke = {.r = 0, .g = 0, .b = 0, .a = 0});
     void image(Rect bounds, TextureId texture, Rect uv = {.x = 0, .y = 0, .width = 1, .height = 1},
                Color color = {.r = 1, .g = 1, .b = 1, .a = 1}, float radius = 0);
-    void text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold = false, Font font = Font::Interface);
+    void text(Rect bounds, std::wstring_view text, float size, Color color, bool semibold = false, Font font = Font::Interface,
+              TextOverflow overflow = TextOverflow::Clip);
     [[nodiscard]] std::span<DrawCommand const> commands() const { return commands_; }
 
 private:
@@ -261,6 +265,15 @@ struct SemanticNode {
 // Installs standard pointer, keyboard, and semantic activation. The host
 // supplies the widget's label, placement, and painting.
 void bind_button(Widget& widget, std::function<void()> activate);
+
+// Extend a clickable widget with a thresholded drag. Keep the gesture state at
+// host scope so replacing the widget tree during the drag preserves capture.
+struct PointerDrag {
+    std::optional<Point> origin;
+    bool                 active = false;
+};
+
+void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop);
 
 // Route input and apply structural changes on the owning thread. Queue tree
 // replacement from callbacks for the next host update, after input dispatch.

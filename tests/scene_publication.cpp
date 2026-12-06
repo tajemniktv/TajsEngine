@@ -37,16 +37,10 @@ void check_roundtrip() {
         std::ranges::find_if(document.objects, [](const auto& entity) { return entity.components.static_mesh.has_value(); });
     scene::remove_entity(document, geometry->id);
     const auto unused = scene::allocate_entity_id(document);
-    document.render_settings.ao_radius = 1.7f;
-    document.render_settings.exposure_ev = 1.25f;
-    document.render_settings.screen_reflections = true;
-
-    document.render_overrides.set();
     auto restored = scene::decode_native_level(scene::encode_native_level({assets::new_asset_id(), "Roundtrip", 1, document})).document;
     require(std::ranges::equal(document.objects, restored.objects, {}, &scene::SceneObject::id, &scene::SceneObject::id),
             "Remaining entity IDs should survive reordering, deletion, and reopening.");
     require(scene::allocate_entity_id(restored) > unused, "Reopening should retain the next available entity ID.");
-    require(restored.render_settings == document.render_settings, "Authored render settings should round-trip.");
 }
 
 void run(const std::filesystem::path& assets, bool validate) {
@@ -54,9 +48,8 @@ void run(const std::filesystem::path& assets, bool validate) {
     constexpr unsigned height = 180;
     scene::Camera      camera;
     camera.position = {0, 0, -6};
-    auto document = scene::create_default_level(camera);
-    document.render_settings.ambient_occlusion = false;
-    document.render_settings.shadow_technique = static_cast<unsigned>(renderer::Technique::RayTraced);
+    auto                         document = scene::create_default_level(camera);
+    const renderer::FrameOptions frame{.technique = renderer::Technique::RayTraced, .ambient_occlusion = false};
 
     assets::AssetDatabase library;
     const auto            mesh = scene::ensure_primitive_asset(library, assets::PrimitiveKind::Box);
@@ -74,7 +67,6 @@ void run(const std::filesystem::path& assets, bool validate) {
     graphics::Device   device(nullptr, true, validate);
     renderer::Renderer renderer(device, assets);
     renderer.resize(width, height);
-    const auto frame = renderer::frame_options(document.render_settings);
     const auto initial = renderer.set_world(scene::evaluate_world(document, library), true);
     require(initial.meshes_in_use == 1 && initial.instance_bytes == 2 * sizeof(renderer::InstanceData) && initial.ray_tlas_rebuilt &&
                 initial.ray_blas_uploaded,
@@ -107,7 +99,7 @@ void run(const std::filesystem::path& assets, bool validate) {
             "A transform edit with ray shadows should refit instances and preserve the mesh BLAS.");
     require(half_changed(rougher, capture(), width, false), "Moving the box should change the viewport.");
 
-    scene::apply_property_edit(document, {left, "static_mesh.scale.y", "1.2"});
+    scene::apply_property_edit(document, {left, "transform.scale.y", "1.2"});
     const auto raster = renderer.set_world(scene::evaluate_world(document, library), false);
     require(raster.instance_bytes == sizeof(renderer::InstanceData) && !raster.ray_tlas_rebuilt,
             "A transform edit under raster shadows should defer ray BVH work.");

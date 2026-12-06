@@ -108,15 +108,6 @@ void check_scene_units(const std::filesystem::path& folder) {
     point.components.light->properties.intensity = 0.25f;
     point.components.light->properties.range = 0.003f;
     document.objects.push_back(point);
-    RenderSettings settings;
-    settings.exposure_ev = -17;
-    settings.ao_radius = 0.0001f;
-    settings.reflection_range = 0.001f;
-    settings.diffuse_probes = true;
-    settings.probe_spacing = 0.4f;
-    settings.probe_radius = 20;
-    settings.probe_strength = 1.5f;
-    set_level_render_settings(document, settings);
     check_projection(camera);
 
     auto kilometers = camera;
@@ -135,7 +126,6 @@ void check_scene_units(const std::filesystem::path& folder) {
     require(evaluated.local_lights.size() == 1 && evaluated.local_lights.front().properties.intensity == 0.25f &&
                 evaluated.local_lights.front().properties.range == 0.003f,
             "Local lights preserve candela and meter values.");
-    require(reopened.document.render_settings == document.render_settings, "Reopening preserves SI renderer settings.");
 
     for (const float scale : {0.001f, 1.0f, 1000.0f}) {
         check_import_framing(folder, scale);
@@ -160,10 +150,9 @@ void check_project_settings(const std::filesystem::path& folder) {
     write_project_changes(project, empty, empty, revisions, std::span(&write, 1));
     project.accept_settings_write(std::move(accepted), std::move(write.contents));
 
-    const auto inherited = project.read_level(level_path);
-    require(inherited.level.document.render_settings.ao_radius == 0.75f && inherited.level.document.render_overrides.none() &&
-                before.contents == inherited.contents,
-            "A quality profile updates an inherited value without rewriting the Level.");
+    const auto opened = open_level(level_path);
+    require(opened.render_settings.ao_radius == 0.75f && before.contents == project.read_level(level_path).contents,
+            "Opening a Level resolves the active quality profile without rewriting the Level.");
 
     auto stale_write = stale.settings_write({});
     require_rejection([&] { write_project_changes(stale, empty, empty, revisions, std::span(&stale_write, 1)); },
@@ -171,15 +160,10 @@ void check_project_settings(const std::filesystem::path& folder) {
     NativeProject reopened(path);
     require(reopened.descriptor().render_settings == settings, "The project settings survive reopening.");
 
-    auto draft = inherited.level.document;
-    require(edit_level_render_setting(draft, settings, "ao_radius_m", "75 cm") && draft.render_overrides.any(),
-            "Pinning an inherited value must author an override even when the effective value is unchanged.");
     edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "250 cm");
-    inherit_level_render_settings(draft, settings);
-    require(draft.render_settings.ao_radius == 0.75f, "A Level override wins over the changed profile.");
-    edit_level_render_setting(draft, settings, "ao_radius_m", std::nullopt);
-    require(draft.render_overrides.none() && draft.render_settings.ao_radius == 2.5f,
-            "Reset clears the Level override and reveals the current profile value.");
+    require(resolve_render_settings(settings).values.ao_radius == 2.5f, "An active profile overrides the project default.");
+    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", std::nullopt);
+    require(resolve_render_settings(settings).values.ao_radius == 1.25f, "Reset exposes the project default again.");
 }
 } // namespace
 

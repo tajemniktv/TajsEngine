@@ -1,44 +1,81 @@
 #pragma once
 
-#include "engine/platform/image.h"
 #include "engine/assets/asset_database.h"
+#include "engine/platform/image.h"
+#include "engine/scene/evaluated_world.h"
 #include "engine/ui/d3d12_compositor.h"
-#include "engine/ui/tajs_ui.h"
 
+#include <filesystem>
 #include <future>
+#include <memory>
 #include <optional>
 #include <unordered_map>
+#include <variant>
 #include <wrl/client.h>
+
+namespace tajs::renderer {
+class Renderer;
+}
 
 namespace tajs::editor {
 class Workspace;
+struct AssetPreviewStatus;
 
-// A small projection and thumbnail cache with independent scene, camera, and
-// lighting. The worker only produces display-space pixels.
 class AssetThumbnails {
 public:
-    bool poll();
-    [[nodiscard]] bool pending() const { return pending_.has_value(); }
+    explicit AssetThumbnails(std::filesystem::path assets);
+    ~AssetThumbnails();
+
+    void set_database(std::shared_ptr<assets::AssetDatabase const> database);
+    [[nodiscard]] AssetPreviewStatus status(assets::AssetId id) const;
+    // Finish worker requests and publish a preview scene between command lists.
+    bool prepare(graphics::Device& device, renderer::Renderer const& viewport);
+    [[nodiscard]] bool pending() const;
     void clear();
-    void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, assets::AssetDatabase const& database,
-                Workspace const& workspace, std::vector<ui::ImageBinding>& images);
+    void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, Workspace const& workspace,
+                std::vector<ui::ImageBinding>& images);
 
 private:
+    using Product = std::variant<platform::RgbaImage, scene::EvaluatedWorld>;
+    struct Request {
+        assets::AssetId id;
+        std::uint64_t   ticket;
+    };
     struct Entry {
+        std::vector<assets::AssetId>           dependencies;
         std::optional<platform::RgbaImage>     pixels;
         Microsoft::WRL::ComPtr<ID3D12Resource> texture;
+        std::string                            diagnostic;
+        std::uint64_t                          ticket = 0;
         std::uint64_t                          used = 0;
     };
-
     struct Pending {
-        ui::TextureId                                   id;
-        std::uint64_t                                   epoch;
-        std::future<std::optional<platform::RgbaImage>> result;
+        Request              request;
+        std::future<Product> result;
+    };
+    struct Prepared {
+        Request               request;
+        scene::EvaluatedWorld world;
+    };
+    struct Draw {
+        Request       request;
+        scene::Camera camera;
     };
 
-    std::unordered_map<ui::TextureId, Entry> entries_;
-    std::optional<Pending>                   pending_;
-    std::uint64_t                            frame_ = 0;
-    std::uint64_t                            epoch_ = 0;
+    [[nodiscard]] Entry* find(Request request);
+    void fail(Request request, std::string diagnostic);
+    void start(assets::AssetId id);
+    void render(graphics::Device& device, ID3D12GraphicsCommandList& list);
+
+    std::filesystem::path                                           assets_;
+    std::shared_ptr<assets::AssetDatabase const>                    database_;
+    std::unique_ptr<renderer::Renderer>                             renderer_;
+    std::unordered_map<assets::AssetId, Entry, assets::AssetIdHash> entries_;
+    std::optional<Pending>                                          pending_;
+    std::optional<Prepared>                                         prepared_;
+    std::optional<Draw>                                             draw_;
+    std::uint64_t                                                   frame_ = 0;
+    std::uint64_t                                                   next_ticket_ = 1;
+    bool                                                            changed_ = false;
 };
 } // namespace tajs::editor

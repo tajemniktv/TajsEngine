@@ -1,4 +1,5 @@
 #include "engine/platform/window.h"
+#include <shellapi.h>
 #include "engine/core/log.h"
 #include "engine/platform/message_timer.h"
 #include "engine/platform/window_appearance.h"
@@ -14,6 +15,7 @@
 #include <cstddef>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <system_error>
 #include <utility>
 
@@ -70,7 +72,7 @@ POINT raw_mouse_position(RAWMOUSE const& mouse) {
 }
 }
 
-Window::Window(HMENU menu) {
+Window::Window(HMENU menu, HWND const owner) : tool_window_(owner != nullptr) {
     auto const      instance = GetModuleHandleW(nullptr);
     WNDCLASSW const window_class{.style = static_cast<UINT>(CS_DBLCLKS),
                                  .lpfnWndProc = procedure,
@@ -84,18 +86,20 @@ Window::Window(HMENU menu) {
                                  .lpszClassName = class_name};
     if (RegisterClassW(&window_class) == 0U) {
         auto const error = GetLastError();
-        destroy_menu(menu);
-        throw std::system_error(static_cast<int>(error), std::system_category(), "Could not register the viewer window");
+        if (error != ERROR_CLASS_ALREADY_EXISTS) {
+            destroy_menu(menu);
+            throw std::system_error(static_cast<int>(error), std::system_category(), "Could not register the viewer window");
+        }
     }
     constexpr DWORD style = WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN;
-    RECT            desired{.left = 0, .top = 0, .right = 1440, .bottom = 840};
+    RECT            desired{.left = 0, .top = 0, .right = tool_window_ ? 970 : 1440, .bottom = tool_window_ ? 700 : 840};
     if (AdjustWindowRect(&desired, style, menu != nullptr ? TRUE : FALSE) == FALSE) {
         auto const error = GetLastError();
         destroy_menu(menu);
         throw std::system_error(static_cast<int>(error), std::system_category(), "Could not size the viewer window");
     }
-    window_ = CreateWindowExW(0U, class_name, L"TajsEngine", style, CW_USEDEFAULT, CW_USEDEFAULT, desired.right - desired.left,
-                              desired.bottom - desired.top, nullptr, menu, instance, this);
+    window_ = CreateWindowExW(tool_window_ ? WS_EX_TOOLWINDOW : 0U, class_name, L"TajsEngine", style, CW_USEDEFAULT, CW_USEDEFAULT,
+                              desired.right - desired.left, desired.bottom - desired.top, owner, menu, instance, this);
     if (window_ == nullptr) {
         auto const error = GetLastError();
         destroy_menu(menu);
@@ -196,15 +200,22 @@ bool Window::poll() const {
         if (message.message == WM_QUIT) {
             return false;
         }
+        auto const* target = this;
         if (auto const root = message.hwnd != nullptr ? GetAncestor(message.hwnd, GA_ROOT) : nullptr;
             root != nullptr && root != window_ && GetWindow(root, GW_OWNER) == window_) {
-            if (IsDialogMessageW(root, &message) != FALSE) {
-                continue;
+            wchar_t name[32]{};
+            if (GetClassNameW(root, name, static_cast<int>(std::size(name))) > 0 && std::wstring_view(name) == class_name) {
+                target = reinterpret_cast<Window const*>(GetWindowLongPtrW(root, GWLP_USERDATA));
+            } else {
+                target = nullptr;
+                if (IsDialogMessageW(root, &message) != FALSE) {
+                    continue;
+                }
             }
-        } else {
-            if (shortcuts_ != nullptr && !ime_composing_ && TranslateAcceleratorW(window_, shortcuts_, &message) != 0) {
-                continue;
-            }
+        }
+        if (target && target->shortcuts_ && !target->ime_composing_ &&
+            TranslateAcceleratorW(target->window_, target->shortcuts_, &message) != 0) {
+            continue;
         }
         static_cast<void>(TranslateMessage(&message));
         static_cast<void>(DispatchMessageW(&message));
@@ -267,6 +278,18 @@ std::filesystem::path Window::select_environment() const { return file_dialog(fa
 
 std::filesystem::path Window::select_capture(std::wstring const& filename) const {
     return file_dialog(true, capture_filter, L"png", filename);
+}
+
+void Window::open_document(std::filesystem::path const& path) const {
+    auto const result = ShellExecuteW(window_, L"open", path.c_str(), nullptr, nullptr, SW_SHOWNORMAL);
+    if (reinterpret_cast<INT_PTR>(result) <= 32) {
+        throw std::runtime_error("Windows could not open the selected document.");
+    }
+}
+
+void Window::set_file_drop_handler(FileDrop handler) {
+    file_drop_ = std::move(handler);
+    DragAcceptFiles(window_, file_drop_ ? TRUE : FALSE);
 }
 
 std::filesystem::path Window::file_dialog(bool const save, wchar_t const* filter, wchar_t const* extension,
@@ -354,6 +377,30 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
         return *result;
     }
     switch (message) {
+        case WM_DROPFILES: {
+            auto const drop = reinterpret_cast<HDROP>(wparam);
+            struct ReleaseDrop {
+                HDROP handle;
+                ~ReleaseDrop() { DragFinish(handle); }
+            } release{drop};
+            POINT position{};
+            if (!file_drop_ || !DragQueryPoint(drop, &position)) {
+                return 0;
+            }
+            auto const                         count = DragQueryFileW(drop, 0xFFFFFFFFU, nullptr, 0U);
+            std::vector<std::filesystem::path> paths;
+            paths.reserve(count);
+            for (UINT i = 0U; i < count; ++i) {
+                auto const   length = DragQueryFileW(drop, i, nullptr, 0);
+                std::wstring path(static_cast<std::size_t>(length) + 1ULL, L'\0');
+                if (length && DragQueryFileW(drop, i, path.data(), length + 1U) == length) {
+                    path.resize(length);
+                    paths.emplace_back(std::move(path));
+                }
+            }
+            file_drop_(position, std::move(paths));
+            return 0;
+        }
         case WM_ACTIVATE:
             if (LOWORD(wparam) == WA_INACTIVE) {
                 cancel_pointer_interaction();
@@ -377,7 +424,9 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
             }
             return 0;
         case WM_DESTROY:
-            PostQuitMessage(0);
+            if (!tool_window_) {
+                PostQuitMessage(0);
+            }
             return 0;
         case WM_NCDESTROY: {
             auto const handle = std::exchange(window_, nullptr);
@@ -441,6 +490,11 @@ void Window::begin_mouse_look(POINT const position) {
     }
     looking_ = true;
     mouse_ = position;
+    POINT cursor{};
+    if (GetCursorPos(&cursor)) {
+        look_cursor_position_ = cursor;
+    }
+    static_cast<void>(SetCursor(nullptr));
     // Injected mouse input can move the system cursor without supplying raw motion.
     if (!hardware_mouse) {
         return;
@@ -451,11 +505,31 @@ void Window::begin_mouse_look(POINT const position) {
     raw_mouse_registered_ = RegisterRawInputDevices(&device, 1U, device_size) != FALSE;
     if (!raw_mouse_registered_) {
         log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
+    } else {
+        RECT  previous{};
+        POINT begin{.x = scene_region_.left, .y = scene_region_.top};
+        POINT end{.x = scene_region_.right, .y = scene_region_.bottom};
+        if (GetClipCursor(&previous) && ClientToScreen(window_, &begin) && ClientToScreen(window_, &end)) {
+            RECT bounds{.left = std::max(begin.x, previous.left),
+                        .top = std::max(begin.y, previous.top),
+                        .right = std::min(end.x, previous.right),
+                        .bottom = std::min(end.y, previous.bottom)};
+            if (!IsRectEmpty(&bounds) && ClipCursor(&bounds)) {
+                look_previous_clip_ = previous;
+            }
+        }
     }
 }
 
 void Window::end_mouse_look() {
     looking_ = false;
+    if (auto const clip = std::exchange(look_previous_clip_, std::nullopt)) {
+        static_cast<void>(ClipCursor(&*clip));
+    }
+    if (auto const position = std::exchange(look_cursor_position_, std::nullopt); position && GetForegroundWindow() == window_) {
+        static_cast<void>(SetCursorPos(position->x, position->y));
+    }
+    static_cast<void>(SetCursor(LoadCursorW(nullptr, IDC_ARROW)));
     absolute_mouse_.reset();
     if (std::exchange(raw_mouse_registered_, false)) {
         constexpr RAWINPUTDEVICE device{
@@ -613,6 +687,12 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         }
     };
     switch (message) {
+        case WM_SETCURSOR:
+            if (looking_) {
+                static_cast<void>(SetCursor(nullptr));
+                return TRUE;
+            }
+            return std::nullopt;
         case WM_KEYDOWN:
             if (wparam == VK_PROCESSKEY ||
                 (ime_composing_ && (wparam == VK_RETURN || wparam == VK_ESCAPE || wparam == VK_TAB || wparam == VK_LEFT ||

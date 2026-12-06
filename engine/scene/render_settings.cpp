@@ -12,7 +12,7 @@ namespace {
 using Group = RenderSettingGroup;
 using Settings = RenderSettings;
 
-constexpr auto authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile | core::SettingScope::Level;
+constexpr auto authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile;
 
 RenderSettingDefinition field(std::string_view const key, std::string_view const label, std::string_view const description, Group group,
                               bool Settings::* member, bool const session_override = false) {
@@ -53,7 +53,7 @@ std::array<RenderSettingDefinition, render_setting_count> const schema{{
     field("reference_samples", "Sample limit", "Maximum samples per pixel in Path Reference.", Group::Reference,
           &Settings::reference_samples, {}, 1.0L, static_cast<long double>(Settings::max_reference_samples), true),
     field("reference_bounces", "Maximum bounces", "Maximum scattering bounces in Path Reference.", Group::Reference,
-          &Settings::reference_bounces, {}, 1.0L, static_cast<long double>(Settings::max_reference_bounces)),
+          &Settings::reference_bounces, {}, 1.0L, static_cast<long double>(Settings::max_reference_bounces), true),
     field("ray_ambient_occlusion", "Ray-traced AO", "Uses ray tracing for ambient occlusion when enabled and available.", Group::Indirect,
           &Settings::ray_ambient_occlusion),
     field("hybrid_reflections", "Ray-traced reflection fallback", "Traces reflections that miss the screen-space data.", Group::Indirect,
@@ -101,7 +101,7 @@ bool RenderSettingsLayer::operator==(RenderSettingsLayer const& other) const {
 }
 
 std::string_view render_setting_scope_name(RenderSettingScope scope) {
-    constexpr std::array names{"engine_default", "project", "quality_profile", "level"};
+    constexpr std::array names{"engine_default", "project", "quality_profile"};
     return names.at(static_cast<std::size_t>(scope));
 }
 
@@ -118,13 +118,12 @@ RenderSettings apply_render_settings_layer(RenderSettings base, RenderSettingsLa
     return base;
 }
 
-EffectiveRenderSettings resolve_render_settings(ProjectRenderSettings const& project, RenderSettingsLayer const& level) {
+EffectiveRenderSettings resolve_render_settings(ProjectRenderSettings const& project) {
     EffectiveRenderSettings result;
     resolve_layer(result, project.defaults, RenderSettingScope::Project);
     if (!project.selected_profile.empty()) {
         resolve_layer(result, project.profiles.at(project.selected_profile), RenderSettingScope::QualityProfile);
     }
-    resolve_layer(result, level, RenderSettingScope::Level);
     return result;
 }
 
@@ -177,19 +176,4 @@ bool edit_render_setting(RenderSettingsLayer& layer, std::string_view key, std::
         setting->member);
 }
 
-bool edit_level_render_setting(LevelDocument& document, ProjectRenderSettings const& project, std::string_view const key,
-                               std::optional<std::string_view> value) {
-    RenderSettingsLayer layer{.values = document.render_settings, .fields = document.render_overrides};
-    if (!edit_render_setting(layer, key, value)) {
-        return false;
-    }
-    document.render_settings = resolve_render_settings(project, layer).values;
-    document.render_overrides = layer.fields;
-    return true;
-}
-
-void inherit_level_render_settings(LevelDocument& document, ProjectRenderSettings const& project) {
-    document.render_settings =
-        resolve_render_settings(project, {.values = document.render_settings, .fields = document.render_overrides}).values;
-}
 } // namespace tajs::scene

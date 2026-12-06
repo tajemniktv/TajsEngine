@@ -69,11 +69,12 @@ struct Workspace::State {
     struct MenuItem {
         std::string           id;
         std::wstring          label;
-        std::function<void()> choose;
+        std::function<void()> choose{};
         bool                  enabled = true;
         std::wstring_view     keywords{};
         std::wstring_view     tooltip{};
         unsigned              shortcut = 0;
+        std::vector<MenuItem> children{};
     };
 
     struct Edit : ui::TextEdit {
@@ -103,8 +104,9 @@ struct Workspace::State {
         std::function<void(scene::ProjectRenderSettings&&)> apply;
         std::string                                         layer{};
         std::wstring                                        profile_name{};
+        std::wstring                                        search{};
         float                                               scroll_y = 0;
-        unsigned                                            group = 0;
+        std::optional<std::size_t>                          group{};
     };
 
     struct Modal {
@@ -139,8 +141,6 @@ struct Workspace::State {
 
     enum class AssetFilter { All, Meshes, Materials, Textures, Compositions, Levels };
 
-    enum class Category { Lighting, Indirect, Display, Geometry, Reference, Camera };
-
     enum class Splitter { LeftDock, RightDock, Drawer };
 
     enum LogLevel { All, Debug, Info, Warning, Error };
@@ -167,10 +167,12 @@ struct Workspace::State {
     static void surface(ui::DrawList& out, Box b, Color color, bool outline = false);
     static void draw_icon(ui::DrawList& out, Box b, Icon icon, Color color = text, float size = 16);
     void style_button(Item& item, Icon icon, bool active = false, bool icon_only = false, bool quiet = false, bool dropdown = false);
-    static void caption(ui::DrawList& out, Box b, std::wstring_view value, Color color = text, bool heading = false);
+    static void caption(ui::DrawList& out, Box b, std::wstring_view value, Color color = text, bool heading = false,
+                        ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
     static std::string key(std::string_view group, std::size_t id);
     static Item& region(Item& parent, std::string id, ui::Role role, Box b, std::wstring name = {}, Color color = panel);
-    static Item& label(Item& parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false);
+    static Item& label(Item& parent, std::string id, Box b, std::wstring value, Color color = text, bool heading = false,
+                       ui::TextOverflow overflow = ui::TextOverflow::Ellipsis);
     Item& button(Item& parent, std::string id, Box b, std::wstring title, std::function<void()> activate, bool enabled = true,
                  bool active = false, ui::Role role = ui::Role::Button, std::wstring value = {});
     Item& command(Item& parent, Box b, std::wstring title, Action action, bool enabled = true, bool active = false);
@@ -180,6 +182,9 @@ struct Workspace::State {
     Item& scroll(Item& parent, std::string id, Box b, std::wstring title, float& offset, float content_height);
     void scrollbar(Item& parent, std::string id, Box b, float& offset, float content_height);
     void splitter(Item& parent, Box b, Splitter kind);
+    void dock_drag(Item& item, DockPanel panel);
+    [[nodiscard]] std::optional<DockSide> dock_target(DockPanel panel, ui::Point position) const;
+    [[nodiscard]] Box dock_target_rect(DockSide side) const;
 
     void send(Event event, bool scoped = false);
     void send_asset(AssetEvent event);
@@ -187,8 +192,10 @@ struct Workspace::State {
     void request(bool layout = true);
     void arrange_workspace();
     void apply_layout(WorkspacePreferences value, bool persist = true);
-    void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false);
+    void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false, bool viewport_owner = false);
     void close_menu();
+    void select_menu_item(MenuItem item);
+    void back_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_cache_preferences(Item& dialog, float width);
@@ -202,12 +209,21 @@ struct Workspace::State {
     void build_chrome(Item& root);
     void build_outliner(Item& root, Box b);
     void build_details(Item& root, Box b);
-    void build_settings(Item& root, Box b);
     void build_content(Item& root, Box b);
     void build_native_assets(Item& root, Box b);
+    void build_content_entries(Item& dock, Box bounds, Box view, bool grid);
+    struct AssetDropTarget {
+        std::string                            widget;
+        std::function<bool(assets::AssetKind)> accepts;
+        std::function<void(assets::AssetId)>   assign;
+    };
+    [[nodiscard]] bool try_asset_drop(assets::AssetId asset, ui::Point point);
     void build_asset_inspector(Item& root, Box b);
-    static float entity_components_height(scene::SceneObject const& object);
-    void build_entity_components(Item& parent, Box area, scene::SceneObject const& selected_object);
+    void build_asset_inspector(Item& root, Box b, assets::AssetId asset, bool document);
+    void build_asset_document_tabs(Item& root, Box b);
+    void build_asset_document(Item& root, Box b, assets::AssetId asset, bool detached);
+    void build_reference_results(Item& root);
+    void build_add_component(Item& parent, Box area, scene::SceneObject const& selected_object);
     void build_mesh_slots(Item& parent, Box area, scene::SceneObject const& selected_object);
     void inspect_asset(assets::AssetId id);
     void open_asset_actions(assets::AssetRecord const& record, Box at);
@@ -215,6 +231,8 @@ struct Workspace::State {
     void open_asset_choices(std::string popup_id, std::string_view anchor, std::function<bool(assets::AssetRecord const&)> const& filter,
                             std::function<void(assets::AssetId)> const& choose, std::vector<MenuItem> extra = {});
     [[nodiscard]] ui::TextureId asset_thumbnail(assets::AssetId id) const;
+    [[nodiscard]] AssetPreviewStatus asset_preview(assets::AssetId id) const;
+    void paint_asset_preview(ui::DrawList& out, Box bounds, assets::AssetId asset, Icon icon, float icon_size) const;
     void build_log(Item& root, Box b);
     void build_diagnostics(Item& root, Box b);
     void refresh_outliner();
@@ -239,16 +257,17 @@ struct Workspace::State {
     float                                                         width = 0, height = 0;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
     bool                                                          focus_viewport = false, diagnostics_visible = false;
+    ui::PointerDrag                                               docking_drag;
+    ui::PointerDrag                                               hierarchy_drag;
+    scene::EntityId                                               hierarchy_target = 0;
+    std::optional<DockSide>                                       dock_preview;
     bool                                                          pin_log = true;
     bool                                                          expand_objects = true;
     OutlinerFilter                                                outliner_filter = OutlinerFilter::All;
     AssetFilter                                                   native_asset_filter = AssetFilter::All;
-    bool                                                          show_asset_references = false;
-    std::array<bool, 3>                                           asset_material_sections{true, false, true};
     std::optional<bool>                                           asset_grid;
     Panel                                                         page = Panel::Inspector;
-    Category                                                      category = Category::Lighting;
-    std::array<bool, 6>                                           sections{true, false, true, true, false, true};
+    std::array<bool, 7>                                           sections{true, true, true, true, true, false, false};
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
     void set_transform_fields(scene::SceneObject const& value);
     std::optional<scene::SceneObject>  object;
@@ -258,14 +277,11 @@ struct Workspace::State {
     bool                               dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
     bool                               meters = false, assets_busy = false;
     bool                               project_open = false;
-    scene::EffectiveRenderSettings     authored_render;
     std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
     platform::SystemLoad               system_load;
     renderer::FrameOptions             frame;
     renderer::PassTimings              timings;
     std::wstring                       provider;
-    scene::Environment                 environment;
-    scene::Camera                      authored_camera;
     scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
     std::vector<std::filesystem::path> project_scenes;
     std::vector<std::filesystem::path> dirty_scenes;
@@ -273,16 +289,43 @@ struct Workspace::State {
     std::vector<std::filesystem::path> closed_scene_tabs;
     assets::AssetDatabase              native_assets;
     assets::AssetId                    active_asset{};
-    std::weak_ptr<assets::ImageAsset const>                                 image_metadata_source;
-    std::wstring                                                            image_dimensions;
-    unsigned                                                                image_width = 0, image_height = 0;
-    std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash> asset_thumbnails;
-    ui::TextureId                                                           next_asset_thumbnail = 1ULL << 61;
-    std::optional<std::vector<scene::ProjectReference>>                     project_references;
-    std::vector<OutlinerRow>                                                outliner;
-    std::vector<scene::NativeLevelEntry>                                    project_levels;
-    std::vector<std::size_t>                                                visible_objects, visible_logs;
-    float                                  outliner_y = 0, details_y = 0, assets_y = 0, asset_details_y = 0, log_y = 0, menu_y = 0;
+    struct AssetInspectorView {
+        float                                     y = 0.0F;
+        std::array<bool, 3>                       sections{true, false, true};
+        std::weak_ptr<assets::ImageAsset const>   image_source;
+        std::wstring                              image_dimensions;
+        unsigned                                  image_width = 0, image_height = 0;
+        std::weak_ptr<assets::AssetPayload const> composition_source;
+        std::optional<scene::LevelDocument>       composition_graph;
+        scene::EntityId                           selected_composition_entity = 0;
+    };
+    std::unordered_map<assets::AssetId, AssetInspectorView, assets::AssetIdHash> asset_views;
+    std::vector<assets::AssetId>                                                 asset_documents;
+    assets::AssetId                                                              active_asset_document{}, asset_tool{};
+    std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash>      asset_thumbnails;
+    std::unordered_map<ui::TextureId, assets::AssetId>                           thumbnail_assets;
+    std::function<AssetPreviewStatus(assets::AssetId)>                           preview_lookup;
+    ui::TextureId                                                                next_asset_thumbnail = 1ULL << 61;
+    std::optional<std::vector<scene::ProjectReference>>                          project_references;
+    assets::AssetId                                                              reference_asset{};
+    float                                                                        reference_results_y = 0.F;
+    std::vector<OutlinerRow>                                                     outliner;
+    std::vector<scene::NativeLevelEntry>                                         project_levels;
+    std::vector<std::filesystem::path>                                           content_mounts;
+    std::vector<ContentAssetPath>                                                content_paths;
+    std::filesystem::path                                                        content_folder;
+    std::filesystem::path                                                        content_scanned_folder;
+    bool                                                                         content_scanned_recursively = false;
+    std::vector<std::pair<std::filesystem::path, DWORD>>                         content_disk_entries;
+    std::vector<std::filesystem::path>                                           content_selection;
+    assets::AssetId                                                              startup_level{};
+    float                                                                        thumbnail_width = 132.0F;
+    bool                                                                         content_sort_descending = false;
+    ui::PointerDrag                                                              content_drag;
+    std::filesystem::path                                                        content_drop;
+    std::vector<AssetDropTarget>                                                 asset_drop_targets;
+    std::vector<std::size_t>                                                     visible_objects, visible_logs;
+    float                                  outliner_y = 0, details_y = 0, assets_y = 0, log_y = 0, menu_y = 0;
     std::wstring                           outliner_search, asset_search, log_search, menu_search, log_subsystem;
     std::vector<core::LogRecord>           logs;
     std::uint64_t                          log_sequence = 0;
@@ -293,7 +336,11 @@ struct Workspace::State {
     std::optional<SliderEdit>              slide;
     std::optional<scene::MaterialProperty> reset_property;
     std::string                            menu_id;
+    std::vector<std::vector<MenuItem>>     menu_ancestors;
     std::string                            pending_focus;
+    std::string                            menu_invoker;
+    bool                                   menu_viewport_owner = false;
+    bool                                   pending_viewport_focus = false;
     Box                                    menu_anchor{};
     bool                                   search_menu = false;
     std::vector<MenuItem>                  menu;

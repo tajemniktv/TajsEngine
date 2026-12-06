@@ -1,5 +1,6 @@
 #include "engine/scene/document.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstddef>
 #include <format>
@@ -267,6 +268,24 @@ void set_world_position(LevelDocument& document, EntityId const entity, XMFLOAT3
     object.position = next;
 }
 
+void set_world_view(LevelDocument& document, EntityId const entity, Camera const& view) {
+    SceneTransforms const transforms(document);
+    auto const            row = entity_index(transforms, entity);
+    auto&                 object = document.objects[row];
+    auto const            current = transforms.world(row);
+    auto next = without_position(current) * XMMatrixTranspose(forward_rotation(current.r[2])) * forward_rotation(view.forward());
+    next.r[3] = XMVectorSetW(XMLoadFloat3(&view.position), 1.0F);
+    auto const local = next * XMMatrixInverse(nullptr, parent_world(transforms, object.parent));
+    auto const previous = local_transform(object);
+    store_local_transform(object, local);
+    try {
+        static_cast<void>(SceneTransforms(document));
+    } catch (...) {
+        store_local_transform(object, previous);
+        throw;
+    }
+}
+
 TransformValues local_transform_values(SceneObject const& object) {
     auto const local = XMLoadFloat4x4(&object.local_basis);
     auto const rotation = orientation(local);
@@ -340,12 +359,17 @@ void scale_entity(LevelDocument& document, EntityId const entity, XMFLOAT3 facto
 
 XMMATRIX transform_orientation(FXMMATRIX affine) { return orientation(affine); }
 
-XMMATRIX geometry_transform(StaticMeshComponent const& component, FXMMATRIX node_world) {
-    return XMLoadFloat4x4(&component.basis) * XMMatrixScalingFromVector(XMLoadFloat3(&component.scale)) * node_world;
-}
-
-XMMATRIX geometry_transform(SceneObject const& object, FXMMATRIX node_world) {
-    return object.components.static_mesh ? geometry_transform(*object.components.static_mesh, node_world) : node_world;
+XMMATRIX forward_rotation(FXMVECTOR forward) {
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&direction, forward);
+    auto const extent = std::max({std::abs(direction.x), std::abs(direction.y), std::abs(direction.z)});
+    if (!std::isfinite(direction.x) || !std::isfinite(direction.y) || !std::isfinite(direction.z) || extent == 0.0F) {
+        throw std::invalid_argument("The entity's forward direction must be finite and nonzero.");
+    }
+    auto const z = XMVector3Normalize(forward / extent);
+    auto const up = std::abs(XMVectorGetY(z)) > 0.999F ? XMVectorSet(0.0F, 0.0F, 1.0F, 0.0F) : XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F);
+    auto const x = XMVector3Normalize(XMVector3Cross(up, z));
+    return {x, XMVector3Cross(z, x), z, XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F)};
 }
 
 namespace {

@@ -504,7 +504,8 @@ void DrawList::image(Rect bounds, TextureId texture, Rect uv, Color color, float
     }
 }
 
-void DrawList::text(Rect bounds, std::wstring_view const text, float const size, Color color, bool const semibold, Font font) {
+void DrawList::text(Rect bounds, std::wstring_view const text, float const size, Color color, bool const semibold, Font font,
+                    TextOverflow overflow) {
     if (!text.empty() && std::isfinite(size) && size > 0.0F && visible(bounds, color)) {
         commands_.push_back({.type = DrawType::Text,
                              .bounds = bounds,
@@ -513,7 +514,8 @@ void DrawList::text(Rect bounds, std::wstring_view const text, float const size,
                              .text = std::wstring(text),
                              .font_size = size,
                              .semibold = semibold,
-                             .font = font});
+                             .font = font,
+                             .text_overflow = overflow});
     }
 }
 
@@ -816,6 +818,46 @@ void bind_button(Widget& widget, std::function<void()> activate) {
         }
         activate();
         return true;
+    };
+}
+
+void bind_drag(Widget& widget, PointerDrag& state, std::function<void(std::optional<Point>)> hover, std::function<void(Point)> drop) {
+    widget.on_input = [&state, hover = std::move(hover), drop = std::move(drop),
+                       click = std::move(widget.on_input)](Widget& self, InputEvent const& event) {
+        constexpr float drag_threshold = 5.0F;
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+            if (click) {
+                auto const reply = click(self, event);
+                if (reply == InputReply::Handled || reply == InputReply::Release) {
+                    return reply;
+                }
+            }
+            state = {.origin = event.position};
+            return InputReply::Capture;
+        }
+        if (state.origin && self.captured) {
+            if (event.type == InputType::PointerMove) {
+                auto const dx = event.position.x - state.origin->x;
+                auto const dy = event.position.y - state.origin->y;
+                state.active = state.active || dx * dx + dy * dy >= drag_threshold * drag_threshold;
+                if (state.active) {
+                    hover(event.position);
+                    return InputReply::Handled;
+                }
+            }
+            if (event.type == InputType::PointerCancel || (event.type == InputType::PointerUp && event.button == PointerButton::Left)) {
+                bool const was_drag = state.active;
+                state = {};
+                if (was_drag) {
+                    hover(std::nullopt);
+                    if (event.type == InputType::PointerUp) {
+                        drop(event.position);
+                    }
+                    return InputReply::Release;
+                }
+            }
+        }
+        return click ? click(self, event) : InputReply::Ignored;
     };
 }
 

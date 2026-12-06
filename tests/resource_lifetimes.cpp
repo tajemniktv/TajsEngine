@@ -156,7 +156,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
 
     const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
     const auto cornell = scene::evaluate_world(level.document, level.assets);
-    frame = renderer::frame_options(level.document.render_settings);
+    frame = renderer::frame_options(level.render_settings);
     frame.output = renderer::Output::PathReference;
     test::publish(viewer, cornell, true);
     viewer.resize(96, 64);
@@ -220,6 +220,25 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
         device.submit(false, false);
         require(viewer.capture() == expected_preview, "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
     }
+
+    const auto                   textured = scene::open_level(test::lab_level("NativeTextured.tlevel"));
+    const auto                   textured_world = scene::evaluate_world(textured.document, textured.assets);
+    const renderer::FrameOptions preview_frame{.ambient_occlusion = false, .gpu_frustum_culling = false};
+    viewer.resize(96, 64);
+    const auto resident = viewer.set_world(textured_world, false);
+    require(resident.mesh_uploads > 0 && resident.texture_uploads > 0, "The preview fixture requires a resident mesh and texture.");
+    viewer.draw(textured_world.camera, preview_frame);
+    const auto expected_asset_preview = viewer.capture();
+
+    renderer::Renderer asset_view(device, assets_dir);
+    asset_view.resize(96, 64);
+    const auto shared = asset_view.set_world(textured_world, false, &viewer);
+    require(shared.meshes_in_use == resident.meshes_in_use && shared.mesh_uploads == 0 && shared.texture_uploads == 0,
+            "An independent view must reuse matching immutable mesh and texture resources on the same device.");
+    static_cast<void>(viewer.set_world({}, false));
+    asset_view.draw(textured_world.camera, preview_frame);
+    require(asset_view.capture() == expected_asset_preview,
+            "Closing the source world must preserve pixels and resource lifetimes in the preview view.");
 }
 } // namespace
 

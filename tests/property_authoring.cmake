@@ -14,9 +14,14 @@ endfunction()
 execute_process(COMMAND "${ENGINE}" --list-properties
     COMMAND_ERROR_IS_FATAL ANY OUTPUT_VARIABLE properties)
 check_output("${properties}" "transform.position.x\tnumber\tm\tfalse")
+check_output("${properties}" "transform.scale.x\tnumber\t-\tfalse")
+check_output("${properties}" "transform.rotation.z\tnumber\tdegrees\tfalse")
 check_output("${properties}" "static_mesh.collision_enabled\tboolean\t-\ttrue")
-check_output("${properties}" "static_mesh.scale.x\tnumber\t-\tfalse")
+check_output("${properties}" "camera.fov\tnumber\tdegrees\tfalse")
 check_output("${properties}" "light.range\tnumber\tm\tfalse")
+if(properties MATCHES "static_mesh\\.scale|light\\.direction")
+    message(FATAL_ERROR "Component-local pose properties should not be listed.")
+endif()
 
 execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Property authoring"
     COMMAND_ERROR_IS_FATAL ANY)
@@ -26,6 +31,9 @@ string(JSON camera GET "${document}" settings active_camera)
 execute_process(COMMAND "${ENGINE}" --open "${level}"
     --set-property "${camera}" name "A new name"
     --set-property "${camera}" transform.position.x "125 cm"
+    --set-property "${camera}" transform.scale.x "2"
+    --set-property "${camera}" transform.rotation.z "90"
+    --set-property "${camera}" camera.fov "41"
     --save-level "${edited}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${edited}" document)
 string(JSON entity_count LENGTH "${document}" graph entities)
@@ -41,8 +49,13 @@ if(NOT DEFINED entity_index)
 endif()
 string(JSON name GET "${document}" graph entities ${entity_index} name)
 string(JSON x GET "${document}" graph entities ${entity_index} position 0)
+string(JSON rotated_x_axis_y GET "${document}" graph entities ${entity_index} basis 0 1)
+string(JSON fov GET "${document}" graph entities ${entity_index} components camera vertical_fov_degrees)
 if(NOT name STREQUAL "A new name" OR NOT x EQUAL 1.25)
     message(FATAL_ERROR "Expected the saved name and position in meters.")
+endif()
+if(NOT rotated_x_axis_y GREATER 1.999 OR NOT rotated_x_axis_y LESS 2.001 OR NOT fov EQUAL 41)
+    message(FATAL_ERROR "Expected scale and rotation in the same entity basis and FOV in the Camera component.")
 endif()
 
 file(SHA256 "${edited}" before)

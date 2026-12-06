@@ -189,6 +189,8 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
     constexpr std::array syntax{
         Syntax{.name = "snapshot", .operation = Operation::Snapshot, .min_fields = 1ULL, .max_fields = 2ULL},
         Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
+        Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
+        Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
@@ -280,6 +282,34 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             report("perform", command, state,
                    std::format(R"(,"id":{},"action":{},"value":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
                                json_quote(argument)));
+            break;
+        }
+        case Operation::Click:
+        case Operation::Drag: {
+            auto const nodes = tree.semantics();
+            auto const center = [&](std::string const& id) {
+                auto const node = std::ranges::find(nodes, id, &ui::SemanticNode::id);
+                if (node == nodes.end() || !node->enabled || node->bounds.empty()) {
+                    fail(command.line, std::format("Widget {} has no enabled pointer target.", json_quote(id)));
+                }
+                return ui::Point{node->bounds.x + node->bounds.width * .5F, node->bounds.y + node->bounds.height * .5F};
+            };
+            bool const drag = command.operation == Operation::Drag;
+            bool const right = !drag && fields.size() == 3ULL && fields[2ULL] == "right";
+            if (!drag && fields.size() == 3ULL && !right && fields[2ULL] != "left") {
+                fail(command.line, "Click accepts left or right.");
+            }
+            auto const start = center(fields[1ULL]);
+            auto const finish = drag ? center(fields[2ULL]) : start;
+            auto const button = right ? ui::PointerButton::Right : ui::PointerButton::Left;
+            if (!tree.dispatch({.type = ui::InputType::PointerDown, .position = start, .button = button})) {
+                fail(command.line, "The pointer target did not accept a press.");
+            }
+            if (drag && !tree.dispatch({.type = ui::InputType::PointerMove, .position = finish})) {
+                fail(command.line, "The pointer source did not accept a drag.");
+            }
+            static_cast<void>(tree.dispatch({.type = ui::InputType::PointerUp, .position = finish, .button = button}));
+            report(drag ? "drag" : "click", command, state);
             break;
         }
         case Operation::Assert:

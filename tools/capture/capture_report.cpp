@@ -102,7 +102,7 @@ void write_frame(std::ostream& out, const FrameReport& report) {
     const auto  technique = plan.requested.technique;
     const auto  samples = report.samples_per_pixel;
     out << std::format("        {{\"output\": {}, \"technique\": {},\n"
-                       "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {},\n"
+                       "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
                        "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
                        "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
                        "                       \"reflections\": {}, \"diffuse\": {}}},\n"
@@ -110,9 +110,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                        json_path(outputs[static_cast<unsigned>(output)].file_stem),
                        output == Output::PathReference ? "null" : json_path(techniques[static_cast<unsigned>(technique)].file_stem),
                        samples ? std::to_string(plan.requested.reference_samples) : "null", samples ? std::to_string(*samples) : "null",
-                       json_path(report.display), json_path(report.linear), json_provider(plan.output_producer),
-                       json_provider(plan.visibility), json_provider(plan.occlusion), json_provider(plan.reflections),
-                       json_provider(plan.diffuse));
+                       samples ? std::to_string(plan.effective.reference_bounces) : "null", json_path(report.display),
+                       json_path(report.linear), json_provider(plan.output_producer), json_provider(plan.visibility),
+                       json_provider(plan.occlusion), json_provider(plan.reflections), json_provider(plan.diffuse));
     for (unsigned index = 0; index < names.size(); ++index) {
         const auto  stage = static_cast<Stage>(index);
         const auto& pass = plan.pass(stage);

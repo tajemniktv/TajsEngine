@@ -36,6 +36,7 @@ constexpr std::array viewport_bindings{
     ViewportShortcut{.action = MoveTool, .key = 'G', .label = L"G"},
     ViewportShortcut{.action = RotateTool, .key = 'R', .label = L"R"},
     ViewportShortcut{.action = ScaleTool, .key = 'T', .label = L"T"},
+    ViewportShortcut{.action = CombinedTool, .key = 'U', .label = L"U"},
     ViewportShortcut{.action = ToggleTransformSnap, .key = 'X', .label = L"X"},
     ViewportShortcut{.action = FrameSelection, .key = 'F', .label = L"F"},
     ViewportShortcut{.action = DeleteObject, .key = VK_DELETE, .label = L"Delete"},

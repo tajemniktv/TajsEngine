@@ -5,32 +5,11 @@
   "name": "fixture",
   "revision": 2,
   "settings": {
-    "render": {
-      "shadow_technique": 0,
-      "ambient_occlusion": true,
-      "screen_reflections": false,
-      "exposure_ev": 0.0,
-      "ao_radius_m": 1.149999976158142,
-      "ao_intensity": 2.4000000953674316,
-      "reflection_range_m": 28.0,
-      "reflection_strength": 0.3499999940395355,
-      "shadow_filter_scale": 1.0,
-      "gpu_frustum_culling": true,
-      "reference_samples": 32,
-      "reference_bounces": 3,
-      "ray_ambient_occlusion": false,
-      "hybrid_reflections": false,
-      "temporal_antialiasing": false,
-      "diffuse_probes": false,
-      "probe_spacing_m": 1.25,
-      "probe_radius_m": 12.0,
-      "probe_strength": 1.0
-    },
     "active_camera": 6,
     "active_sun": 7
   },
   "graph": {
-    "schema_version": 1,
+    "schema_version": 2,
     "next_entity_id": 8,
     "entities": [
       {
@@ -41,14 +20,26 @@
           -0.11999999731779099,
           0.0
         ],
+        "basis": [
+          [
+            12.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.23999999463558197,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            11.0
+          ]
+        ],
         "components": {
           "static_mesh": {
             "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
-            "scale": [
-              12.0,
-              0.23999999463558197,
-              11.0
-            ],
             "materials": {
               "surface": "f3cf744c-2a3c-4510-aa93-ac3265f7188c"
             }
@@ -63,14 +54,26 @@
           0.75,
           0.20000000298023224
         ],
+        "basis": [
+          [
+            1.399999976158142,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            1.5,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.399999976158142
+          ]
+        ],
         "components": {
           "static_mesh": {
             "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
-            "scale": [
-              1.399999976158142,
-              1.5,
-              1.399999976158142
-            ],
             "materials": {
               "surface": "063d1dde-bd58-4660-bcce-20e5bfaa923f"
             }
@@ -85,14 +88,26 @@
           0.3499999940395355,
           -0.44999998807907104
         ],
+        "basis": [
+          [
+            1.0,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.699999988079071,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            1.0
+          ]
+        ],
         "components": {
           "static_mesh": {
             "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
-            "scale": [
-              1.0,
-              0.699999988079071,
-              1.0
-            ],
             "materials": {
               "surface": "8a3e8c7e-318f-4bfe-8e16-d51cd75a51b7"
             }
@@ -107,14 +122,26 @@
           0.15000000596046448,
           2.5
         ],
+        "basis": [
+          [
+            3.700000047683716,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            0.30000001192092896,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.6000000238418579
+          ]
+        ],
         "components": {
           "static_mesh": {
             "mesh": "b32a3f32-6dae-4581-bbf7-384c0cf13ddb",
-            "scale": [
-              3.700000047683716,
-              0.30000001192092896,
-              0.6000000238418579
-            ],
             "materials": {
               "surface": "99ec4fb4-bd1d-4738-a8d7-7f72184c844b"
             }
@@ -129,14 +156,26 @@
           0.0,
           1.25
         ],
+        "basis": [
+          [
+            0.23999999463558197,
+            0.0,
+            0.0
+          ],
+          [
+            0.0,
+            2.1500000953674316,
+            0.0
+          ],
+          [
+            0.0,
+            0.0,
+            0.23999999463558197
+          ]
+        ],
         "components": {
           "static_mesh": {
             "mesh": "63eb071f-0243-44d0-84e2-a2703848759f",
-            "scale": [
-              0.23999999463558197,
-              2.1500000953674316,
-              0.23999999463558197
-            ],
             "materials": {
               "surface": "6ebb8fda-83c4-4f13-a58c-2160667dc2f7"
             }
@@ -151,15 +190,25 @@
           4.0,
           -7.199999809265137
         ],
+        "basis": [
+          [
+            0.794951319694519,
+            0.0,
+            0.6066733002662659
+          ],
+          [
+            -0.20328229665756226,
+            0.9421907663345337,
+            0.26636993885040283
+          ],
+          [
+            -0.571601927280426,
+            -0.33507704734802246,
+            0.7489957213401794
+          ]
+        ],
         "components": {
           "camera": {
-            "position": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "yaw_radians": -0.6518691182136536,
-            "pitch_radians": -0.34168699383735657,
             "near_m": 0.05000000074505806,
             "far_m": 250.0,
             "vertical_fov_degrees": 56.25
@@ -174,6 +223,23 @@
           0.0,
           0.0
         ],
+        "basis": [
+          [
+            0.5547001957893372,
+            0.0,
+            -0.8320503234863281
+          ],
+          [
+            0.5599055886268616,
+            0.7397127151489258,
+            0.3732703626155853
+          ],
+          [
+            0.6154781579971313,
+            -0.6729227304458618,
+            0.4103187620639801
+          ]
+        ],
         "components": {
           "light": {
             "kind": "directional",
@@ -184,11 +250,6 @@
             ],
             "intensity": 2.3996739387512207,
             "range_m": 12.0,
-            "direction": [
-              0.75,
-              -0.8199999928474426,
-              0.5
-            ],
             "inner_degrees": 18.0,
             "outer_degrees": 32.0,
             "shadows": true

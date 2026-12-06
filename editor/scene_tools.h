@@ -26,7 +26,8 @@ struct ViewportScene {
 ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden);
 
 scene::EntityId pick_object(scene::EvaluatedWorld const& world, scene::Camera const& camera, float x, float y, float width, float height);
-scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::EntityId entity, DirectX::FXMMATRIX transform);
+scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::LevelDocument const& document,
+                            scene::SceneTransforms const& transforms, std::size_t entity);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
                                                       DirectX::XMFLOAT3 point, DirectX::XMFLOAT3 normal);
 std::wstring wide(std::string_view text);

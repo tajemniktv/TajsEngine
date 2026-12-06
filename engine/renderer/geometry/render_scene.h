@@ -21,7 +21,7 @@ class RenderScene {
 public:
     RenderScene(graphics::Device& graphics, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                 unsigned material_capacity);
-    ScenePublication publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows);
+    ScenePublication publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows, RenderScene const* shared_resources);
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);

@@ -72,30 +72,29 @@ void verify_publication() {
 
     tajs::assets::AssetDatabase assets;
     auto&                       box = add(document, {2, 1, -1}, group_id);
-    box.components.static_mesh = StaticMeshComponent{
-        .mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box),
-        .scale = {1, 2, 4},
-    };
-    const auto box_id = box.id;
+    const auto                  box_id = box.id;
+    auto&                       geometry = add(document, {}, box_id);
+    const auto                  geometry_id = geometry.id;
+    geometry.components.static_mesh = StaticMeshComponent{.mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box)};
+    set_basis(geometry, XMMatrixScaling(1, 2, 4));
     auto&      spot = add(document, {0, 1, 0}, box_id);
     const auto spotlight_id = spot.id;
     spot.components.light = LightComponent{.kind = LightKind::Spot};
-    spot.components.light->properties.direction = {0, 0, 1};
     spot.components.light->properties.range = 8.25f;
     std::swap(document.objects.front(), document.objects.back());
 
     const SceneTransforms transforms(document);
-    require(transforms.index(spotlight_id) == 0 && transforms.index(group_id) == 2,
+    require(transforms.index(spotlight_id) == 0 && transforms.index(group_id) == 3,
             "Unordered scene rows must resolve to their stable entities.");
     near(transforms.position(1), {6, 23, 26}, "The child must inherit the parent's scaled rotation in world space.");
     const auto published = evaluate_world(document, assets);
-    require(published.sections.size() == 1 && published.sections.front().id == box_id,
+    require(published.sections.size() == 1 && published.sections.front().id == geometry_id,
             "Only drawable geometry should enter scene instances.");
     near(published.bounds.min, {-2, 20, 25}, "The published minimum must bound transformed primitive geometry.");
     near(published.bounds.max, {14, 26, 27}, "The published maximum must bound transformed primitive geometry.");
     const auto lights = build_lights(published);
     require(lights.size() == 2, "The group contributes no analytic lights.");
-    near(lights.back().position, {6, 26, 26}, "Lights inherit the parent transform, excluding mesh dimensions.");
+    near(lights.back().position, {6, 26, 26}, "Lights inherit the parent transform independently of sibling mesh dimensions.");
     near(lights.back().direction, {1, 0, 0}, "Spot directions use the inherited world rotation.");
     require(lights.back().range == 8.25f, "Hierarchy scaling must preserve the authored photometric range.");
 
@@ -128,6 +127,34 @@ void verify_publication() {
     reparent(document, spotlight_id, 0);
     require(document.objects.front().parent == 0, "Root is a valid reparent destination.");
     near_matrix(SceneTransforms(document).world(0), removed.world(0), "Detaching must preserve the world transform.");
+}
+
+void verify_camera_pose() {
+    auto       document = create_default_level();
+    auto&      parent = add(document, {10, 20, 30});
+    auto const parent_id = parent.id;
+    set_basis(parent, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
+    auto&      camera = add(document, {1, 2, 3}, parent_id);
+    auto const camera_id = camera.id;
+    camera.components.camera = CameraComponent{.vertical_fov_degrees = 43.0F};
+
+    auto view = evaluate_entity_camera(document, camera_id);
+    near(view.position, {22, 26, 28}, "Camera position uses its entity hierarchy.");
+    XMFLOAT3 forward{};
+    XMStoreFloat3(&forward, view.forward());
+    near(forward, {1, 0, 0}, "Camera forward uses its entity's +Z axis.");
+    require(document.active_camera != camera_id && std::abs(view.vertical_fov_degrees - 43.0F) < 0.001F,
+            "Evaluating a Camera does not make it active or change its authored optics.");
+
+    Camera const viewport{.position = {4, 2, 7}, .yaw = -XM_PIDIV2, .vertical_fov_degrees = 67.0F};
+    set_world_view(document, camera_id, viewport);
+    document.active_camera = camera_id;
+    auto const reopened = decode_native_level(encode_native_level({tajs::assets::new_asset_id(), "Camera", 1, document}));
+    view = evaluate_scene_camera(reopened.document);
+    near(view.position, {4, 2, 7}, "Aligning a parented Camera authors its entity's world position.");
+    XMStoreFloat3(&forward, view.forward());
+    near(forward, {-1, 0, 0}, "Aligning a parented Camera authors its entity's world direction.");
+    require(std::abs(view.vertical_fov_degrees - 43.0F) < 0.001F, "Aligning a Camera does not copy the viewport lens.");
 }
 
 void verify_level_io() {
@@ -243,6 +270,7 @@ int main() {
     try {
         verify_primitive_reuse();
         verify_publication();
+        verify_camera_pose();
         verify_level_io();
         verify_transform_authoring();
         verify_depth();

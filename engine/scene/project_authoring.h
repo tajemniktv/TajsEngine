@@ -15,6 +15,8 @@ struct ProjectReference {
     std::string           name;
     std::filesystem::path path;
     EntityId              entity = 0;
+    std::string           entity_name{};
+    std::string           property{};
 };
 
 struct ProjectLevelDraft {
@@ -24,13 +26,11 @@ struct ProjectLevelDraft {
     LevelDocument const*  document;
 };
 
-// Closed Levels produce one result per document. An open draft replaces its saved
-// Level and produces an entry per entity. A supplied catalog is the current asset draft.
+// An open draft replaces its saved Level. Level results identify each authored field and entity.
+// A supplied catalog is the current asset draft. Asset owners come from indexed metadata.
 std::vector<ProjectReference> find_project_references(NativeProject const* project, assets::AssetId target,
                                                       assets::AssetDatabase const*       draft_assets = nullptr,
-                                                      LevelDocument const*               draft_level = nullptr,
-                                                      std::filesystem::path const&       draft_level_path = {},
-                                                      std::span<ProjectLevelDraft const> other_drafts = {});
+                                                      std::span<ProjectLevelDraft const> drafts = {});
 
 using ProjectAssetRevisions = std::unordered_map<assets::AssetId, std::uint64_t, assets::AssetIdHash>;
 
@@ -46,6 +46,13 @@ struct PreparedLevelSave {
 
 PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
                                      NativeLevelSnapshot const* opened);
+
+// Relocation preserves the Level identity and advances its revision. A path-only move keeps the name.
+PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeLevelSnapshot const& source,
+                                           std::filesystem::path const& destination, std::optional<std::string> name = {});
+PreparedLevelSave prepare_level_duplicate(NativeProject const& project, NativeLevelSnapshot const& source,
+                                          std::filesystem::path const& destination, std::optional<std::string> name = {});
+void delete_project_level(NativeProject& project, NativeLevelSnapshot const& source, assets::AssetId new_startup = {});
 
 // An in-place save advances the revision and retains identity. A new path creates a new Level.
 NativeLevelSnapshot save_project_level(NativeProject& project, std::filesystem::path const& destination, LevelDocument document,

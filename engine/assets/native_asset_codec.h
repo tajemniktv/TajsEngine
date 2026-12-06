@@ -14,7 +14,6 @@ struct NativeAssetMetadata {
     std::filesystem::path                 source;
     std::string                           source_key;
     std::vector<AssetId>                  dependencies;
-    std::optional<CompositionRole>        composition_role;
     std::vector<std::string>              mesh_slots;
     std::vector<scene::MeshSlotReference> slot_references;
     std::optional<ImportProvenance>       import_provenance;

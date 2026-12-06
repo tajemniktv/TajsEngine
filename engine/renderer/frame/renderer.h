@@ -28,7 +28,8 @@ public:
     Renderer(graphics::Device& graphics, std::filesystem::path const& assets);
     ~Renderer();
 
-    SceneUploadStats set_world(scene::EvaluatedWorld world, bool ray_queries);
+    // Independent views can reuse immutable resources published on the same device.
+    SceneUploadStats set_world(scene::EvaluatedWorld world, bool ray_queries, Renderer const* shared_resources = nullptr);
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.

@@ -1,23 +1,15 @@
 #include "engine/scene/authoring_history.h"
-#include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <limits>
 #include <stdexcept>
 #include <utility>
+#include <vector>
 
 namespace tajs::scene {
 namespace {
 LevelDraft take_level(AuthoringSnapshot& snapshot) {
     return {.document = std::move(snapshot.document), .selection = snapshot.selection, .revision = snapshot.revision};
-}
-
-void apply_inherited_settings(AuthoringSnapshot& snapshot) {
-    if (snapshot.project_settings) {
-        inherit_level_render_settings(snapshot.document, *snapshot.project_settings);
-    } else {
-        inherit_level_render_settings(snapshot.document, {});
-    }
 }
 } // namespace
 
@@ -48,7 +40,6 @@ void AuthoringHistory::visit(AuthoringSnapshot& current, AuthoringSnapshot next,
     }
     next.database = current.database;
     next.project_settings = current.project_settings;
-    apply_inherited_settings(next);
     auto const [parked, inserted] = parked_.try_emplace(current.level);
     if (!inserted) {
         throw std::logic_error("The active Level is already parked.");
@@ -69,6 +60,41 @@ void AuthoringHistory::visit(AuthoringSnapshot& current, AuthoringSnapshot next,
 LevelDraft const* AuthoringHistory::parked_level(assets::AssetId const level) const {
     auto const found = parked_.find(level);
     return found == parked_.end() ? nullptr : &found->second;
+}
+
+void AuthoringHistory::forget_parked_level(assets::AssetId level) {
+    if (parked_.erase(level) == 0ULL) {
+        return;
+    }
+    auto const affected = [level](Entry const& entry) { return entry.snapshot.level == level; };
+    std::erase_if(undo_, affected);
+    std::erase_if(redo_, affected);
+}
+
+void AuthoringHistory::remap_asset_catalogs(AuthoringSnapshot& current, AssetCatalog& saved,
+                                            std::function<AssetCatalog(AssetCatalog const&)> const& remap,
+                                            std::function<void()> const&                            publish) {
+    std::unordered_map<assets::AssetDatabase const*, AssetCatalog> remapped;
+    std::vector<std::pair<AssetCatalog*, AssetCatalog>>            updates;
+    auto const                                                     stage = [&](AssetCatalog& catalog) {
+        if (catalog) {
+            auto const found = remapped.find(catalog.get());
+            auto const next = found == remapped.end() ? remapped.emplace(catalog.get(), remap(catalog)).first : found;
+            updates.emplace_back(&catalog, next->second);
+        }
+    };
+    stage(current.database);
+    stage(saved);
+    for (auto& entry : undo_) {
+        stage(entry.snapshot.database);
+    }
+    for (auto& entry : redo_) {
+        stage(entry.snapshot.database);
+    }
+    publish();
+    for (auto& [catalog, replacement] : updates) {
+        *catalog = std::move(replacement);
+    }
 }
 
 void AuthoringHistory::commit(AuthoringSnapshot& current, AuthoringSnapshot next, bool const level_changed, Prepare const& prepare) {
@@ -113,7 +139,6 @@ bool AuthoringHistory::restore(AuthoringSnapshot& current, HistoryDirection cons
         next_entity_id = other->document.next_entity_id;
     }
     staged.document.next_entity_id = std::max(next_entity_id, staged.document.next_entity_id);
-    apply_inherited_settings(staged);
     static_cast<void>(to.emplace_back());
     bool parked_current = false;
     try {

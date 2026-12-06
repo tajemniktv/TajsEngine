@@ -247,13 +247,16 @@ Options parse_options(int argc, wchar_t** argv) {
             capture.screen_reflections = true;
         } else if (flag == L"--linear") {
             capture.linear_capture = true;
-        } else if (flag == L"--path-samples" || flag == L"--size" || flag == L"--output" || flag == L"--technique") {
+        } else if (flag == L"--path-samples" || flag == L"--path-bounces" || flag == L"--size" || flag == L"--output" ||
+                   flag == L"--technique") {
             if (++index == argc) {
                 throw std::runtime_error("Expected a value after a capture option.");
             }
             std::wstring_view const value(argv[index]);
             if (flag == L"--path-samples") {
                 capture.path_samples = positive_number(value, tajs::scene::RenderSettings::max_reference_samples, "Path sample count");
+            } else if (flag == L"--path-bounces") {
+                capture.path_bounces = positive_number(value, tajs::scene::RenderSettings::max_reference_bounces, "Path bounce count");
             } else if (flag == L"--size") {
                 auto const separator = value.find(L'x');
                 if (separator == std::wstring_view::npos) {
@@ -310,12 +313,17 @@ void write_property_list(std::ostream& out) {
     for (auto const key : local_rotation_properties) {
         out << key << "\tnumber\tdegrees\tfalse\n";
     }
-    for (auto const& group : {local_scale_properties, mesh_scale_properties, light_color_properties, light_direction_properties}) {
+    for (auto const& group : {local_scale_properties, light_color_properties}) {
         for (auto const key : group) {
             out << key << "\tnumber\t-\tfalse\n";
         }
     }
-    out << "light.intensity\tnumber\tcd or lx\tfalse\n"
+    out << "camera.near\tnumber\tm\tfalse\n"
+           "camera.far\tnumber\tm\tfalse\n"
+           "camera.fov\tnumber\tdegrees\tfalse\n"
+           "environment.strength\tnumber\tcd/m2\tfalse\n"
+           "environment.yaw\tnumber\tdegrees\tfalse\n"
+           "light.intensity\tnumber\tcd or lx\tfalse\n"
            "light.range\tnumber\tm\tfalse\n"
            "light.inner_angle\tnumber\tdegrees\tfalse\n"
            "light.outer_angle\tnumber\tdegrees\tfalse\n"
@@ -351,10 +359,10 @@ void write_render_settings_list(std::filesystem::path const& source) {
         throw std::runtime_error("List render settings with --open FILE.tproject or FILE.tlevel in a project.");
     }
     scene::NativeProject const project(*descriptor_path);
-    auto const                 opened = project.read_level(scene::is_native_project(source) ? project.startup_level() : source);
-    auto const&                document = opened.level.document;
-    auto const  settings = scene::resolve_render_settings(project.descriptor().render_settings,
-                                                          {.values = document.render_settings, .fields = document.render_overrides});
+    if (scene::is_native_level(source)) {
+        static_cast<void>(project.read_level(source));
+    }
+    auto const  settings = scene::resolve_render_settings(project.descriptor().render_settings);
     auto const& schema = scene::render_setting_schema();
     std::cout << "setting\teffective_value\tscope\n" << std::boolalpha;
     for (std::size_t index = 0; index < schema.size(); ++index) {
@@ -368,7 +376,7 @@ void apply_edits(Options const& options) {
     namespace scene = tajs::scene;
     auto const& input = options.capture.input;
     auto const& output = options.save_level;
-    if (input.empty() || output.empty() || (options.edits.empty() && options.render_edits.empty())) {
+    if (input.empty() || output.empty() || options.edits.empty()) {
         throw std::runtime_error("Level authoring requires --open, at least one edit, and --save-level.");
     }
     if (!scene::is_native_project(input) && !scene::is_native_level(input)) {
@@ -384,10 +392,6 @@ void apply_edits(Options const& options) {
     auto const           references = scene::scene_asset_references(level.document);
     auto const           database = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
     scene::apply_property_edits(level.document, options.edits);
-    for (auto const& edit : options.render_edits) {
-        scene::edit_level_render_setting(level.document, project.descriptor().render_settings, edit.property,
-                                         edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
-    }
     static_cast<void>(scene::evaluate_world(level.document, database));
     auto revisions = scene::project_asset_revisions(project);
     scene::save_project_level(project, output, std::move(level.document), &opened, database, database, revisions);
@@ -479,7 +483,8 @@ void author_native_assets(Options const& options) {
             if (options.replace_imported_hierarchy) {
                 assets::replace_imported_hierarchy(database, std::move(*imported.replace_hierarchy));
             } else {
-                imported.diagnostics.emplace_back("Kept the existing Blueprint hierarchy. Use --replace-imported-hierarchy to replace it.");
+                imported.diagnostics.emplace_back(
+                    "Kept the existing composition hierarchy. Use --replace-imported-hierarchy to replace it.");
             }
         }
     }
@@ -509,11 +514,15 @@ void author_native_assets(Options const& options) {
                                   revisions);
     }
     if (options.find_references) {
-        std::cout << "kind\tid\tname\tpath\n";
+        std::cout << "kind\tid\tname\tpath\tentity_id\tentity\tproperty\n";
         for (auto const& reference : scene::find_project_references(&project, *options.find_references)) {
             auto const kind = reference.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
             std::cout << kind << '\t' << assets::asset_id_string(reference.owner) << '\t' << reference.name << '\t'
-                      << tajs::editor::utf8(reference.path.generic_wstring()) << '\n';
+                      << tajs::editor::utf8(reference.path.generic_wstring()) << '\t';
+            if (reference.entity) {
+                std::cout << reference.entity;
+            }
+            std::cout << '\t' << reference.entity_name << '\t' << reference.property << '\n';
         }
     }
     if (!options.list_assets) {
@@ -522,10 +531,7 @@ void author_native_assets(Options const& options) {
     std::cout << "id\tkind\tname\trevision\tdependencies\n";
     for (auto const& entry : store.entries()) {
         auto const& metadata = entry.metadata;
-        auto const  label = metadata.composition_role
-                                ? (*metadata.composition_role == assets::CompositionRole::Scene ? "Scene" : "Blueprint")
-                                : assets::asset_kind_name(metadata.kind);
-        write_asset_row(metadata.id, label, metadata.name, metadata.revision, metadata.dependencies);
+        write_asset_row(metadata.id, assets::asset_kind_name(metadata.kind), metadata.name, metadata.revision, metadata.dependencies);
     }
 }
 } // namespace
@@ -539,7 +545,7 @@ int wmain(int const argc, wchar_t** argv) {
         auto const& capture = options.capture;
         if (options.help) {
             std::cout
-                << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
+                << "TajsEngine [--open FILE] [--capture-dir DIRECTORY] [--capture-report FILE] [--all-levels] [--warp] [--validate] [--no-ao] [--no-gpu-culling] [--reflections] [--timings] [--linear] [--path-samples COUNT [--path-bounces COUNT]] [--size WIDTHxHEIGHT] [--technique NAME] [--output NAME]\n";
             std::cout
                 << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
             std::cout << "TajsEngine --list-properties\n";
@@ -555,7 +561,6 @@ int wmain(int const argc, wchar_t** argv) {
                 << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches]\n";
             std::cout << "TajsEngine --project FILE.tproject --find-references ASSET_ID\n";
             std::cout << "TajsEngine --project FILE.tproject --set-render-setting KEY VALUE [--reset-render-setting KEY]\n";
-            std::cout << "TajsEngine --open FILE.tlevel --set-render-setting KEY VALUE --save-level FILE.tlevel\n";
             std::cout << "TajsEngine --project FILE.tproject --place-asset ID [--open FILE.tlevel] --save-level FILE.tlevel\n";
             std::cout << "TajsEngine --ui-script FILE [--open FILE] [--warp] [--validate]\n";
             std::cout << "Open a .tproject or .tlevel. Import glTF/GLB as project assets. Save levels inside Content/Levels.\n";
@@ -586,8 +591,8 @@ int wmain(int const argc, wchar_t** argv) {
         logging_attempted = true;
         assets::initialize_derived_data_preferences();
         bool const has_capture_options = capture.all_levels || !capture.report_path.empty() || capture.linear_capture ||
-                                         capture.path_samples != 0 || capture.technique || capture.output || capture.width != 1280 ||
-                                         capture.height != 720;
+                                         capture.path_samples != 0 || capture.path_bounces || capture.technique || capture.output ||
+                                         capture.width != 1280 || capture.height != 720;
         bool const rendering = has_capture_options || !capture.capture_directory.empty() || !capture.gpu_frustum_culling ||
                                !capture.ambient_occlusion || capture.screen_reflections || capture.timings || capture.warp ||
                                capture.validation;
@@ -622,6 +627,9 @@ int wmain(int const argc, wchar_t** argv) {
             apply_project_render_edits(options);
             return 0;
         }
+        if (!options.render_edits.empty()) {
+            throw std::runtime_error("Render setting edits require --project FILE.tproject.");
+        }
         if (options.list_assets || options.find_references || importing || options.place_asset || !options.asset_edits.empty() ||
             !options.native_project.empty()) {
             if (options.native_project.empty() || scripted || has_capture_options || !capture.capture_directory.empty() ||
@@ -632,11 +640,11 @@ int wmain(int const argc, wchar_t** argv) {
             author_native_assets(options);
             return 0;
         }
-        if (scripted && (!capture.capture_directory.empty() || has_capture_options || !options.edits.empty() ||
-                         !options.render_edits.empty() || !options.save_level.empty())) {
+        if (scripted &&
+            (!capture.capture_directory.empty() || has_capture_options || !options.edits.empty() || !options.save_level.empty())) {
             throw std::runtime_error("--ui-script runs the editor and requires an interactive session.");
         }
-        if (!options.edits.empty() || !options.render_edits.empty() || !options.save_level.empty()) {
+        if (!options.edits.empty() || !options.save_level.empty()) {
             if (rendering) {
                 throw std::runtime_error("Property edits must be used without rendering or viewport options.");
             }
@@ -644,13 +652,16 @@ int wmain(int const argc, wchar_t** argv) {
             return 0;
         }
         if (capture.capture_directory.empty() && !capture.gpu_frustum_culling) {
-            throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Level settings in the editor.");
+            throw std::runtime_error("--no-gpu-culling is for offscreen captures. Use Project settings in the editor.");
         }
         if (capture.capture_directory.empty() && capture.screen_reflections) {
-            throw std::runtime_error("--reflections is for offscreen captures. Use Render settings in the editor.");
+            throw std::runtime_error("--reflections is for offscreen captures. Use Project settings in the editor.");
         }
         if (capture.path_samples != 0 && (capture.technique || capture.output)) {
             throw std::runtime_error("--path-samples selects its own reference technique and output.");
+        }
+        if (capture.path_bounces && capture.path_samples == 0U) {
+            throw std::runtime_error("--path-bounces requires --path-samples.");
         }
         if (capture.capture_directory.empty() && has_capture_options) {
             throw std::runtime_error("Capture options require --capture-dir.");

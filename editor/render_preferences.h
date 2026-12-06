@@ -12,13 +12,12 @@ enum class DockPanel { Outliner, Details, Content };
 struct WorkspacePreferences {
     int       left_dock_width = 224;
     int       right_dock_width = 316;
-    int       assets_height = 208;
-    int       output_log_height = 228;
+    int       drawer_height = 228;
+    unsigned  dock_tab_order = 0;
     bool      outliner_visible = true;
     bool      details_visible = true;
     bool      assets_visible = false;
     bool      output_log_visible = false;
-    bool      scene_settings = false;
     DockSide  outliner_dock = DockSide::Left;
     DockSide  details_dock = DockSide::Right;
     DockSide  content_dock = DockSide::Bottom;

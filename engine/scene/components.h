@@ -12,8 +12,9 @@ std::vector<assets::AssetId> scene_asset_references(LevelDocument const& documen
 
 Camera evaluate_scene_camera(LevelDocument const& document);
 Camera evaluate_scene_camera(LevelDocument const& document, SceneTransforms const& transforms);
-Camera* authored_camera(LevelDocument& document);
-Camera const* authored_camera(LevelDocument const& document);
+Camera evaluate_entity_camera(LevelDocument const& document, EntityId entity);
+CameraComponent* authored_camera(LevelDocument& document);
+CameraComponent const* authored_camera(LevelDocument const& document);
 LightComponent* authored_sun(LevelDocument& document);
 LightComponent const* authored_sun(LevelDocument const& document);
 Environment* authored_environment(LevelDocument& document);

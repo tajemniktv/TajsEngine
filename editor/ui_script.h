@@ -37,7 +37,7 @@ public:
     bool step(ui::Tree& tree, UiScriptState const& state, Clock::time_point now = Clock::now());
 
 private:
-    enum class Operation { Snapshot, Perform, Assert, AssertMissing, Remember, AssertState, Wait };
+    enum class Operation { Snapshot, Perform, Click, Drag, Assert, AssertMissing, Remember, AssertState, Wait };
 
     struct Command {
         Operation                operation;

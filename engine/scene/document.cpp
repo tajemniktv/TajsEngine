@@ -1,6 +1,5 @@
 #include "engine/scene/document.h"
 #include "engine/scene/components.h"
-#include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,14 +13,8 @@
 namespace tajs::scene {
 namespace {
 using namespace DirectX;
-using Point = XMFLOAT3;
 
 constexpr EntityId exhausted_entity_id = std::numeric_limits<EntityId>::max();
-
-bool has_direction(Point direction) {
-    auto const length_sq = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&direction)));
-    return std::isfinite(length_sq) && length_sq >= 0.000001F;
-}
 
 std::wstring normalized_extension(std::filesystem::path const& path) {
     auto extension = path.extension().wstring();
@@ -30,10 +23,7 @@ std::wstring normalized_extension(std::filesystem::path const& path) {
     return extension;
 }
 
-void validate_directional_light(LocalLight const& light) {
-    if (!has_direction(light.direction)) {
-        throw std::runtime_error("The directional light needs a finite, nonzero direction.");
-    }
+void validate_directional_light(LightProperties const& light) {
     auto const& [red, green, blue] = light.color;
     float const intensity = light.intensity;
     if (!std::isfinite(intensity) || intensity < 0.0F) {
@@ -90,6 +80,10 @@ EntityId allocate_entity_id(LevelDocument& document) {
 }
 
 void validate_camera_clip(Camera const& camera) {
+    validate_camera_clip(CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees});
+}
+
+void validate_camera_clip(CameraComponent const& camera) {
     if (!std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
         camera.near_distance_m < std::numeric_limits<float>::min() || camera.far_distance_m <= camera.near_distance_m) {
         throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
@@ -103,7 +97,7 @@ void validate_camera_clip(Camera const& camera) {
     }
 }
 
-void validate_light(LightKind const kind, LocalLight const& light) {
+void validate_light(LightKind const kind, LightProperties const& light) {
     if (kind == LightKind::Directional) {
         validate_directional_light(light);
         return;
@@ -119,13 +113,9 @@ void validate_light(LightKind const kind, LocalLight const& light) {
     if (!std::isfinite(light.intensity) || light.intensity < 0.0F || !std::isfinite(light.range) || light.range <= 0.0F) {
         throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
     }
-    if (kind == LightKind::Spot) {
-        if (!has_direction(light.direction)) {
-            throw std::runtime_error("The spotlight needs a finite, nonzero direction.");
-        }
-        if (!(light.inner_degrees >= 0.0F && light.inner_degrees < light.outer_degrees && light.outer_degrees < 90.0F)) {
-            throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
-        }
+    if (kind == LightKind::Spot &&
+        !(light.inner_degrees >= 0.0F && light.inner_degrees < light.outer_degrees && light.outer_degrees < 90.0F)) {
+        throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
     }
 }
 
@@ -149,18 +139,17 @@ LevelDocument create_default_level(Camera camera) {
     camera_entity.id = allocate_entity_id(document);
     camera_entity.name = "Camera";
     camera_entity.position = camera.position;
-    camera.position = {};
-    camera_entity.components.camera = camera;
+    XMStoreFloat4x4(&camera_entity.local_basis, forward_rotation(camera.forward()));
+    camera_entity.components.camera = CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees};
     document.active_camera = camera_entity.id;
     document.objects.push_back(std::move(camera_entity));
 
     SceneObject sun_entity;
     sun_entity.id = allocate_entity_id(document);
     sun_entity.name = "Directional Light";
-    sun_entity.components.light = LightComponent{.kind = LightKind::Directional,
-                                                 .properties = {.color = default_directional_color,
-                                                                .intensity = default_directional_intensity,
-                                                                .direction = {0.62F, -0.95F, 0.48F}}};
+    XMStoreFloat4x4(&sun_entity.local_basis, forward_rotation(XMVectorSet(0.62F, -0.95F, 0.48F, 0.0F)));
+    sun_entity.components.light = LightComponent{
+        .kind = LightKind::Directional, .properties = {.color = default_directional_color, .intensity = default_directional_intensity}};
     document.active_sun = sun_entity.id;
     document.objects.push_back(std::move(sun_entity));
     return document;
@@ -177,7 +166,6 @@ SceneTransforms validate_scene_metadata(LevelDocument const& document) {
     if (document.next_entity_id == 0U) {
         throw std::runtime_error("Expected a positive next entity ID.");
     }
-    validate_render_settings(document.render_settings);
     return SceneTransforms(document);
 }
 } // namespace tajs::scene

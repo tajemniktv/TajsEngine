@@ -2,6 +2,7 @@
 
 #include "engine/scene/document.h"
 #include "engine/assets/asset_database.h"
+#include "engine/scene/component_edit.h"
 
 #include <optional>
 #include <span>
@@ -21,9 +22,7 @@ inline constexpr std::array<std::string_view, 3> local_position_properties{"tran
 inline constexpr std::array<std::string_view, 3> local_rotation_properties{"transform.rotation.x", "transform.rotation.y",
                                                                            "transform.rotation.z"};
 inline constexpr std::array<std::string_view, 3> local_scale_properties{"transform.scale.x", "transform.scale.y", "transform.scale.z"};
-inline constexpr std::array<std::string_view, 3> mesh_scale_properties{"static_mesh.scale.x", "static_mesh.scale.y", "static_mesh.scale.z"};
 inline constexpr std::array<std::string_view, 3> light_color_properties{"light.color.r", "light.color.g", "light.color.b"};
-inline constexpr std::array<std::string_view, 3> light_direction_properties{"light.direction.x", "light.direction.y", "light.direction.z"};
 
 struct StaticMeshProperty {
     std::string_view key;
@@ -48,14 +47,37 @@ MaterialValue parse_material_parameter(MaterialProperty property, std::string_vi
 bool set_entity_name(LevelDocument& document, EntityId entity, std::string_view name);
 bool set_local_position_component(LevelDocument& document, EntityId entity, unsigned component, std::string_view distance);
 
-enum class EntityTemplate { Group, Box, Column, PointLight, SpotLight };
+enum class EntityTemplate { Group, Box, Column, PointLight, SpotLight, DirectionalLight, Camera, Environment };
+
+struct EntityTemplateDescriptor {
+    EntityTemplate               kind;
+    std::string_view             key;
+    std::string_view             label{};
+    std::optional<ComponentKind> component{};
+};
+
+constexpr EntityTemplateDescriptor component_entity_template(EntityTemplate kind, ComponentKind component) {
+    auto const& descriptor = component_descriptor(component);
+    return {kind, descriptor.key, descriptor.label, component};
+}
+
+inline constexpr std::array entity_template_descriptors{
+    EntityTemplateDescriptor{EntityTemplate::Group, "empty", "Empty Entity"},
+    EntityTemplateDescriptor{EntityTemplate::Box, "box", "Box", ComponentKind::StaticMesh},
+    EntityTemplateDescriptor{EntityTemplate::Column, "column", "Column", ComponentKind::StaticMesh},
+    component_entity_template(EntityTemplate::PointLight, ComponentKind::PointLight),
+    component_entity_template(EntityTemplate::SpotLight, ComponentKind::SpotLight),
+    component_entity_template(EntityTemplate::DirectionalLight, ComponentKind::DirectionalLight),
+    component_entity_template(EntityTemplate::Camera, ComponentKind::Camera),
+    component_entity_template(EntityTemplate::Environment, ComponentKind::Environment),
+};
 
 EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
 EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
-void set_level_camera(LevelDocument& document, Camera camera);
+bool assign_entity_mesh(LevelDocument& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
+bool assign_entity_environment_texture(LevelDocument& document, assets::AssetDatabase const& database, EntityId entity,
+                                       assets::AssetId texture);
 void set_level_environment(LevelDocument& document, assets::AssetDatabase const& database, Environment environment);
-void set_camera_clip(LevelDocument& document, bool near_plane, float meters);
-void reset_level_settings(LevelDocument& document, RenderSettings const& defaults);
 
 enum class AssetOperation {
     Create,
@@ -64,6 +86,7 @@ enum class AssetOperation {
     Move,
     Delete,
     UpdateComposition,
+    SetCompositionProperty,
     SetMaterialParent,
     SetMaterialParameter,
     SetMaterialTexture,
@@ -86,7 +109,6 @@ struct AssetEdit {
     unsigned                                   slot = 0;
     EntityId                                   entity = 0;
     std::optional<assets::AssetTextureBinding> texture{};
-    assets::CompositionRole                    role = assets::CompositionRole::Blueprint;
 };
 
 struct AssetEditResult {

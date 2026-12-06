@@ -254,7 +254,7 @@ void check_placement_shadows(renderer::Renderer& viewer, const scene::EvaluatedW
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
     const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
     const auto  doc = scene::evaluate_world(level.document, level.assets);
-    const auto& settings = level.document.render_settings;
+    const auto& settings = level.render_settings;
     require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0, "Cornell fixture must exercise both local light kinds.");
 
     graphics::Device device(nullptr, warp, validate);

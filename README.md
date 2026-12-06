@@ -32,35 +32,35 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF/GLB                                                                                            |
 | Level tabs and +                          | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it                          |
 | File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement                                                        |
-| Content (bottom left) or Ctrl+Space       | Browse and author project assets, or inspect materials and textures used by the current scene                                                  |
+| Content (bottom left) or Ctrl+Space       | Browse project folders, files, assets, and Levels. Open assets in dedicated document tabs                                                        |
 | Output Log or Ctrl+L                      | Open live engine messages. Filter by severity, subsystem, or text                                                                              |
 | Diagnostics                               | Inspect completed GPU pass timings and the effective rendering provider                                                                        |
-| Layout / F11                              | Place or hide panels, choose a preset, or enter temporary viewport focus. Panels on the same side share tabs. Drag a dock divider to resize it |
+| Dock tabs / F11                           | Drag tabs to dock or reorder panels, drag a divider to resize, or use F11 for temporary viewport focus                                         |
 | Outliner or Ctrl+F                        | Search objects and use the eye control to hide or show them in the current viewport. Right-click for object actions                            |
-| Left click, V, G, R, or T                 | Pick an entity or switch between Select, Move, Rotate, and Scale. Use the Outliner in Shadow map view                                          |
+| Left click, V, G, R, T, or U              | Pick an entity or choose Select, Move, Rotate, Scale, or Combined. Use the Outliner in Shadow map view                                        |
 | Transform handles, L, or X                | Drag an axis or ring, switch world/local axes, or toggle snapping. The center handle moves in the selected XZ plane or scales uniformly        |
 | F or Outliner double-click                | Frame the selected object with the editor camera                                                                                               |
 | Details                                   | Edit entity transforms and components. Open a Material or Material Instance from its mesh slot to edit shading                                 |
 | Ctrl+S, Ctrl+Shift+S                      | Save the level or save a copy                                                                                                                  |
 | Ctrl+Z, Ctrl+Y                            | Undo or redo changes. A drag counts as one edit                                                                                                |
 | Right mouse drag, WASD, Q/E               | Look, fly, and descend or ascend. Hold Shift to move faster                                                                                    |
-| Set level camera from viewport            | Use the current view as the default camera for the level and offscreen captures                                                                |
-| F5, Home, End                             | Bookmark the current camera for this session, return to it, or reset to the saved scene view                                                   |
-| Level settings                            | Tune the active level’s lighting, display, geometry, camera, and reference settings                                                            |
+| Camera component                          | Look through or align the selected Camera. Set the active Level camera for offscreen captures                                                  |
+| F5, Home, End                             | Bookmark the current editor view, return to the bookmark, or reset to a view framed around the Level                                           |
+| Project settings                          | Edit shared rendering defaults and quality profiles                                                                                           |
 | Editor or Ctrl+,                          | Open editor preferences for viewport pacing, fly speed, GPU timings, and distance units                                                        |
 | View mode or F7                           | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views         |
 | 1–9                                       | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting                                                     |
 | Save PNG or F12                           | Save the selected output as a PNG                                                                                                              |
 
 [TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` with **File →
-Open** or `--open` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Level
-settings are saved in the `.tlevel` file.
+Open** or `--open` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Project
+rendering defaults and quality profiles are saved in `.tproject` files. Levels save authored entities, components and active component selections.
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing
 preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene
 restores its authored visibility. Hiding a parent hides its subtree.
 
-TajsUI draws the workspace and viewport into one D3D12 swap chain. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and
+The workspace and detached asset editors share a D3D12 device. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and
 the [TajsUI reference](docs/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
 
 The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a
@@ -76,7 +76,7 @@ scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entrie
 The editor retains the latest 2,048 session messages for Output Log, including startup and debug messages. **Follow** scrolls to new entries
 while no row is selected. **Copy** copies the selected entry. **Clear** clears the drawer view and preserves the session log file.
 
-For repeatable captures, run the offscreen mode. It uses the saved scene settings and camera for each shadow technique and its outputs. Add
+For repeatable captures, run the offscreen mode. It uses the saved camera and active project rendering settings for each shadow technique and its outputs. Add
 `--reflections` to composite screen-space reflections into final lighting. Add `--timings` to print each pass's GPU time.
 
 ```powershell
@@ -118,7 +118,7 @@ in EV changes the display mapping. Linear PFM capture records computed luminance
 ### Rendering and capture
 
 Lab’s Cornell scene combines point and spotlights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate
-scene-linear radiance. Scene Settings controls the sample limit, bounce limit, and Radiance HDR environment. The reference covers the
+scene-linear radiance. Project Settings controls the shared sample and bounce limits. The Environment component controls its Radiance HDR texture. The reference covers the
 current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the
 same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many
 samples. The bounce limit truncates transport, and ray texture sampling uses mip level zero.

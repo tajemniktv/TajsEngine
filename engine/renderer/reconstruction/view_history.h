@@ -2,6 +2,7 @@
 
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/scene/document.h"
 
 namespace tajs::graphics {
 class Device;

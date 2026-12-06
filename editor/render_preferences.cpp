@@ -114,10 +114,11 @@ std::array const schema{
                                                            layout_range),
     editor_setting<&WorkspacePreferences::right_dock_width>("right_dock_width", "Right dock width", "Width of the right dock.", {}, "DIP",
                                                             layout_range),
-    editor_setting<&WorkspacePreferences::assets_height>("assets_height", "Content height", "Height of the content dock.", {}, "DIP",
-                                                         layout_range),
-    editor_setting<&WorkspacePreferences::output_log_height>("output_log_height", "Output log height", "Height of the output log.", {},
-                                                             "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::drawer_height>("drawer_height", "Drawer height",
+                                                         "Height shared by Content, Output Log, and Diagnostics.", {}, "DIP", layout_range),
+    editor_setting<&WorkspacePreferences::dock_tab_order>("dock_tab_order", "Dock tab order",
+                                                          "Preserves the user-arranged panel tab order.", {}, {},
+                                                          core::SettingRange{.minimum = 0.0L, .maximum = 5.0L}),
     editor_setting<&WorkspacePreferences::outliner_visible>("outliner_visible", "Outliner visibility",
                                                             "Keeps the Outliner visible between editor sessions."),
     editor_setting<&WorkspacePreferences::details_visible>("details_visible", "Details visibility",
@@ -135,9 +136,7 @@ std::array const schema{
     editor_setting<&WorkspacePreferences::left_dock_tab>("left_dock_tab", "Left active tab", "Active panel in the left dock.", {}, {},
                                                          core::SettingChoices(dock_panels)),
     editor_setting<&WorkspacePreferences::right_dock_tab>("right_dock_tab", "Right active tab", "Active panel in the right dock.", {}, {},
-                                                          core::SettingChoices(dock_panels)),
-    editor_setting<&WorkspacePreferences::scene_settings>("scene_settings_tab", "Level settings panel",
-                                                          "Opens Level settings in the Details dock.")};
+                                                          core::SettingChoices(dock_panels))};
 
 [[noreturn]] void throw_file_error(char const* operation, std::filesystem::path const& path, DWORD error) {
     throw std::filesystem::filesystem_error(operation, path, std::error_code(static_cast<int>(error), std::system_category()));
@@ -210,6 +209,9 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
     bool        has_right_dock_width = false;
     bool        has_outliner_dock = false;
     bool        has_details_dock = false;
+    bool        has_drawer_height = false;
+    int         old_content_height = workspace.drawer_height;
+    int         old_log_height = workspace.drawer_height;
     std::string line;
     bool        first_line = true;
     while (std::getline(source, line)) {
@@ -239,6 +241,7 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
                     has_right_dock_width = has_right_dock_width || key == "right_dock_width";
                     has_outliner_dock = has_outliner_dock || key == "outliner_dock";
                     has_details_dock = has_details_dock || key == "details_dock";
+                    has_drawer_height = has_drawer_height || key == "drawer_height";
                 } catch (std::invalid_argument const&) {
                     // Old INI files can contain obsolete or malformed fields.
                 }
@@ -248,6 +251,10 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
                 read_layout_size(value, details_width);
             } else if (key == "swap_sides") {
                 read_boolean(value, swap_sides);
+            } else if (key == "assets_height") {
+                read_layout_size(value, old_content_height);
+            } else if (key == "output_log_height") {
+                read_layout_size(value, old_log_height);
             }
         }
     }
@@ -265,6 +272,9 @@ EditorPreferences load_editor_preferences(std::filesystem::path const& path) {
     }
     if (workspace.output_log_visible && workspace.content_dock == DockSide::Bottom) {
         workspace.assets_visible = false;
+    }
+    if (!has_drawer_height) {
+        workspace.drawer_height = workspace.output_log_visible ? old_log_height : old_content_height;
     }
     if (source.bad() || !source.eof()) {
         throw std::filesystem::filesystem_error("Read editor preferences", path, std::make_error_code(std::errc::io_error));

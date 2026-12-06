@@ -5,11 +5,10 @@
 #include <string_view>
 
 namespace tajs::editor {
-enum class TransformTool { Select, Move, Rotate, Scale };
+enum class TransformTool { Select, Move, Rotate, Scale, Combined };
 
 enum class Action : unsigned {
-    AddGroup = 520,
-    ChooseParent,
+    ChooseParent = 521,
     SetParent,
     Open = 100,
     Save,
@@ -22,33 +21,22 @@ enum class Action : unsigned {
     Redo,
     SelectTool,
     MoveTool,
-    AddBox,
-    AddColumn,
-    DeleteObject,
-    UseCamera = 117,
-    Bookmark,
+    DeleteObject = 116,
+    Bookmark = 118,
     RestoreCamera,
     ResetCamera,
     Inspector,
-    Settings,
-    EditorSettings,
+    EditorSettings = 123,
     ProjectScenes,
     ShowOutliner,
     ShowAssets,
-    ResetSettings = 307,
-    AddPointLight = 309,
-    AddSpotLight,
-    ChooseEnvironment = 313,
-    ClearEnvironment,
     SaveProject = 316,
     SelectObject = 400,
     SetOutput = 403,
-    CommitRenderParameter = 407,
-    OpenProjectScene,
+    OpenProjectScene = 408,
     CloseProjectSceneTab,
     AddMenu = 600,
-    LayoutMenu,
-    ToggleViewportFocus,
+    ToggleViewportFocus = 602,
     FrameSelection,
     SearchOutliner,
     SaveWorkspaceLayout,
@@ -63,8 +51,7 @@ enum class Action : unsigned {
     ScaleTool,
     ToggleTransformSnap,
     ProjectSettings = 646,
-    EditLevelSetting,
-    ResetLevelSetting
+    CombinedTool,
 };
 
 struct EditorCommand {

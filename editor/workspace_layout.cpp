@@ -33,9 +33,15 @@ constexpr std::array dock_panels{
 
 DockPanelInfo const& dock_panel(DockPanel panel) { return dock_panels[static_cast<unsigned>(panel)]; }
 
+using enum DockPanel;
+constexpr std::array panel_orders{std::array{Outliner, Details, Content}, std::array{Outliner, Content, Details},
+                                  std::array{Details, Outliner, Content}, std::array{Details, Content, Outliner},
+                                  std::array{Content, Outliner, Details}, std::array{Content, Details, Outliner}};
+
 int gather_dock_panels(DockColumn& column, WorkspacePreferences const& preferences, DockSide side, DockPanel preferred) {
     int minimum = 0;
-    for (auto const& info : dock_panels) {
+    for (auto const pane : panel_orders[std::min(preferences.dock_tab_order, 5U)]) {
+        auto const& info = dock_panel(pane);
         if (preferences.*info.visible && preferences.*info.side == side) {
             column.panels[column.count++] = info.panel;
             minimum = std::max(minimum, info.minimum_width);
@@ -47,6 +53,18 @@ int gather_dock_panels(DockColumn& column, WorkspacePreferences const& preferenc
     return minimum == 0 ? 0 : minimum + WorkspaceLayout::gap;
 }
 } // namespace
+
+void move_dock_tab_before(WorkspacePreferences& preferences, DockPanel panel, DockPanel before) {
+    auto       order = panel_orders[std::min(preferences.dock_tab_order, 5U)];
+    auto const dragged = std::ranges::find(order, panel);
+    auto const target = std::ranges::find(order, before);
+    if (dragged < target) {
+        std::rotate(dragged, dragged + 1, target);
+    } else if (dragged > target) {
+        std::rotate(target, dragged, dragged + 1);
+    }
+    preferences.dock_tab_order = static_cast<unsigned>(std::ranges::find(panel_orders, order) - panel_orders.begin());
+}
 
 WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, bool diagnostics) {
     using Layout = WorkspaceLayout;
@@ -95,7 +113,7 @@ WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& prefer
             pane = {.left = left, .top = top, .right = viewport_left - Layout::gap, .bottom = bottom};
             column.splitter = {.left = pane.right, .top = top, .right = viewport_left, .bottom = bottom};
         }
-        if (column.count > 1U) {
+        if (column.count > 0U) {
             column.tabs = {.left = pane.left, .top = pane.top, .right = pane.right, .bottom = pane.top + Layout::dock_tabs_height};
             pane.top = column.tabs.bottom;
         }
@@ -107,10 +125,10 @@ WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& prefer
     bool const content_drawer = preferences.assets_visible && preferences.content_dock == DockSide::Bottom;
     if (!focus_viewport && (content_drawer || preferences.output_log_visible || diagnostics)) {
         bool const log = preferences.output_log_visible;
-        int const  minimum = log || diagnostics ? Layout::minimum_output_log : Layout::minimum_assets;
+        int const  minimum = Layout::minimum_drawer;
         int const  maximum = std::max(minimum, bottom - top - 2 * Layout::viewport_inset - Layout::minimum_viewport_height - Layout::gap -
                                                    Layout::drawer_tab_height);
-        int const  height = std::clamp(log || diagnostics ? preferences.output_log_height : preferences.assets_height, minimum, maximum);
+        int const  height = std::clamp(preferences.drawer_height, minimum, maximum);
         auto&      drawer = log ? result.output_log : diagnostics ? result.diagnostics : result.assets;
         bool const under_outliner = !IsRectEmpty(&result.outliner) && result.outliner.right < viewport_left;
         drawer = {.left = under_outliner ? left : viewport_left, .top = bottom - height, .right = viewport_right, .bottom = bottom};

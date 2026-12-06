@@ -64,8 +64,17 @@ void native_scene() {
     scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Attach, "collider");
     scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Attach, "script", {}, "chair.script");
     auto& parts = scene_doc.objects[0].components;
-    parts.camera->position = {0, 2, 0};
-    parts.camera->vertical_fov_degrees = 37;
+    expect(scene::apply_property_edit(scene_doc, {first, "transform.position.y", "2 m"}) &&
+               scene::apply_property_edit(scene_doc, {first, "camera.fov", "37"}),
+           "Camera optics and the owning entity's pose are separately authored");
+    bool duplicate_camera_rejected = false;
+    try {
+        scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Attach, "camera");
+    } catch (const std::invalid_argument&) {
+        duplicate_camera_rejected = true;
+    }
+    expect(duplicate_camera_rejected && close(parts.camera->vertical_fov_degrees, 37),
+           "attaching a duplicate Camera preserves its existing settings");
     parts.environment->strength = .8f;
     parts.collider = scene::ColliderComponent{scene::ColliderComponent::Kind::Mesh, {1, 1, 1}, mesh_id};
     const auto published = scene::evaluate_world(scene_doc, database);

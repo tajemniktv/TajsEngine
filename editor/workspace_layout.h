@@ -27,8 +27,7 @@ struct WorkspaceLayout {
     static constexpr int minimum_outliner = 182;
     static constexpr int minimum_details = 286;
     static constexpr int minimum_content = 210;
-    static constexpr int minimum_assets = 124;
-    static constexpr int minimum_output_log = 150;
+    static constexpr int minimum_drawer = 150;
     static constexpr int minimum_viewport_width = 380;
     static constexpr int minimum_viewport_height = 250;
     static constexpr int dock_tabs_height = 32;
@@ -47,4 +46,5 @@ struct WorkspaceLayout {
 };
 
 WorkspaceLayout workspace_layout(RECT client, WorkspacePreferences const& preferences, bool focus_viewport, bool diagnostics = false);
+void move_dock_tab_before(WorkspacePreferences& preferences, DockPanel panel, DockPanel before);
 } // namespace tajs::editor

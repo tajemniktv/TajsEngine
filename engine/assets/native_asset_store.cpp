@@ -390,6 +390,13 @@ std::uint64_t next_revision(std::uint64_t const revision) {
 }
 } // namespace
 
+std::optional<fs::path> path_after_folder_move(fs::path const& path, fs::path const& source, fs::path const& destination) {
+    if (auto const relative = relative_to(path, source)) {
+        return relative->empty() ? destination : destination / *relative;
+    }
+    return std::nullopt;
+}
+
 NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots) {
     if (project_root.empty()) {
         throw std::invalid_argument("A native asset store needs a project directory.");
@@ -568,8 +575,7 @@ AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
         .source_key = metadata.source_key,
         .revision = metadata.revision,
         .payload = {},
-        .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, metadata.composition_role,
-                                                                   std::move(load_payload)),
+        .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload)),
         .import_provenance = metadata.import_provenance,
     };
 }
@@ -608,26 +614,111 @@ std::vector<AssetId> NativeAssetStore::references_to(AssetId const id) const {
     return found == incoming_.end() ? std::vector<AssetId>{} : found->second;
 }
 
-fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
-    auto const& entry = require(id);
-    auto const  filename = name == entry.metadata.name ? entry.path.filename() : asset_filename(name);
-    if (folder == folder_for(entry.path)) {
-        return asset_path(entry.path.parent_path() / filename);
+fs::path NativeAssetStore::checked_project_path(fs::path const& path) const { return project_path(root_, path); }
+
+void NativeAssetStore::relocate_content_folder(fs::path const& source, fs::path const& destination,
+                                               std::function<void()> const& validate_project) {
+    ProjectLock const lock(root_);
+    recover_transaction(root_);
+    auto const from = project_path(root_, source);
+    auto const to = project_path(root_, destination);
+    if (from == to) {
+        return;
     }
+    if (std::ranges::any_of(content_roots_, [&](auto const& root) { return relative_to(root, from).has_value(); })) {
+        throw std::invalid_argument("A project content root cannot be moved with its folder.");
+    }
+    bool const case_only = same_path(from, to);
+    if (!case_only && relative_to(to, from)) {
+        throw std::invalid_argument("A folder cannot be placed inside itself.");
+    }
+    if (!fs::is_directory(from) || !fs::is_directory(to.parent_path()) || (!case_only && present(to))) {
+        throw std::invalid_argument("Choose an existing source folder and an unused name in an existing destination folder.");
+    }
+
+    std::set<fs::path, PathLess>                        moved_assets;
+    std::vector<std::pair<NativeAssetEntry*, fs::path>> locations;
+    for (auto asset = entries_.begin(); asset != entries_.end(); ++asset) {
+        if (auto target = path_after_folder_move(asset->path, from, to)) {
+            check_unchanged(asset->metadata.id, asset->metadata.revision);
+            static_cast<void>(asset_folder(target->parent_path()));
+            moved_assets.insert(asset->path);
+            locations.emplace_back(std::addressof(*asset), std::move(*target));
+        }
+    }
+    for (auto const& entry : fs::recursive_directory_iterator(from)) {
+        auto const attributes = file_attributes(entry.path());
+        if (attributes == INVALID_FILE_ATTRIBUTES || (attributes & FILE_ATTRIBUTE_REPARSE_POINT) != 0U) {
+            throw std::invalid_argument("Folder operations cannot traverse links or junctions.");
+        }
+        if ((attributes & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+            auto const extension = entry.path().extension();
+            if (same_path(extension, L".tproject") || (same_path(extension, L".tasset") && !moved_assets.contains(entry.path()))) {
+                throw std::invalid_argument("A nested project or an untracked native asset prevents moving this folder.");
+            }
+        }
+    }
+    if (validate_project) {
+        validate_project();
+    }
+
+    // One same-volume metadata operation publishes the whole tree without rewriting its files.
+    move_file(from, to);
+    for (auto& [entry, path] : locations) {
+        entry->path.swap(path);
+        auto const id = entry->metadata.id;
+        opened_fingerprints_.at(id) = opened_manifest_fingerprint(fingerprints_.at(id), entry->path);
+    }
+}
+
+fs::path NativeAssetStore::asset_folder_path(fs::path const& folder) const {
     if (folder.has_root_path()) {
         throw std::invalid_argument("Asset folders must be relative to a content root.");
     }
+    if (content_roots_.empty()) {
+        throw std::invalid_argument("This project has no content root.");
+    }
     for (auto root = std::next(content_roots_.begin()); root != content_roots_.end(); ++root) {
-        if (relative_to(folder, *relative_to(*root, root_))) {
-            return asset_path(root_ / folder / filename);
+        if (auto const relative = relative_to(folder, *relative_to(*root, root_))) {
+            auto const destination = project_path(root_, *root / *relative);
+            if (!relative_to(destination, *root)) {
+                throw std::invalid_argument("The asset folder is outside its content root.");
+            }
+            return destination;
         }
     }
-    auto const owner = std::ranges::find_if(content_roots_, [&](auto const& root) { return relative_to(entry.path, root).has_value(); });
-    auto const path = asset_path(*owner / folder / filename);
-    if (!relative_to(path, *owner).has_value()) {
+    auto const destination = project_path(root_, content_roots_.front() / folder);
+    if (!relative_to(destination, content_roots_.front())) {
         throw std::invalid_argument("The asset folder is outside its content root.");
     }
-    return path;
+    return destination;
+}
+
+fs::path NativeAssetStore::asset_folder(fs::path const& absolute_folder) const {
+    if (!absolute_folder.is_absolute()) {
+        throw std::invalid_argument("Choose an absolute folder inside the project content roots.");
+    }
+    auto const destination = project_path(root_, absolute_folder);
+    if (DWORD const attributes = file_attributes(destination);
+        attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY) == 0U) {
+        throw std::invalid_argument("Choose a folder rather than a file.");
+    }
+    auto const owner = std::ranges::find_if(content_roots_, [&](auto const& root) { return relative_to(destination, root).has_value(); });
+    if (owner == content_roots_.end()) {
+        throw std::invalid_argument("Choose a folder inside the project content roots.");
+    }
+    auto const folder = *relative_to(destination, owner == content_roots_.begin() ? *owner : root_);
+    if (!same_path(destination, asset_folder_path(folder))) {
+        throw std::invalid_argument("This folder conflicts with another content root's name.");
+    }
+    return folder;
+}
+
+fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
+    auto const& entry = require(id);
+    auto const  filename = name == entry.metadata.name ? entry.path.filename() : asset_filename(name);
+    auto const  destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
+    return asset_path(destination / filename);
 }
 
 void NativeAssetStore::write(std::span<NativeAssetWrite const> assets, std::span<NativeDocumentWrite const> documents,
@@ -687,17 +778,7 @@ void NativeAssetStore::write_locked(std::span<NativeAssetWrite const> assets, st
             if (original != nullptr) {
                 destination = original->path;
             } else {
-                if (content_roots_.empty()) {
-                    throw std::invalid_argument("This project has no content root.");
-                }
-                if (record.folder.has_root_path()) {
-                    throw std::invalid_argument("Asset folders must be relative to a content root.");
-                }
-                destination = content_roots_.front() / record.folder / asset_filename(record.name);
-                if (auto const within = relative_to(destination.lexically_normal().make_preferred(), content_roots_.front());
-                    !within.has_value() || within->empty()) {
-                    throw std::invalid_argument("The asset folder is outside its content root.");
-                }
+                destination = asset_folder_path(record.folder) / asset_filename(record.name);
             }
         }
         destination = asset_path(destination);
@@ -783,28 +864,47 @@ void NativeAssetStore::write_locked(std::span<NativeAssetWrite const> assets, st
     }
 
     for (auto const& document : documents) {
-        auto const path = project_path(root_, document.path);
-        auto const suffix = path.extension();
-        if (!same_path(suffix, L".tlevel") && !same_path(suffix, L".tproject")) {
+        auto const destination = document.path.empty() ? fs::path{} : project_path(root_, document.path);
+        auto const previous = !document.previous_path.empty() ? project_path(root_, document.previous_path)
+                              : document.expected_contents    ? destination
+                                                              : fs::path{};
+        if (!document.previous_path.empty()) {
+            if (!document.expected_contents || !same_path(previous.extension(), L".tlevel") ||
+                (!destination.empty() && !same_path(destination.extension(), L".tlevel"))) {
+                throw std::invalid_argument("Only a previously read .tlevel document can be moved or removed.");
+            }
+        } else if (!same_path(destination.extension(), L".tlevel") && !same_path(destination.extension(), L".tproject")) {
             throw std::invalid_argument("A native document write requires a .tlevel or .tproject path.");
         }
-        if (document.expected_contents.has_value() != present(path) ||
-            (document.expected_contents && read_text(path) != *document.expected_contents)) {
-            throw std::runtime_error("The project document changed since editing began: " + path_text(path));
+        if (document.copy_source && (document.previous_path.empty() || destination.empty() || same_path(previous, destination))) {
+            throw std::invalid_argument("A Level copy requires a separate source and destination.");
         }
-        if (same_path(suffix, L".tlevel")) {
+        if (auto const& expected = document.expected_contents;
+            (expected && (!present(previous) || read_text(previous) != *expected)) || (!expected && present(destination))) {
+            throw std::runtime_error("The project document changed since editing began: " + path_text(expected ? previous : destination));
+        }
+        if (same_path(destination.extension(), L".tlevel")) {
             auto const level = scene::inspect_native_level(document.contents);
+            if (!document.previous_path.empty()) {
+                auto const source = scene::inspect_native_level(*document.expected_contents);
+                bool const valid = document.copy_source ? level.id != source.id && level.revision == 1U
+                                                        : level.id == source.id && level.revision > source.revision;
+                if (!valid) {
+                    throw std::invalid_argument("A Level move keeps its identity and a copy needs a new identity.");
+                }
+            }
             for (auto const dependency : level.dependencies) {
                 if (removed.contains(dependency)) {
-                    throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(path));
+                    throw std::invalid_argument("The staged project document still references a deleted asset: " + path_text(destination));
                 }
                 if (!pending.contains(dependency)) {
                     static_cast<void>(require(dependency));
                 }
             }
-            check_slots(level.mesh_slots, path);
+            check_slots(level.mesh_slots, destination);
         }
-        files.push_back({.previous = document.expected_contents ? path : fs::path{}, .destination = path, .contents = document.contents});
+        files.push_back(
+            {.previous = document.copy_source ? fs::path{} : previous, .destination = destination, .contents = document.contents});
     }
 
     for (auto const& edit : deletions) {

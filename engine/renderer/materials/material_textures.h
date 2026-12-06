@@ -45,7 +45,7 @@ public:
 
     MaterialTextures(graphics::Device& device, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);
     static void validate_bindings(std::span<SceneInstance const> instances);
-    Publication prepare(std::span<SceneInstance const> instances);
+    Publication prepare(std::span<SceneInstance const> instances, MaterialTextures const* shared_resources);
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
     void publish(Publication publication);
     [[nodiscard]] graphics::SampledTexture const* sampled_image(assets::ImageAsset const& image) const;

@@ -29,6 +29,7 @@ std::vector<FrameOptions> capture_frames(const CaptureOptions& options, const sc
     if (options.path_samples != 0) {
         base.output = Output::PathReference;
         base.reference_samples = options.path_samples;
+        base.reference_bounces = options.path_bounces.value_or(base.reference_bounces);
         return {base};
     }
 
@@ -171,6 +172,10 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     if (options.input.empty() || options.capture_directory.empty() || options.width == 0 || options.height == 0) {
         throw std::invalid_argument("Capture requires an input, a directory, and nonzero dimensions.");
     }
+    if (options.path_bounces && (options.path_samples == 0U || *options.path_bounces == 0U ||
+                                 *options.path_bounces > scene::RenderSettings::max_reference_bounces)) {
+        throw std::invalid_argument("Path bounce overrides require a Path Reference capture and a supported bounce count.");
+    }
     const auto                destination = std::filesystem::absolute(options.capture_directory).lexically_normal();
     const auto&               input = options.input;
     std::vector<CaptureLevel> levels;
@@ -208,7 +213,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         const auto opened = scene::open_level(level.path);
         auto       world = scene::evaluate_world(opened.document, opened.assets);
         const auto camera = world.camera;
-        const auto frames = capture_frames(options, opened.document.render_settings);
+        const auto frames = capture_frames(options, opened.render_settings);
         const auto uploads =
             renderer->set_world(std::move(world), options.publish_ray_scene && std::ranges::any_of(frames, frame_needs_ray_scene));
         renderer->reset_surface_history();

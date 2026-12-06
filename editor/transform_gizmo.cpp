@@ -1,6 +1,7 @@
 #include "editor/transform_gizmo.h"
 
 #include "editor/scene_tools.h"
+#include "engine/scene/components.h"
 
 #include <algorithm>
 #include <cmath>
@@ -138,14 +139,16 @@ std::optional<TransformGizmo> make_transform_gizmo(scene::Camera const& camera, 
         auto const direction = axes.r[axis];
         auto&      handle = result.axes[axis];
         XMStoreFloat3(&handle.direction, direction);
-        if (tool == TransformTool::Rotate) {
+        if (tool == TransformTool::Rotate || tool == TransformTool::Combined) {
             auto const u = axes.r[(axis + 1U) % 3U] * size;
             auto const v = axes.r[(axis + 2U) % 3U] * size;
             for (unsigned i = 0U; i < handle.ring.size(); ++i) {
                 float const angle = XM_2PI * static_cast<float>(i) / static_cast<float>(handle.ring.size());
                 handle.ring[i] = project(world.r[3] + u * std::cos(angle) + v * std::sin(angle), view_projection, viewport);
             }
-        } else if (auto const tip = project(world.r[3] + direction * size, view_projection, viewport)) {
+        }
+        if (auto const tip =
+                tool != TransformTool::Rotate ? project(world.r[3] + direction * size, view_projection, viewport) : std::nullopt) {
             auto const delta = difference(*tip, *center);
             auto const length = std::hypot(delta.x, delta.y);
             if (length >= minimum_axis_pixels) {
@@ -160,6 +163,15 @@ std::optional<TransformGizmo> make_transform_gizmo(scene::Camera const& camera, 
 bool hit_gizmo_center(TransformGizmo const& gizmo, XMFLOAT2 pixel) {
     auto const delta = difference(pixel, gizmo.center);
     return std::hypot(delta.x, delta.y) <= center_radius;
+}
+
+bool hit_scale_handle(TransformGizmo const& gizmo, XMFLOAT2 pixel) {
+    for (auto const& axis : gizmo.axes) {
+        if (axis.tip && std::hypot(axis.tip->x - pixel.x, axis.tip->y - pixel.y) <= 8.0F) {
+            return true;
+        }
+    }
+    return false;
 }
 
 std::optional<AxisDrag> begin_axis_drag(TransformGizmo const& gizmo, scene::Camera const& camera, XMFLOAT2 pixel, XMFLOAT2 viewport) {
@@ -277,7 +289,7 @@ void draw_transform_gizmo(TransformGizmo const& gizmo, XMFLOAT2 viewport, Transf
             continue;
         }
         auto const color = active_axis ? highlight : axis_colors[axis];
-        if (tool == TransformTool::Rotate) {
+        if (tool == TransformTool::Rotate || tool == TransformTool::Combined) {
             auto const& ring = gizmo.axes[axis].ring;
             for (std::size_t i = 0ULL; i < ring.size(); ++i) {
                 if (auto const next = ring[(i + 1ULL) % ring.size()]; ring[i] && next) {
@@ -285,7 +297,9 @@ void draw_transform_gizmo(TransformGizmo const& gizmo, XMFLOAT2 viewport, Transf
                     shape.stroke(*ring[i], *next, 1.3F, color);
                 }
             }
-            continue;
+            if (tool == TransformTool::Rotate) {
+                continue;
+            }
         }
         if (!gizmo.axes[axis].tip) {
             continue;
@@ -300,7 +314,7 @@ void draw_transform_gizmo(TransformGizmo const& gizmo, XMFLOAT2 viewport, Transf
         auto const     label = offset(tip, along, label_offset);
         shape.stroke(gizmo.center, stem_end, 3.0F, outline);
         shape.stroke(gizmo.center, stem_end, 1.5F, color);
-        if (tool == TransformTool::Scale) {
+        if (tool == TransformTool::Scale || tool == TransformTool::Combined) {
             shape.diamond(tip, 7.0F, outline);
             shape.diamond(tip, 5.0F, color);
         } else {
@@ -348,6 +362,69 @@ void draw_view_orientation(scene::Camera const& camera, XMFLOAT2 viewport, std::
         XMFLOAT2 const caption{center.x - 10.0F, center.y + 10.0F};
         shape.axis_label(*depth_axis, caption, 1.8F, outline);
         shape.axis_label(*depth_axis, caption, 0.8F, colors[*depth_axis]);
+    }
+}
+
+void draw_component_guides(scene::LevelDocument const& document, scene::EntityId entity, scene::Camera const& view, XMFLOAT2 viewport,
+                           std::vector<renderer::OverlayTriangle>& triangles) {
+    if (!entity || viewport.x <= 0.0F || viewport.y <= 0.0F) {
+        return;
+    }
+    auto const found = std::ranges::find(document.objects, entity, &scene::SceneObject::id);
+    if (found == document.objects.end() || (!found->components.camera && !found->components.light)) {
+        return;
+    }
+    float const  aspect = viewport.x / viewport.y;
+    auto const   view_projection = view.view() * view.projection(aspect);
+    GizmoDrawing shape(viewport, triangles);
+    auto const   line = [&](FXMVECTOR a, FXMVECTOR b, std::uint32_t color) {
+        auto const first = project(a, view_projection, viewport);
+        auto const last = project(b, view_projection, viewport);
+        if (first && last) {
+            shape.stroke(*first, *last, 1.1F, color);
+        }
+    };
+    auto const transforms = scene::SceneTransforms(document);
+    auto const world = transforms.world(static_cast<std::size_t>(found - document.objects.begin()));
+    auto const position = world.r[3];
+    if (found->components.camera) {
+        auto const       camera = scene::evaluate_entity_camera(document, entity);
+        auto const       forward = camera.forward();
+        auto const       right = XMVector3Normalize(XMVector3Cross(XMVectorSet(0, 1, 0, 0), forward));
+        auto const       up = XMVector3Cross(forward, right);
+        float const      distance = std::min(3.5F, camera.far_distance_m);
+        float const      half_height = distance * std::tan(XMConvertToRadians(camera.vertical_fov_degrees * .5F));
+        auto const       horizontal = right * (aspect * half_height);
+        auto const       vertical = up * half_height;
+        auto const       tip = position + distance * forward;
+        std::array const corners{tip - horizontal - vertical, tip - horizontal + vertical, tip + horizontal + vertical,
+                                 tip + horizontal - vertical};
+        for (unsigned i = 0U; i < corners.size(); ++i) {
+            line(position, corners[i], 0xffeeaa8cU);
+            line(corners[i], corners[(i + 1U) % corners.size()], 0xffeeaa8cU);
+        }
+    }
+    if (auto const& light = found->components.light) {
+        constexpr std::uint32_t color = 0xff8ce5e5U;
+        float const             extent = light->kind == scene::LightKind::Directional ? 1.7F : std::min(2.5F, light->properties.range);
+        if (light->kind == scene::LightKind::Point) {
+            for (unsigned axis = 0U; axis < 3U; ++axis) {
+                auto const ray = XMVector3Normalize(world.r[axis]) * extent;
+                line(position - ray, position + ray, color);
+            }
+        } else {
+            auto const forward = XMVector3Normalize(world.r[2]);
+            auto const end = position + forward * extent;
+            line(position, end, color);
+            auto const radius =
+                light->kind == scene::LightKind::Spot ? extent * std::tan(XMConvertToRadians(light->properties.outer_degrees)) : .25F;
+            for (unsigned axis = 0U; axis < 2U; ++axis) {
+                auto const side = XMVector3Normalize(world.r[axis]) * radius;
+                line(position, end + side, color);
+                line(position, end - side, color);
+                line(end - side, end + side, color);
+            }
+        }
     }
 }
 } // namespace tajs::editor

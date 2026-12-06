@@ -42,6 +42,8 @@ A scripted run opens its own editor session without taking foreground focus and 
 | --- | --- |
 | `snapshot` | Optional label |
 | `perform` | Widget ID, action, optional value |
+| `click` | Widget ID, optional `left` or `right` |
+| `drag` | Source widget ID, destination widget ID |
 | `assert` | Widget ID, semantic field, expected text |
 | `assert-missing` | Widget ID |
 | `remember` | Variable name, telemetry field |
@@ -49,6 +51,8 @@ A scripted run opens its own editor session without taking foreground focus and 
 | `wait` | Milliseconds before the next command |
 
 Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported actions. Semantic assertions accept `role`, `label`, `value`, `enabled`, or `focused`. Actions use the names reported in the snapshot, such as `activate`, `focus`, `set-value`, and `scroll-into-view`. An action queues the same editor operation as the corresponding widget interaction.
+
+`click` and `drag` route pointer input through the retained tree using the centers of visible widget bounds. These operations exercise widget hit testing and drag handlers. Operating system capture and focus behavior still require native-window checks.
 
 Telemetry includes `presented`, `scene_frames`, and `path_samples`. Use `eq`, `ne`, `lt`, `le`, `gt`, or `ge` to compare the current value with a constant or a value saved by `remember`. This can verify that opening a menu presents a frame without changing the scene frame count. The harness emits one JSON object per line with the command, line number, and telemetry. A failed assertion or rejected action emits an error with its source line.
 

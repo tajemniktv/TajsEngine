@@ -3,6 +3,7 @@
 
 #include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/resources/resource.h"
+#include "engine/scene/render_settings.h"
 
 #include <algorithm>
 #include <bit>
@@ -160,8 +161,12 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .probe_strength = settings.probe_strength};
 }
 
-SceneUploadStats Renderer::set_world(scene::EvaluatedWorld world, bool const ray_queries) {
-    auto const [stats, radiance_changed, temporal_changed] = scene_.publish(std::move(world), ray_queries, shadows_);
+SceneUploadStats Renderer::set_world(scene::EvaluatedWorld world, bool const ray_queries, Renderer const* shared_resources) {
+    if (shared_resources != nullptr && &shared_resources->graphics_ != &graphics_) {
+        throw std::invalid_argument("Render views can only share resources on the same graphics device.");
+    }
+    auto const [stats, radiance_changed, temporal_changed] =
+        scene_.publish(std::move(world), ray_queries, shadows_, shared_resources ? &shared_resources->scene_ : nullptr);
     if (radiance_changed || temporal_changed) {
         history_.scene_changed(temporal_changed);
     }

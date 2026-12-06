@@ -20,6 +20,8 @@ namespace {
 namespace fs = std::filesystem;
 constexpr auto gltf_importer = "gltf";
 constexpr auto image_importer = "image";
+// Existing imports use this opaque subobject key to resolve the composition's asset ID.
+constexpr auto composition_source_key = "prefab";
 
 std::string path_text(fs::path const& path) {
     auto const text = path.generic_u8string();
@@ -271,8 +273,8 @@ AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, 
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
-    auto const result =
-        store(staged, run, "prefab", utf8_stem(input), L"Blueprints", build_gltf_composition(input, gltf, meshes), reimport);
+    auto const result = store(staged, run, composition_source_key, utf8_stem(input), L"Compositions",
+                              build_gltf_composition(input, gltf, meshes), reimport);
     staged.validate();
     database = std::move(staged);
     return result;
@@ -389,7 +391,7 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
 }
 
 std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
-    std::unordered_set<std::string> objects{"prefab"};
+    std::unordered_set<std::string> objects{composition_source_key};
     for (auto const& mesh : gltf.mesh_sources) {
         if (mesh.primitives.empty()) {
             continue;
@@ -518,7 +520,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                           : std::unordered_set<std::string>{
                                 std::holds_alternative<Texture2DAsset>(std::get<AssetPayload>(source.payload)) ? "texture" : "environment"};
     if (options.relink && std::ranges::none_of(database.records(), [&](AssetRecord const& record) {
-            return members(record) && record.source_key != "prefab" && keys.contains(record.source_key);
+            return members(record) && record.source_key != composition_source_key && keys.contains(record.source_key);
         })) {
         throw std::invalid_argument("The relink source has no matching objects in this import group.");
     }
@@ -543,16 +545,15 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         auto const meshes = import_gltf_meshes(staged, *gltf, run);
         auto       incoming = build_gltf_composition(source.path, *gltf, meshes);
         auto const incoming_hash = graph_fingerprint(incoming.graph);
-        if (auto const* record = staged.find(effective, "prefab")) {
+        if (auto const* record = staged.find(effective, composition_source_key)) {
             auto const* current = record->get<CompositionAsset>();
             if (current == nullptr) {
-                throw std::runtime_error("The model import group has an invalid Blueprint.");
+                throw std::runtime_error("The model import group has an invalid Composition.");
             }
             auto const prior_hash = record->import_provenance ? record->import_provenance->imported_graph : std::string{};
             auto       next = *run.provenance;
             next.imported_graph = prior_hash;
             result.asset = record->id;
-            incoming.role = current->role;
             auto const current_hash = graph_fingerprint(current->graph);
             if (!run.refresh) {
                 // Keep the user-authored definition during repeat placement from an existing source.
@@ -572,7 +573,8 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                 staged.set_import_source(result.asset, effective, std::move(next));
             }
         } else {
-            result.asset = store(staged, run, "prefab", utf8_stem(source.path), L"Blueprints", std::move(incoming), false, incoming_hash);
+            result.asset = store(staged, run, composition_source_key, utf8_stem(source.path), L"Compositions", std::move(incoming), false,
+                                 incoming_hash);
         }
     } else {
         result.asset = import_image_source(staged, std::get<AssetPayload>(std::move(source.payload)), run);
@@ -593,12 +595,12 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
 void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacement replacement) {
     auto const* record = database.find(replacement.asset);
     if (record == nullptr || !record->import_provenance.has_value()) {
-        throw std::invalid_argument("The imported Blueprint is unavailable.");
+        throw std::invalid_argument("The imported Composition is unavailable.");
     }
     auto const* composition = record->get<CompositionAsset>();
     if (composition == nullptr || graph_fingerprint(composition->graph) != replacement.expected_graph ||
         record->import_provenance->fingerprint != replacement.expected_source) {
-        throw std::invalid_argument("The Blueprint changed after the replacement was prepared.");
+        throw std::invalid_argument("The Composition changed after the replacement was prepared.");
     }
     auto staged = database;
     auto provenance = *record->import_provenance;

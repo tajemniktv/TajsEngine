@@ -5,32 +5,11 @@
   "name": "native-textured",
   "revision": 2,
   "settings": {
-    "render": {
-      "shadow_technique": 0,
-      "ambient_occlusion": true,
-      "screen_reflections": false,
-      "exposure_ev": 0.0,
-      "ao_radius_m": 1.149999976158142,
-      "ao_intensity": 2.4000000953674316,
-      "reflection_range_m": 28.0,
-      "reflection_strength": 0.3499999940395355,
-      "shadow_filter_scale": 1.0,
-      "gpu_frustum_culling": true,
-      "reference_samples": 32,
-      "reference_bounces": 3,
-      "ray_ambient_occlusion": false,
-      "hybrid_reflections": false,
-      "temporal_antialiasing": false,
-      "diffuse_probes": false,
-      "probe_spacing_m": 1.25,
-      "probe_radius_m": 12.0,
-      "probe_strength": 1.0
-    },
     "active_camera": 4,
     "active_sun": 5
   },
   "graph": {
-    "schema_version": 1,
+    "schema_version": 2,
     "next_entity_id": 6,
     "entities": [
       {
@@ -53,12 +32,7 @@
         "parent": 1,
         "components": {
           "static_mesh": {
-            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ]
+            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
           }
         }
       },
@@ -73,12 +47,7 @@
         "parent": 1,
         "components": {
           "static_mesh": {
-            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da",
-            "scale": [
-              1.0,
-              1.0,
-              1.0
-            ]
+            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
           }
         }
       },
@@ -90,15 +59,25 @@
           1.1182522773742676,
           -6.212512493133545
         ],
+        "basis": [
+          [
+            0.9629641175270081,
+            0.0,
+            -0.26962974667549133
+          ],
+          [
+            0.046049218624830246,
+            0.9853081107139587,
+            0.16446161270141602
+          ],
+          [
+            0.2656683623790741,
+            -0.17078685760498047,
+            0.9488162994384766
+          ]
+        ],
         "components": {
           "camera": {
-            "position": [
-              0.0,
-              0.0,
-              0.0
-            ],
-            "yaw_radians": 0.2730085253715515,
-            "pitch_radians": -0.1716281771659851,
             "near_m": 0.05000000074505806,
             "far_m": 250.0,
             "vertical_fov_degrees": 56.25
@@ -113,6 +92,23 @@
           0.0,
           0.0
         ],
+        "basis": [
+          [
+            0.6121731996536255,
+            0.0,
+            -0.7907236814498901
+          ],
+          [
+            0.6098353862762451,
+            0.6365480422973633,
+            0.4721306264400482
+          ],
+          [
+            0.5033336281776428,
+            -0.7712370157241821,
+            0.38967764377593994
+          ]
+        ],
         "components": {
           "light": {
             "kind": "directional",
@@ -123,11 +119,6 @@
             ],
             "intensity": 2.3996739387512207,
             "range_m": 12.0,
-            "direction": [
-              0.6200000047683716,
-              -0.949999988079071,
-              0.47999998927116394
-            ],
             "inner_degrees": 18.0,
             "outer_degrees": 32.0,
             "shadows": true

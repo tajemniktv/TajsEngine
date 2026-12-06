@@ -22,16 +22,23 @@ struct NativeAssetWrite {
 };
 
 struct NativeDocumentWrite {
+    // Destination. Omit to remove a Level at previous_path.
     std::filesystem::path path;
-    // Omit for create. An empty existing file must be specified as an empty string.
+    // Omit for create, otherwise compare the contents at the previous path (or path for in-place updates).
     std::optional<std::string> expected_contents;
     std::string                contents;
+    std::filesystem::path      previous_path{};
+    // A copy checks the source contents and publishes only the new destination.
+    bool copy_source = false;
 };
 
 struct NativeAssetDelete {
     AssetId       id;
     std::uint64_t expected_revision = 0;
 };
+
+std::optional<std::filesystem::path> path_after_folder_move(std::filesystem::path const& path, std::filesystem::path const& source,
+                                                            std::filesystem::path const& destination);
 
 // One project-scoped metadata snapshot. Mutations refresh it and serialize across editor and CLI processes.
 // Call rebuild after external changes. An instance and its returned views belong to one authoring thread.
@@ -47,7 +54,12 @@ public:
     [[nodiscard]] AssetRecord load(AssetId id) const;
     [[nodiscard]] std::vector<AssetRecord> load_closure(std::span<AssetId const> roots) const;
     [[nodiscard]] std::vector<AssetId> references_to(AssetId id) const;
+    [[nodiscard]] std::filesystem::path checked_project_path(std::filesystem::path const& path) const;
+    [[nodiscard]] std::filesystem::path asset_folder(std::filesystem::path const& absolute_folder) const;
+    [[nodiscard]] std::filesystem::path asset_folder_path(std::filesystem::path const& folder) const;
     [[nodiscard]] std::filesystem::path edited_path(AssetId id, std::string_view name, std::filesystem::path const& folder) const;
+    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
+                                 std::function<void()> const& validate_project);
 
     // Check saved documents outside the batch under the same lock used to publish the batch.
     void write(std::span<NativeAssetWrite const> assets, std::span<NativeDocumentWrite const> documents = {},

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/scene/document.h"
 #include "engine/scene/render_settings.h"
 
 #include <cstdint>
@@ -37,7 +38,6 @@ struct NativeLevelMetadata {
 
 std::string encode_render_settings(RenderSettingsLayer const& layer);
 RenderSettingsLayer decode_render_settings(std::string_view source);
-void set_level_render_settings(LevelDocument& document, RenderSettings const& values);
 
 std::string encode_native_level(NativeLevel const& level);
 NativeLevel decode_native_level(std::string_view source);

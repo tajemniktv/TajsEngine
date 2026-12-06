@@ -14,6 +14,10 @@ struct EvaluatedStaticMeshSection {
     bool                                     casts_shadows = true;
 };
 
+struct LocalLight : LightProperties {
+    DirectX::XMFLOAT3 direction{0.0F, 0.0F, 1.0F};
+};
+
 struct EvaluatedLocalLight {
     EntityId          entity = 0;
     LightKind         kind = LightKind::Point;

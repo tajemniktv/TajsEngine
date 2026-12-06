@@ -126,19 +126,25 @@ def raster_capture(exe, scene, directory, size, common_flags, technique, culling
 
 
 def cornell_benchmark(args, exe, scene, output, flags):
-    print(f"Cornell at {args.cornell_size} with a {args.reference_samples} spp reference", flush=True)
+    print(f"{scene.stem} at {args.cornell_size} with a {args.reference_samples} spp reference", flush=True)
     candidates = {}
     captures = {}
     samples = args.reference_samples
+    reference_flags = ["--path-samples", str(samples)]
+    if args.reference_bounces is not None:
+        reference_flags.extend(["--path-bounces", str(args.reference_bounces)])
     for name in ("reference", "reference_repeat"):
         directory = output / f"cornell-{name}"
-        record, _, captured = capture(exe, scene, directory, args.cornell_size, flags,
-                                      ["--path-samples", str(samples)], args.timeout)
+        record, _, captured = capture(exe, scene, directory, args.cornell_size, flags, reference_flags, args.timeout)
         if (captured["output"] != "path-reference" or captured["requested_samples_per_pixel"] != samples or
                 captured["samples_per_pixel"] != samples or not captured["artifacts"]["linear"]):
             raise RuntimeError(f"Unexpected path reference capture. See {record['capture_report']}")
+        bounces = captured["reference_bounces"]
+        if args.reference_bounces is not None and bounces != args.reference_bounces:
+            raise RuntimeError(f"Unexpected Path Reference bounce limit. See {record['capture_report']}")
         pfm = Path(captured["artifacts"]["linear"])
-        captures[name] = {**record, "samples_per_pixel": samples, "pfm": str(pfm), "pfm_sha256": sha256(pfm)}
+        captures[name] = {**record, "samples_per_pixel": samples, "reference_bounces": bounces,
+                          "pfm": str(pfm), "pfm_sha256": sha256(pfm)}
     raster = raster_capture(exe, scene, output / "cornell-raster", args.cornell_size,
                             flags, "ray", True, args.timeout)
     captures["raster"] = raster
@@ -245,6 +251,8 @@ def main():
                         help="Level for the raster and Path Reference comparison")
     parser.add_argument("--cornell-size", type=image_size, default="192x108")
     parser.add_argument("--reference-samples", type=int, default=64)
+    parser.add_argument("--reference-bounces", type=int, choices=range(1, 9),
+                        help="Use an explicit Path Reference bounce limit. The default uses project settings.")
     parser.add_argument("--scale-scene", type=Path, help="Optional larger .tlevel, .gltf, or .glb")
     parser.add_argument("--scale-size", type=image_size, default="640x360")
     parser.add_argument("--trials", type=int, default=3, help="Measured culling pairs")

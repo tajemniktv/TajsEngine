@@ -59,6 +59,41 @@ float material_number(MaterialPropertyMetadata const& metadata, std::string_view
     return metadata.unit == MaterialPropertyUnit::Meters ? parse_distance_meters(value) : number(value);
 }
 
+template <class Component> struct NumericComponentProperty {
+    std::string_view key;
+    float Component::* member;
+    bool               distance = false;
+};
+
+constexpr std::array camera_properties{
+    NumericComponentProperty<CameraComponent>{"camera.near", &CameraComponent::near_distance_m, true},
+    NumericComponentProperty<CameraComponent>{"camera.far", &CameraComponent::far_distance_m, true},
+    NumericComponentProperty<CameraComponent>{"camera.fov", &CameraComponent::vertical_fov_degrees},
+};
+
+constexpr std::array environment_properties{
+    NumericComponentProperty<Environment>{"environment.strength", &Environment::strength},
+    NumericComponentProperty<Environment>{"environment.yaw", &Environment::yaw_degrees},
+};
+
+template <class Component, std::size_t Count>
+bool edit_component_number(std::optional<Component>& component, std::array<NumericComponentProperty<Component>, Count> const& properties,
+                           std::string_view key, std::string_view input, void (*validate)(Component const&)) {
+    auto const field = std::ranges::find(properties, key, &NumericComponentProperty<Component>::key);
+    if (!component || field == properties.end()) {
+        throw std::invalid_argument(std::format("The entity does not expose property '{}'.", key));
+    }
+    float const next = field->distance ? parse_distance_meters(input) : number(input);
+    if ((*component).*field->member == next) {
+        return false;
+    }
+    auto staged = *component;
+    staged.*field->member = next;
+    validate(staged);
+    component = staged;
+    return true;
+}
+
 DirectX::XMFLOAT3 color(std::string_view value) {
     auto const first = value.find(',');
     auto const second = first == std::string_view::npos ? std::string_view::npos : value.find(',', first + 1U);
@@ -147,23 +182,15 @@ bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
                                         number(value));
         }
         auto& entity = find_entity(document, edit.entity);
-        if (auto const scale = std::ranges::find(mesh_scale_properties, edit.property);
-            scale != mesh_scale_properties.end() && entity.components.static_mesh) {
-            float const next = number(value);
-            if (next <= 0.0F) {
-                throw std::invalid_argument("Scale must be greater than zero.");
-            }
-            auto& target = axis(entity.components.static_mesh->scale, static_cast<unsigned>(scale - mesh_scale_properties.begin()));
-            if (target == next) {
-                return false;
-            }
-            target = next;
-            return true;
+        if (edit.property.starts_with("camera.")) {
+            return edit_component_number(entity.components.camera, camera_properties, edit.property, value, validate_camera_clip);
+        }
+        if (edit.property.starts_with("environment.")) {
+            return edit_component_number(entity.components.environment, environment_properties, edit.property, value, validate_environment);
         }
         if (entity.components.light && edit.property.starts_with("light.")) {
             auto       staged = *entity.components.light;
             auto const channel = std::ranges::find(light_color_properties, edit.property);
-            auto const direction = std::ranges::find(light_direction_properties, edit.property);
             if (edit.property == "light.casts_shadows") {
                 if (value != "true" && value != "false") {
                     throw std::invalid_argument("Expected true or false.");
@@ -173,8 +200,6 @@ bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
                 float* target = nullptr;
                 if (channel != light_color_properties.end()) {
                     target = &axis(staged.properties.color, static_cast<unsigned>(channel - light_color_properties.begin()));
-                } else if (direction != light_direction_properties.end() && staged.kind != LightKind::Point) {
-                    target = &axis(staged.properties.direction, static_cast<unsigned>(direction - light_direction_properties.begin()));
                 } else if (edit.property == "light.intensity") {
                     target = &staged.properties.intensity;
                 } else if (edit.property == "light.range" && staged.kind != LightKind::Directional) {
@@ -225,24 +250,25 @@ bool apply_property_edits(LevelDocument& document, std::span<PropertyEdit const>
 }
 
 EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
-    constexpr std::array names{"Group", "Box", "Column", "Point Light", "Spotlight"};
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
         throw std::invalid_argument("Entity position must be finite.");
     }
+    auto const& descriptor = entity_template_descriptors.at(static_cast<unsigned>(kind));
     SceneObject entity;
-    entity.name = names.at(static_cast<unsigned>(kind));
+    entity.name = descriptor.label;
     entity.position = position;
-    if (kind == EntityTemplate::Box || kind == EntityTemplate::Column) {
-        bool const column = kind == EntityTemplate::Column;
-        static_cast<void>(entity.components.static_mesh.emplace());
-        entity.components.static_mesh->mesh =
-            ensure_primitive_asset(database, column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
-        if (column) {
-            entity.components.static_mesh->scale = {.5F, 1.8F, .5F};
+    if (auto const component = descriptor.component) {
+        assets::AssetId mesh;
+        if (*component == ComponentKind::StaticMesh) {
+            mesh = ensure_primitive_asset(database,
+                                          kind == EntityTemplate::Column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
         }
-    } else if (kind == EntityTemplate::PointLight || kind == EntityTemplate::SpotLight) {
-        entity.components.light =
-            LightComponent{.kind = kind == EntityTemplate::SpotLight ? LightKind::Spot : LightKind::Point, .properties = {}};
+        attach_component(entity.components, *component, mesh);
+        if (kind == EntityTemplate::Column) {
+            DirectX::XMStoreFloat4x4(&entity.local_basis, DirectX::XMMatrixScaling(.5F, 1.8F, .5F));
+        } else if (kind == EntityTemplate::SpotLight || kind == EntityTemplate::DirectionalLight) {
+            DirectX::XMStoreFloat4x4(&entity.local_basis, forward_rotation(DirectX::XMVectorSet(0.0F, -1.0F, 0.0F, 0.0F)));
+        }
     }
     entity.id = allocate_entity_id(document);
     return document.objects.emplace_back(std::move(entity)).id;
@@ -261,29 +287,35 @@ EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& datab
             return roots.front();
         }
     }
-    throw std::invalid_argument("Select a Static Mesh, Scene, or Blueprint to place.");
+    throw std::invalid_argument("Select a Static Mesh or Composition to place.");
 }
 
-void set_level_camera(LevelDocument& document, Camera camera) {
-    validate_camera_clip(camera);
-    if (auto* active = authored_camera(document)) {
-        using namespace DirectX;
-        SceneTransforms const transforms(document);
-        auto const            inverse = XMMatrixInverse(nullptr, transforms.world(*transforms.index(document.active_camera)));
-        auto const            forward = XMVector3Normalize(XMVector3TransformNormal(camera.forward(), inverse));
-        XMStoreFloat3(&camera.position, XMVector3TransformCoord(XMLoadFloat3(&camera.position), inverse));
-        camera.yaw = 0.0F;
-        camera.pitch = 0.0F;
-        camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
-        *active = camera;
-    } else {
-        SceneObject entity;
-        entity.name = "Camera";
-        entity.id = allocate_entity_id(document);
-        entity.components.camera = camera;
-        document.active_camera = entity.id;
-        document.objects.push_back(std::move(entity));
+bool assign_entity_mesh(LevelDocument& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
+    auto&       component = find_entity(document, entity).components.static_mesh;
+    auto const* record = database.find(mesh);
+    if (!component || record == nullptr || record->kind() != assets::AssetKind::StaticMesh) {
+        throw std::invalid_argument("Assign a mesh asset to an attached Static Mesh component.");
     }
+    if (component->mesh == mesh) {
+        return false;
+    }
+    component->mesh = mesh;
+    component->materials.clear();
+    return true;
+}
+
+bool assign_entity_environment_texture(LevelDocument& document, assets::AssetDatabase const& database, EntityId const entity,
+                                       assets::AssetId const texture) {
+    auto&       component = find_entity(document, entity).components.environment;
+    auto const* record = database.find(texture);
+    if (!component || (texture && (record == nullptr || record->kind() != assets::AssetKind::EnvironmentTexture))) {
+        throw std::invalid_argument("Assign an Environment Texture asset to an attached Environment component.");
+    }
+    if (component->texture == texture) {
+        return false;
+    }
+    component->texture = texture;
+    return true;
 }
 
 void set_level_environment(LevelDocument& document, assets::AssetDatabase const& database, Environment environment) {
@@ -306,32 +338,6 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
     }
 }
 
-void set_camera_clip(LevelDocument& document, bool const near_plane, float const meters) {
-    auto camera = evaluate_scene_camera(document);
-    if (auto const* active = authored_camera(document)) {
-        camera = *active;
-    }
-    (near_plane ? camera.near_distance_m : camera.far_distance_m) = meters;
-    validate_camera_clip(camera);
-    if (auto* active = authored_camera(document)) {
-        *active = camera;
-    } else {
-        set_level_camera(document, camera);
-    }
-}
-
-void reset_level_settings(LevelDocument& document, RenderSettings const& defaults) {
-    document.render_settings = defaults;
-    document.render_overrides = RenderSettingMask{};
-    if (auto* environment = authored_environment(document)) {
-        *environment = {};
-    }
-    if (auto* camera = authored_camera(document)) {
-        camera->near_distance_m = Camera::near_clip;
-        camera->far_distance_m = Camera::far_clip;
-    }
-}
-
 AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
     auto const* record = database.find(edit.asset);
@@ -347,10 +353,7 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             } else if (edit.kind == assets::AssetKind::MaterialInstance) {
                 result.selected = database.create(value, assets::MaterialInstanceAsset{.parent = edit.reference}, L"Materials");
             } else if (edit.kind == assets::AssetKind::Composition) {
-                auto composition = capture_composition(document, edit.entity);
-                composition.role = edit.role;
-                result.selected =
-                    database.create(value, std::move(composition), edit.role == assets::CompositionRole::Scene ? L"Scenes" : L"Blueprints");
+                result.selected = database.create(value, capture_composition(document, edit.entity), L"Compositions");
             } else {
                 throw std::invalid_argument("Import meshes and textures from source.");
             }
@@ -373,14 +376,23 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             database.erase(edit.asset);
             result.selected = {};
             break;
-        case UpdateComposition: {
-            auto const* previous = record->get<assets::CompositionAsset>();
-            if (previous == nullptr) {
-                throw std::invalid_argument("Select a Blueprint or Scene.");
+        case UpdateComposition:
+            if (record->kind() != assets::AssetKind::Composition) {
+                throw std::invalid_argument("Select a Composition.");
             }
-            auto composition = capture_composition(document, edit.entity);
-            composition.role = previous->role;
-            database.replace(edit.asset, std::move(composition));
+            database.replace(edit.asset, capture_composition(document, edit.entity));
+            break;
+        case SetCompositionProperty: {
+            auto const* composition = record->get<assets::CompositionAsset>();
+            if (!composition) {
+                throw std::invalid_argument("Select a Composition.");
+            }
+            auto graph = decode_native_graph(composition->graph);
+            if (!apply_property_edit(graph, {.entity = edit.entity, .property = edit.property, .value = edit.value})) {
+                return {.selected = edit.asset, .changed = false};
+            }
+            database.replace(edit.asset,
+                             assets::CompositionAsset{.graph = encode_native_graph(graph), .references = scene_asset_references(graph)});
             break;
         }
         case CreateSlotInstance:

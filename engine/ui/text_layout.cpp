@@ -13,7 +13,7 @@ namespace tajs::ui {
 namespace {
 using Microsoft::WRL::ComPtr;
 using graphics::check;
-using LayoutKey = std::tuple<std::wstring, float, float, float, bool, Font>;
+using LayoutKey = std::tuple<std::wstring, float, float, float, bool, Font, TextOverflow>;
 
 struct Cache {
     ComPtr<IDWriteFactory>                                             factory;
@@ -56,7 +56,8 @@ std::vector<DWRITE_CLUSTER_METRICS> clusters(IDWriteTextLayout& layout, std::siz
 IDWriteFactory& text_factory() { return *cache().factory.Get(); }
 TextLayoutStats text_layout_stats() { return cache().stats; }
 
-ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, float font_size, bool semibold, Font font) {
+ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, float font_size, bool semibold, Font font,
+                                      TextOverflow overflow) {
     if (!std::isfinite(font_size) || font_size <= 0.0F) {
         throw std::invalid_argument("UI font size must be positive and finite.");
     }
@@ -65,7 +66,7 @@ ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, f
     }
 
     auto&     data = cache();
-    LayoutKey key{std::wstring(text), std::max(1.F, size.width), std::max(1.F, size.height), font_size, semibold, font};
+    LayoutKey key{std::wstring(text), std::max(1.F, size.width), std::max(1.F, size.height), font_size, semibold, font, overflow};
     if (auto const found = data.layouts.find(key); found != data.layouts.end()) {
         ++data.stats.hits;
         return found->second;
@@ -93,6 +94,15 @@ ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, f
     check(data.factory->CreateTextLayout(text.data() ? text.data() : L"", static_cast<UINT32>(text.size()), format->second.Get(),
                                          std::get<1>(key), std::get<2>(key), layout.GetAddressOf()),
           "Shape UI text");
+    if (overflow == TextOverflow::Wrap) {
+        check(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP), "Wrap UI text");
+        check(layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR), "Align wrapped UI text");
+    } else if (overflow == TextOverflow::Ellipsis) {
+        DWRITE_TRIMMING const       trimming{.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER};
+        ComPtr<IDWriteInlineObject> sign;
+        check(data.factory->CreateEllipsisTrimmingSign(format->second.Get(), sign.GetAddressOf()), "Create UI ellipsis");
+        check(layout->SetTrimming(&trimming, sign.Get()), "Trim UI text");
+    }
     for (wchar_t const character : text) {
         WORD direction = 0;
         if (!GetStringTypeW(CT_CTYPE2, &character, 1, &direction)) {
@@ -114,6 +124,13 @@ ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, f
     ++data.stats.misses;
     data.stats.creation_ms += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - begin).count();
     return data.layouts.emplace(std::move(key), std::move(layout)).first->second;
+}
+
+Size measure_text(std::wstring_view text, float width, float font_size, bool semibold, TextOverflow overflow) {
+    auto const          layout = text_layout(text, {.width = width, .height = 65536.0F}, font_size, semibold, Font::Interface, overflow);
+    DWRITE_TEXT_METRICS metrics{};
+    check(layout->GetMetrics(&metrics), "Measure UI text");
+    return {.width = metrics.width, .height = metrics.height};
 }
 
 TextLine::TextLine(std::wstring_view const text, float const height, float const font)

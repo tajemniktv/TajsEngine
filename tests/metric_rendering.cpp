@@ -120,7 +120,7 @@ void verify_probes(renderer::Renderer& renderer) {
     }
     scene.camera.position.x += 50.0f;
     test::publish(renderer, scene, true);
-    auto frame = renderer::frame_options(level.document.render_settings);
+    auto frame = renderer::frame_options(level.render_settings);
     frame.output = renderer::Output::ProbeDiffuse;
     frame.probe_strength = 0;
     renderer.draw(scene.camera, frame);
