@@ -95,7 +95,7 @@ namespace tajs::renderer
 
             struct SurfaceKeyHash
                 {
-                std::size_t operator()(SurfaceKey key) const noexcept
+                std::size_t operator()(SurfaceKey const key) const noexcept
                     {
                     return std::hash <scene::EntityId>{}(key . entity ^ (std::uint64_t{key . primitive} << 32));
                     }

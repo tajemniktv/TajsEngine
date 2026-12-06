@@ -12,12 +12,12 @@ namespace tajs::renderer
             return plan . passes[static_cast <unsigned>(stage)];
             }
 
-        void schedule(FramePlan & plan, Stage stage, Product reads, Product writes, bool execute = true)
+        void schedule(FramePlan & plan, Stage const stage, Product const reads, Product const writes, bool const execute = true)
             {
-            pass(plan, stage) = {reads, writes, true, execute};
+            pass(plan, stage) = {.reads = reads, .writes = writes, .required = true, .execute = execute};
             }
 
-        void set_cached(FramePlan & plan, Stage stage, Product product, bool cached)
+        void set_cached(FramePlan & plan, Stage const stage, Product product, bool const cached)
             {
             auto & entry = pass(plan, stage);
             if (!entry . required)
@@ -30,17 +30,17 @@ namespace tajs::renderer
             plan . published     = static_cast <Product>(cached ? published | bit : published & ~bit);
             }
 
-        ProviderChoice unchanged(Provider provider)
+        ProviderChoice unchanged(Provider const provider)
             {
-            return {provider, provider};
+            return {.requested = provider, .effective = provider};
             }
 
-        ProviderChoice fallback(Provider requested, Provider effective = Provider::Unavailable)
+        ProviderChoice fallback(Provider const requested, Provider const effective = Provider::Unavailable)
             {
-            return {requested, effective, FrameFallback::RaySceneUnavailable};
+            return {.requested = requested, .effective = effective, .fallback = FrameFallback::RaySceneUnavailable};
             }
 
-        Provider shadow_provider(Technique technique)
+        Provider shadow_provider(Technique const technique)
             {
             switch (technique)
                 {
@@ -56,12 +56,12 @@ namespace tajs::renderer
             return Provider::Unavailable;
             }
 
-        bool uses_lighting(Output output)
+        bool uses_lighting(Output const output)
             {
             return output == Output::Lighting || output == Output::Reflections;
             }
 
-        bool uses_visibility(Output output)
+        bool uses_visibility(Output const output)
             {
             return uses_lighting(output) || output == Output::Visibility;
             }
@@ -210,7 +210,7 @@ namespace tajs::renderer
                 }
             else if (!availability . probe_grid_valid)
                 {
-                plan . diffuse = {Provider::DiffuseProbes, fallback_diffuse, FrameFallback::InvalidProbeGrid};
+                plan . diffuse = {.requested = Provider::DiffuseProbes, .effective = fallback_diffuse, .fallback = FrameFallback::InvalidProbeGrid};
                 }
             }
         else if (scene_lighting)
@@ -346,12 +346,12 @@ namespace tajs::renderer
         return plan;
         }
 
-    void FramePlan::set_probes_cached(bool cached)
+    void FramePlan::set_probes_cached(bool const cached)
         {
         set_cached(*this, Stage::Probes, Product::ProbeAtlas, cached);
         }
 
-    void FramePlan::set_reference_saturated(bool saturated)
+    void FramePlan::set_reference_saturated(bool const saturated)
         {
         set_cached(*this, Stage::Reference, Product::ReferenceRadiance, saturated);
         }
@@ -369,7 +369,7 @@ namespace tajs::renderer
                                            left . probe_radius == right . probe_radius && left . probe_strength == right . probe_strength));
         }
 
-    std::wstring_view provider_label(FrameProvider provider)
+    std::wstring_view provider_label(FrameProvider const provider)
         {
         switch (provider)
             {
@@ -411,7 +411,7 @@ namespace tajs::renderer
         return L"Unavailable";
         }
 
-    std::wstring_view fallback_label(FrameFallback fallback_reason)
+    std::wstring_view fallback_label(FrameFallback const fallback_reason)
         {
         switch (fallback_reason)
             {

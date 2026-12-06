@@ -65,7 +65,7 @@ namespace tajs::graphics
             ID3D12GraphicsCommandList & recording_list() const { return commands_ -> recording_list(); }
             void submit(bool present_frame = false, bool wait = true);
             std::uint64_t last_submission() const { return commands_ -> last_submission(); }
-            bool submission_complete(std::uint64_t submission) const { return commands_ -> submission_complete(submission); }
+            bool submission_complete(std::uint64_t const submission) const { return commands_ -> submission_complete(submission); }
             void wait_idle();
             void enqueue_wait(ID3D12Fence & fence, std::uint64_t value);
             unsigned command_slot() const { return commands_ -> slot(); }
@@ -74,7 +74,7 @@ namespace tajs::graphics
             SIZE back_buffer_size() const { return swap_chain_ ? swap_chain_ -> size() : SIZE{}; }
             // Borrowed from the swap chain. Window hosts wait before starting each presented frame.
             HANDLE frame_ready_event() const;
-            void set_vsync(bool enabled) { vsync_ = enabled; }
+            void set_vsync(bool const enabled) { vsync_ = enabled; }
             // Bracket composition in the active list. The host binds and clears the returned RTV.
             D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer();
             void end_back_buffer();

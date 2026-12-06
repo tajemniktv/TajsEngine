@@ -15,7 +15,7 @@ namespace tajs::renderer
     using graphics::create_texture_2d;
     using graphics::Device;
 
-    bool DiffuseProbes::prepare(scene::Bounds const & bounds, float requested_spacing, float radius)
+    bool DiffuseProbes::prepare(scene::Bounds const & bounds, float requested_spacing, float const radius)
         {
         if (!std::isfinite(requested_spacing) || requested_spacing <= 0.0F || !std::isfinite(radius) || radius <= 0.0F)
             {
@@ -33,7 +33,7 @@ namespace tajs::renderer
             {
             return false;
             }
-        auto const dimension = [](float length, float spacing)
+        auto const dimension = [](float const length, float const spacing)
             {
             return static_cast <unsigned>(std::min(std::ceil(length / spacing) + 2.0F, static_cast <float>(axis_limit)));
             };
@@ -46,7 +46,7 @@ namespace tajs::renderer
                                 extent . z / max_axis_span
                                 }
                                );
-        std::array < unsigned, 3U > dimensions{
+        std::array dimensions{
                 dimension(extent . x, spacing),
                 dimension(extent . y, spacing),
                 dimension(extent . z, spacing)
@@ -62,7 +62,7 @@ namespace tajs::renderer
                 bounds . min . z - 0.5F * spacing,
                 spacing
                 };
-        auto const valid_axis = [spacing](float origin, unsigned count)
+        auto const valid_axis = [spacing](float const origin, unsigned const count)
             {
             // The shader computes this span before adding the origin, so both must be finite.
             float const span = static_cast <float>(count - 1U) * spacing;
@@ -75,7 +75,7 @@ namespace tajs::renderer
             }
         if (probe_atlas_ == nullptr || dimensions != probe_dimensions_)
             {
-            auto const clear  = color_clear(lighting_format, empty_background);
+            constexpr auto clear = color_clear(lighting_format, empty_background);
             auto &     device = graphics_ . native();
             auto       atlas  = create_texture_2d(
                                            device,

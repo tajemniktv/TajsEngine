@@ -51,7 +51,7 @@ namespace tajs::renderer::frame_layout
     constexpr std::array preview_background{0.06F, 0.07F, 0.08F, 1.0F};
     constexpr std::array empty_background{0.0F, 0.0F, 0.0F, 0.0F};
 
-    constexpr D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT format, std::array <float, 4U> const & color)
+    constexpr D3D12_CLEAR_VALUE color_clear(DXGI_FORMAT const format, std::array <float, 4U> const & color)
         {
         return {.Format = format, .Color = {color[0], color[1], color[2], color[3]}};
         }
@@ -59,15 +59,15 @@ namespace tajs::renderer::frame_layout
     inline void shader_view(
             ID3D12Device &              device,
             ID3D12Resource &            resource,
-            DXGI_FORMAT                 format,
-            D3D12_CPU_DESCRIPTOR_HANDLE handle
+            DXGI_FORMAT const           format,
+            D3D12_CPU_DESCRIPTOR_HANDLE const handle
             )
         {
         D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {0, 1, 0, 0}
+                .Texture2D               = {.MostDetailedMip = 0, .MipLevels = 1, .PlaneSlice = 0, .ResourceMinLODClamp = 0}
                 };
         device . CreateShaderResourceView(&resource, &view, handle);
         }
@@ -75,41 +75,41 @@ namespace tajs::renderer::frame_layout
     inline void structured_view(
             ID3D12Device &              device,
             ID3D12Resource *            resource,
-            unsigned                    count,
-            unsigned                    stride,
-            D3D12_CPU_DESCRIPTOR_HANDLE handle
+            unsigned const              count,
+            unsigned const              stride,
+            D3D12_CPU_DESCRIPTOR_HANDLE const handle
             )
         {
         D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = DXGI_FORMAT_UNKNOWN,
                 .ViewDimension           = D3D12_SRV_DIMENSION_BUFFER,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Buffer                  = {0, count, stride, D3D12_BUFFER_SRV_FLAG_NONE}
+                .Buffer                  = {.FirstElement = 0, .NumElements = count, .StructureByteStride = stride, .Flags = D3D12_BUFFER_SRV_FLAG_NONE}
                 };
         device . CreateShaderResourceView(resource, &view, handle);
         }
 
     inline void viewport(
             ID3D12GraphicsCommandList & list,
-            unsigned                    width,
-            unsigned                    height,
-            unsigned                    left = 0,
-            unsigned                    top  = 0
+            unsigned const              width,
+            unsigned const              height,
+            unsigned const              left = 0,
+            unsigned const              top  = 0
             )
         {
         D3D12_VIEWPORT const view{
-                static_cast <float>(left),
-                static_cast <float>(top),
-                static_cast <float>(width),
-                static_cast <float>(height),
-                0,
-                1
+                .TopLeftX = static_cast <float>(left),
+                .TopLeftY = static_cast <float>(top),
+                .Width = static_cast <float>(width),
+                .Height = static_cast <float>(height),
+                .MinDepth = 0,
+                .MaxDepth = 1
                 };
         D3D12_RECT const scissor{
-                static_cast <LONG>(left),
-                static_cast <LONG>(top),
-                static_cast <LONG>(left + width),
-                static_cast <LONG>(top + height)
+                .left = static_cast <LONG>(left),
+                .top = static_cast <LONG>(top),
+                .right = static_cast <LONG>(left + width),
+                .bottom = static_cast <LONG>(top + height)
                 };
         list . RSSetViewports(1, &view);
         list . RSSetScissorRects(1, &scissor);

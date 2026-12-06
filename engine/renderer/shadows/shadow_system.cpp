@@ -16,13 +16,13 @@ namespace tajs::renderer
     using graphics::Device;
     using graphics::create_texture_2d;
 
-    ShadowSystem::ShadowSystem(Device & graphics, const graphics::DescriptorHeap & dsvs, const graphics::DescriptorHeap & srvs)
+    ShadowSystem::ShadowSystem(Device & graphics, graphics::DescriptorHeap const & dsvs, graphics::DescriptorHeap const & srvs)
         : dsvs_(dsvs),
           local_shadows_(graphics),
           layer_budget_(LocalShadowMaps::layer_budget(graphics))
         {
         auto &            device = graphics . native();
-        constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {1.0F, 0U}};
+        constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
         shadow_              = create_texture_2d(
                                     device,
                                     shadow_size,
@@ -41,11 +41,11 @@ namespace tajs::renderer
         }
 
     void ShadowSystem::publish(
-            const scene::Bounds & bounds,
-            XMFLOAT3              direction,
-            float                 clip_near,
-            bool                  casters_changed,
-            bool                  local_views_changed
+            scene::Bounds const & bounds,
+            XMFLOAT3 const        direction,
+            float const           clip_near,
+            bool const            casters_changed,
+            bool const            local_views_changed
             )
         {
         auto const  minimum    = XMLoadFloat3(&bounds . min);
@@ -74,7 +74,7 @@ namespace tajs::renderer
         XMStoreFloat4(&direction_to_light_, light);
         }
 
-    void ShadowSystem::finish_frame(bool directional, bool local)
+    void ShadowSystem::finish_frame(bool const directional, bool const local)
         {
         directional_ready_ = directional_ready_ || directional;
         local_ready_       = local_ready_ || local;

@@ -8,7 +8,7 @@ namespace tajs::renderer
 
     namespace
         {
-        XMFLOAT3 photometric_rgb(XMFLOAT3 const & color, float magnitude)
+        XMFLOAT3 photometric_rgb(XMFLOAT3 const & color, float const magnitude)
             {
             // Scene RGB is linear Rec.709. Normalize hue to unit luminance so the
             // authored lux or candela does not change when the emitter is tinted.

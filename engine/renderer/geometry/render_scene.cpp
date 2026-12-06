@@ -25,8 +25,8 @@ namespace tajs::renderer
         using Microsoft::WRL::ComPtr;
 
         std::array <graphics::StaticBufferUpload, 2U> mesh_uploads(
-                std::span <Vertex const>        vertices,
-                std::span <std::uint32_t const> indices
+                std::span <Vertex const> const  vertices,
+                std::span <std::uint32_t const> const indices
                 )
             {
             auto const vertex_bytes = std::as_bytes(vertices);
@@ -37,8 +37,8 @@ namespace tajs::renderer
                 }
             return {
                     {
-                    {vertex_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Mesh vertices"},
-                    {index_bytes, D3D12_RESOURCE_STATE_INDEX_BUFFER, L"Mesh indices"}
+                    {.bytes = vertex_bytes, .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, .name = L"Mesh vertices"},
+                    {.bytes = index_bytes, .final_state = D3D12_RESOURCE_STATE_INDEX_BUFFER, .name = L"Mesh indices"}
                     }
                     };
             }
@@ -80,8 +80,8 @@ namespace tajs::renderer
             }
 
         std::vector <CullingBatch> caster_batches(
-                std::span <CullingBatch const>  batches,
-                std::span <SceneInstance const> sections
+                std::span <CullingBatch const> const batches,
+                std::span <SceneInstance const> const sections
                 )
             {
             std::vector <CullingBatch> result;
@@ -103,7 +103,7 @@ namespace tajs::renderer
                         }
                     if (cursor != first)
                         {
-                        result . push_back({first, cursor - first, batch . index_count});
+                        result . push_back({.first = first, .count = cursor - first, .index_count = batch . index_count});
                         }
                     }
                 }
@@ -176,13 +176,13 @@ namespace tajs::renderer
             auto const attenuation = m . attenuation_color;
             auto const diffuse     = m . diffuse_transmission_color;
             data . layers          = {
-                    {dielectric . x, dielectric . y, dielectric . z, m . index_of_refraction},
-                    {m . specular_factor, m . coat, m . coat_roughness, m . coat_normal_scale},
-                    {sheen . x, sheen . y, sheen . z, m . sheen_roughness},
-                    {m . transmission, m . thickness_m, m . attenuation_distance_m, m . dispersion},
-                    {attenuation . x, attenuation . y, attenuation . z, m . diffuse_transmission},
-                    {diffuse . x, diffuse . y, diffuse . z, m . unlit ? 1.0F : 0.0F},
-                    {
+                    .dielectric = {dielectric . x, dielectric . y, dielectric . z, m . index_of_refraction},
+                    .coat = {m . specular_factor, m . coat, m . coat_roughness, m . coat_normal_scale},
+                    .sheen = {sheen . x, sheen . y, sheen . z, m . sheen_roughness},
+                    .transmission = {m . transmission, m . thickness_m, m . attenuation_distance_m, m . dispersion},
+                    .attenuation = {attenuation . x, attenuation . y, attenuation . z, m . diffuse_transmission},
+                    .diffuse_transmission = {diffuse . x, diffuse . y, diffuse . z, m . unlit ? 1.0F : 0.0F},
+                    .maps = {
                     textures . binding(m . specular_texture, TextureColorSpace::Linear),
                     textures . binding(m . specular_color_texture, TextureColorSpace::Srgb),
                     textures . binding(m . coat_texture, TextureColorSpace::Linear),
@@ -218,7 +218,7 @@ namespace tajs::renderer
                 .Format                  = scene_color_format,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {0U, 1U, 0U, 0.0F}
+                .Texture2D               = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}
                 };
         device . CreateShaderResourceView(nullptr, &null_environment, srvs_ . cpu(environment_srv));
         structured_view(device, nullptr, 1U, graphics::d3d_uint <sizeof(AnalyticLight)>(), srvs_ . cpu(lights_srv));
@@ -237,14 +237,14 @@ namespace tajs::renderer
         mesh . vertices    = std::move(vertices);
         mesh . indices     = std::move(indices);
         mesh . vertex_view = {
-                mesh . vertices -> GetGPUVirtualAddress(),
-                static_cast <UINT>(mesh . vertices -> GetDesc() . Width),
-                graphics::d3d_uint <sizeof(Vertex)>()
+                .BufferLocation = mesh . vertices -> GetGPUVirtualAddress(),
+                .SizeInBytes = static_cast <UINT>(mesh . vertices -> GetDesc() . Width),
+                .StrideInBytes = graphics::d3d_uint <sizeof(Vertex)>()
                 };
         mesh . index_view = {
-                mesh . indices -> GetGPUVirtualAddress(),
-                static_cast <UINT>(mesh . indices -> GetDesc() . Width),
-                DXGI_FORMAT_R32_UINT
+                .BufferLocation = mesh . indices -> GetGPUVirtualAddress(),
+                .SizeInBytes = static_cast <UINT>(mesh . indices -> GetDesc() . Width),
+                .Format = DXGI_FORMAT_R32_UINT
                 };
         return mesh;
         }
@@ -262,9 +262,9 @@ namespace tajs::renderer
         auto       pending_environment = std::move(world . environment);
         scene::validate_environment(
                                     {
-                                    pending_environment . strength,
-                                    pending_environment . yaw_degrees,
-                                    pending_environment . texture
+                                    .strength = pending_environment . strength,
+                                    .yaw_degrees = pending_environment . yaw_degrees,
+                                    .texture = pending_environment . texture
                                     }
                                    );
         bool const environment_changed        = environment_ != pending_environment;
@@ -346,7 +346,7 @@ namespace tajs::renderer
             culling_bounds . reserve(sections . size());
             for (auto const & instance : sections)
                 {
-                culling_bounds . push_back({instance . bounds . min, instance . bounds . max});
+                culling_bounds . push_back({.min = instance . bounds . min, .max = instance . bounds . max});
                 }
             for (std::size_t first = 0U; first < sections . size();)
                 {
@@ -358,7 +358,7 @@ namespace tajs::renderer
                     }
                 auto const & mesh        = new_meshes . at(instance . mesh . get());
                 auto const   index_count = static_cast <UINT>(mesh . index_view . SizeInBytes / sizeof(std::uint32_t));
-                batches . push_back({static_cast <unsigned>(first), static_cast <unsigned>(end - first), index_count});
+                batches . push_back({.first = static_cast <unsigned>(first), .count = static_cast <unsigned>(end - first), .index_count = index_count});
                 first = end;
                 }
             }
@@ -392,7 +392,12 @@ namespace tajs::renderer
                     {
                     mesh . blas = build_ray_blas(instance . mesh -> vertices, instance . mesh -> indices);
                     }
-                placements . push_back({mesh . blas, instance . transform, instance . id, instance . casts_shadows});
+                placements . push_back({
+                        .blas = mesh . blas,
+                        .local_to_world = instance . transform,
+                        .key = instance . id,
+                        .casts_shadows = instance . casts_shadows
+                        });
                 }
             }
 
@@ -418,7 +423,7 @@ namespace tajs::renderer
                     dirty_data . push_back(new_data[end++]);
                     }
                 while (end < instance_data_ . size() && !same_instance_data(instance_data_[end], new_data[end]));
-                updates . push_back({first, end - first});
+                updates . push_back({.first = first, .count = end - first});
                 first = end;
                 }
             }
@@ -426,7 +431,7 @@ namespace tajs::renderer
         std::vector <graphics::StaticBufferUpload> uploads;
         if (instance_count_changed && !instance_bytes . empty())
             {
-            uploads . push_back({instance_bytes, D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, L"Scene instances"});
+            uploads . push_back({.bytes = instance_bytes, .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, .name = L"Scene instances"});
             }
         auto const light_buffer_index  = uploads . size();
         auto const local_shadow_bytes  = std::as_bytes(std::span(local_shadow_views));
@@ -434,10 +439,10 @@ namespace tajs::renderer
         bool const local_views_changed = !std::ranges::equal(local_shadow_bytes, std::as_bytes(local_shadows . matrices()));
         if (lights_changed)
             {
-            uploads . push_back({light_bytes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Scene lights"});
+            uploads . push_back({.bytes = light_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Scene lights"});
             if (has_local_views)
                 {
-                uploads . push_back({local_shadow_bytes, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, L"Local shadow matrices"});
+                uploads . push_back({.bytes = local_shadow_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Local shadow matrices"});
                 }
             }
         auto const                            ray_buffer_start = uploads . size();
@@ -465,7 +470,7 @@ namespace tajs::renderer
             static_cast <void>(still_present . emplace());
             for (auto const & instance : sections)
                 {
-                SurfaceKey const key{instance . id, instance . primitive};
+                SurfaceKey const key{.entity = instance . id, .primitive = instance . primitive};
                 if (auto const found = previous_surfaces_ . find(key);
                     found != previous_surfaces_ . end() && found -> second . mesh == instance . mesh)
                     {
@@ -514,11 +519,11 @@ namespace tajs::renderer
         if (!updates . empty())
             {
             auto              dirty_upload = graphics_ . stage_upload(instance_bytes . size());
-            constexpr D3D12_RANGE no_read{0U, 0U};
+            constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
             void *            mapped = nullptr;
             graphics::check(dirty_upload -> Map(0U, &no_read, &mapped), "Map instance upload arena");
             static_cast <void>(std::ranges::copy(instance_bytes, static_cast <std::byte *>(mapped)));
-            D3D12_RANGE const written{0U, instance_bytes . size()};
+            D3D12_RANGE const written{.Begin = 0U, .End = instance_bytes . size()};
             dirty_upload -> Unmap(0U, &written);
             ID3D12Resource * references[] = {dirty_upload . Get(), instance_buffer_ . Get()};
             graphics_ . retain_upload_targets(references);
@@ -564,7 +569,7 @@ namespace tajs::renderer
                         .Format                  = scene_color_format,
                         .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                        .Texture2D               = {0U, 1U, 0U, 0.0F}
+                        .Texture2D               = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}
                         };
                 graphics_ . native() . CreateShaderResourceView(nullptr, &view, srvs_ . cpu(environment_srv));
                 }
@@ -639,10 +644,10 @@ namespace tajs::renderer
                           casters_changed,
                           local_views_changed || (lights_changed && local_storage_changed)
                          );
-        return {stats, radiance_changed, temporal_changed};
+        return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
         }
 
-    D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned frame_slot)
+    D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot)
         {
         auto & slot = surface_slots_ . at(frame_slot);
         if (slot . current_revision == surface_revision_ && slot . previous_revision == previous_surface_revision_)
@@ -666,7 +671,7 @@ namespace tajs::renderer
             slot . capacity = capacity;
             }
 
-        constexpr D3D12_RANGE no_read{0U, 0U};
+        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void *            mapped = nullptr;
         graphics::check(slot . buffer -> Map(0U, &no_read, &mapped), "Map view surface instances");
         auto * records = static_cast <GpuSurfaceInstance *>(mapped);
@@ -677,15 +682,15 @@ namespace tajs::renderer
         for (std::size_t i = 0U; i < instances_ . size(); ++i)
             {
             auto const & instance     = instances_[i];
-            auto const   previous     = previous_surfaces_ . find({instance . id, instance . primitive});
+            auto const   previous     = previous_surfaces_ . find({.entity = instance . id, .primitive = instance . primitive});
             bool const   has_previous = previous != previous_surfaces_ . end();
             records[i]                = {
-                    has_previous ? previous -> second . transform : instance . transform,
-                    {static_cast <std::uint32_t>(instance . id), static_cast <std::uint32_t>(instance . id >> 32)},
-                    has_previous ? 1U : 0U
+                    .previous_transform = has_previous ? previous -> second . transform : instance . transform,
+                    .entity_id = {static_cast <std::uint32_t>(instance . id), static_cast <std::uint32_t>(instance . id >> 32)},
+                    .has_previous = has_previous ? 1U : 0U
                     };
             }
-        D3D12_RANGE const written{0U, bytes};
+        D3D12_RANGE const written{.Begin = 0U, .End = bytes};
         slot . buffer -> Unmap(0U, &written);
         slot . current_revision  = surface_revision_;
         slot . previous_revision = previous_surface_revision_;
@@ -704,7 +709,10 @@ namespace tajs::renderer
             {
             if (instance . id != 0U)
                 {
-                static_cast <void>(next . emplace(SurfaceKey{instance . id, instance . primitive}, PreviousSurface{instance . mesh, instance . transform}));
+                static_cast <void>(next . emplace(SurfaceKey{.entity = instance . id, .primitive = instance . primitive}, PreviousSurface{
+                        .mesh = instance . mesh,
+                        .transform = instance . transform
+                        }));
                 }
             }
         previous_surfaces_         = std::move(next);
@@ -717,7 +725,7 @@ namespace tajs::renderer
         previous_surface_revision_ = 0U;
         }
 
-    void RenderScene::draw(ID3D12GraphicsCommandList & list, bool use_culling) const
+    void RenderScene::draw(ID3D12GraphicsCommandList & list, bool const use_culling) const
         {
         draw_batches(list, batches_, use_culling);
         }
@@ -727,7 +735,7 @@ namespace tajs::renderer
         draw_batches(list, shadow_batches_, false);
         }
 
-    void RenderScene::draw_batches(ID3D12GraphicsCommandList & list, std::span <CullingBatch const> batches, bool use_culling) const
+    void RenderScene::draw_batches(ID3D12GraphicsCommandList & list, std::span <CullingBatch const> const batches, bool const use_culling) const
         {
         if (batches . empty())
             {
@@ -736,9 +744,9 @@ namespace tajs::renderer
         D3D12_VERTEX_BUFFER_VIEW const instance_view = use_culling ?
                                                            culling_ . vertex_view() :
                                                            D3D12_VERTEX_BUFFER_VIEW{
-                                                           instance_buffer_ -> GetGPUVirtualAddress(),
-                                                           static_cast <UINT>(instances_ . size() * sizeof(InstanceData)),
-                graphics::d3d_uint <sizeof(InstanceData)>()
+                                                           .BufferLocation = instance_buffer_ -> GetGPUVirtualAddress(),
+                                                           .SizeInBytes = static_cast <UINT>(instances_ . size() * sizeof(InstanceData)),
+                .StrideInBytes = graphics::d3d_uint <sizeof(InstanceData)>()
                                                            };
         list . IASetVertexBuffers(1U, 1U, &instance_view);
         for (unsigned index = 0U; index < batches . size(); ++index)

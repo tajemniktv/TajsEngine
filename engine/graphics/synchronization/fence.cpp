@@ -44,7 +44,7 @@ namespace tajs::graphics
         return value;
         }
 
-    void Fence::wait(std::uint64_t value)
+    void Fence::wait(std::uint64_t const value)
         {
         if (completed() >= value)
             {

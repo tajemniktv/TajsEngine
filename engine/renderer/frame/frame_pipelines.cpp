@@ -28,102 +28,254 @@ namespace tajs::renderer
         constexpr auto                     float3_format   = DXGI_FORMAT_R32G32B32_FLOAT;
         constexpr auto                     float4_format   = DXGI_FORMAT_R32G32B32A32_FLOAT;
         constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
-                {"POSITION", 0U, float3_format, 0U, d3d_uint <offsetof(Vertex, position)>(), per_vertex, 0U},
-                {"NORMAL", 0U, float3_format, 0U, d3d_uint <offsetof(Vertex, normal)>(), per_vertex, 0U},
-                {"TEXCOORD", 0U, float2_format, 0U, d3d_uint <offsetof(Vertex, uv)>(), per_vertex, 0U},
-                {"TANGENT", 0U, float4_format, 0U, d3d_uint <offsetof(Vertex, tangent)>(), per_vertex, 0U},
-                {"TEXCOORD", 1U, float2_format, 0U, d3d_uint <offsetof(Vertex, uv1)>(), per_vertex, 0U},
-                {"TRANSFORM", 0U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes)>(), per_instance, 1U},
-                {"TRANSFORM", 1U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes) + sizeof(XMFLOAT3)>(), per_instance, 1U},
-                {"TRANSFORM", 2U, float3_format, 1U, d3d_uint <offsetof(InstanceData, axes) + 2U * sizeof(XMFLOAT3)>(), per_instance, 1U},
-                {"NORMAL", 1U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes)>(), per_instance, 1U},
-                {"NORMAL", 2U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes) + sizeof(XMFLOAT3)>(), per_instance, 1U},
-                {"NORMAL", 3U, float3_format, 1U, d3d_uint <offsetof(InstanceData, normal_axes) + 2U * sizeof(XMFLOAT3)>(), per_instance, 1U},
-                {"INSTANCE", 0U, float3_format, 1U, d3d_uint <offsetof(InstanceData, origin)>(), per_instance, 1U},
-                {"INSTANCE", 1U, DXGI_FORMAT_R32_UINT, 1U, d3d_uint <offsetof(InstanceData, source_row_orientation)>(), per_instance, 1U},
-                {"COLOR", 0U, float4_format, 1U, d3d_uint <offsetof(InstanceData, color_opacity)>(), per_instance, 1U},
-                {"MATERIAL", 0U, float4_format, 1U, d3d_uint <offsetof(InstanceData, material_factors)>(), per_instance, 1U},
-                {"MATERIAL", 1U, float4_format, 1U, d3d_uint <offsetof(InstanceData, emission_cutoff)>(), per_instance, 1U},
-                {"MATERIAL", 2U, DXGI_FORMAT_R32G32B32A32_UINT, 1U, d3d_uint <offsetof(InstanceData, textures)>(), per_instance, 1U},
                 {
-                "MATERIAL",
-                3U,
-                DXGI_FORMAT_R32G32_UINT,
-                1U,
-                d3d_uint <offsetof(InstanceData, textures) + 4U * sizeof(std::uint32_t)>(),
-                per_instance,
-                1U
+                .SemanticName = "POSITION",
+                .SemanticIndex = 0U,
+                .Format = float3_format,
+                .InputSlot = 0U,
+                .AlignedByteOffset = d3d_uint <offsetof(Vertex, position)>(),
+                .InputSlotClass = per_vertex,
+                .InstanceDataStepRate = 0U
                 },
                 {
-                "MATERIAL",
-                4U,
-                float4_format,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, dielectric)>(),
-                per_instance,
-                1U
-                },
-                {"MATERIAL", 5U, float4_format, 1U, d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, coat)>(), per_instance, 1U},
-                {"MATERIAL", 6U, float4_format, 1U, d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, sheen)>(), per_instance, 1U},
-                {
-                "MATERIAL",
-                7U,
-                float4_format,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, transmission)>(),
-                per_instance,
-                1U
+                .SemanticName = "NORMAL",
+                .SemanticIndex = 0U,
+                .Format = float3_format,
+                .InputSlot = 0U,
+                .AlignedByteOffset = d3d_uint <offsetof(Vertex, normal)>(),
+                .InputSlotClass = per_vertex,
+                .InstanceDataStepRate = 0U
                 },
                 {
-                "MATERIAL",
-                8U,
-                float4_format,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, attenuation)>(),
-                per_instance,
-                1U
+                .SemanticName = "TEXCOORD",
+                .SemanticIndex = 0U,
+                .Format = float2_format,
+                .InputSlot = 0U,
+                .AlignedByteOffset = d3d_uint <offsetof(Vertex, uv)>(),
+                .InputSlotClass = per_vertex,
+                .InstanceDataStepRate = 0U
                 },
                 {
-                "MATERIAL",
-                9U,
-                float4_format,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, diffuse_transmission)>(),
-                per_instance,
-                1U
+                .SemanticName = "TANGENT",
+                .SemanticIndex = 0U,
+                .Format = float4_format,
+                .InputSlot = 0U,
+                .AlignedByteOffset = d3d_uint <offsetof(Vertex, tangent)>(),
+                .InputSlotClass = per_vertex,
+                .InstanceDataStepRate = 0U
                 },
                 {
-                "MATERIAL",
-                10U,
-                DXGI_FORMAT_R32G32B32A32_UINT,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps)>(),
-                per_instance,
-                1U
+                .SemanticName = "TEXCOORD",
+                .SemanticIndex = 1U,
+                .Format = float2_format,
+                .InputSlot = 0U,
+                .AlignedByteOffset = d3d_uint <offsetof(Vertex, uv1)>(),
+                .InputSlotClass = per_vertex,
+                .InstanceDataStepRate = 0U
                 },
                 {
-                "MATERIAL",
-                11U,
-                DXGI_FORMAT_R32G32B32A32_UINT,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 16U>(),
-                per_instance,
-                1U
+                .SemanticName = "TRANSFORM",
+                .SemanticIndex = 0U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, axes)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
                 },
                 {
-                "MATERIAL",
-                12U,
-                DXGI_FORMAT_R32G32B32A32_UINT,
-                1U,
-                d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 32U>(),
-                per_instance,
-                1U
+                .SemanticName = "TRANSFORM",
+                .SemanticIndex = 1U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, axes) + sizeof(XMFLOAT3)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "TRANSFORM",
+                .SemanticIndex = 2U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, axes) + 2U * sizeof(XMFLOAT3)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "NORMAL",
+                .SemanticIndex = 1U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, normal_axes)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "NORMAL",
+                .SemanticIndex = 2U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, normal_axes) + sizeof(XMFLOAT3)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "NORMAL",
+                .SemanticIndex = 3U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, normal_axes) + 2U * sizeof(XMFLOAT3)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "INSTANCE",
+                .SemanticIndex = 0U,
+                .Format = float3_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, origin)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "INSTANCE",
+                .SemanticIndex = 1U,
+                .Format = DXGI_FORMAT_R32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, source_row_orientation)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "COLOR",
+                .SemanticIndex = 0U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, color_opacity)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 0U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, material_factors)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 1U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, emission_cutoff)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 2U,
+                .Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, textures)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 3U,
+                .Format = DXGI_FORMAT_R32G32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, textures) + 4U * sizeof(std::uint32_t)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 4U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, dielectric)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 5U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, coat)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 6U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, sheen)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 7U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, transmission)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 8U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, attenuation)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 9U,
+                .Format = float4_format,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, diffuse_transmission)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 10U,
+                .Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps)>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 11U,
+                .Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 16U>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
+                },
+                {
+                .SemanticName = "MATERIAL",
+                .SemanticIndex = 12U,
+                .Format = DXGI_FORMAT_R32G32B32A32_UINT,
+                .InputSlot = 1U,
+                .AlignedByteOffset = d3d_uint <offsetof(InstanceData, layers) + offsetof(GpuMaterialLayers, maps) + 32U>(),
+                .InputSlotClass = per_instance,
+                .InstanceDataStepRate = 1U
                 },
                 };
 
         D3D12_SHADER_BYTECODE bytecode(std::vector <std::byte> const & shader)
             {
-            return {shader . data(), shader . size()};
+            return {.pShaderBytecode = shader . data(), .BytecodeLength = shader . size()};
             }
         } // namespace
 
@@ -138,35 +290,47 @@ namespace tajs::renderer
         D3D12_DESCRIPTOR_RANGE texture_ranges[4]{};
         D3D12_ROOT_PARAMETER   parameters[surface_instances_root + 1U]{};
         parameters[0] . ParameterType           = D3D12_ROOT_PARAMETER_TYPE_CBV;
-        parameters[0] . Descriptor              = {0U, 0U};
+        parameters[0] . Descriptor              = {.ShaderRegister = 0U, .RegisterSpace = 0U};
         parameters[2] . ParameterType           = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS;
-        parameters[2] . Constants               = {1U, 0U, pass_constant_count};
+        parameters[2] . Constants               = {.ShaderRegister = 1U, .RegisterSpace = 0U, .Num32BitValues = pass_constant_count};
         constexpr unsigned texture_parameters[] = {1U, 3U, 4U, 5U};
         for (unsigned index = 0U; index < std::size(texture_ranges); ++index)
             {
-            texture_ranges[index]      = {D3D12_DESCRIPTOR_RANGE_TYPE_SRV, 1U, index, 0U, 0U};
+            texture_ranges[index]      = {
+                    .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                    .NumDescriptors = 1U,
+                    .BaseShaderRegister = index,
+                    .RegisterSpace = 0U,
+                    .OffsetInDescriptorsFromTableStart = 0U
+                    };
             auto & texture             = parameters[texture_parameters[index]];
             texture . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-            texture . DescriptorTable  = {1U, &texture_ranges[index]};
+            texture . DescriptorTable  = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &texture_ranges[index]};
             texture . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
             }
         bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
         D3D12_DESCRIPTOR_RANGE const materials{
-                D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
-                extended ? std::numeric_limits <UINT>::max() : material_capacity,
-                0U,
-                1U,
-                0U
+                .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                .NumDescriptors = extended ? std::numeric_limits <UINT>::max() : material_capacity,
+                .BaseShaderRegister = 0U,
+                .RegisterSpace = 1U,
+                .OffsetInDescriptorsFromTableStart = 0U
                 };
         parameters[6] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        parameters[6] . DescriptorTable  = {1U, &materials};
+        parameters[6] . DescriptorTable  = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &materials};
         parameters[6] . ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
-        constexpr D3D12_DESCRIPTOR_RANGE scene_views{D3D12_DESCRIPTOR_RANGE_TYPE_SRV, scene_table_size, 116U, 0U, 0U};
+        constexpr D3D12_DESCRIPTOR_RANGE scene_views{
+                .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                .NumDescriptors = scene_table_size,
+                .BaseShaderRegister = 116U,
+                .RegisterSpace = 0U,
+                .OffsetInDescriptorsFromTableStart = 0U
+                };
         parameters[8] . ParameterType                         = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        parameters[8] . DescriptorTable                       = {1U, &scene_views};
+        parameters[8] . DescriptorTable                       = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &scene_views};
         parameters[8] . ShaderVisibility                      = D3D12_SHADER_VISIBILITY_PIXEL;
         parameters[surface_instances_root] . ParameterType    = D3D12_ROOT_PARAMETER_TYPE_SRV;
-        parameters[surface_instances_root] . Descriptor       = {0U, 2U};
+        parameters[surface_instances_root] . Descriptor       = {.ShaderRegister = 0U, .RegisterSpace = 2U};
         parameters[surface_instances_root] . ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
         constexpr D3D12_STATIC_SAMPLER_DESC sampler{
                 .Filter           = D3D12_FILTER_MIN_MAG_MIP_POINT,
@@ -204,9 +368,15 @@ namespace tajs::renderer
                     };
             device . CreateSampler(&material, material_samplers . cpu(index));
             }
-        constexpr D3D12_DESCRIPTOR_RANGE material_sampler_range{D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER, material_sampler_count, 1U, 0U, 0U};
+        constexpr D3D12_DESCRIPTOR_RANGE material_sampler_range{
+                .RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SAMPLER,
+                .NumDescriptors = material_sampler_count,
+                .BaseShaderRegister = 1U,
+                .RegisterSpace = 0U,
+                .OffsetInDescriptorsFromTableStart = 0U
+                };
         parameters[7] . ParameterType                     = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
-        parameters[7] . DescriptorTable                   = {1U, &material_sampler_range};
+        parameters[7] . DescriptorTable                   = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &material_sampler_range};
         parameters[7] . ShaderVisibility                  = D3D12_SHADER_VISIBILITY_PIXEL;
         auto environment_sampler                          = sampler;
         environment_sampler . Filter                      = D3D12_FILTER_MIN_MAG_MIP_LINEAR;
@@ -214,11 +384,11 @@ namespace tajs::renderer
         environment_sampler . ShaderRegister              = 10U;
         D3D12_STATIC_SAMPLER_DESC const static_samplers[] = {sampler, environment_sampler};
         D3D12_ROOT_SIGNATURE_DESC const signature{
-                static_cast <UINT>(std::size(parameters)),
-                parameters,
-                static_cast <UINT>(std::size(static_samplers)),
-                static_samplers,
-                D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
+                .NumParameters = d3d_uint <std::size(parameters)>(),
+                .pParameters = parameters,
+                .NumStaticSamplers = d3d_uint <std::size(static_samplers)>(),
+                .pStaticSamplers = static_samplers,
+                .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT
                 };
         ComPtr <ID3DBlob> serialized, errors;
         HRESULT const     signature_result = D3D12SerializeRootSignature(
@@ -295,9 +465,9 @@ namespace tajs::renderer
         desc . DepthStencilState . DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
         desc . DepthStencilState . DepthFunc      = D3D12_COMPARISON_FUNC_LESS;
         desc . PrimitiveTopologyType              = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
-        desc . InputLayout                        = {vertex_layout, static_cast <UINT>(std::size(vertex_layout))};
+        desc . InputLayout                        = {.pInputElementDescs = vertex_layout, .NumElements = static_cast <UINT>(std::size(vertex_layout))};
         desc . DSVFormat                          = depth_format;
-        desc . SampleDesc                         = {1U, 0U};
+        desc . SampleDesc                         = {.Count = 1U, .Quality = 0U};
 
         desc . VS = bytecode(shadow_vs);
         desc . PS = bytecode(shadow_ps);

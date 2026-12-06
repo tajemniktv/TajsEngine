@@ -17,7 +17,7 @@ namespace tajs::graphics
         using Microsoft::WRL::ComPtr;
         }
 
-    void check(HRESULT result, char const * operation)
+    void check(HRESULT const result, char const * operation)
         {
         if (FAILED(result))
             {
@@ -27,7 +27,7 @@ namespace tajs::graphics
             }
         }
 
-    Device::Device(HWND window, bool warp, bool validation)
+    Device::Device(HWND window, bool const warp, bool const validation)
         {
         bool debug_layer         = false;
         bool request_debug_layer = validation;
@@ -131,14 +131,19 @@ namespace tajs::graphics
         return commands_ -> timestamp_frequency();
         }
 
-    std::optional <VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment) const
+    std::optional <VideoMemoryBudget> Device::video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP const segment) const
         {
         DXGI_QUERY_VIDEO_MEMORY_INFO info{};
         if (adapter_ == nullptr || FAILED(adapter_ -> QueryVideoMemoryInfo(0U, segment, &info)))
             {
             return std::nullopt;
             }
-        return VideoMemoryBudget{info . Budget, info . CurrentUsage, info . AvailableForReservation, info . CurrentReservation};
+        return VideoMemoryBudget{
+                .budget_bytes = info . Budget,
+                .usage_bytes = info . CurrentUsage,
+                .available_for_reservation_bytes = info . AvailableForReservation,
+                .reserved_bytes = info . CurrentReservation
+                };
         }
 
     ID3D12GraphicsCommandList & Device::begin() try
@@ -161,7 +166,7 @@ namespace tajs::graphics
         throw;
         }
 
-    void Device::submit(bool present_frame, bool wait)
+    void Device::submit(bool const present_frame, bool const wait)
         {
         if (back_buffer_recording_)
             {
@@ -192,12 +197,12 @@ namespace tajs::graphics
         validate(true);
         }
 
-    void Device::enqueue_wait(ID3D12Fence & fence, std::uint64_t value)
+    void Device::enqueue_wait(ID3D12Fence & fence, std::uint64_t const value)
         {
         check(commands_ -> native() . Wait(&fence, value), "Queue graphics dependency");
         }
 
-    void Device::validate(bool clear)
+    void Device::validate(bool const clear)
         {
         if (info_ == nullptr)
             {
@@ -227,7 +232,7 @@ namespace tajs::graphics
             }
         }
 
-    void Device::resize_swap_chain(unsigned width, unsigned height) try
+    void Device::resize_swap_chain(unsigned const width, unsigned const height) try
         {
         if (swap_chain_ && swap_chain_->needs_resize(width, height))
         {
@@ -244,7 +249,7 @@ namespace tajs::graphics
         throw;
         }
 
-    bool Device::try_resize_swap_chain(unsigned width, unsigned height) try
+    bool Device::try_resize_swap_chain(unsigned const width, unsigned const height) try
         {
         if (!swap_chain_ . has_value() || !swap_chain_ -> needs_resize(width, height))
             {
@@ -331,16 +336,16 @@ namespace tajs::graphics
                                       D3D12_RESOURCE_STATE_GENERIC_READ,
                                       L"CPU staging"
                                      );
-        constexpr D3D12_RANGE no_read{0U, 0U};
+        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void *            mapped = nullptr;
         check(resource -> Map(0U, &no_read, &mapped), "Map upload buffer");
         static_cast <void>(std::ranges::copy(bytes, static_cast <std::byte *>(mapped)));
-        D3D12_RANGE const written{0U, bytes . size()};
+        D3D12_RANGE const written{.Begin = 0U, .End = bytes . size()};
         resource -> Unmap(0U, &written);
         return resource;
         }
 
-    ComPtr <ID3D12Resource> Device::stage_upload(std::uint64_t bytes)
+    ComPtr <ID3D12Resource> Device::stage_upload(std::uint64_t const bytes)
         {
         if (bytes == 0U)
             {
@@ -386,12 +391,12 @@ namespace tajs::graphics
         return resource;
         }
 
-    void Device::retain_upload_targets(std::span <ID3D12Resource *const> resources)
+    void Device::retain_upload_targets(std::span <ID3D12Resource *const> const resources)
         {
         commands_ -> keep_alive(resources);
         }
 
-    void Device::defer_release(std::span <ID3D12Resource *const> resources)
+    void Device::defer_release(std::span <ID3D12Resource *const> const resources)
         {
         commands_ -> defer_release(resources);
         }
@@ -403,7 +408,7 @@ namespace tajs::graphics
         return stats;
         }
 
-    std::vector <std::uint8_t> Device::read_rgba(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
+    std::vector <std::uint8_t> Device::read_rgba(ID3D12Resource & image, D3D12_RESOURCE_STATES const current_state)
         {
         if (image . GetDesc() . Format != color_format)
             {
@@ -412,7 +417,7 @@ namespace tajs::graphics
         return read_texture_2d(image, current_state);
         }
 
-    std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES current_state)
+    std::vector <std::uint8_t> Device::read_texture_2d(ID3D12Resource & image, D3D12_RESOURCE_STATES const current_state)
         {
         auto const desc = image . GetDesc();
         if (desc . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast <UINT>(desc . DepthOrArraySize) != 1U ||
@@ -484,7 +489,7 @@ namespace tajs::graphics
             auto const * source_row = source_bytes + static_cast <std::size_t>(footprint . Footprint . RowPitch) * row;
             static_cast <void>(std::ranges::copy(std::span(source_row, row_bytes), pixels . data() + row_bytes * row));
             }
-        constexpr D3D12_RANGE no_write{0U, 0U};
+        constexpr D3D12_RANGE no_write{.Begin = 0U, .End = 0U};
         readback -> Unmap(0U, &no_write);
         return pixels;
         }
@@ -492,14 +497,14 @@ namespace tajs::graphics
     void Device::transition(
             ID3D12GraphicsCommandList & list,
             ID3D12Resource &            resource,
-            D3D12_RESOURCE_STATES       before,
-            D3D12_RESOURCE_STATES       after
+            D3D12_RESOURCE_STATES const before,
+            D3D12_RESOURCE_STATES const after
             )
         {
         D3D12_RESOURCE_BARRIER const barrier{
                 .Type = D3D12_RESOURCE_BARRIER_TYPE_TRANSITION,
                 .Flags = D3D12_RESOURCE_BARRIER_FLAG_NONE,
-                .Transition = {&resource, D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, before, after}
+                .Transition = {.pResource = &resource, .Subresource = D3D12_RESOURCE_BARRIER_ALL_SUBRESOURCES, .StateBefore = before, .StateAfter = after}
                 };
         list . ResourceBarrier(1U, &barrier);
         }

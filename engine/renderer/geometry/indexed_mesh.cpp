@@ -14,7 +14,7 @@ namespace tajs::renderer
 
         VertexKey vertex_key(Vertex const & vertex)
             {
-            auto const bits = [](float component) { return std::bit_cast <std::uint32_t>(component); };
+            auto const bits = [](float const component) { return std::bit_cast <std::uint32_t>(component); };
             return {
                     bits(vertex . position . x),
                     bits(vertex . position . y),
@@ -47,7 +47,7 @@ namespace tajs::renderer
             };
         } // namespace
 
-    IndexedMesh index_mesh(std::span <Vertex const> source)
+    IndexedMesh index_mesh(std::span <Vertex const> const source)
         {
         if (source . size() > std::numeric_limits <std::uint32_t>::max())
             {

@@ -8,7 +8,7 @@
 
 namespace tajs::graphics
     {
-    SwapChain::SwapChain(ID3D12Device & device, IDXGIFactory2 & factory, ID3D12CommandQueue & queue, HWND window, DXGI_FORMAT format)
+    SwapChain::SwapChain(ID3D12Device & device, IDXGIFactory2 & factory, ID3D12CommandQueue & queue, HWND const window, DXGI_FORMAT const format)
         : device_(device),
           format_(format),
           rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast <unsigned>(buffers_ . size()))
@@ -27,7 +27,7 @@ namespace tajs::graphics
                 .Height      = 0U,
                 .Format      = format_,
                 .Stereo      = FALSE,
-                .SampleDesc  = {1U, 0U},
+                .SampleDesc  = {.Count = 1U, .Quality = 0U},
                 .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
                 .BufferCount = static_cast <UINT>(buffers_ . size()),
                 .Scaling     = DXGI_SCALING_STRETCH,
@@ -69,7 +69,7 @@ namespace tajs::graphics
         acquire_buffers(desc . Width, desc . Height);
         }
 
-    void SwapChain::resize(unsigned width, unsigned height)
+    void SwapChain::resize(unsigned const width, unsigned const height)
         {
         if (!needs_resize(width, height))
             {
@@ -83,14 +83,15 @@ namespace tajs::graphics
         acquire_buffers(width, height);
         }
 
-    bool SwapChain::needs_resize(unsigned width, unsigned height) const
+    bool SwapChain::needs_resize(unsigned const width, unsigned const height) const
         {
         return width != 0U && height != 0U && (width != width_ || height != height_);
         }
 
-    HRESULT SwapChain::present(bool vsync) const
+    HRESULT SwapChain::present(bool const vsync) const
         {
-        UINT const flags = !vsync && (flags_ & DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
+        constexpr UINT allow_tearing = static_cast <UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
+        UINT const flags = !vsync && (flags_ & allow_tearing) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
         return swap_chain_ -> Present(vsync ? 1U : 0U, flags);
         }
 
@@ -109,7 +110,7 @@ namespace tajs::graphics
         return rtvs_ . cpu(swap_chain_ -> GetCurrentBackBufferIndex());
         }
 
-    void SwapChain::acquire_buffers(unsigned width, unsigned height)
+    void SwapChain::acquire_buffers(unsigned const width, unsigned const height)
         {
         decltype(buffers_) acquired;
         for (unsigned index = 0U; index < acquired . size(); ++index)

@@ -1,17 +1,17 @@
 #pragma once
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/platform/hdr_image.h"
-#include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_pipelines.h"
+#include "engine/renderer/frame/frame_plan.h"
 #include "engine/renderer/frame/frame_targets.h"
 #include "engine/renderer/frame/viewport_overlay.h"
 #include "engine/renderer/geometry/render_scene.h"
-#include "engine/renderer/shadows/shadow_system.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 #include "engine/renderer/reconstruction/view_history.h"
-#include "engine/graphics/descriptors/descriptor_heap.h"
-#include "engine/graphics/diagnostics/gpu_timestamps.h"
+#include "engine/renderer/shadows/shadow_system.h"
 
 #include <array>
 #include <span>
@@ -71,17 +71,17 @@ namespace tajs::renderer
         private:
             void draw_surfaces(ID3D12GraphicsCommandList & list);
             void finish_surface_frame(DirectX::XMFLOAT4X4 const & view_projection);
-            void draw_visibility(ID3D12GraphicsCommandList & list, FrameOptions options, DirectX::XMMATRIX const & view_projection);
+            void draw_visibility(ID3D12GraphicsCommandList & list, FrameOptions const & options, DirectX::XMMATRIX const & view_projection) const;
             void draw_occlusion(
                     ID3D12GraphicsCommandList & list,
                     DirectX::XMMATRIX const &   projection,
                     DirectX::XMMATRIX const &   inverse_view,
-                    FrameOptions                options
-                    );
-            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions frame, DirectX::XMMATRIX const & inverse_view);
+                    FrameOptions const &        options
+                    ) const;
+            void draw_lighting(ID3D12GraphicsCommandList & list, FrameOptions const & frame, DirectX::XMMATRIX const & inverse_view) const;
             void draw_sky(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & inverse_view) const;
-            void draw_reflections(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & view_projection, bool hybrid);
-            void draw_material_preview(ID3D12GraphicsCommandList & list, Output output);
+            void draw_reflections(ID3D12GraphicsCommandList & list, DirectX::XMMATRIX const & view_projection, bool hybrid) const;
+            void draw_material_preview(ID3D12GraphicsCommandList & list, Output output) const;
 
             struct PreviewInputs
                 {
@@ -96,7 +96,7 @@ namespace tajs::renderer
                     PreviewInputs const &             inputs,
                     scene::Bounds const *             selection,
                     std::span <OverlayTriangle const> overlay
-                    );
+                    ) const;
 
             graphics::Device & graphics_;
             PassTimings        timings_;

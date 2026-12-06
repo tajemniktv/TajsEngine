@@ -46,7 +46,7 @@ namespace tajs::renderer
                    light . outer_cosine > 0.0F && light . outer_cosine < 1.0F;
             }
 
-        XMMATRIX shadow_projection(float cotangent, float near_plane, float far_plane)
+        XMMATRIX shadow_projection(float const cotangent, float const near_plane, float const far_plane)
             {
             float const depth_scale = far_plane / (far_plane - near_plane);
             return XMMatrixSet(
@@ -126,8 +126,8 @@ namespace tajs::renderer
         for (auto & light : lights)
             {
             light . shadow_slice = no_local_shadow_slice;
-            auto const needed    = light . kind == point_light ? point_directions . size() : 1U;
-            if (matrices . size() + needed <= layer_budget && can_project(light))
+            if (auto const needed = light . kind == point_light ? point_directions . size() : 1U;
+                matrices . size() + needed <= layer_budget && can_project(light))
                 {
                 light . shadow_slice = static_cast <std::uint32_t>(matrices . size());
                 append_matrices(matrices, light);
@@ -154,7 +154,7 @@ namespace tajs::renderer
         matrices_ . swap(other . matrices_);
         }
 
-    void LocalShadowMaps::resize(unsigned layers)
+    void LocalShadowMaps::resize(unsigned const layers)
         {
         if (layers == layers_)
             {
@@ -176,11 +176,11 @@ namespace tajs::renderer
                 .DepthOrArraySize = static_cast <UINT16>(layers),
                 .MipLevels        = 1U,
                 .Format           = DXGI_FORMAT_R32_TYPELESS,
-                .SampleDesc       = {1U, 0U},
+                .SampleDesc       = {.Count = 1U, .Quality = 0U},
                 .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 .Flags            = D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
                 };
-        constexpr D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {1.0F, 0U}};
+        constexpr D3D12_CLEAR_VALUE clear{.Format = DXGI_FORMAT_D32_FLOAT, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
         ComPtr <ID3D12Resource> depth;
         check(
               native . CreateCommittedResource(&heap, D3D12_HEAP_FLAG_NONE, &description, readable, &clear, IID_PPV_ARGS(&depth)),
@@ -214,7 +214,7 @@ namespace tajs::renderer
         layers_ = layers;
         }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE LocalShadowMaps::dsv(unsigned slice) const
+    D3D12_CPU_DESCRIPTOR_HANDLE LocalShadowMaps::dsv(unsigned const slice) const
         {
         if (slice >= matrices_ . size())
             {
@@ -223,7 +223,7 @@ namespace tajs::renderer
         return slices_ . cpu(slice);
         }
 
-    void LocalShadowMaps::write_srv(D3D12_CPU_DESCRIPTOR_HANDLE destination) const
+    void LocalShadowMaps::write_srv(D3D12_CPU_DESCRIPTOR_HANDLE const destination) const
         {
         D3D12_SHADER_RESOURCE_VIEW_DESC const view{
                 .Format                  = DXGI_FORMAT_R32_FLOAT,

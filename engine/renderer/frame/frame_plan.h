@@ -102,7 +102,7 @@ namespace tajs::renderer
         bool                                                         composite_reflections     = false;
 
         [[nodiscard]] FramePass const & pass(Stage stage) const { return passes[static_cast <unsigned>(stage)]; }
-        [[nodiscard]] bool              executes(Stage stage) const { return pass(stage) . execute; }
+        [[nodiscard]] bool              executes(Stage const stage) const { return pass(stage) . execute; }
         [[nodiscard]] bool              available() const { return output_producer . effective != FrameProvider::Unavailable; }
         void              set_probes_cached(bool cached);
         void              set_reference_saturated(bool saturated);
@@ -112,5 +112,5 @@ namespace tajs::renderer
     bool              frame_needs_ray_scene(FrameOptions requested);
     bool              same_temporal_lighting_inputs(FrameOptions const & left, FrameOptions const & right);
     std::wstring_view provider_label(FrameProvider provider);
-    std::wstring_view fallback_label(FrameFallback fallback);
+    std::wstring_view fallback_label(FrameFallback fallback_reason);
     } // namespace tajs::renderer

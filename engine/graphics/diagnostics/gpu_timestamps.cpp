@@ -7,7 +7,7 @@
 
 namespace tajs::graphics
     {
-    GpuTimestamps::GpuTimestamps(Device & graphics, unsigned interval_count)
+    GpuTimestamps::GpuTimestamps(Device & graphics, unsigned const interval_count)
         : frequency_(graphics . timestamp_frequency()),
           count_(interval_count + 1U)
         {
@@ -22,7 +22,7 @@ namespace tajs::graphics
                                  );
         }
 
-    void GpuTimestamps::stamp(ID3D12GraphicsCommandList & list, unsigned slot) const
+    void GpuTimestamps::stamp(ID3D12GraphicsCommandList & list, unsigned const slot) const
         {
         if (slot >= count_)
             {
@@ -42,7 +42,7 @@ namespace tajs::graphics
             {
             throw std::invalid_argument("GPU timestamp output does not match the interval count.");
             }
-        D3D12_RANGE const read_range{0U, count_ * sizeof(std::uint64_t)};
+        D3D12_RANGE const read_range{.Begin = 0U, .End = count_ * sizeof(std::uint64_t)};
         void *            data = nullptr;
         check(readback_ -> Map(0U, &read_range, &data), "Map completed GPU timestamps");
         auto const * ticks = static_cast <std::uint64_t const *>(data);
@@ -53,7 +53,7 @@ namespace tajs::graphics
                                       static_cast <double>(ticks[index + 1U] - ticks[index]) * 1000.0 / static_cast <double>(frequency_) :
                                       0.0;
             }
-        constexpr D3D12_RANGE no_writes{0U, 0U};
+        constexpr D3D12_RANGE no_writes{.Begin = 0U, .End = 0U};
         readback_ -> Unmap(0U, &no_writes);
         }
     } // namespace tajs::graphics

@@ -5,8 +5,9 @@
 #include "engine/graphics/descriptors/descriptor_heap.h"
 
 #include <algorithm>
-#include <stdexcept>
+#include <array>
 #include <format>
+#include <stdexcept>
 
 namespace tajs::renderer
     {
@@ -18,8 +19,8 @@ namespace tajs::renderer
             {
             constexpr MaterialBinding(
                     assets::TextureBinding assets::SurfaceMaterial::* binding,
-                    TextureColorSpace fallback,
-                    bool is_normal = false
+                    TextureColorSpace const fallback,
+                    bool const is_normal = false
                     )
                 : member(binding), color_space(fallback), normal(is_normal)
                 {}
@@ -29,7 +30,7 @@ namespace tajs::renderer
             bool                                               normal;
             };
 
-        constexpr MaterialBinding material_bindings[] = {
+        constexpr std::array <MaterialBinding, 16U> material_bindings{{
                 {&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::Srgb},
                 {&assets::SurfaceMaterial::metallic_roughness_texture, TextureColorSpace::Linear},
                 {&assets::SurfaceMaterial::normal_texture, TextureColorSpace::Linear, true},
@@ -46,7 +47,7 @@ namespace tajs::renderer
                 {&assets::SurfaceMaterial::thickness_texture, TextureColorSpace::Linear},
                 {&assets::SurfaceMaterial::diffuse_transmission_texture, TextureColorSpace::Linear},
                 {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::Srgb}
-                };
+                }};
 
         void validate_sampler(assets::TextureBinding const & binding)
             {
@@ -68,14 +69,14 @@ namespace tajs::renderer
             MaterialTextures::Key                      key;
             };
 
-        MaterialTextures::Key texture_key(assets::TextureBinding const & binding, TextureColorSpace fallback)
+        MaterialTextures::Key texture_key(assets::TextureBinding const & binding, TextureColorSpace const fallback)
             {
             auto const space = binding . color_space == assets::TextureColorSpace::Automatic ?
                                    fallback :
                                    binding . color_space == assets::TextureColorSpace::SRgb ?
                                        TextureColorSpace::Srgb :
                                        TextureColorSpace::Linear;
-            return {binding . image . get(), space, binding . compression, binding . generate_mips};
+            return {.image = binding . image . get(), .color_space = space, .compression = binding . compression, .mipmaps = binding . generate_mips};
             }
         } // namespace
 
@@ -88,7 +89,7 @@ namespace tajs::renderer
 
     std::uint32_t MaterialTextures::Publication::binding(
             assets::TextureBinding const & binding,
-            TextureColorSpace              color_space
+            TextureColorSpace const        color_space
             ) const
         {
         if (binding . image == nullptr)
@@ -133,8 +134,8 @@ namespace tajs::renderer
     MaterialTextures::MaterialTextures(
             graphics::Device &               device,
             graphics::DescriptorHeap const & heap,
-            unsigned                         first_slot,
-            unsigned                         capacity
+            unsigned const                   first_slot,
+            unsigned const                   capacity
             )
         : device_(device),
           heap_(heap),
@@ -148,14 +149,13 @@ namespace tajs::renderer
             }
         }
 
-    void MaterialTextures::validate_bindings(std::span <SceneInstance const> instances)
+    void MaterialTextures::validate_bindings(std::span <SceneInstance const> const instances)
         {
         for (auto const & instance : instances)
             {
             for (auto const & slot : material_bindings)
                 {
-                auto const & binding = instance . material .* slot . member;
-                if (binding . image != nullptr)
+                if (auto const & binding = instance . material .* slot . member; binding . image != nullptr)
                     {
                     validate_sampler(binding);
                     }
@@ -163,11 +163,11 @@ namespace tajs::renderer
             }
         }
 
-    MaterialTextures::Publication MaterialTextures::prepare(std::span <SceneInstance const> instances)
+    MaterialTextures::Publication MaterialTextures::prepare(std::span <SceneInstance const> const instances)
         {
         std::vector <Request> requests;
         Publication           publication;
-        auto const            add = [&](assets::TextureBinding const & binding, TextureColorSpace color_space, bool normal)
+        auto const            add = [&](assets::TextureBinding const & binding, TextureColorSpace const color_space, bool const normal)
             {
             if (binding . image == nullptr)
                 {
@@ -186,7 +186,7 @@ namespace tajs::renderer
                     throw std::length_error(message);
                     }
                 requested_slot = capacity_;
-                requests . push_back({binding . image, key});
+                requests . push_back({.image = binding . image, .key = key});
                 }
             };
         for (auto const & instance : instances)
@@ -221,7 +221,7 @@ namespace tajs::renderer
                 {
                 ++free_slot;
                 }
-            publication . entries[free_slot] = {needed . image, needed . key, {}};
+            publication . entries[free_slot] = {.image = needed . image, .key = needed . key, .texture = {}};
             slot                             = free_slot;
             new_slots . push_back(free_slot++);
             }
@@ -245,11 +245,11 @@ namespace tajs::renderer
             products . push_back(
                                  assets::build_texture_product(
                                                                assets::decoded_texture(entry . image -> encoded, 0U, cache),
-                                                               {color_space, key . compression, key . mipmaps},
+                                                               {.color_space = color_space, .compression = key . compression, .generate_mips = key . mipmaps},
                                                                cache
                                                               )
                                 );
-            uploads . push_back({products . back(), L"Scene material texture"});
+            uploads . push_back({.product = products . back(), .name = L"Scene material texture"});
             }
         auto textures = graphics::upload_sampled_texture_products(device_, uploads);
         for (std::size_t index = 0U; index < new_slots . size(); ++index)
@@ -260,7 +260,7 @@ namespace tajs::renderer
         return publication;
         }
 
-    void MaterialTextures::write_descriptor(unsigned index, Entry const & entry) const
+    void MaterialTextures::write_descriptor(unsigned const index, Entry const & entry) const
         {
         auto const slot = heap_ . cpu(first_slot_ + index);
         if (entry . texture . resource != nullptr)
@@ -272,7 +272,7 @@ namespace tajs::renderer
                 .Format                  = DXGI_FORMAT_R8G8B8A8_UNORM,
                 .ViewDimension           = D3D12_SRV_DIMENSION_TEXTURE2D,
                 .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
-                .Texture2D               = {0U, 1U, 0U, 0.0F}
+                .Texture2D               = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}
                 };
         device_ . native() . CreateShaderResourceView(nullptr, &view, slot);
         }

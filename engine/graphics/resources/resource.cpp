@@ -11,8 +11,8 @@ namespace tajs::graphics
         Microsoft::WRL::ComPtr <ID3D12Resource> create_committed(
                 ID3D12Device &              device,
                 D3D12_RESOURCE_DESC const & desc,
-                D3D12_HEAP_TYPE             heap,
-                D3D12_RESOURCE_STATES       state,
+                D3D12_HEAP_TYPE const       heap,
+                D3D12_RESOURCE_STATES const state,
                 D3D12_CLEAR_VALUE const *   clear,
                 wchar_t const *             name,
                 char const *                operation
@@ -47,11 +47,11 @@ namespace tajs::graphics
 
     Microsoft::WRL::ComPtr <ID3D12Resource> create_buffer(
             ID3D12Device &        device,
-            std::uint64_t         size,
-            D3D12_HEAP_TYPE       heap,
-            D3D12_RESOURCE_STATES state,
+            std::uint64_t const   size,
+            D3D12_HEAP_TYPE const heap,
+            D3D12_RESOURCE_STATES const state,
             wchar_t const *       name,
-            D3D12_RESOURCE_FLAGS  flags
+            D3D12_RESOURCE_FLAGS const flags
             )
         {
         if (size == 0U)
@@ -78,7 +78,7 @@ namespace tajs::graphics
                 .DepthOrArraySize = 1U,
                 .MipLevels        = 1U,
                 .Format           = DXGI_FORMAT_UNKNOWN,
-                .SampleDesc       = {1U, 0U},
+                .SampleDesc       = {.Count = 1U, .Quality = 0U},
                 .Layout           = D3D12_TEXTURE_LAYOUT_ROW_MAJOR,
                 .Flags            = flags
                 };
@@ -87,14 +87,14 @@ namespace tajs::graphics
 
     Microsoft::WRL::ComPtr <ID3D12Resource> create_texture_2d(
             ID3D12Device &            device,
-            unsigned                  width,
-            unsigned                  height,
-            DXGI_FORMAT               format,
-            D3D12_RESOURCE_FLAGS      flags,
-            D3D12_RESOURCE_STATES     state,
+            unsigned const            width,
+            unsigned const            height,
+            DXGI_FORMAT const         format,
+            D3D12_RESOURCE_FLAGS const flags,
+            D3D12_RESOURCE_STATES const state,
             D3D12_CLEAR_VALUE const * clear,
             wchar_t const *           name,
-            unsigned                  mip_levels
+            unsigned const            mip_levels
             )
         {
         if (width == 0U || height == 0U || mip_levels == 0U || mip_levels > max_texture_mip_levels)
@@ -109,7 +109,7 @@ namespace tajs::graphics
                 .DepthOrArraySize = 1U,
                 .MipLevels        = static_cast <UINT16>(mip_levels),
                 .Format           = format,
-                .SampleDesc       = {1U, 0U},
+                .SampleDesc       = {.Count = 1U, .Quality = 0U},
                 .Layout           = D3D12_TEXTURE_LAYOUT_UNKNOWN,
                 .Flags            = flags
                 };

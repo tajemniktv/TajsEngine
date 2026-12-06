@@ -51,7 +51,7 @@ namespace tajs::graphics
             {
             unsigned const width  = std::max(1U, source . width / 2U);
             unsigned const height = std::max(1U, source . height / 2U);
-            LinearImage    result{width, height, std::vector <float>(static_cast <std::size_t>(width) * height * components)};
+            LinearImage    result{.width = width, .height = height, .pixels = std::vector <float>(static_cast <std::size_t>(width) * height * components)};
             double const   area = static_cast <double>(source . width) * static_cast <double>(source . height);
             for (unsigned y = 0U; y < height; ++y)
                 {
@@ -90,10 +90,10 @@ namespace tajs::graphics
                 ID3D12Resource &                           upload,
                 D3D12_PLACED_SUBRESOURCE_FOOTPRINT const & layout,
                 LinearImage const &                        image,
-                DXGI_FORMAT                                format
+                DXGI_FORMAT const                          format
                 )
             {
-            constexpr D3D12_RANGE no_read{0U, 0U};
+            constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
             void *            mapped = nullptr;
             check(upload . Map(0U, &no_read, &mapped), "Map HDR texture staging");
             auto *     destination = static_cast <std::byte *>(mapped) + layout . Offset;
@@ -114,7 +114,7 @@ namespace tajs::graphics
                 }
             std::size_t const row_bytes = row_samples * (format == half_format ? sizeof(HALF) : sizeof(float));
             auto const        last_row  = static_cast <std::size_t>(image . height - 1U) * layout . Footprint . RowPitch;
-            D3D12_RANGE const written{layout . Offset, layout . Offset + last_row + row_bytes};
+            D3D12_RANGE const written{.Begin = layout . Offset, .End = layout . Offset + last_row + row_bytes};
             upload . Unmap(0U, &written);
             }
         } // namespace
@@ -174,10 +174,10 @@ namespace tajs::graphics
             }
         Device::transition(list, *resource . Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
         device . submit(false, false);
-        return {std::move(resource), format, levels};
+        return {.resource = std::move(resource), .srv_format = format, .mip_levels = levels};
         }
 
-    LinearImage read_hdr_texture(Device & device, ID3D12Resource & resource, D3D12_RESOURCE_STATES current_state, unsigned mip)
+    LinearImage read_hdr_texture(Device & device, ID3D12Resource & resource, D3D12_RESOURCE_STATES const current_state, unsigned const mip)
         {
         auto const description = resource . GetDesc();
         if (description . Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast <UINT>(description . DepthOrArraySize) != 1U ||
@@ -196,9 +196,9 @@ namespace tajs::graphics
             }
         auto const  row_samples = static_cast <std::size_t>(layout . Footprint . Width) * components;
         LinearImage image{
-                layout . Footprint . Width,
-                layout . Footprint . Height,
-                std::vector <float>(row_samples * layout . Footprint . Height)
+                .width = layout . Footprint . Width,
+                .height = layout . Footprint . Height,
+                .pixels = std::vector <float>(row_samples * layout . Footprint . Height)
                 };
         auto const readback = create_buffer(native, bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST, L"Linear HDR readback");
 
@@ -226,7 +226,7 @@ namespace tajs::graphics
         device . submit();
 
         void *            mapped = nullptr;
-        D3D12_RANGE const range{layout . Offset, bytes};
+        D3D12_RANGE const range{.Begin = layout . Offset, .End = bytes};
         check(readback -> Map(0U, &range, &mapped), "Map linear HDR readback");
         auto const * read_start = static_cast <std::byte const *>(mapped) + layout . Offset;
         for (unsigned y = 0U; y < image . height; ++y)
@@ -244,7 +244,7 @@ namespace tajs::graphics
                 static_cast <void>(std::ranges::copy(std::span(source_row, samples . size()), samples . begin()));
                 }
             }
-        constexpr D3D12_RANGE no_write{0U, 0U};
+        constexpr D3D12_RANGE no_write{.Begin = 0U, .End = 0U};
         readback -> Unmap(0U, &no_write);
         return image;
         }

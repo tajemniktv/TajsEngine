@@ -8,11 +8,11 @@ namespace tajs::graphics
     {
     DescriptorHeap::DescriptorHeap(
             ID3D12Device &              device,
-            D3D12_DESCRIPTOR_HEAP_TYPE  type,
-            unsigned                    count,
-            D3D12_DESCRIPTOR_HEAP_FLAGS flags,
+            D3D12_DESCRIPTOR_HEAP_TYPE const type,
+            unsigned const              count,
+            D3D12_DESCRIPTOR_HEAP_FLAGS const flags,
             wchar_t const *             name,
-            unsigned                    frame_versions
+            unsigned const              frame_versions
             )
         : device_(&device),
           type_(type),
@@ -72,7 +72,7 @@ namespace tajs::graphics
         return versions_ . empty() ? heap_ . Get() : versions_[version_slot_] . heap . Get();
         }
 
-    void DescriptorHeap::begin_frame(unsigned slot)
+    void DescriptorHeap::begin_frame(unsigned const slot)
         {
         auto & version = versions_ . at(slot);
         version_slot_  = slot;
@@ -102,7 +102,7 @@ namespace tajs::graphics
         version . revision = revision_;
         }
 
-    void DescriptorHeap::check_slot(unsigned slot) const
+    void DescriptorHeap::check_slot(unsigned const slot) const
         {
         if (heap_ == nullptr || slot >= count_)
             {
@@ -110,7 +110,7 @@ namespace tajs::graphics
             }
         }
 
-    D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeap::cpu(unsigned slot) const
+    D3D12_CPU_DESCRIPTOR_HANDLE DescriptorHeap::cpu(unsigned const slot) const
         {
         check_slot(slot);
         if (!versions_ . empty())
@@ -120,7 +120,7 @@ namespace tajs::graphics
         return {cpu_start_ . ptr + static_cast <SIZE_T>(slot) * increment_};
         }
 
-    D3D12_GPU_DESCRIPTOR_HANDLE DescriptorHeap::gpu(unsigned slot) const
+    D3D12_GPU_DESCRIPTOR_HANDLE DescriptorHeap::gpu(unsigned const slot) const
         {
         check_slot(slot);
         if (!shader_visible_)

@@ -24,12 +24,12 @@ namespace tajs::graphics
             ID3D12Resource &            back_buffer() const;
             D3D12_CPU_DESCRIPTOR_HANDLE back_buffer_rtv() const;
             bool                        needs_resize(unsigned width, unsigned height) const;
-            SIZE                        size() const { return {static_cast <LONG>(width_), static_cast <LONG>(height_)}; }
+            SIZE                        size() const { return {.cx = static_cast <LONG>(width_), .cy = static_cast <LONG>(height_)}; }
 
         private:
             struct CloseEvent
                 {
-                void operator()(HANDLE event) const noexcept { CloseHandle(event); }
+                void operator()(HANDLE const event) const noexcept { CloseHandle(event); }
                 };
 
             void acquire_buffers(unsigned width, unsigned height);

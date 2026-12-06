@@ -74,10 +74,10 @@ namespace tajs::renderer
         };
 
     inline constexpr std::array techniques{
-            ShadowTechnique{L"Hard shadows", L"hard", "HardVisibility.dxil"},
-            ShadowTechnique{L"Filtered shadows", L"filtered", "FilteredVisibility.dxil"},
-            ShadowTechnique{L"Contact-hardening shadows", L"soft", "SoftVisibility.dxil"},
-            ShadowTechnique{L"Software ray-traced shadows", L"ray", "RayVisibility.dxil"}
+            ShadowTechnique{.label = L"Hard shadows", .file_stem = L"hard", .shader_file = "HardVisibility.dxil"},
+            ShadowTechnique{.label = L"Filtered shadows", .file_stem = L"filtered", .shader_file = "FilteredVisibility.dxil"},
+            ShadowTechnique{.label = L"Contact-hardening shadows", .file_stem = L"soft", .shader_file = "SoftVisibility.dxil"},
+            ShadowTechnique{.label = L"Software ray-traced shadows", .file_stem = L"ray", .shader_file = "RayVisibility.dxil"}
             };
 
     struct PassOutput
@@ -90,21 +90,57 @@ namespace tajs::renderer
         };
 
     inline constexpr std::array outputs{
-            PassOutput{L"Light depth", L"shadow-map", L"Shadow map", 1, Stage::Shadow},
-            PassOutput{L"Direct-light visibility", L"visibility", L"Visibility mask", 1, Stage::Visibility},
-            PassOutput{L"Composited scene", L"lighting", L"Final lighting", 0, Stage::Lighting},
-            PassOutput{L"Ambient visibility", L"occlusion", L"Ambient occlusion", 1, Stage::Occlusion},
-            PassOutput{L"Logarithmic camera depth", L"depth", L"Camera depth", 2, Stage::Surface},
-            PassOutput{L"World-space surface normals", L"normals", L"Surface normals", 3, Stage::Surface},
-            PassOutput{L"Reflected radiance and hit confidence", L"reflections", L"Screen reflections", 4, Stage::Reflections},
-            PassOutput{L"Material base color", L"base-color", L"Base color", 5, Stage::Materials},
-            PassOutput{L"Material roughness", L"roughness", L"Roughness", 1, Stage::Materials},
-            PassOutput{L"Material metallic", L"metallic", L"Metallic", 1, Stage::Materials},
-            PassOutput{L"Material emission", L"emission", L"Emission", 0, Stage::Materials},
-            PassOutput{L"Diffuse lighting from world-space probes", L"probe-diffuse", L"Probe diffuse", 0, Stage::Probes},
-            PassOutput{L"Progressive scene-linear software reference", L"path-reference", L"Path reference", 0, Stage::Reference},
-            PassOutput{L"Current-to-previous surface motion", L"motion-vectors", L"Motion vectors", 6, Stage::Surface},
-            PassOutput{L"Stable raster surface entity IDs", L"surface-id", L"Surface ID", 7, Stage::Surface}
+            PassOutput{.label = L"Light depth", .file_stem = L"shadow-map", .name = L"Shadow map", .preview_mode = 1, .stage = Stage::Shadow},
+            PassOutput{
+                    .label = L"Direct-light visibility",
+                    .file_stem = L"visibility",
+                    .name = L"Visibility mask",
+                    .preview_mode = 1,
+                    .stage = Stage::Visibility
+                    },
+            PassOutput{.label = L"Composited scene", .file_stem = L"lighting", .name = L"Final lighting", .preview_mode = 0, .stage = Stage::Lighting},
+            PassOutput{.label = L"Ambient visibility", .file_stem = L"occlusion", .name = L"Ambient occlusion", .preview_mode = 1, .stage = Stage::Occlusion},
+            PassOutput{.label = L"Logarithmic camera depth", .file_stem = L"depth", .name = L"Camera depth", .preview_mode = 2, .stage = Stage::Surface},
+            PassOutput{.label = L"World-space surface normals", .file_stem = L"normals", .name = L"Surface normals", .preview_mode = 3, .stage = Stage::Surface},
+            PassOutput{
+                    .label = L"Reflected radiance and hit confidence",
+                    .file_stem = L"reflections",
+                    .name = L"Screen reflections",
+                    .preview_mode = 4,
+                    .stage = Stage::Reflections
+                    },
+            PassOutput{.label = L"Material base color", .file_stem = L"base-color", .name = L"Base color", .preview_mode = 5, .stage = Stage::Materials},
+            PassOutput{.label = L"Material roughness", .file_stem = L"roughness", .name = L"Roughness", .preview_mode = 1, .stage = Stage::Materials},
+            PassOutput{.label = L"Material metallic", .file_stem = L"metallic", .name = L"Metallic", .preview_mode = 1, .stage = Stage::Materials},
+            PassOutput{.label = L"Material emission", .file_stem = L"emission", .name = L"Emission", .preview_mode = 0, .stage = Stage::Materials},
+            PassOutput{
+                    .label = L"Diffuse lighting from world-space probes",
+                    .file_stem = L"probe-diffuse",
+                    .name = L"Probe diffuse",
+                    .preview_mode = 0,
+                    .stage = Stage::Probes
+                    },
+            PassOutput{
+                    .label = L"Progressive scene-linear software reference",
+                    .file_stem = L"path-reference",
+                    .name = L"Path reference",
+                    .preview_mode = 0,
+                    .stage = Stage::Reference
+                    },
+            PassOutput{
+                    .label = L"Current-to-previous surface motion",
+                    .file_stem = L"motion-vectors",
+                    .name = L"Motion vectors",
+                    .preview_mode = 6,
+                    .stage = Stage::Surface
+                    },
+            PassOutput{
+                    .label = L"Stable raster surface entity IDs",
+                    .file_stem = L"surface-id",
+                    .name = L"Surface ID",
+                    .preview_mode = 7,
+                    .stage = Stage::Surface
+                    }
             };
 
     inline constexpr std::array viewport_outputs{

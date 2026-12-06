@@ -17,7 +17,7 @@ namespace tajs::renderer
         constexpr auto     no_node        = std::numeric_limits <std::uint32_t>::max();
         constexpr auto     infinity       = std::numeric_limits <float>::infinity();
 
-        std::uint32_t pack_normal(XMFLOAT3 normal)
+        std::uint32_t pack_normal(XMFLOAT3 const normal)
             {
             float const scale = std::abs(normal . x) + std::abs(normal . y) + std::abs(normal . z);
             if (!(scale > 0.0F) || !std::isfinite(scale))
@@ -32,7 +32,7 @@ namespace tajs::renderer
                 y                   = std::copysign(1.0F - std::abs(x), y < 0.0F ? -1.0F : 1.0F);
                 x                   = folded_x;
                 }
-            auto const encode = [](float value)
+            auto const encode = [](float const value)
                 {
                 return static_cast <std::uint16_t>(std::lround(value * 32'767.0F));
                 };
@@ -76,7 +76,7 @@ namespace tajs::renderer
             std::vector <std::uint32_t> leaf_order;
             };
 
-        std::uint32_t build_node(Tree & tree, std::span <BuildItem> items, unsigned depth, unsigned leaf_size)
+        std::uint32_t build_node(Tree & tree, std::span <BuildItem> items, unsigned const depth, unsigned const leaf_size)
             {
             Bounds bounds, centers;
             for (auto const & item : items)
@@ -85,7 +85,7 @@ namespace tajs::renderer
                 centers . extend(item . center, item . center);
                 }
             auto const node_index = static_cast <std::uint32_t>(tree . nodes . size());
-            tree . nodes . push_back({bounds . low, 0U, bounds . high, 0U});
+            tree . nodes . push_back({.minimum = bounds . low, .left_or_first = 0U, .maximum = bounds . high, .right_or_count = 0U});
             if (items . size() <= leaf_size)
                 {
                 std::ranges::sort(items, {}, &BuildItem::index);
@@ -123,7 +123,7 @@ namespace tajs::renderer
             return node_index;
             }
 
-        Tree build_tree(std::span <BuildItem> items, unsigned leaf_size)
+        Tree build_tree(std::span <BuildItem> const items, unsigned const leaf_size)
             {
             Tree tree;
             if (!items . empty())
@@ -135,7 +135,7 @@ namespace tajs::renderer
             return tree;
             }
 
-        bool finite(XMFLOAT3 value)
+        bool finite(XMFLOAT3 const value)
             {
             return std::isfinite(value . x) && std::isfinite(value . y) && std::isfinite(value . z);
             }
@@ -146,7 +146,7 @@ namespace tajs::renderer
                                        matrix . m,
                                        [](auto const & row)
                                            {
-                                           return std::ranges::all_of(row, [](float value) { return std::isfinite(value); });
+                                           return std::ranges::all_of(row, [](float const value) { return std::isfinite(value); });
                                            }
                                       );
             }
@@ -169,7 +169,7 @@ namespace tajs::renderer
             Bounds         bounds;
             };
 
-        PreparedInstance prepare_instance(RayInstanceInput const & input, std::uint32_t blas_root)
+        PreparedInstance prepare_instance(RayInstanceInput const & input, std::uint32_t const blas_root)
             {
             auto const & matrix = input . local_to_world;
             if (!finite(matrix) || matrix . _14 != 0.0F || matrix . _24 != 0.0F || matrix . _34 != 0.0F || matrix . _44 != 1.0F)
@@ -207,7 +207,7 @@ namespace tajs::renderer
                     }
                 result . bounds . extend(world, world);
                 }
-            auto const expand = [](float value, float direction)
+            auto const expand = [](float const value, float const direction)
                 {
                 float const next = std::nextafter(value, direction);
                 return std::isfinite(next) ? next : value;
@@ -294,7 +294,7 @@ namespace tajs::renderer
         bool intersect_triangle(
                 RayQuery const &            ray,
                 RayGeometryTriangle const & triangle,
-                float                       maximum,
+                float const                 maximum,
                 float &                     distance,
                 XMFLOAT2 &                  barycentrics
                 )
@@ -365,8 +365,7 @@ namespace tajs::renderer
                 float      left_entry  = 0.0F;
                 float      right_entry = 0.0F;
                 bool const intersects_left  = intersect_bounds(ray, nodes[left], maximum, left_entry);
-                bool const intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry);
-                if (intersects_left && intersects_right)
+                if (bool const intersects_right = intersect_bounds(ray, nodes[right], maximum, right_entry); intersects_left && intersects_right)
                     {
                     bool const first_left = left_entry <= right_entry;
                     stack[pending++]      = first_left ? Work{right, right_entry} : Work{left, left_entry};
@@ -386,8 +385,8 @@ namespace tajs::renderer
         } // namespace
 
     std::shared_ptr <RayBlas const> build_ray_blas(
-            std::span <assets::MeshVertex const> vertices,
-            std::span <std::uint32_t const>      indices
+            std::span <assets::MeshVertex const> const vertices,
+            std::span <std::uint32_t const> const indices
             )
         {
         if (indices . empty() || indices . size() % 3U != 0U)
@@ -414,7 +413,7 @@ namespace tajs::renderer
                 auto const position = vertices[vertex] . position;
                 bounds . extend(position, position);
                 }
-            items . push_back({bounds, bounds . center(), static_cast <std::uint32_t>(index)});
+            items . push_back({.bounds = bounds, .center = bounds . center(), .index = static_cast <std::uint32_t>(index)});
             }
 
         auto tree        = build_tree(items, blas_leaf_size);
@@ -429,19 +428,19 @@ namespace tajs::renderer
             auto const & c = vertices[triangle[2U]];
             result -> triangles_ . push_back(
                                              {
-                                             a . position,
-                                             index,
-                                             b . position,
-                                             pack_normal(a . normal),
-                                             c . position,
-                                             pack_normal(b . normal),
-                                             a . uv,
-                                             b . uv,
-                                             c . uv,
-                                             a . uv1,
-                                             b . uv1,
-                                             c . uv1,
-                                             pack_normal(c . normal)
+                                             .a = a . position,
+                                             .source_triangle = index,
+                                             .b = b . position,
+                                             .normal_a = pack_normal(a . normal),
+                                             .c = c . position,
+                                             .normal_b = pack_normal(b . normal),
+                                             .uv0_a = a . uv,
+                                             .uv0_b = b . uv,
+                                             .uv0_c = c . uv,
+                                             .uv1_a = a . uv1,
+                                             .uv1_b = b . uv1,
+                                             .uv1_c = c . uv1,
+                                             .normal_c = pack_normal(c . normal)
                                              }
                                             );
             }
@@ -475,7 +474,7 @@ namespace tajs::renderer
                 {
                 if (!same_transform(inputs[index] . local_to_world, sources_[index] . local_to_world))
                     {
-                    changes . push_back({index, prepare_instance(inputs[index], instances_[index] . blas_root)});
+                    changes . push_back({.instance = index, .prepared = prepare_instance(inputs[index], instances_[index] . blas_root)});
                     }
                 if (inputs[index] . casts_shadows != sources_[index] . casts_shadows)
                     {
@@ -520,7 +519,7 @@ namespace tajs::renderer
                 auto &       node  = tlas_nodes_[index];
                 auto const & left  = tlas_nodes_[node . left_or_first];
                 auto const & right = tlas_nodes_[node . right_or_count];
-                Bounds       bounds{left . minimum, left . maximum};
+                Bounds       bounds{.low = left . minimum, .high = left . maximum};
                 bounds . extend(right . minimum, right . maximum);
                 set_bounds(node, bounds);
                 }
@@ -563,10 +562,10 @@ namespace tajs::renderer
             {
             auto const prepared = prepare_instance(inputs[index], roots . at(inputs[index] . blas . get()));
             next_instances . push_back(prepared . record);
-            items . push_back({prepared . bounds, prepared . bounds . center(), static_cast <std::uint32_t>(index)});
+            items . push_back({.bounds = prepared . bounds, .center = prepared . bounds . center(), .index = static_cast <std::uint32_t>(index)});
             }
         auto                        tree = build_tree(items, 1U);
-        std::vector <std::uint32_t> next_parents(tree . nodes . size(), no_node);
+        std::vector next_parents(tree . nodes . size(), no_node);
         std::vector <std::uint32_t> next_leaves(inputs . size());
         for (std::uint32_t index = 0U; index < tree . nodes . size(); ++index)
             {
@@ -581,7 +580,7 @@ namespace tajs::renderer
                 next_parents[node . right_or_count] = index;
                 }
             }
-        std::vector <RayInstanceInput> next_sources(inputs . begin(), inputs . end());
+        std::vector next_sources(inputs . begin(), inputs . end());
         if (repack)
             {
             roots_      = std::move(next_roots);
@@ -596,7 +595,7 @@ namespace tajs::renderer
         return {.blas_changed = repack, .tlas_rebuilt = true, .instances_changed = true};
         }
 
-    std::optional <RayHit> RayAcceleration::trace(RayQuery const & ray, bool first_hit) const
+    std::optional <RayHit> RayAcceleration::trace(RayQuery const & ray, bool const first_hit) const
         {
         if (tlas_nodes_ . empty() || !finite(ray . origin) || !finite(ray . direction) ||
             (ray . direction . x == 0.0F && ray . direction . y == 0.0F && ray . direction . z == 0.0F) ||
@@ -606,12 +605,12 @@ namespace tajs::renderer
             }
         auto                   maximum = ray . maximum;
         std::optional <RayHit> hit;
-        walk(
+        static_cast <void>(walk(
              tlas_nodes_,
              0U,
              ray,
              maximum,
-             [&](std::uint32_t instance_index, std::uint32_t)
+             [&](std::uint32_t const instance_index, std::uint32_t)
                  {
                  auto const & instance = instances_[instance_index];
                  auto const   local    = local_ray(ray, instance . world_to_local);
@@ -620,15 +619,14 @@ namespace tajs::renderer
                              instance . blas_root,
                              local,
                              maximum,
-                             [&](std::uint32_t first, std::uint32_t count)
+                             [&](std::uint32_t const first, std::uint32_t const count)
                                  {
                                  for (std::uint32_t index = first; index < first + count; ++index)
                                      {
-                                     float    distance = 0.0F;
                                      XMFLOAT2 uv{};
-                                     if (intersect_triangle(local, triangles_[index], maximum, distance, uv))
+                                     if (float distance = 0.0F; intersect_triangle(local, triangles_[index], maximum, distance, uv))
                                          {
-                                         hit     = RayHit{instance_index, index, distance, uv};
+                                         hit     = RayHit{.instance = instance_index, .triangle = index, .distance = distance, .barycentrics = uv};
                                          maximum = distance;
                                          if (first_hit)
                                              {
@@ -640,7 +638,7 @@ namespace tajs::renderer
                                  }
                             );
                  }
-            );
+            ));
         return hit;
         }
 

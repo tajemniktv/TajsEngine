@@ -11,7 +11,7 @@ namespace tajs::graphics
     {
     std::vector <Microsoft::WRL::ComPtr <ID3D12Resource>> upload_static_buffers(
             Device &                             device,
-            std::span <StaticBufferUpload const> requests
+            std::span <StaticBufferUpload const> const requests
             )
         {
         if (requests . empty())
@@ -48,7 +48,7 @@ namespace tajs::graphics
             }
 
         auto const staging = device . stage_upload(bytes);
-        constexpr D3D12_RANGE no_read{0U, 0U};
+        constexpr D3D12_RANGE no_read{.Begin = 0U, .End = 0U};
         void *            mapped = nullptr;
         check(staging -> Map(0U, &no_read, &mapped), "Map static upload arena");
         auto * output = static_cast <std::byte *>(mapped);
@@ -56,7 +56,7 @@ namespace tajs::graphics
             {
             output = std::ranges::copy(request . bytes, output) . out;
             }
-        D3D12_RANGE const written{0U, bytes};
+        D3D12_RANGE const written{.Begin = 0U, .End = bytes};
         staging -> Unmap(0U, &written);
         keep_alive . push_back(staging . Get());
         device . retain_upload_targets(keep_alive);

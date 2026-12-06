@@ -39,45 +39,47 @@ namespace tajs::graphics
                 {
                 report += "\nDRED reported no command lists.";
                 }
-            for (unsigned i = 0U; head != nullptr && i < 8U; ++i, head = head -> pNext)
+            for (unsigned i = 0U; i < 8U && head != nullptr; ++i)
                 {
+                auto const * node = head;
+                head = node -> pNext;
                 report += std::format(
                                       "\nDRED command list {} on {}:",
-                                      label(head -> pCommandListDebugNameW, head -> pCommandListDebugNameA),
-                                      label(head -> pCommandQueueDebugNameW, head -> pCommandQueueDebugNameA)
+                                      label(node -> pCommandListDebugNameW, node -> pCommandListDebugNameA),
+                                      label(node -> pCommandQueueDebugNameW, node -> pCommandQueueDebugNameA)
                                      );
-                if (head -> pLastBreadcrumbValue == nullptr)
+                if (node -> pLastBreadcrumbValue == nullptr)
                     {
-                    report += std::format(" {} recorded operations.", head -> BreadcrumbCount);
+                    report += std::format(" {} recorded operations.", node -> BreadcrumbCount);
                     continue;
                     }
-                auto const completed = std::min(*head -> pLastBreadcrumbValue, head -> BreadcrumbCount);
-                report               += std::format(" {}/{} operations completed.", completed, head -> BreadcrumbCount);
-                if (head -> pCommandHistory != nullptr)
+                auto const completed = std::min(*node -> pLastBreadcrumbValue, node -> BreadcrumbCount);
+                report               += std::format(" {}/{} operations completed.", completed, node -> BreadcrumbCount);
+                if (node -> pCommandHistory != nullptr)
                     {
                     // DRED only retains the most recent operations when the history ring wraps.
-                    auto const first = head -> BreadcrumbCount - std::min(head -> BreadcrumbCount, breadcrumb_history_capacity);
+                    auto const first = node -> BreadcrumbCount - std::min(node -> BreadcrumbCount, breadcrumb_history_capacity);
                     if (completed > first)
                         {
-                        auto const operation = head -> pCommandHistory[(completed - 1U) % breadcrumb_history_capacity];
+                        auto const operation = node -> pCommandHistory[(completed - 1U) % breadcrumb_history_capacity];
                         report               += std::format(" Last completed operation ID: {}.", static_cast <unsigned>(operation));
                         }
-                    if (completed >= first && completed < head -> BreadcrumbCount)
+                    if (completed >= first && completed < node -> BreadcrumbCount)
                         {
-                        auto const operation = head -> pCommandHistory[completed % breadcrumb_history_capacity];
+                        auto const operation = node -> pCommandHistory[completed % breadcrumb_history_capacity];
                         report               += std::format(" Next recorded operation ID: {}.", static_cast <unsigned>(operation));
                         }
                     }
-                if constexpr (requires { head -> pBreadcrumbContexts; })
+                if constexpr (requires { node -> pBreadcrumbContexts; })
                     {
                     D3D12_DRED_BREADCRUMB_CONTEXT const * latest = nullptr;
-                if (head -> pBreadcrumbContexts != nullptr)
+                    if (node -> pBreadcrumbContexts != nullptr)
                         {
-                        for (unsigned context = 0U; context < std::min(head -> BreadcrumbContextsCount, breadcrumb_history_capacity); ++
+                        for (unsigned context = 0U; context < std::min(node -> BreadcrumbContextsCount, breadcrumb_history_capacity); ++
                              context)
                             {
-                            auto const & entry = head -> pBreadcrumbContexts[context];
-                        if (entry . BreadcrumbIndex <= completed && (latest == nullptr || latest -> BreadcrumbIndex <= entry . BreadcrumbIndex))
+                            auto const & entry = node -> pBreadcrumbContexts[context];
+                            if (entry . BreadcrumbIndex <= completed && (latest == nullptr || latest -> BreadcrumbIndex <= entry . BreadcrumbIndex))
                                 {
                                 latest = &entry;
                                 }
@@ -93,22 +95,24 @@ namespace tajs::graphics
 
         template <typename Node> void append_allocations(std::string & report, Node const * head, char const * lifetime)
             {
-            for (unsigned i = 0U; head != nullptr && i < 8U; ++i, head = head -> pNext)
+            for (unsigned i = 0U; i < 8U && head != nullptr; ++i)
                 {
+                auto const * node = head;
+                head = node -> pNext;
                 report += std::format(
                                       "\n  {} allocation {} (type {}).",
                                       lifetime,
-                                      label(head -> ObjectNameW, head -> ObjectNameA),
-                                      static_cast <unsigned>(head -> AllocationType)
+                                      label(node -> ObjectNameW, node -> ObjectNameA),
+                                      static_cast <unsigned>(node -> AllocationType)
                                      );
                 }
             }
 
         template <typename Breadcrumbs, typename PageFault> void append_details(
                 std::string &       report,
-                HRESULT             breadcrumb_status,
+                HRESULT const       breadcrumb_status,
                 Breadcrumbs const & breadcrumbs,
-                HRESULT             fault_status,
+                HRESULT const       fault_status,
                 PageFault const &   fault
                 )
             {

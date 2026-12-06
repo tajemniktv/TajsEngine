@@ -3,10 +3,10 @@
 #include "engine/assets/mesh_asset.h"
 
 #include <cstddef>
-#include <span>
 #include <limits>
 #include <memory>
 #include <optional>
+#include <span>
 #include <unordered_map>
 
 namespace tajs::renderer

@@ -24,7 +24,7 @@ namespace tajs::renderer
             return std::ranges::equal(std::as_bytes(std::span(&left, 1U)), std::as_bytes(std::span(&right, 1U)));
             }
 
-        float radical_inverse(unsigned value, unsigned base)
+        float radical_inverse(unsigned value, unsigned const base)
             {
             auto const inverse  = 1.0F / static_cast <float>(base);
             float      position = inverse;
@@ -39,7 +39,7 @@ namespace tajs::renderer
             }
         } // namespace
 
-    void ViewHistory::resize(unsigned width, unsigned height)
+    void ViewHistory::resize(unsigned const width, unsigned const height)
         {
         if (path_history_[0U] != nullptr || temporal_history_[0U] . color != nullptr)
             {
@@ -60,7 +60,7 @@ namespace tajs::renderer
         invalidate_scene();
         }
 
-    void ViewHistory::scene_changed(bool reset_temporal)
+    void ViewHistory::scene_changed(bool const reset_temporal)
         {
         if (reset_temporal)
             {
@@ -114,7 +114,7 @@ namespace tajs::renderer
         return XMLoadFloat4x4(&matrix);
         }
 
-    void ViewHistory::begin_path(XMFLOAT4X4 const & view_projection, scene::Camera const & camera, unsigned bounces)
+    void ViewHistory::begin_path(XMFLOAT4X4 const & view_projection, scene::Camera const & camera, unsigned const bounces)
         {
         ensure_path_history();
         if (path_bounces_ != bounces || path_near_ != camera . near_distance_m || path_far_ != camera . far_distance_m ||
@@ -131,8 +131,8 @@ namespace tajs::renderer
     void ViewHistory::finish_frame(
             XMFLOAT4X4 const &   view_projection,
             FrameOptions const & options,
-            bool                 accumulated,
-            bool                 temporal
+            bool const           accumulated,
+            bool const           temporal
             )
         {
         path_samples_      += accumulated ? 1U : 0U;
@@ -154,7 +154,7 @@ namespace tajs::renderer
             }
         }
 
-    unsigned ViewHistory::preview_srv(bool path, bool accumulate) const
+    unsigned ViewHistory::preview_srv(bool const path, bool const accumulate) const
         {
         if (path)
             {
@@ -181,7 +181,7 @@ namespace tajs::renderer
             return;
             }
         auto &                                  device = graphics_ . native();
-        auto const                              clear  = color_clear(reference_format, empty_background);
+        constexpr auto clear = color_clear(reference_format, empty_background);
         std::array <ComPtr <ID3D12Resource>, 2U> histories;
         for (unsigned index = 0U; index < histories . size(); ++index)
             {
@@ -273,11 +273,11 @@ namespace tajs::renderer
         constexpr auto sampled       = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         Device::transition(list, *target . color . Get(), sampled, render_target);
         Device::transition(list, *target . surface . Get(), sampled, render_target);
-        D3D12_CPU_DESCRIPTOR_HANDLE const views[] = {
+        std::array const views{
                 rtvs_ . cpu(temporal_target_rtv + next * 2U),
                 rtvs_ . cpu(temporal_target_rtv + next * 2U + 1U)
                 };
-        list . OMSetRenderTargets(static_cast <UINT>(std::size(views)), views, FALSE, nullptr);
+        list . OMSetRenderTargets(graphics::d3d_uint <views . size()>(), views . data(), FALSE, nullptr);
         viewport(list, width_, height_);
         list . SetPipelineState(&pipeline);
         list . DrawInstanced(3U, 1U, 0U, 0U);

@@ -54,7 +54,7 @@ namespace tajs::graphics
         prepared_ = true;
         }
 
-    void CommandQueue::keep_alive(std::span <ID3D12Resource *const> resources)
+    void CommandQueue::keep_alive(std::span <ID3D12Resource *const> const resources)
         {
         if (state_ != State::Recording)
             {
@@ -71,7 +71,7 @@ namespace tajs::graphics
             }
         }
 
-    void CommandQueue::defer_release(std::span <ID3D12Resource *const> resources)
+    void CommandQueue::defer_release(std::span <ID3D12Resource *const> const resources)
         {
         if (state_ == State::Recording)
             {
@@ -91,7 +91,7 @@ namespace tajs::graphics
             }
         if (retired_ . empty() || retired_ . back() . fence != fence)
             {
-            retired_ . push_back({fence, {}});
+            retired_ . push_back({.fence = fence, .resources = {}});
             }
         auto & kept = retired_ . back() . resources;
         kept . reserve(kept . size() + resources . size());
@@ -161,12 +161,12 @@ namespace tajs::graphics
         auto & list = recording_list();
         state_      = State::Failed;
         check(list . Close(), "Close command list");
-        ID3D12CommandList * lists[] = {&list};
-        queue_ -> ExecuteCommandLists(1U, lists);
+        ID3D12CommandList * const command_list = &list;
+        queue_ -> ExecuteCommandLists(1U, &command_list);
         state_ = State::Submitted;
         }
 
-    void CommandQueue::retire(bool wait)
+    void CommandQueue::retire(bool const wait)
         {
         if (state_ != State::Submitted)
             {

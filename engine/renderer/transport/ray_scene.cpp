@@ -41,8 +41,8 @@ namespace tajs::renderer
         }
 
     RayScene::Publication RayScene::prepare(
-            std::span <RayInstanceInput const>           placements,
-            std::span <InstanceData const>               instances,
+            std::span <RayInstanceInput const> const     placements,
+            std::span <InstanceData const> const         instances,
             std::vector <graphics::StaticBufferUpload> & uploads,
             SceneUploadStats &                           stats
             )
@@ -82,7 +82,7 @@ namespace tajs::renderer
                 publication . counts[index] = static_cast <unsigned>(bytes[index] . size() / strides[index]);
                 if (!bytes[index] . empty())
                     {
-                    uploads . push_back({bytes[index], D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, names[index]});
+                    uploads . push_back({.bytes = bytes[index], .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = names[index]});
                     }
                 }
             }
