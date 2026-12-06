@@ -18,7 +18,7 @@ namespace tajs::core
             {
             constexpr std::string_view whitespace = " \t\r\n";
             const auto                 first      = value . find_first_not_of(whitespace);
-            return first == value . npos ? std::string_view{} : value . substr(first, value . find_last_not_of(whitespace) - first + 1);
+            return first == value . npos ? std::string_view{} : value . substr(first, value . find_last_not_of(whitespace) - first + 1U);
             }
 
         std::string_view choice_text(const SettingValue & value)
@@ -89,7 +89,7 @@ namespace tajs::core
         else if (std::holds_alternative <SettingPathRule>(definition . constraint))
             {
             const auto & path = std::get <std::filesystem::path>(value);
-            if (!path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](auto c) { return c < 32; })))
+                if (!path . empty() && (!path . is_absolute() || std::ranges::any_of(path . native(), [](wchar_t c) { return c < L' '; })))
                 {
                 throw std::invalid_argument(std::format("{} must be an absolute directory path or empty.", definition . label));
                 }
@@ -122,7 +122,7 @@ namespace tajs::core
                                               text = trim(text);
                                               if (text . starts_with('+'))
                                                   {
-                                                  text . remove_prefix(1);
+                                                  text . remove_prefix(1U);
                                                   if (text . starts_with('-'))
                                                       text = {};
                                                   }
@@ -206,7 +206,7 @@ namespace tajs::core
         std::string result;
         for (const auto & [scope, name] : names)
             {
-            if (!(scopes & static_cast <SettingScopeMask>(scope)))
+            if ((scopes & static_cast <SettingScopeMask>(scope)) == 0U)
                 continue;
             if (!result . empty())
                 result += ',';

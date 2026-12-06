@@ -46,7 +46,7 @@ namespace tajs::platform
 
         POINT raw_mouse_position(const RAWMOUSE & mouse)
             {
-            const bool virtual_desktop = (mouse . usFlags & MOUSE_VIRTUAL_DESKTOP) != 0;
+            const bool virtual_desktop = (static_cast <unsigned>(mouse . usFlags) & static_cast <unsigned>(MOUSE_VIRTUAL_DESKTOP)) != 0U;
             const int  width           = GetSystemMetrics(virtual_desktop ? SM_CXVIRTUALSCREEN : SM_CXSCREEN);
             const int  height          = GetSystemMetrics(virtual_desktop ? SM_CYVIRTUALSCREEN : SM_CYSCREEN);
             const int  x               = virtual_desktop ? GetSystemMetrics(SM_XVIRTUALSCREEN) : 0;
@@ -87,7 +87,7 @@ namespace tajs::platform
             throw std::system_error(static_cast <int>(error), std::system_category(), "Could not size the viewer window");
             }
         window_ = CreateWindowExW(
-                                  0,
+                                  0U,
                                   class_name,
                                   L"TajsEngine",
                                   style,
@@ -204,7 +204,7 @@ namespace tajs::platform
     bool Window::poll() const
         {
         MSG message;
-        while (PeekMessageW(&message, nullptr, 0, 0, PM_REMOVE))
+        while (PeekMessageW(&message, nullptr, 0U, 0U, PM_REMOVE) != FALSE)
             {
             if (message . message == WM_QUIT)
                 {
@@ -272,7 +272,7 @@ namespace tajs::platform
     float Window::dpi_scale() const
         {
         const auto dpi = GetDpiForWindow(window_);
-        return dpi != 0 ? static_cast <float>(dpi) / USER_DEFAULT_SCREEN_DPI : 1.0f;
+        return dpi != 0U ? static_cast <float>(dpi) / static_cast <float>(USER_DEFAULT_SCREEN_DPI) : 1.0f;
         }
 
     void Window::title(const std::wstring & text) const
@@ -329,13 +329,13 @@ namespace tajs::platform
             const std::wstring & filename
             ) const
         {
-        std::array < wchar_t, 32'768 > buffer{};
-        std::copy_n(filename . begin(), std::min(filename . size(), buffer . size() - 1), buffer . begin());
+        std::array < wchar_t, 32'768U > buffer{};
+        std::copy_n(filename . begin(), std::min(filename . size(), buffer . size() - 1U), buffer . begin());
         OPENFILENAMEW options{};
         options . lStructSize  = sizeof(options);
         options . hwndOwner    = window_;
         options . lpstrFilter  = filter;
-        options . nFilterIndex = 1;
+        options . nFilterIndex = 1U;
         options . lpstrFile    = buffer . data();
         options . nMaxFile     = static_cast <DWORD>(buffer . size());
         options . lpstrDefExt  = extension;
@@ -345,7 +345,7 @@ namespace tajs::platform
             {
             return buffer . data();
             }
-        if (const auto error = CommDlgExtendedError(); error != 0)
+        if (const auto error = CommDlgExtendedError(); error != 0U)
             {
             core::log_format(core::LogLevel::Error, "window", "File picker failed (error 0x{:08X})", error);
             throw std::runtime_error("Could not open the file picker.");
@@ -400,7 +400,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             const auto client_point = MAKELPARAM(point . x, point . y);
             if (message == WM_NCMOUSEMOVE)
                 {
-                input_message(WM_MOUSEMOVE, 0, client_point);
+                input_message(WM_MOUSEMOVE, 0U, client_point);
                 // Windows tracks the nonclient maximize hit to show Snap Layouts.
                 return DefWindowProcW(window_, message, wparam, lparam);
                 }
@@ -513,7 +513,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
     void Window::begin_mouse_look(POINT position)
         {
         INPUT_MESSAGE_SOURCE source{};
-        const bool           hardware_mouse = GetCurrentInputMessageSource(&source) && source . originId == IMO_HARDWARE;
+        const bool           hardware_mouse = GetCurrentInputMessageSource(&source) != FALSE && source . originId == IMO_HARDWARE;
         if (GetForegroundWindow() == window_)
             SetFocus(window_);
         if (!acquire_pointer_capture(window_))
@@ -527,8 +527,8 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             {
             return;
             }
-        const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0, window_};
-        raw_mouse_registered_ = RegisterRawInputDevices(&device, 1, sizeof(device)) != FALSE;
+        const RAWINPUTDEVICE device{HID_USAGE_PAGE_GENERIC, HID_USAGE_GENERIC_MOUSE, 0U, window_};
+        raw_mouse_registered_ = RegisterRawInputDevices(&device, 1U, sizeof(device)) != FALSE;
         if (!raw_mouse_registered_)
             {
             core::log_format(core::LogLevel::Debug, "window", "Raw mouse registration failed (error {})", GetLastError());
@@ -616,12 +616,12 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
         const bool  shift   = GetKeyState(VK_SHIFT) < 0;
         const bool  control = GetKeyState(VK_CONTROL) < 0;
         const bool  alt     = GetKeyState(VK_MENU) < 0;
-        const auto  route   = [&](ui::InputType type, ui::PointerButton button = ui::PointerButton::None, unsigned clicks = 1)
+        const auto  route   = [&](ui::InputType type, ui::PointerButton button = ui::PointerButton::None, unsigned clicks = 1U)
             {
             if (!ui_input_)
                 return false;
             const float    scale = dpi_scale();
-            ui::InputEvent event{type, {window_point . x / scale, window_point . y / scale}, button};
+            ui::InputEvent event{type, {static_cast <float>(window_point . x) / scale, static_cast <float>(window_point . y) / scale}, button};
             event . shift   = shift;
             event . control = control;
             event . alt     = alt;
@@ -653,27 +653,29 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 HIMC context;
                 ~Release() { ImmReleaseContext(window, context); }
                 }      release{window_, context};
-            const auto composition = [context](DWORD kind)
+            const auto composition = [context](DWORD kind) -> std::wstring
                 {
-                const auto   bytes = ImmGetCompositionStringW(context, kind, nullptr, 0);
-                std::wstring value(bytes > 0 ? static_cast <std::size_t>(bytes) / sizeof(wchar_t) : 0, L'\0');
-                if (!value . empty())
-                    {
-                    const auto read = ImmGetCompositionStringW(context, kind, value . data(), static_cast <DWORD>(bytes));
-                    value . resize(read > 0 ? static_cast <std::size_t>(read) / sizeof(wchar_t) : 0);
-                    }
+                constexpr auto code_unit_bytes = static_cast <LONG>(sizeof(wchar_t));
+                const auto     bytes           = ImmGetCompositionStringW(context, kind, nullptr, 0U);
+                if (bytes <= 0 || bytes % code_unit_bytes != 0)
+                    return {};
+                std::wstring value(static_cast <std::size_t>(bytes / code_unit_bytes), L'\0');
+                const auto   read = ImmGetCompositionStringW(context, kind, value . data(), static_cast <DWORD>(bytes));
+                if (read <= 0 || read > bytes || read % code_unit_bytes != 0)
+                    return {};
+                value . resize(static_cast <std::size_t>(read / code_unit_bytes));
                 return value;
                 };
-            if (flags & GCS_RESULTSTR)
+            if ((flags & static_cast <LPARAM>(GCS_RESULTSTR)) != 0)
                 {
                 const auto value = composition(GCS_RESULTSTR);
                 if (!value . empty())
                     ui_input_({.type = CompositionCommit, .position = {}, .text = value});
                 }
-            if (flags & (GCS_COMPSTR | GCS_CURSORPOS))
+            if ((flags & static_cast <LPARAM>(GCS_COMPSTR | GCS_CURSORPOS)) != 0)
                 {
                 const auto value    = composition(GCS_COMPSTR);
-                const auto position = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0);
+                const auto position = ImmGetCompositionStringW(context, GCS_CURSORPOS, nullptr, 0U);
                 ui_input_(
                           {
                           .type              = CompositionUpdate,
@@ -687,7 +689,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             const float   scale  = dpi_scale();
             const POINT   insertion{std::lround(bounds . x * scale), std::lround(bounds . bottom() * scale)};
             CANDIDATEFORM candidate{
-                    0,
+                    0U,
                     CFS_EXCLUDE,
                     insertion,
                     {insertion . x, std::lround(bounds . y * scale), insertion . x + 1, insertion . y}
@@ -710,7 +712,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                     return std::nullopt;
                     }
                 if (!route(KeyDown) && scene_focused_ && !shift && !control && !alt &&
-                    wparam < pressed_ . size() && !(lparam & (1LL << 30)))
+                    wparam < pressed_ . size() && (lparam & (1LL << 30)) == 0)
                     {
                     pressed_[wparam] = true;
                     }
@@ -733,12 +735,12 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                         if (lead)
                             {
                             const wchar_t pair[]{lead, code};
-                            route_text({pair, 2});
+                            route_text({pair, 2U});
                             }
                         }
                     else if (code >= L' ' && code != 0x7f)
                         {
-                        route_text({&code, 1});
+                        route_text({&code, 1U});
                         }
                     }
                 return 0;
@@ -777,7 +779,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
             case WM_MOUSEMOVE:
                 if (!track_mouse_)
                     {
-                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window_, 0};
+                    TRACKMOUSEEVENT track{sizeof(track), TME_LEAVE, window_, 0U};
                     track_mouse_ = TrackMouseEvent(&track) != FALSE;
                     }
                 if (!looking_ && !dragging_)
@@ -848,7 +850,7 @@ LRESULT CALLBACK Window::procedure(HWND hwnd, UINT message, WPARAM wparam, LPARA
                 return 0;
             case WM_KILLFOCUS:
                 ime_composing_ = false;
-                lead_surrogate_ = 0;
+                lead_surrogate_ = L'\0';
                 cancel_pointer_interaction();
                 route(FocusLost);
                 return std::nullopt;

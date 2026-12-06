@@ -15,9 +15,9 @@ namespace tajs::platform
         {
         using Microsoft::WRL::ComPtr;
 
-        constexpr std::array <std::uint8_t, 8> png_signature{137, 80, 78, 71, 13, 10, 26, 10};
-        constexpr std::array <std::uint8_t, 3> jpeg_signature{255, 216, 255};
-        constexpr unsigned                     max_texture_extent = 16'384;
+        constexpr std::array <std::uint8_t, 8U> png_signature{137U, 80U, 78U, 71U, 13U, 10U, 26U, 10U};
+        constexpr std::array <std::uint8_t, 3U> jpeg_signature{255U, 216U, 255U};
+        constexpr unsigned                     max_texture_extent = 16'384U;
 
         void check_decode(HRESULT result, const char * message)
             {
@@ -108,14 +108,14 @@ namespace tajs::platform
                                  decoder -> Initialize(stream . Get(), WICDecodeMetadataCacheOnDemand),
                                  "Could not decode the texture image."
                                 );
-                    check_decode(decoder -> GetFrame(0, &frame), "The texture image has no decodable frame.");
+                    check_decode(decoder -> GetFrame(0U, &frame), "The texture image has no decodable frame.");
                     }
 
                 ImageExtent dimensions() const
                     {
                     ImageExtent result;
                     check_decode(frame -> GetSize(&result . width, &result . height), "Could not read the texture image size.");
-                    if (result . width == 0 || result . height == 0 || result . width > max_texture_extent || result . height >
+                    if (result . width == 0U || result . height == 0U || result . width > max_texture_extent || result . height >
                         max_texture_extent)
                         {
                         throw std::invalid_argument("A texture image must have dimensions between 1 and 16384 pixels.");
@@ -138,10 +138,10 @@ namespace tajs::platform
         auto *                    source = static_cast <IWICBitmapSource *>(texture . frame . Get());
         ComPtr <IWICBitmapScaler> scaler;
         const auto                longest = std::max(image . width, image . height);
-        if (maximum_output_extent != 0 && maximum_output_extent < longest)
+        if (maximum_output_extent != 0U && maximum_output_extent < longest)
             {
-            image . width  = std::max(1u, image . width * maximum_output_extent / longest);
-            image . height = std::max(1u, image . height * maximum_output_extent / longest);
+            image . width  = std::max(1U, image . width * maximum_output_extent / longest);
+            image . height = std::max(1U, image . height * maximum_output_extent / longest);
             check_decode(texture . factory -> CreateBitmapScaler(&scaler), "Could not create a texture preview scaler.");
             check_decode(
                          scaler -> Initialize(source, image . width, image . height, WICBitmapInterpolationModeFant),
@@ -162,7 +162,7 @@ namespace tajs::platform
                                             ),
                      "Could not extract RGBA pixels from the texture image."
                     );
-        const unsigned stride = image . width * 4;
+        const unsigned stride = image . width * 4U;
         image . pixels . resize(static_cast <std::size_t>(stride) * image . height);
         check_decode(
                      converter -> CopyPixels(nullptr, stride, static_cast <UINT>(image . pixels . size()), image . pixels . data()),

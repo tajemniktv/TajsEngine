@@ -19,8 +19,8 @@ namespace tajs::core
 
         std::atomic <LogLevel>      file_minimum     = LogLevel::Off;
         std::atomic <LogLevel>      history_minimum  = LogLevel::Off;
-        std::atomic <std::uint64_t> history_sequence = 0;
-        constexpr std::size_t       history_capacity = 2048;
+        std::atomic <std::uint64_t> history_sequence = 0U;
+        constexpr std::size_t       history_capacity = 2048U;
 
         LogSink & sink()
             {
@@ -57,11 +57,11 @@ namespace tajs::core
                 {
                 return std::string(value);
                 }
-            while (limit > 0 && (static_cast <unsigned char>(value[limit]) & 0xc0) == 0x80)
+            while (limit > 0U && (static_cast <unsigned>(static_cast <unsigned char>(value[limit])) & 0xC0U) == 0x80U)
                 {
                 --limit;
                 }
-            return std::string(value . substr(0, limit)) + "...";
+            return std::string(value . substr(0U, limit)) + "...";
             }
 
         void retain(
@@ -74,8 +74,8 @@ namespace tajs::core
             {
             try
                 {
-                const auto sequence = history_sequence . load(std::memory_order_relaxed) + 1;
-                active . history . push_back({sequence, time, level, limited_text(subsystem, 96), limited_text(message, 4096)});
+                const auto sequence = history_sequence . load(std::memory_order_relaxed) + 1U;
+                active . history . push_back({sequence, time, level, limited_text(subsystem, 96U), limited_text(message, 4096U)});
                 if (active . history . size() > history_capacity)
                     {
                     active . history . pop_front();
@@ -159,17 +159,17 @@ namespace tajs::core
             while (true)
                 {
                 const auto end  = message . find('\n');
-                auto       line = message . substr(0, end);
+                auto       line = message . substr(0U, end);
                 if (line . ends_with('\r'))
                     {
-                    line . remove_suffix(1);
+                    line . remove_suffix(1U);
                     }
                 active . stream << prefix << line << '\n';
-                if (end == std::string_view::npos || end + 1 == message . size())
+                if (end == std::string_view::npos || end + 1U == message . size())
                     {
                     break;
                     }
-                message . remove_prefix(end + 1);
+                message . remove_prefix(end + 1U);
                 }
             active . stream . flush();
             if (!active . stream)

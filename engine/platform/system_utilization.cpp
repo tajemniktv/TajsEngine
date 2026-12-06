@@ -27,7 +27,7 @@ namespace tajs::platform
 
             ~Query()
                 {
-                if (handle)
+                if (handle != nullptr)
                         {
                         if (const auto status = PdhCloseQuery(handle); status != ERROR_SUCCESS)
                             core::log_format(core::LogLevel::Debug, "telemetry", "PDH query close failed (status 0x{:08X})",
@@ -39,13 +39,13 @@ namespace tajs::platform
         bool valid(const PDH_FMT_COUNTERVALUE & value)
             {
             return (value . CStatus == PDH_CSTATUS_VALID_DATA || value . CStatus == PDH_CSTATUS_NEW_DATA) &&
-                   std::isfinite(value . doubleValue) && value . doubleValue >= 0;
+                   std::isfinite(value . doubleValue) && value . doubleValue >= 0.0;
             }
 
         PDH_HCOUNTER add_counter(PDH_HQUERY query, const wchar_t * path)
             {
             PDH_HCOUNTER counter = nullptr;
-            return PdhAddEnglishCounterW(query, path, 0, &counter) == ERROR_SUCCESS ? counter : nullptr;
+            return PdhAddEnglishCounterW(query, path, 0U, &counter) == ERROR_SUCCESS ? counter : nullptr;
             }
 
         int percent(double value)
@@ -56,7 +56,7 @@ namespace tajs::platform
         int cpu_load(PDH_HCOUNTER counter)
             {
             PDH_FMT_COUNTERVALUE value{};
-            return counter && PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, nullptr, &value) == ERROR_SUCCESS &&
+            return counter != nullptr && PdhGetFormattedCounterValue(counter, PDH_FMT_DOUBLE, nullptr, &value) == ERROR_SUCCESS &&
                    valid(value) ?
                        percent(value . doubleValue) :
                        -1;
@@ -64,10 +64,10 @@ namespace tajs::platform
 
         int gpu_load(PDH_HCOUNTER counter, std::wstring_view adapter, std::unique_ptr <std::byte[]> & buffer, DWORD & capacity)
             {
-            DWORD size  = 0;
-            DWORD count = 0;
-            if (!counter || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != static_cast <PDH_STATUS>(PDH_MORE_DATA) ||
-                size == 0)
+            DWORD size  = 0U;
+            DWORD count = 0U;
+            if (counter == nullptr || PdhGetFormattedCounterArrayW(counter, PDH_FMT_DOUBLE, &size, &count, nullptr) != static_cast <PDH_STATUS>(PDH_MORE_DATA) ||
+                size == 0U)
                 {
                 return -1;
                 }
@@ -94,10 +94,10 @@ namespace tajs::platform
             // Instances identify a process, adapter, physical node and engine. Sum processes
             // on each engine, then report the busiest engine on this rendering adapter.
             std::map <std::wstring_view, double> engines;
-            for (DWORD i = 0; i < count; ++i)
+            for (DWORD i = 0U; i < count; ++i)
                 {
                 const auto &            item  = values[i];
-                if (!item . szName || !valid(item . FmtValue))
+                if (item . szName == nullptr || !valid(item . FmtValue))
                     continue;
                 const std::wstring_view name  = item . szName;
                 const auto              match = name . find(L"_luid_");
@@ -118,12 +118,12 @@ namespace tajs::platform
                     engines[name . substr(start, type - start)] += item . FmtValue . doubleValue;
                     }
                 }
-            double busiest = -1;
+            double busiest = -1.0;
             for (const auto & [engine, utilization] : engines)
                 {
                 busiest = std::max(busiest, utilization);
                 }
-            return busiest < 0 ? -1 : percent(busiest);
+            return busiest < 0.0 ? -1 : percent(busiest);
             }
         } // namespace
 
@@ -132,13 +132,13 @@ namespace tajs::platform
                   [this, adapter](std::stop_token stop)
                       {
                       Query query;
-                      if (PdhOpenQueryW(nullptr, 0, &query . handle) != ERROR_SUCCESS)
+                      if (PdhOpenQueryW(nullptr, 0U, &query . handle) != ERROR_SUCCESS)
                           {
                           return;
                           }
                       const auto cpu = add_counter(query . handle, L"\\Processor Information(_Total)\\% Processor Time");
                       const auto gpu = adapter ? add_counter(query . handle, L"\\GPU Engine(*)\\Utilization Percentage") : nullptr;
-                      if (!cpu && !gpu)
+                      if (cpu == nullptr && gpu == nullptr)
                           return;
                       std::wstring adapter_name;
                       if (adapter)

@@ -59,11 +59,11 @@ namespace tajs::platform
             {
             throw std::runtime_error("The PNG encoder did not accept BGRA pixels.");
             }
-        for (std::size_t offset = 0; offset < rgba . size(); offset += 4)
+        for (std::size_t offset = 0U; offset < rgba . size(); offset += 4U)
             {
-            std::swap(rgba[offset], rgba[offset + 2]);
+            std::swap(rgba[offset], rgba[offset + 2U]);
             }
-        check(frame -> WritePixels(height, width * 4, static_cast <UINT>(rgba . size()), rgba . data()), "Could not write PNG pixels.");
+        check(frame -> WritePixels(height, width * 4U, static_cast <UINT>(rgba . size()), rgba . data()), "Could not write PNG pixels.");
         check(frame -> Commit(), "Could not commit the PNG frame.");
         check(encoder -> Commit(), "Could not finish the PNG.");
         }

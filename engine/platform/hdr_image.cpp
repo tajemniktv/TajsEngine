@@ -18,18 +18,18 @@ namespace tajs::platform
     {
     namespace
         {
-        constexpr std::size_t max_header_bytes = 64 * 1024;
-        constexpr std::size_t max_pixels       = 32 * 1024 * 1024;
-        constexpr unsigned    max_extent       = 16'384;
-        constexpr std::size_t max_file_bytes   = max_header_bytes + 4 * max_extent + 8 * max_pixels;
-        constexpr unsigned    rgba_components  = 4;
+        constexpr std::size_t max_header_bytes = 64U * 1024U;
+        constexpr std::size_t max_pixels       = 32U * 1024U * 1024U;
+        constexpr unsigned    max_extent       = 16'384U;
+        constexpr std::size_t max_file_bytes   = max_header_bytes + 4U * max_extent + 8U * max_pixels;
+        constexpr unsigned    rgba_components  = 4U;
         using RgbePixel                        = std::array <std::uint8_t, rgba_components>;
         using Bytes                            = std::span <const std::uint8_t>;
 
         const auto rgbe_scale = []
             {
-            std::array < float, 256 > scales{};
-            for (unsigned exponent = 1; exponent < scales . size(); ++exponent)
+            std::array < float, 256U > scales{};
+            for (unsigned exponent = 1U; exponent < scales . size(); ++exponent)
                 {
                 scales[exponent] = std::ldexp(1.0f, static_cast <int>(exponent) - 136);
                 }
@@ -46,11 +46,11 @@ namespace tajs::platform
                 }
             const auto       length = static_cast <std::size_t>(newline - available . begin());
             std::string_view line(reinterpret_cast <const char *>(data . data()), length);
-            data             = data . subspan(length + 1);
-            remaining_header -= length + 1;
+            data             = data . subspan(length + 1U);
+            remaining_header -= length + 1U;
             if (line . ends_with('\r'))
                 {
-                line . remove_suffix(1);
+                line . remove_suffix(1U);
                 }
             return line;
             }
@@ -61,28 +61,28 @@ namespace tajs::platform
             bool     horizontal;
             bool     reverse;
 
-            unsigned coordinate(unsigned index) const { return reverse ? extent - index - 1 : index; }
+            unsigned coordinate(unsigned index) const { return reverse ? extent - index - 1U : index; }
             };
 
         ScanAxis parse_axis(std::string_view axis, std::string_view dimension)
             {
-            if (axis . size() != 2 || (axis[0] != '+' && axis[0] != '-') || (axis[1] != 'X' && axis[1] != 'Y'))
+            if (axis . size() != 2U || (axis[0U] != '+' && axis[0U] != '-') || (axis[1U] != 'X' && axis[1U] != 'Y'))
                 {
                 throw std::runtime_error("Invalid axis in the Radiance HDR resolution line.");
                 }
-            unsigned   extent          = 0;
+            unsigned   extent          = 0U;
             const auto end             = dimension . data() + dimension . size();
             const auto [parsed, error] = std::from_chars(dimension . data(), end, extent);
-            if (error != std::errc{} || parsed != end || !extent || extent > max_extent)
+            if (error != std::errc{} || parsed != end || extent == 0U || extent > max_extent)
                 {
                 throw std::runtime_error("Radiance HDR dimensions must be between 1 and 16384 pixels.");
                 }
             // Canonical storage increases X to the right and rows downward, opposite to Radiance's Y axis.
-            const bool horizontal = axis[1] == 'X';
-            return {extent, horizontal, horizontal ? axis[0] == '-' : axis[0] == '+'};
+            const bool horizontal = axis[1U] == 'X';
+            return {extent, horizontal, horizontal ? axis[0U] == '-' : axis[0U] == '+'};
             }
 
-        std::array <ScanAxis, 2> parse_resolution(std::string_view line)
+        std::array <ScanAxis, 2U> parse_resolution(std::string_view line)
             {
             std::istringstream fields{std::string(line)};
             fields . imbue(std::locale::classic());
@@ -114,36 +114,36 @@ namespace tajs::platform
         RgbePixel consume_pixel(Bytes & data)
             {
             const auto pixel = consume(data, rgba_components);
-            return {pixel[0], pixel[1], pixel[2], pixel[3]};
+            return {pixel[0U], pixel[1U], pixel[2U], pixel[3U]};
             }
 
         void decode_legacy(Bytes & data, std::span <RgbePixel> scanline, RgbePixel first)
             {
-            std::size_t filled       = 0;
-            unsigned    repeat_shift = 0;
+            std::size_t filled       = 0U;
+            unsigned    repeat_shift = 0U;
             auto        pixel        = first;
             for (;;)
                 {
-                if (pixel[0] == 1 && pixel[1] == 1 && pixel[2] == 1)
+                if (pixel[0U] == 1U && pixel[1U] == 1U && pixel[2U] == 1U)
                     {
-                    if (filled == 0 || repeat_shift >= 32)
+                    if (filled == 0U || repeat_shift >= 32U)
                         {
                         throw std::runtime_error("Invalid legacy Radiance HDR run marker.");
                         }
-                    const auto repeat = static_cast <std::uint64_t>(pixel[3]) << repeat_shift;
+                    const auto repeat = static_cast <std::uint64_t>(pixel[3U]) << repeat_shift;
                     if (repeat > scanline . size() - filled)
                         {
                         throw std::runtime_error("Legacy Radiance HDR run extends beyond the scanline.");
                         }
-                    const auto previous = scanline[filled - 1];
+                    const auto previous = scanline[filled - 1U];
                     std::fill_n(scanline . data() + filled, static_cast <std::size_t>(repeat), previous);
                     filled       += static_cast <std::size_t>(repeat);
-                    repeat_shift += 8;
+                    repeat_shift += 8U;
                     }
                 else
                     {
                     scanline[filled++] = pixel;
-                    repeat_shift       = 0;
+                    repeat_shift       = 0U;
                     }
                 if (filled == scanline . size())
                     {
@@ -156,33 +156,33 @@ namespace tajs::platform
         void decode_scanline(Bytes & data, std::span <RgbePixel> scanline)
             {
             const auto first = consume_pixel(data);
-            if (scanline . size() < 8 || first[0] != 2 || first[1] != 2 || first[2] >= 128)
+            if (scanline . size() < 8U || first[0U] != 2U || first[1U] != 2U || first[2U] >= 128U)
                 {
                 decode_legacy(data, scanline, first);
                 return;
                 }
 
-            const auto length = (static_cast <unsigned>(first[2]) << 8) | first[3];
+            const auto length = (static_cast <unsigned>(first[2U]) << 8U) | static_cast <unsigned>(first[3U]);
             if (length != scanline . size())
                 {
                 throw std::runtime_error("Radiance HDR scanline length does not match the resolution.");
                 }
-            for (unsigned channel = 0; channel < rgba_components; ++channel)
+            for (unsigned channel = 0U; channel < rgba_components; ++channel)
                 {
-                std::size_t filled = 0;
+                std::size_t filled = 0U;
                 while (filled < scanline . size())
                     {
-                    const unsigned code     = consume(data, 1)[0];
-                    const bool     repeated = code > 128;
-                    const unsigned count    = repeated ? code - 128 : code;
-                    if (count == 0 || count > scanline . size() - filled)
+                    const unsigned code     = consume(data, 1U)[0U];
+                    const bool     repeated = code > 128U;
+                    const unsigned count    = repeated ? code - 128U : code;
+                    if (count == 0U || count > scanline . size() - filled)
                         {
                         throw std::runtime_error("Invalid Radiance HDR run or literal packet.");
                         }
-                    const auto values = consume(data, repeated ? 1 : count);
-                    for (unsigned i = 0; i < count; ++i)
+                    const auto values = consume(data, repeated ? 1U : count);
+                    for (unsigned i = 0U; i < count; ++i)
                         {
-                        scanline[filled++][channel] = values[repeated ? 0 : i];
+                        scanline[filled++][channel] = values[repeated ? 0U : i];
                         }
                     }
                 }
@@ -234,23 +234,23 @@ namespace tajs::platform
                 std::vector <float>(pixels * rgba_components)
                 };
         std::vector <RgbePixel> scanline(minor . extent);
-        for (unsigned row = 0; row < major . extent; ++row)
+        for (unsigned row = 0U; row < major . extent; ++row)
             {
             decode_scanline(encoded, scanline);
             const auto major_coordinate = major . coordinate(row);
-            for (unsigned column = 0; column < minor . extent; ++column)
+            for (unsigned column = 0U; column < minor . extent; ++column)
                 {
                 const auto   minor_coordinate = minor . coordinate(column);
                 const auto   x                = major . horizontal ? major_coordinate : minor_coordinate;
                 const auto   y                = major . horizontal ? minor_coordinate : major_coordinate;
                 const auto   target           = (static_cast <std::size_t>(y) * image . width + x) * rgba_components;
                 const auto & source           = scanline[column];
-                const float  scale            = rgbe_scale[source[3]];
+                const float  scale            = rgbe_scale[source[3U]];
                 // RGBE stores the mantissa bin. Radiance reconstructs its midpoint.
-                image . pixels[target]        = (source[0] + 0.5f) * scale;
-                image . pixels[target + 1]    = (source[1] + 0.5f) * scale;
-                image . pixels[target + 2]    = (source[2] + 0.5f) * scale;
-                image . pixels[target + 3]    = 1.0f;
+                image . pixels[target]      = (static_cast <float>(source[0U]) + 0.5f) * scale;
+                image . pixels[target + 1U] = (static_cast <float>(source[1U]) + 0.5f) * scale;
+                image . pixels[target + 2U] = (static_cast <float>(source[2U]) + 0.5f) * scale;
+                image . pixels[target + 3U] = 1.0f;
                 }
             }
         return image;
@@ -286,9 +286,9 @@ namespace tajs::platform
 
     void write_pfm(const std::filesystem::path & path, const LinearImage & image)
         {
-        static_assert(std::endian::native == std::endian::little && sizeof(float) == 4 && std::numeric_limits <float>::is_iec559);
+        static_assert(std::endian::native == std::endian::little && sizeof(float) == 4U && std::numeric_limits <float>::is_iec559);
         const auto pixels = static_cast <std::size_t>(image . width) * image . height;
-        if (!pixels || image . pixels . size() % rgba_components != 0 || image . pixels . size() / rgba_components != pixels)
+        if (pixels == 0U || image . pixels . size() % rgba_components != 0U || image . pixels . size() / rgba_components != pixels)
             {
             throw std::invalid_argument("PFM image dimensions do not match the number of RGBA float samples.");
             }
@@ -300,12 +300,12 @@ namespace tajs::platform
             }
         output . imbue(std::locale::classic());
         output << "PF\n" << image . width << ' ' << image . height << "\n-1.0\n";
-        constexpr unsigned  rgb_components = 3;
+        constexpr unsigned  rgb_components = 3U;
         std::vector <float> row(static_cast <std::size_t>(image . width) * rgb_components);
-        for (unsigned y = image . height; y != 0; --y)
+        for (unsigned y = image . height; y != 0U; --y)
             {
-            const auto offset = static_cast <std::size_t>(y - 1) * image . width * rgba_components;
-            for (unsigned x = 0; x < image . width; ++x)
+            const auto offset = static_cast <std::size_t>(y - 1U) * image . width * rgba_components;
+            for (unsigned x = 0U; x < image . width; ++x)
                 {
                 std::copy_n(
                             image . pixels . data() + offset + static_cast <std::size_t>(x) * rgba_components,

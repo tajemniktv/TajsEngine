@@ -13,14 +13,14 @@ namespace tajs::platform
     {
     void write_atomic_file(const std::filesystem::path & path, const std::function <void(std::ostream &)> & write)
         {
-        static std::atomic <std::uint64_t> sequence{0};
+        static std::atomic <std::uint64_t> sequence{0U};
         std::filesystem::path              temporary;
         std::ofstream                      target;
-        for (unsigned attempt = 0; attempt < 16; ++attempt)
+        for (unsigned attempt = 0U; attempt < 16U; ++attempt)
             {
             temporary = path;
             temporary += L"." + std::to_wstring(GetCurrentProcessId()) + L"." +
-                    std::to_wstring(sequence . fetch_add(1, std::memory_order_relaxed)) + L".tmp";
+                    std::to_wstring(sequence . fetch_add(1U, std::memory_order_relaxed)) + L".tmp";
             target . open(temporary, std::ios::binary | std::ios::noreplace);
             if (target)
                 {
@@ -45,8 +45,8 @@ namespace tajs::platform
                 {
                 throw std::runtime_error("Could not finish writing the selected file.");
                 }
-            constexpr unsigned max_publish_attempts = 5;
-            for (unsigned attempt = 1; ; ++attempt)
+            constexpr unsigned max_publish_attempts = 5U;
+            for (unsigned attempt = 1U; ; ++attempt)
                 {
                 if (MoveFileExW(temporary . c_str(), path . c_str(), MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH))
                     {
@@ -59,7 +59,7 @@ namespace tajs::platform
                     const std::error_code error(static_cast <int>(reason), std::system_category());
                     throw std::filesystem::filesystem_error("Could not replace the selected file", path, error);
                     }
-                Sleep(5);
+                Sleep(5U);
                 }
             }
         catch (...)
