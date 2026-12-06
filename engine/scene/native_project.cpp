@@ -12,7 +12,9 @@
 #include <fstream>
 #include <limits>
 #include <stdexcept>
+#include <type_traits>
 #include <unordered_set>
+#include <utility>
 
 namespace tajs::scene {
 namespace {
@@ -289,7 +291,8 @@ assets::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings 
     return {.path = path_, .expected_contents = descriptor_contents_, .contents = json.dump(2) + '\n'};
 }
 
-void NativeProject::accept_settings_write(ProjectRenderSettings settings, std::string contents) {
+void NativeProject::accept_settings_write(ProjectRenderSettings&& settings, std::string&& contents) noexcept {
+    static_assert(std::is_nothrow_move_assignable_v<ProjectRenderSettings> && std::is_nothrow_move_assignable_v<std::string>);
     descriptor_.render_settings = std::move(settings);
     descriptor_contents_ = std::move(contents);
 }

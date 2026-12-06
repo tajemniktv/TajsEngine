@@ -53,7 +53,8 @@ public:
     [[nodiscard]] std::filesystem::path startup_level() const;
     [[nodiscard]] RenderSettings level_render_defaults() const;
     [[nodiscard]] assets::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
-    void accept_settings_write(ProjectRenderSettings settings, std::string contents);
+    // Installs the prepared snapshot after the project transaction has committed.
+    void accept_settings_write(ProjectRenderSettings&& settings, std::string&& contents) noexcept;
     [[nodiscard]] NativeLevelSnapshot read_level(std::filesystem::path const& source) const;
     assets::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,
                                             NativeLevelSnapshot const* expected = nullptr) const;

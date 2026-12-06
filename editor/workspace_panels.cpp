@@ -984,15 +984,16 @@ void Workspace::show_engine_preferences() {
     s.request();
 }
 
-void Workspace::show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings)> apply) {
+void Workspace::show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings&&)> apply) {
+    State::Modal prepared;
+    prepared.title = L"Project settings";
+    prepared.project_settings = std::make_unique<State::ProjectSettingsForm>(std::move(value), std::move(apply));
     auto& s = *state_;
     s.commit_edit(false);
     s.tree.cancel();
     s.tree.focus({});
     s.close_menu();
-    auto& modal = s.modal.emplace();
-    modal.title = L"Project settings";
-    modal.project_settings.emplace(Workspace::State::ProjectSettingsForm{.draft = std::move(value), .apply = std::move(apply)});
+    s.modal.emplace(std::move(prepared));
     s.request();
 }
 
@@ -1036,6 +1037,7 @@ void Workspace::State::finish_modal(unsigned const choice) {
     }
     tree.focus({});
     close_menu();
+    static_assert(std::is_nothrow_move_constructible_v<Modal>);
     auto finished = std::exchange(modal, std::nullopt);
     request();
     if (finished->respond) {
@@ -1324,7 +1326,7 @@ void Workspace::State::build_modal(Item& root) {
     root.add(std::move(backdrop));
     bool const options = static_cast<bool>(modal->apply);
     bool const cache_preferences = modal->cache_preferences.has_value();
-    bool const project_settings = modal->project_settings.has_value();
+    bool const project_settings = modal->project_settings != nullptr;
     bool const pick = static_cast<bool>(modal->apply_color);
     bool const text_prompt = static_cast<bool>(modal->apply_text);
     bool const confirm = !modal->confirm_button.empty();

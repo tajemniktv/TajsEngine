@@ -163,7 +163,7 @@ public:
                      std::wstring alternate = L"Discard");
     void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
     void show_engine_preferences();
-    void show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings)> apply);
+    void show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings&&)> apply);
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(scene::LevelDocument const& document, int selection);
 

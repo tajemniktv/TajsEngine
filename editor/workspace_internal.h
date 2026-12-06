@@ -10,6 +10,7 @@
 
 #include <array>
 #include <functional>
+#include <memory>
 #include <string_view>
 #include <unordered_map>
 
@@ -98,12 +99,12 @@ struct Workspace::State {
     };
 
     struct ProjectSettingsForm {
-        scene::ProjectRenderSettings                      draft;
-        std::function<void(scene::ProjectRenderSettings)> apply;
-        std::string                                       layer{};
-        std::wstring                                      profile_name{};
-        float                                             scroll_y = 0;
-        unsigned                                          group = 0;
+        scene::ProjectRenderSettings                        draft;
+        std::function<void(scene::ProjectRenderSettings&&)> apply;
+        std::string                                         layer{};
+        std::wstring                                        profile_name{};
+        float                                               scroll_y = 0;
+        unsigned                                            group = 0;
     };
 
     struct Modal {
@@ -121,7 +122,7 @@ struct Workspace::State {
         std::wstring                           alternate_button = L"Discard";
         EditorPreferences                      draft;
         std::optional<CachePreferencesForm>    cache_preferences;
-        std::optional<ProjectSettingsForm>     project_settings;
+        std::unique_ptr<ProjectSettingsForm>   project_settings;
         DirectX::XMFLOAT3                      color{};
     };
 

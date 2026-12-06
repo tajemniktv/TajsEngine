@@ -154,10 +154,11 @@ void check_project_settings(const std::filesystem::path& folder) {
     edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "75 cm");
     settings.selected_profile = "Preview";
     auto                              write = project.settings_write(settings);
+    auto                              accepted = settings;
     const tajs::assets::AssetDatabase empty;
     auto                              revisions = project_asset_revisions(project);
     write_project_changes(project, empty, empty, revisions, std::span(&write, 1));
-    project.accept_settings_write(settings, std::move(write.contents));
+    project.accept_settings_write(std::move(accepted), std::move(write.contents));
 
     const auto inherited = project.read_level(level_path);
     require(inherited.level.document.render_settings.ao_radius == 0.75f && inherited.level.document.render_overrides.none() &&
