@@ -30,15 +30,18 @@ bool half_changed(const std::vector<std::uint8_t>& before, const std::vector<std
 void check_roundtrip() {
     auto  level = scene::open_level(test::lab_level("Courtyard.tlevel"));
     auto& document = level.document;
-    require(!document.objects.empty() && document.objects.front().id != 0, "Authored entities need nonzero IDs.");
+    require(!document.empty() && document.record_at(0).id != 0, "Authored entities need nonzero IDs.");
 
-    std::ranges::reverse(document.objects);
-    const auto geometry =
-        std::ranges::find_if(document.objects, [](const auto& entity) { return entity.components.static_mesh.has_value(); });
-    scene::remove_entity(document, geometry->id);
+    std::vector<scene::EntityId> order(document.entities().begin(), document.entities().end());
+    std::ranges::reverse(order);
+    document.reorder(order);
+    const auto geometry = std::ranges::find_if(
+        document.entities(), [&](scene::EntityId id) { return document.try_get<scene::StaticMeshComponent>(id) != nullptr; });
+    require(geometry != document.entities().end(), "The fixture needs drawable geometry.");
+    scene::remove_entity(document, *geometry);
     const auto unused = scene::allocate_entity_id(document);
     auto restored = scene::decode_native_level(scene::encode_native_level({assets::new_asset_id(), "Roundtrip", 1, document})).document;
-    require(std::ranges::equal(document.objects, restored.objects, {}, &scene::EntityRecord::id, &scene::EntityRecord::id),
+    require(std::ranges::equal(document.entities(), restored.entities()),
             "Remaining entity IDs should survive reordering, deletion, and reopening.");
     require(scene::allocate_entity_id(restored) > unused, "Reopening should retain the next available entity ID.");
 }

@@ -370,8 +370,10 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
     if (!entity || viewport.x <= 0.0F || viewport.y <= 0.0F) {
         return;
     }
-    auto const found = std::ranges::find(document.objects, entity, &scene::EntityRecord::id);
-    if (found == document.objects.end() || (!found->components.camera && !found->components.light)) {
+    auto const  index = document.index(entity);
+    auto const* camera_component = document.try_get<scene::CameraComponent>(entity);
+    auto const* light_component = document.try_get<scene::LightComponent>(entity);
+    if (!index || (!camera_component && !light_component)) {
         return;
     }
     float const  aspect = viewport.x / viewport.y;
@@ -385,9 +387,9 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
         }
     };
     auto const transforms = scene::EntityTransforms(document);
-    auto const world = transforms.world(static_cast<std::size_t>(found - document.objects.begin()));
+    auto const world = transforms.world(*index);
     auto const position = world.r[3];
-    if (found->components.camera) {
+    if (camera_component) {
         auto const       camera = scene::evaluate_entity_camera(document, entity);
         auto const       forward = camera.forward();
         auto const       right = XMVector3Normalize(XMVector3Cross(XMVectorSet(0, 1, 0, 0), forward));
@@ -404,7 +406,7 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
             line(corners[i], corners[(i + 1U) % corners.size()], 0xffeeaa8cU);
         }
     }
-    if (auto const& light = found->components.light) {
+    if (auto const* light = light_component) {
         constexpr std::uint32_t color = 0xff8ce5e5U;
         float const             extent = light->kind == scene::LightKind::Directional ? 1.7F : std::min(2.5F, light->properties.range);
         if (light->kind == scene::LightKind::Point) {

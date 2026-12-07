@@ -162,27 +162,23 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
 
 } // namespace
 
-scene::RenderWorldSnapshot build_composition_preview(scene::EntityGraph const& authored, assets::AssetDatabase const& database,
+scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& authored, assets::AssetDatabase const& database,
                                                      std::unordered_set<scene::EntityId> const& hidden) {
     auto graph = scene::resolve_compositions(authored, database).graph;
     if (!hidden.empty()) {
-        auto const  mask = hidden_graph_entities(graph, hidden);
-        std::size_t written = 0;
-        for (std::size_t index = 0; index < graph.objects.size(); ++index) {
-            if (!mask[index]) {
-                if (written != index) {
-                    graph.objects[written] = std::move(graph.objects[index]);
-                }
-                ++written;
+        auto const mask = hidden_graph_entities(graph, hidden);
+        // Erase backwards to keep the remaining document indices aligned with the mask.
+        for (std::size_t index = graph.size(); index != 0; --index) {
+            if (mask[index - 1]) {
+                static_cast<void>(graph.erase(graph.entities()[index - 1]));
             }
         }
-        graph.objects.resize(written);
     }
     auto world = scene::extract_render_world(graph, database);
     if (world.sections.empty()) {
         world.bounds = {{-1.F, -1.F, -1.F}, {1.F, 1.F, 1.F}};
         scene::EntityTransforms const transforms(graph);
-        for (std::size_t index = 0; index < graph.objects.size(); ++index) {
+        for (std::size_t index = 0; index < graph.size(); ++index) {
             auto const point = transforms.position(index);
             auto const center = XMLoadFloat3(&point);
             auto const radius = XMVectorReplicate(.5F);
@@ -222,7 +218,7 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
     } else if (auto const* composition = record->get<assets::CompositionAsset>()) {
         return build_composition_preview(composition->graph, database, hidden);
     } else {
-        scene::EntityGraph graph;
+        scene::EntityWorld graph;
         static_cast<void>(scene::place_mesh(graph, id, record->name, {}));
         world = scene::extract_render_world(graph, database);
     }

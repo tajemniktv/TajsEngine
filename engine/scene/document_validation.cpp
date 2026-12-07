@@ -15,16 +15,16 @@ bool is_kind(AssetDatabase const& database, AssetId const id, AssetKind const ki
     return record != nullptr && record->kind() == kind;
 }
 
-void validate_graph_assets(EntityGraph const& graph, AssetDatabase const& database) {
+void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& database) {
     std::unordered_set<AssetId, AssetIdHash>                checked_meshes;
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
-    for (auto const& entity : graph.objects) {
-        validate_entity_asset_types(entity, database);
-        auto const& component = entity.components.static_mesh;
+    for (auto const id : graph.entities()) {
+        validate_entity_asset_types(graph, id, database);
+        auto const* component = graph.try_get<StaticMeshComponent>(id);
         if (!component || (component->materials.empty() && !checked_meshes.insert(component->mesh).second)) {
             continue;
         }
-        auto const placement = resolve_static_mesh_placement(entity, database);
+        auto const placement = resolve_static_mesh_placement(id, *component, database);
         for (auto const& primitive : placement.mesh.primitives) {
             if (!primitive.mesh || primitive.mesh->indices.empty()) {
                 throw std::invalid_argument("A mesh placement needs triangle geometry.");
@@ -79,7 +79,11 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
 } // namespace
 
 StaticMeshPlacement resolve_static_mesh_placement(EntityRecord const& entity, assets::AssetDatabase const& database) {
-    auto const& component = *entity.components.static_mesh;
+    return resolve_static_mesh_placement(entity.id, entity.components.static_mesh.value(), database);
+}
+
+StaticMeshPlacement resolve_static_mesh_placement(EntityId entity, StaticMeshComponent const& component,
+                                                  assets::AssetDatabase const& database) {
     auto const* record = database.find(component.mesh);
     auto const* mesh = record != nullptr ? record->get<assets::StaticMeshAsset>() : nullptr;
     if (mesh == nullptr) {
@@ -93,12 +97,11 @@ StaticMeshPlacement resolve_static_mesh_placement(EntityRecord const& entity, as
     for (auto const& [slot_id, material] : component.materials) {
         auto const slot = std::ranges::find(mesh->slots, slot_id, &assets::MaterialSlot::identifier);
         if (slot == mesh->slots.end()) {
-            throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity.id, slot_id));
+            throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity, slot_id));
         }
         if (!is_kind(database, material, assets::AssetKind::Material) &&
             !is_kind(database, material, assets::AssetKind::MaterialInstance)) {
-            throw std::invalid_argument(
-                std::format("Entity {} overrides material slot '{}' with an incompatible asset.", entity.id, slot_id));
+            throw std::invalid_argument(std::format("Entity {} overrides material slot '{}' with an incompatible asset.", entity, slot_id));
         }
         placement.materials[static_cast<std::size_t>(slot - mesh->slots.begin())] = material;
     }
@@ -119,7 +122,22 @@ void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDataba
     }
 }
 
-void validate_authored_graph(EntityGraph const& graph, assets::AssetDatabase const& database) {
+void validate_entity_asset_types(EntityWorld const& world, EntityId entity, assets::AssetDatabase const& database) {
+    if (auto const* instance = world.try_get<CompositionInstance>(entity);
+        instance && !is_kind(database, instance->source, assets::AssetKind::Composition)) {
+        throw std::invalid_argument("A linked Composition requires a Composition source asset.");
+    }
+    if (auto const* environment = world.try_get<Environment>(entity);
+        environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
+        throw std::invalid_argument("An environment needs an Environment Texture asset.");
+    }
+    if (auto const* collider = world.try_get<ColliderComponent>(entity);
+        collider && collider->mesh && !is_kind(database, collider->mesh, assets::AssetKind::StaticMesh)) {
+        throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
+    }
+}
+
+void validate_authored_graph(EntityWorld const& graph, assets::AssetDatabase const& database) {
     auto const resolved = resolve_compositions(graph, database);
     static_cast<void>(validate_graph(resolved.graph));
     validate_graph_assets(resolved.graph, database);
@@ -127,7 +145,7 @@ void validate_authored_graph(EntityGraph const& graph, assets::AssetDatabase con
 
 void validate_authored_level(LevelDocument const& level, assets::AssetDatabase const& database) {
     auto resolved = level;
-    static_cast<EntityGraph&>(resolved) = resolve_compositions(level, database).graph;
+    static_cast<EntityWorld&>(resolved) = resolve_compositions(level, database).graph;
     static_cast<void>(validate_level(resolved));
     validate_graph_assets(resolved, database);
 }
@@ -167,12 +185,20 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
     return false;
 }
 
-bool same_render_inputs(EntityGraph const& first, EntityGraph const& second) {
-    return std::ranges::equal(first.objects, second.objects, same_entity_inputs);
+bool same_render_inputs(EntityWorld const& first, EntityWorld const& second) {
+    if (first.size() != second.size()) {
+        return false;
+    }
+    for (std::size_t row = 0; row < first.size(); ++row) {
+        if (!same_entity_inputs(first.record_at(row), second.record_at(row))) {
+            return false;
+        }
+    }
+    return true;
 }
 
 bool same_render_inputs(LevelDocument const& first, LevelDocument const& second) {
     return first.active_camera == second.active_camera && first.active_environment == second.active_environment &&
-           first.active_sun == second.active_sun && same_render_inputs(static_cast<EntityGraph const&>(first), second);
+           first.active_sun == second.active_sun && same_render_inputs(static_cast<EntityWorld const&>(first), second);
 }
 } // namespace tajs::scene

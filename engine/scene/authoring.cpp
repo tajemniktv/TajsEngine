@@ -14,14 +14,6 @@
 
 namespace tajs::scene {
 namespace {
-EntityRecord& find_entity(EntityGraph& document, EntityId const entity) {
-    auto const found = std::ranges::find(document.objects, entity, &EntityRecord::id);
-    if (entity == 0U || found == document.objects.end()) {
-        throw std::invalid_argument("The scene has no entity with the requested ID.");
-    }
-    return *found;
-}
-
 float& axis(DirectX::XMFLOAT3& vector, unsigned const component) {
     switch (component) {
         case 0U:
@@ -53,9 +45,10 @@ constexpr std::array environment_properties{
 };
 
 template <class Component, std::size_t Count>
-bool edit_component_number(std::optional<Component>& component, std::array<NumericComponentProperty<Component>, Count> const& properties,
+bool edit_component_number(EntityWorld& document, EntityId entity, std::array<NumericComponentProperty<Component>, Count> const& properties,
                            std::string_view key, std::string_view input, void (*validate)(Component const&)) {
-    auto const field = std::ranges::find(properties, key, &NumericComponentProperty<Component>::key);
+    auto const* component = document.try_get<Component>(entity);
+    auto const  field = std::ranges::find(properties, key, &NumericComponentProperty<Component>::key);
     if (!component || field == properties.end()) {
         throw std::invalid_argument(std::format("The entity does not expose property '{}'.", key));
     }
@@ -66,50 +59,51 @@ bool edit_component_number(std::optional<Component>& component, std::array<Numer
     auto staged = *component;
     staged.*field->member = next;
     validate(staged);
-    component = staged;
+    document.set<Component>(entity, std::move(staged));
     return true;
 }
 
 } // namespace
 
-bool set_entity_name(EntityGraph& document, EntityId const entity, std::string_view const name) {
+bool set_entity_name(EntityWorld& document, EntityId const entity, std::string_view const name) {
     if (name.find_first_of("\r\n") != std::string_view::npos || name.find('\0') != std::string_view::npos) {
         throw std::invalid_argument("An entity name must fit on one line.");
     }
-    auto& current = find_entity(document, entity).name;
+    auto const& current = document.get<NameComponent>(entity).value;
     if (current == name) {
         return false;
     }
-    current = name;
+    document.set<NameComponent>(entity, NameComponent{std::string(name)});
     return true;
 }
 
-bool set_local_position_component(EntityGraph& document, EntityId const entity, unsigned const component, std::string_view const distance) {
+bool set_local_position_component(EntityWorld& document, EntityId const entity, unsigned const component, std::string_view const distance) {
     auto const position = parse_distance_meters(distance);
-    auto&      current = axis(find_entity(document, entity).position, component);
-    if (current == position) {
+    auto       transform = document.get<TransformComponent>(entity);
+    if (axis(transform.position, component) == position) {
         return false;
     }
-    current = position;
+    axis(transform.position, component) = position;
+    document.set<TransformComponent>(entity, std::move(transform));
     return true;
 }
 
-bool apply_property_edit(EntityGraph& document, PropertyEdit const& edit) {
+bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
     if (auto const mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
         mesh_property != static_mesh_properties.end()) {
-        auto& mesh = find_entity(document, edit.entity).components.static_mesh;
-        if (!mesh.has_value()) {
+        auto const* mesh = document.try_get<StaticMeshComponent>(edit.entity);
+        if (mesh == nullptr) {
             throw std::invalid_argument("Select an entity with a Static Mesh Component.");
         }
         if (edit.value && *edit.value != "true" && *edit.value != "false") {
             throw std::invalid_argument("Enter true or false for this property.");
         }
         bool const requested = edit.value ? *edit.value == "true" : mesh_property->default_value;
-        auto&      current = (*mesh).*mesh_property->field;
+        auto const current = (*mesh).*mesh_property->field;
         if (current == requested) {
             return false;
         }
-        current = requested;
+        document.patch<StaticMeshComponent>(edit.entity, [&](auto& component) { component.*mesh_property->field = requested; });
         return true;
     }
     if (edit.value) {
@@ -131,15 +125,14 @@ bool apply_property_edit(EntityGraph& document, PropertyEdit const& edit) {
             return set_local_scale_axis(document, edit.entity, static_cast<unsigned>(scale - local_scale_properties.begin()),
                                         parse_finite_number(value));
         }
-        auto& entity = find_entity(document, edit.entity);
         if (edit.property.starts_with("camera.")) {
-            return edit_component_number(entity.components.camera, camera_properties, edit.property, value, validate_camera_clip);
+            return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
         }
         if (edit.property.starts_with("environment.")) {
-            return edit_component_number(entity.components.environment, environment_properties, edit.property, value, validate_environment);
+            return edit_component_number(document, edit.entity, environment_properties, edit.property, value, validate_environment);
         }
-        if (entity.components.light && edit.property.starts_with("light.")) {
-            auto       staged = *entity.components.light;
+        if (auto const* light = document.try_get<LightComponent>(edit.entity); light && edit.property.starts_with("light.")) {
+            auto       staged = *light;
             auto const channel = std::ranges::find(light_color_properties, edit.property);
             if (edit.property == "light.casts_shadows") {
                 if (value != "true" && value != "false") {
@@ -168,17 +161,15 @@ bool apply_property_edit(EntityGraph& document, PropertyEdit const& edit) {
                 }
                 *target = next;
             }
-            auto draft = document;
-            find_entity(draft, edit.entity).components.light = staged;
-            validate_components(draft);
-            entity.components.light = staged;
+            validate_light(staged.kind, staged.properties);
+            document.set<LightComponent>(edit.entity, std::move(staged));
             return true;
         }
     }
     throw std::invalid_argument(std::format("Unsupported property {} '{}'.", edit.value ? "edit for" : "reset for", edit.property));
 }
 
-bool apply_property_edits(EntityGraph& document, std::span<PropertyEdit const> edits) {
+bool apply_property_edits(EntityWorld& document, std::span<PropertyEdit const> edits) {
     if (edits.empty()) {
         return false;
     }
@@ -199,7 +190,7 @@ bool apply_property_edits(EntityGraph& document, std::span<PropertyEdit const> e
     return changed;
 }
 
-EntityId create_entity(EntityGraph& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
+EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
         throw std::invalid_argument("Entity position must be finite.");
     }
@@ -221,10 +212,10 @@ EntityId create_entity(EntityGraph& document, assets::AssetDatabase& database, E
         }
     }
     entity.id = allocate_entity_id(document);
-    return document.objects.emplace_back(std::move(entity)).id;
+    return document.insert(std::move(entity));
 }
 
-EntityId place_asset(EntityGraph& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
+EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
     auto const* record = database.find(id);
     if (record == nullptr) {
         throw std::invalid_argument("Unknown asset ID.");
@@ -238,8 +229,8 @@ EntityId place_asset(EntityGraph& document, assets::AssetDatabase const& databas
     throw std::invalid_argument("Select a Static Mesh or Composition to place.");
 }
 
-bool assign_entity_mesh(EntityGraph& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
-    auto&       component = find_entity(document, entity).components.static_mesh;
+bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
+    auto const* component = document.try_get<StaticMeshComponent>(entity);
     auto const* record = database.find(mesh);
     if (!component || record == nullptr || record->kind() != assets::AssetKind::StaticMesh) {
         throw std::invalid_argument("Assign a mesh asset to an attached Static Mesh component.");
@@ -247,14 +238,16 @@ bool assign_entity_mesh(EntityGraph& document, assets::AssetDatabase const& data
     if (component->mesh == mesh) {
         return false;
     }
-    component->mesh = mesh;
-    component->materials.clear();
+    document.patch<StaticMeshComponent>(entity, [&](auto& value) {
+        value.mesh = mesh;
+        value.materials.clear();
+    });
     return true;
 }
 
-bool assign_entity_environment_texture(EntityGraph& document, assets::AssetDatabase const& database, EntityId const entity,
+bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatabase const& database, EntityId const entity,
                                        assets::AssetId const texture) {
-    auto&       component = find_entity(document, entity).components.environment;
+    auto const* component = document.try_get<Environment>(entity);
     auto const* record = database.find(texture);
     if (!component || (texture && (record == nullptr || record->kind() != assets::AssetKind::EnvironmentTexture))) {
         throw std::invalid_argument("Assign an Environment Texture asset to an attached Environment component.");
@@ -262,7 +255,7 @@ bool assign_entity_environment_texture(EntityGraph& document, assets::AssetDatab
     if (component->texture == texture) {
         return false;
     }
-    component->texture = texture;
+    document.patch<Environment>(entity, [&](auto& value) { value.texture = texture; });
     return true;
 }
 
@@ -274,19 +267,18 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
             throw std::invalid_argument("Select an environment texture asset.");
         }
     }
-    if (auto* active = authored_environment(document)) {
-        *active = environment;
+    if (authored_environment(document) != nullptr) {
+        document.set<Environment>(document.active_environment, std::move(environment));
     } else if (environment != Environment{}) {
         EntityRecord entity;
         entity.name = "Environment";
         entity.id = allocate_entity_id(document);
         entity.components.environment = environment;
-        document.active_environment = entity.id;
-        document.objects.push_back(std::move(entity));
+        document.active_environment = document.insert(std::move(entity));
     }
 }
 
-void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityGraph graph) {
+void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityWorld graph) {
     auto const* record = database.find(id);
     if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
         throw std::invalid_argument("Select a Composition.");
@@ -309,7 +301,7 @@ bool asset_edit_requires_graph(AssetEdit const& edit) {
     }
 }
 
-AssetEditResult apply_asset_edit(EntityGraph& document, assets::AssetDatabase& database, AssetEdit const& edit) {
+AssetEditResult apply_asset_edit(EntityWorld& document, assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
     switch (edit.operation) {
         case Create:
@@ -323,8 +315,8 @@ AssetEditResult apply_asset_edit(EntityGraph& document, assets::AssetDatabase& d
         }
         case CreateSlotInstance:
         case AssignMaterial: {
-            auto const* component = &find_entity(document, edit.entity).components.static_mesh;
-            auto const* mesh_record = *component ? database.find((*component)->mesh) : nullptr;
+            auto const* component = document.try_get<StaticMeshComponent>(edit.entity);
+            auto const* mesh_record = component ? database.find(component->mesh) : nullptr;
             auto const* mesh = mesh_record != nullptr ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
             if (mesh == nullptr) {
                 throw std::invalid_argument("Select an entity with a Static Mesh Component.");

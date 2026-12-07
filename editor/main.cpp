@@ -438,7 +438,8 @@ void write_entities_list(std::filesystem::path const& source) {
     auto const           database = assets::AssetDatabase::from_records(project.asset_store().load_closure(dependencies));
     auto const           resolved = scene::resolve_compositions(opened.level.document, database);
     std::cout << "id\tparent\tname\tcomponents\torigin\tinstance\tsource\tpath\n";
-    for (auto const& entity : resolved.graph.objects) {
+    for (auto const id : resolved.graph.entities()) {
+        auto const entity = resolved.graph.record(id);
         std::cout << entity.id << '\t' << entity.parent << '\t' << tsv_text(entity.name) << '\t';
         std::string_view separator;
         auto const       component = [&](bool present, std::string_view name) {
@@ -464,8 +465,8 @@ void write_entities_list(std::filesystem::path const& source) {
             if (origin && !origin->path.empty()) {
                 std::cout << assets::asset_id_string(origin->path.back().composition);
             } else {
-                auto const local = std::ranges::find(opened.level.document.objects, instance, &scene::EntityRecord::id);
-                std::cout << assets::asset_id_string(local->composition->source);
+                auto const& link = opened.level.document.get<scene::CompositionInstance>(instance);
+                std::cout << assets::asset_id_string(link.source);
             }
             std::cout << '\t';
             separator = {};

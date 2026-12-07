@@ -46,8 +46,8 @@ private:
     std::uint64_t                                requested_ = 0, running_ = 0;
     std::unique_ptr<renderer::Renderer>          renderer_;
     scene::RenderWorldSnapshot                   world_;
-    scene::EntityGraph                           graph_;
-    std::optional<scene::EntityGraph>            staged_graph_;
+    scene::EntityWorld                           graph_;
+    std::optional<scene::EntityWorld>            staged_graph_;
     std::vector<renderer::OverlayTriangle>       overlay_;
     scene::EntityId                              selected_ = 0;
     graphics::SampledTexture                     image_;

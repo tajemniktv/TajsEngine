@@ -21,9 +21,9 @@ struct ResolvedPrimitive {
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
 
-std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityRecord const& entity, assets::AssetDatabase const& database,
-                                                  ResolvedMaterials& materials) {
-    auto const                     placement = resolve_static_mesh_placement(entity, database);
+std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshComponent const& component,
+                                                  assets::AssetDatabase const& database, ResolvedMaterials& materials) {
+    auto const                     placement = resolve_static_mesh_placement(entity, component, database);
     std::vector<ResolvedPrimitive> result;
     result.reserve(placement.mesh.primitives.size());
     for (auto const& primitive : placement.mesh.primitives) {
@@ -51,9 +51,8 @@ void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section)
     world.sections.push_back(std::move(section));
 }
 
-void extract_geometry(RenderWorldSnapshot& world, EntityRecord const& object, FXMMATRIX node_transform,
+void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshComponent const& component, FXMMATRIX node_transform,
                       std::vector<ResolvedPrimitive> const& primitives) {
-    auto const& component = *object.components.static_mesh;
     if (!component.visible) {
         return;
     }
@@ -67,20 +66,20 @@ void extract_geometry(RenderWorldSnapshot& world, EntityRecord const& object, FX
                             .transform = placement,
                             .material = *resolved.material,
                             .bounds = mesh_bounds(*primitive.mesh, transform, primitive.cylindrical_bounds),
-                            .id = object.id,
+                            .id = entity,
                             .primitive = section++,
                             .authored_outward_normals = primitive.authored_outward_normals,
                             .casts_shadows = component.casts_shadows});
     }
 }
 
-void extract_light(RenderWorldSnapshot& world, EntityRecord const& object, EntityTransforms const& transforms, std::size_t const index) {
-    auto const& component = object.components.light;
-    if (!component || component->kind == LightKind::Directional) {
+void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent const& component, EntityTransforms const& transforms,
+                   std::size_t const index) {
+    if (component.kind == LightKind::Directional) {
         return;
     }
-    auto const kind = component->kind;
-    LocalLight light{component->properties};
+    auto const kind = component.kind;
+    LocalLight light{component.properties};
     if (kind == LightKind::Spot) {
         auto const  transformed = transforms.world(index).r[2];
         auto const  absolute = XMVectorAbs(transformed);
@@ -90,38 +89,66 @@ void extract_light(RenderWorldSnapshot& world, EntityRecord const& object, Entit
         }
         XMStoreFloat3(&light.direction, XMVector3Normalize(transformed / maximum));
     }
-    world.local_lights.push_back({.entity = object.id, .kind = kind, .position = transforms.position(index), .properties = light});
+    world.local_lights.push_back({.entity = entity, .kind = kind, .position = transforms.position(index), .properties = light});
 }
 } // namespace
 
 namespace {
-void extract_graph(RenderWorldSnapshot& world, EntityGraph const& document, EntityTransforms const& transforms,
+void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
                    assets::AssetDatabase const& database) {
-    world.sections.reserve(document.objects.size());
+    world.sections.reserve(document.registry().count<StaticMeshComponent>());
+    world.local_lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
-    for (std::size_t index = 0U; index < document.objects.size(); ++index) {
-        auto const& object = document.objects[index];
-        if (auto const& component = object.components.static_mesh) {
-            if (component->materials.empty()) {
-                auto [entry, fresh] = shared_meshes.try_emplace(component->mesh);
-                if (fresh) {
-                    entry->second = resolve_scene_mesh(object, database, materials);
-                }
-                extract_geometry(world, object, transforms.world(index), entry->second);
-            } else {
-                extract_geometry(world, object, transforms.world(index), resolve_scene_mesh(object, database, materials));
+    document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) {
+        auto const index = transforms.index(entity).value();
+        if (component.materials.empty()) {
+            auto [entry, fresh] = shared_meshes.try_emplace(component.mesh);
+            if (fresh) {
+                entry->second = resolve_scene_mesh(entity, component, database, materials);
             }
+            extract_geometry(world, entity, component, transforms.world(index), entry->second);
+        } else {
+            extract_geometry(world, entity, component, transforms.world(index), resolve_scene_mesh(entity, component, database, materials));
         }
-        validate_entity_asset_types(object, database);
-        extract_light(world, object, transforms, index);
+    });
+    document.each<LightComponent>([&](EntityId entity, LightComponent const& component) {
+        extract_light(world, entity, component, transforms, transforms.index(entity).value());
+    });
+    // Sparse pools swap rows on removal. Publication order must remain independent
+    // of that history: instance diffs and the local-shadow budget use stable ordering.
+    auto const section_order = [&](EvaluatedStaticMeshSection const& section) {
+        return std::pair{document.index(section.id).value(), section.primitive};
+    };
+    auto const light_order = [&](EvaluatedLocalLight const& light) { return document.index(light.entity).value(); };
+    if (!std::ranges::is_sorted(world.sections, {}, section_order)) {
+        std::ranges::sort(world.sections, {}, section_order);
+    }
+    if (!std::ranges::is_sorted(world.local_lights, {}, light_order)) {
+        std::ranges::sort(world.local_lights, {}, light_order);
+    }
+    for (auto const id : document.entities()) {
+        validate_entity_asset_types(document, id, database);
     }
 }
 } // namespace
 
+namespace {
+bool needs_resolution(EntityWorld const& world) {
+    return !world.composition_projection && world.registry().count<CompositionInstance>() != 0;
+}
+}
+
 RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database) {
-    auto document = authored;
-    static_cast<EntityGraph&>(document) = resolve_compositions(authored, database).graph;
+    std::optional<LevelDocument> resolved;
+    if (needs_resolution(authored)) {
+        resolved.emplace();
+        static_cast<EntityWorld&>(*resolved) = resolve_compositions(authored, database).graph;
+        resolved->active_camera = authored.active_camera;
+        resolved->active_environment = authored.active_environment;
+        resolved->active_sun = authored.active_sun;
+    }
+    auto const&         document = resolved ? *resolved : authored;
     auto const          transforms = validate_level(document);
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
@@ -144,8 +171,12 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
     return world;
 }
 
-RenderWorldSnapshot extract_render_world(EntityGraph const& authored, assets::AssetDatabase const& database) {
-    auto const          graph = resolve_compositions(authored, database).graph;
+RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::AssetDatabase const& database) {
+    std::optional<ResolvedCompositionGraph> resolved;
+    if (needs_resolution(authored)) {
+        resolved = resolve_compositions(authored, database);
+    }
+    auto const&         graph = resolved ? resolved->graph : authored;
     auto const          transforms = validate_graph(graph);
     RenderWorldSnapshot world;
     extract_graph(world, graph, transforms, database);

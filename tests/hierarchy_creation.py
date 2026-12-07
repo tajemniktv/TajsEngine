@@ -1,0 +1,119 @@
+"""Exercise native entity creation, parenting, undo, and persistence through the Windows editor."""
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+def read(path):
+    return json.loads(path.read_bytes())
+
+
+def perform(widget, action="activate", value=None):
+    return "\t".join(["perform", widget, action] + ([] if value is None else [value]))
+
+
+def assert_value(widget, value):
+    return f"assert\t{widget}\tvalue\t{value}"
+
+
+def menu_command(action):
+    return [perform("command.100"), perform(f"command.{action}.menu")]
+
+
+def execute(phase, steps):
+    script = run / f"{phase}.tsv"
+    script.write_text("\n".join(steps) + "\n", encoding="utf-8")
+    output = run / f"{phase}.jsonl"
+    environment = dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}"))
+    with output.open("wb") as log:
+        result = subprocess.run([args.exe, "--open", project, "--warp", "--ui-script", script],
+                                env=environment, stdout=log, stderr=subprocess.STDOUT, timeout=85)
+    text = output.read_text(encoding="utf-8", errors="replace")
+    if result.returncode:
+        print(text[-6500:], flush=True)
+        result.check_returncode()
+    assert any(line.startswith('{"op":"complete"') for line in text.splitlines()), output
+
+
+parser = argparse.ArgumentParser(description=__doc__)
+parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
+args = parser.parse_args()
+run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-hierarchy-ui-"))
+if args.artifacts:
+    run.mkdir(parents=True)
+print(f"Artifacts: {run}", flush=True)
+project = run / "Project" / "Hierarchy.tproject"
+initialized = subprocess.run([args.exe, "--project", project, "--init-project", "Entity hierarchy"],
+                             env=dict(os.environ, LOCALAPPDATA=str(run / "profile-cli")),
+                             capture_output=True, text=True, encoding="utf-8", timeout=50)
+if initialized.returncode:
+    raise RuntimeError(initialized.stdout + initialized.stderr)
+level = project.parent / "Content" / "Levels" / "Main.tlevel"
+initial = read(level)
+parent = initial["graph"]["next_entity_id"]
+child = parent + 1
+assets_before = set(project.parent.rglob("*.tasset"))
+
+execute("create-and-history", [
+    perform("outliner.root", "collapse"),
+    "click\toutliner.entities\tright",
+    "assert\toutliner.context.add\tenabled\ttrue",
+    perform("outliner.context.add"),
+    perform("create.entity.empty"),
+    assert_value("details.field.0", "Empty Entity"),
+    perform("details.field.0", "set-value", "Fixture parent"),
+    perform("details.field.1", "set-value", "2 m"),
+    perform("details.field.2", "set-value", "3 m"),
+    perform("details.field.3", "set-value", "4 m"),
+    f"click\toutliner.entity.{parent}\tright",
+    "assert\toutliner.context.add_child\tenabled\ttrue",
+    perform("outliner.context.add_child"),
+    perform("create.entity.point-light"),
+    assert_value("details.field.0", "Point Light"),
+    *menu_command(109),
+    f"assert-missing\toutliner.entity.{child}",
+    *menu_command(110),
+    f"assert\toutliner.entity.{child}\tlabel\tPoint Light",
+    perform(f"outliner.entity.{child}"),
+    assert_value("details.field.0", "Point Light"),
+    *menu_command(101),
+    "snapshot\tNative parent and child restored by redo",
+])
+authored = read(level)
+entities = {item["id"]: item for item in authored["graph"]["entities"]}
+assert len(entities) == len(initial["graph"]["entities"]) + 2, authored
+assert entities[parent]["name"] == "Fixture parent" and not entities[parent].get("parent"), entities[parent]
+assert entities[parent]["position"] == [2, 3, 4], entities[parent]
+assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
+assert entities[child]["components"]["light"]["kind"] == "point", entities[child]
+assert not entities[parent].get("composition") and not entities[child].get("composition"), entities
+assert set(project.parent.rglob("*.tasset")) == assets_before, "Creating an entity or light must not create an asset"
+print("PASS creation: blank hierarchy Add, Add child at the parent's origin, selection, undo/redo, and save.", flush=True)
+
+root_light = authored["graph"]["next_entity_id"]
+execute("reopen-and-root", [
+    f"assert\toutliner.entity.{parent}\tlabel\tFixture parent",
+    f"assert\toutliner.entity.{child}\tlabel\tPoint Light",
+    perform(f"outliner.entity.{parent}"),
+    assert_value("details.field.0", "Fixture parent"),
+    perform("outliner.root", "collapse"),
+    "click\toutliner.entities\tright",
+    perform("outliner.context.add"),
+    perform("create.entity.point-light"),
+    assert_value("details.field.0", "Point Light"),
+    *menu_command(101),
+    "snapshot\tBlank hierarchy adds an independent root",
+])
+authored = read(level)
+entities = {item["id"]: item for item in authored["graph"]["entities"]}
+assert len(entities) == len(initial["graph"]["entities"]) + 3, authored
+assert not entities[root_light].get("parent"), "Blank hierarchy creation must not inherit the current selection"
+assert entities[root_light]["components"]["light"]["kind"] == "point", entities[root_light]
+assert entities[child]["parent"] == parent and entities[child]["position"] == [0, 0, 0], entities[child]
+assert set(project.parent.rglob("*.tasset")) == assets_before, "A root light must remain a native entity"
+print("PASS reopen: saved ECS hierarchy and components survived reopening; blank Add ignored the selected parent.", flush=True)

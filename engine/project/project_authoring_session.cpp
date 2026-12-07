@@ -133,7 +133,7 @@ public:
         }
     }
 
-    void level(EntityGraph const& document) {
+    void level(EntityWorld const& document) {
         for (auto const dependency : graph_asset_references(document)) {
             require(dependency);
         }
@@ -141,13 +141,11 @@ public:
         for (auto const dependency : graph_asset_references(resolved.graph)) {
             require(dependency);
         }
-        for (auto const& entity : resolved.graph.objects) {
-            if (auto const& mesh = entity.components.static_mesh; mesh && !mesh->materials.empty()) {
-                for (auto const& material : mesh->materials) {
-                    require_slot(mesh->mesh, material.slot);
-                }
+        resolved.graph.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
+            for (auto const& material : mesh.materials) {
+                require_slot(mesh.mesh, material.slot);
             }
-        }
+        });
     }
 
     AssetIds finish() {

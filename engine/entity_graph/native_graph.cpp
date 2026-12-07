@@ -334,10 +334,10 @@ EntityRecord read_entity(Json const& value) {
     return entity;
 }
 
-Json write_graph(EntityGraph const& document) {
+Json write_graph(EntityWorld const& document) {
     Json entities = Json::array();
-    for (auto const& entity : document.objects) {
-        entities.push_back(write_entity(entity));
+    for (auto const id : document.entities()) {
+        entities.push_back(write_entity(document.record(id)));
     }
     return {{"schema_version", graph_schema_version}, {"next_entity_id", document.next_entity_id}, {"entities", std::move(entities)}};
 }
@@ -353,13 +353,19 @@ Json const& graph_entities(Json const& graph) {
     return entities;
 }
 
-void read_graph(Json const& graph, EntityGraph& document) {
+void read_graph(Json const& graph, EntityWorld& document) {
     auto const& entities = graph_entities(graph);
-    document.next_entity_id = read_unsigned(graph.at("next_entity_id"));
-    document.objects.reserve(entities.size());
+    auto const  next = read_unsigned(graph.at("next_entity_id"));
+    document.reserve(entities.size());
     for (auto const& entity : entities) {
-        document.objects.push_back(read_entity(entity));
+        auto value = read_entity(entity);
+        if (value.id == 0) {
+            throw std::invalid_argument("A saved entity needs a nonzero persistent ID.");
+        }
+        document.insert(std::move(value));
     }
+    // Preserve and validate the authored allocator, rather than silently repairing it.
+    document.next_entity_id = next;
 }
 
 void collect_reference(Json const& object, std::string_view key, std::vector<assets::AssetId>& references) {
@@ -414,7 +420,7 @@ GraphReferences inspect_graph(Json const& graph) {
 } // namespace
 
 namespace native_graph_json {
-document_json::Json encode(EntityGraph const& graph) {
+document_json::Json encode(EntityWorld const& graph) {
     if (graph.composition_projection) {
         throw std::invalid_argument("Store Composition edits before saving an expanded graph.");
     }
@@ -422,8 +428,8 @@ document_json::Json encode(EntityGraph const& graph) {
     return write_graph(graph);
 }
 
-EntityGraph decode(document_json::Json const& value) {
-    EntityGraph graph;
+EntityWorld decode(document_json::Json const& value) {
+    EntityWorld graph;
     read_graph(value, graph);
     static_cast<void>(validate_graph(graph));
     return graph;
@@ -477,9 +483,9 @@ std::vector<assets::AssetId> composition_override_references(CompositionInstance
     return references;
 }
 
-std::string encode_native_graph(EntityGraph const& graph) { return native_graph_json::encode(graph).dump(); }
+std::string encode_native_graph(EntityWorld const& graph) { return native_graph_json::encode(graph).dump(); }
 
-EntityGraph decode_native_graph(std::string_view const source) { return native_graph_json::decode(parse_json(source)); }
+EntityWorld decode_native_graph(std::string_view const source) { return native_graph_json::decode(parse_json(source)); }
 
 GraphReferences inspect_native_graph_references(std::string_view const source) { return native_graph_json::inspect(parse_json(source)); }
 } // namespace tajs::scene

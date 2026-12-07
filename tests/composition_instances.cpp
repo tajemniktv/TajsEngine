@@ -36,23 +36,24 @@ template <typename Operation> void rejects(Operation operation, char const* mess
 
 bool close(float first, float second) { return std::abs(first - second) < 0.0001F; }
 
-EntityRecord const& entity(EntityGraph const& graph, EntityId id) {
-    auto const found = std::ranges::find(graph.objects, id, &EntityRecord::id);
-    if (found == graph.objects.end()) {
+EntityRecord entity(EntityWorld const& graph, EntityId id) {
+    if (!graph.contains(id)) {
         throw std::runtime_error("Expected fixture entity was not resolved.");
+    }
+    return graph.record(id);
+}
+
+EntityId child(EntityWorld const& graph, EntityId parent, std::string_view name) {
+    auto const found = std::ranges::find_if(graph.entities(), [&](EntityId id) {
+        return graph.get<ParentComponent>(id).entity == parent && graph.get<NameComponent>(id).value == name;
+    });
+    if (found == graph.entities().end()) {
+        throw std::runtime_error("Expected fixture child was not resolved.");
     }
     return *found;
 }
 
-EntityId child(EntityGraph const& graph, EntityId parent, std::string_view name) {
-    auto const found = std::ranges::find_if(graph.objects, [&](auto const& item) { return item.parent == parent && item.name == name; });
-    if (found == graph.objects.end()) {
-        throw std::runtime_error("Expected fixture child was not resolved.");
-    }
-    return found->id;
-}
-
-void edit_instance(EntityGraph& graph, assets::AssetDatabase const& database, PropertyEdit const& edit) {
+void edit_instance(EntityWorld& graph, assets::AssetDatabase const& database, PropertyEdit const& edit) {
     auto const before = resolve_compositions(graph, database);
     auto       changed = before.graph;
     expect(apply_property_edit(changed, edit), "Fixture property edit must change the evaluated entity.");
@@ -61,7 +62,7 @@ void edit_instance(EntityGraph& graph, assets::AssetDatabase const& database, Pr
 
 struct Lamp {
     Lamp() {
-        EntityGraph graph;
+        EntityWorld graph;
         root = create_entity(graph, database, EntityTemplate::Group, {});
         set_entity_name(graph, root, "Lamp");
         body = create_entity(graph, database, EntityTemplate::Box, {});
@@ -97,7 +98,7 @@ void source_updates_and_local_overrides() {
     auto const    first_bulb = child(before.graph, first, "Bulb");
     auto const    second_bulb = child(before.graph, second, "Bulb");
     auto const    first_body = child(before.graph, first, "Body");
-    expect(first != second && first_bulb != second_bulb && level.objects.size() == 2 && before.graph.objects.size() == 6,
+    expect(first != second && first_bulb != second_bulb && level.size() == 2 && before.graph.size() == 6,
            "Two linked placements retain independent identities while storing only their authored roots.");
     auto const world = extract_render_world(level, lamp.database);
     expect(world.sections.size() == 2 && world.local_lights.size() == 2 && world.sections[0].mesh == world.sections[1].mesh,
@@ -154,7 +155,7 @@ void source_updates_and_local_overrides() {
 
 void nesting_and_structure() {
     Lamp        lamp;
-    EntityGraph fixture;
+    EntityWorld fixture;
     auto const  root = create_entity(fixture, lamp.database, EntityTemplate::Group, {});
     set_entity_name(fixture, root, "Fixture");
     auto const left = place_composition_instance(fixture, lamp.database, lamp.source, {-2, 0, 0}, root);
@@ -180,7 +181,9 @@ void nesting_and_structure() {
     auto const added = create_entity(source, lamp.database, EntityTemplate::PointLight, {0, 1, 0});
     set_entity_name(source, added, "Accent");
     reparent(source, added, lamp.root);
-    std::ranges::reverse(source.objects);
+    std::vector<EntityId> order(source.entities().begin(), source.entities().end());
+    std::ranges::reverse(order);
+    source.reorder(order);
     replace_composition_graph(lamp.database, lamp.source, source);
     resolved = resolve_compositions(level, lamp.database);
     expect(child(resolved.graph, placed_left, "Bulb") == left_bulb && child(resolved.graph, placed_right, "Bulb") == right_bulb &&
@@ -189,12 +192,13 @@ void nesting_and_structure() {
     remove_entity(source, added);
     replace_composition_graph(lamp.database, lamp.source, std::move(source));
     resolved = resolve_compositions(level, lamp.database);
-    expect(std::ranges::none_of(resolved.graph.objects, [](auto const& item) { return item.name == "Accent"; }) &&
+    expect(std::ranges::none_of(resolved.graph.entities(),
+                                [&](EntityId id) { return resolved.graph.get<NameComponent>(id).value == "Accent"; }) &&
                child(resolved.graph, placed_left, "Bulb") == left_bulb,
            "Removing a source member updates all instances without changing surviving identities.");
 
     auto invalid = resolved.graph;
-    std::erase_if(invalid.objects, [left_bulb](auto const& item) { return item.id == left_bulb; });
+    static_cast<void>(invalid.erase(left_bulb));
     auto const before = encode_native_graph(level);
     rejects([&] { store_composition_edits(level, resolved, invalid); }, "Deleting inherited structure requires source editing or detach.");
     expect(encode_native_graph(level) == before, "Rejected structural edits preserve the entire authored instance.");
@@ -216,7 +220,7 @@ void nesting_and_structure() {
     apply_property_edit(replacement, {lamp.bulb, "light.intensity", "600"});
     auto const replacement_source = lamp.database.create("Replacement lamp", assets::CompositionAsset{std::move(replacement)});
     auto       replaced_fixture = fixture;
-    std::ranges::find(replaced_fixture.objects, left, &EntityRecord::id)->composition->source = replacement_source;
+    replaced_fixture.patch<CompositionInstance>(left, [&](auto& instance) { instance.source = replacement_source; });
     replace_composition_graph(lamp.database, fixture_source, std::move(replaced_fixture));
     resolved = resolve_compositions(level, lamp.database);
     auto const new_left = child(resolved.graph, placed, "Left lamp");
@@ -240,7 +244,7 @@ void source_root_pose() {
     apply_property_edit(source, {lamp.root, "transform.scale.z", "-2"});
     auto const pose = entity(source, lamp.root);
     replace_composition_graph(lamp.database, lamp.source, std::move(source));
-    EntityGraph graph;
+    EntityWorld graph;
     auto const  instance = place_composition_instance(graph, lamp.database, lamp.source, {3, 0, 0});
     auto const  resolved = resolve_compositions(graph, lamp.database);
     auto const& placed = entity(resolved.graph, instance);
@@ -256,7 +260,7 @@ void source_root_pose() {
 
 void direct_components_and_active_camera() {
     assets::AssetDatabase database;
-    EntityGraph           source;
+    EntityWorld           source;
     auto const            fixture = create_entity(source, database, EntityTemplate::Box, {});
     edit_entity_component(source, fixture, ComponentOperation::Attach, "point-light");
     auto const camera = create_entity(source, database, EntityTemplate::Camera, {0, 4, -2});
@@ -300,7 +304,7 @@ void direct_components_and_active_camera() {
 
 void deleting_instance_updates_level_selections() {
     assets::AssetDatabase database;
-    EntityGraph           source;
+    EntityWorld           source;
     auto const            root = create_entity(source, database, EntityTemplate::Group, {});
     auto const            add = [&](EntityTemplate kind, std::string_view name) {
         auto const id = create_entity(source, database, kind, {});
@@ -324,7 +328,7 @@ void deleting_instance_updates_level_selections() {
     auto const erase_first = [&](LevelDocument& authored) {
         auto const before = resolve_compositions(authored, database);
         auto       edited = authored;
-        static_cast<EntityGraph&>(edited) = before.graph;
+        static_cast<EntityWorld&>(edited) = before.graph;
         remove_entity(edited, first);
         expect(store_composition_edits(authored, before, edited), "Deleting a linked instance must change its owning Level.");
         validate_authored_level(authored, database);
@@ -343,7 +347,7 @@ void deleting_instance_updates_level_selections() {
            "Deleting one instance preserves unrelated local and other-instance active selections.");
 
     auto edited = level;
-    static_cast<EntityGraph&>(edited) = resolved.graph;
+    static_cast<EntityWorld&>(edited) = resolved.graph;
     edited.active_camera = second_camera;
     expect(store_composition_edits(level, resolved, edited) && level.active_camera == second_camera,
            "The Level-aware edit path also preserves explicit active component selection changes.");
@@ -499,8 +503,7 @@ void source_identity_survives_history_branches(fs::path const& root) {
     session.commit({.level = level, .document = std::move(document)});
     session.discard(source_key);
     resolved = resolve_compositions(*session.find_level(level)->document, *session.database());
-    expect(!session.dirty(source_key) && session.dirty({DocumentKind::Level, level}) &&
-               std::ranges::none_of(resolved.graph.objects, [&](auto const& item) { return item.id == accent_member; }),
+    expect(!session.dirty(source_key) && session.dirty({DocumentKind::Level, level}) && !resolved.graph.contains(accent_member),
            "Discarding the source leaves the Level's override dormant and restores a clean source document.");
     session.restore(HistoryDirection::Undo);
     resolved = resolve_compositions(*session.find_level(level)->document, *session.database());

@@ -178,6 +178,7 @@ struct Workspace::State {
     void arrange_workspace();
     void apply_layout(WorkspacePreferences value, bool persist = true);
     void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false, bool viewport_owner = false);
+    [[nodiscard]] std::vector<MenuItem> entity_creation_items(scene::EntityId parent = 0);
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);

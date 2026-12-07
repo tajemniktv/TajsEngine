@@ -3,6 +3,10 @@
 TajsEngine is a standalone Direct3D 12 editor for real-time rendering experiments. Edit a scene in the live engine viewport, then inspect
 the passes that produce its image.
 
+Scenes use **TajsECS**, the engine's dependency-free C++23 entity/component storage. Levels, linked Compositions, editor previews, and
+offscreen rendering share the same native world model. See the [TajsECS guide](docs/tajs-ecs.md) for API examples, lifetime contracts,
+extension points, and the portable core build.
+
 ## Build on Windows x64
 
 Use CMake 4.4 or newer, Ninja, the Windows SDK, the Visual Studio C++ tools, and `slangc` with DXIL support. The Vulkan SDK ships the shader
@@ -31,7 +35,8 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 |-------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
 | File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF/GLB                                                                                            |
 | Level tabs and +                          | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it                          |
-| File → Add object / Outliner → Set parent | Create objects, lights, and groups or reparent objects while preserving world placement                                                        |
+| Outliner → Add / right-click blank space  | Create an entity, light, camera, or primitive directly in the Level                                                                            |
+| Right-click an entity → Add child        | Create a child at its parent's origin; Set parent reparents while preserving world placement                                                   |
 | Content (bottom left) or Ctrl+Space       | Browse project folders, files, assets, and Levels. Open assets in dedicated document tabs                                                        |
 | Output Log or Ctrl+L                      | Open live engine messages. Filter by severity, subsystem, or text                                                                              |
 | Diagnostics                               | Inspect completed GPU pass timings and the effective rendering provider                                                                        |

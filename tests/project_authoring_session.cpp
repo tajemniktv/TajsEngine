@@ -140,7 +140,7 @@ void specific_saves_and_identity(fs::path const& root) {
 
     auto const undo_material = session.restore(HistoryDirection::Undo);
     expect(undo_material.documents == std::vector{asset(fixture.first_material)} && session.dirty(level(first)) &&
-               session.find_level(first)->document->objects.front().name == "Unsaved first Level",
+               session.find_level(first)->document->record_at(0).name == "Unsaved first Level",
            "Material Undo affects only the Material even when unrelated Level drafts are loaded.");
     session.restore(HistoryDirection::Redo);
     auto const save_level = session.save(level(second));
@@ -151,16 +151,16 @@ void specific_saves_and_identity(fs::path const& root) {
     rename_camera(session, second, "Unsaved second Level");
     auto const moved = session.project()->levels_directory() / L"Renamed.tlevel";
     expect(session.relocate_level(second, moved, "Renamed") == second && !fs::exists(path) && session.open_level(moved) == second &&
-               session.dirty(level(second)) && session.find_level(second)->document->objects.front().name == "Unsaved second Level",
+               session.dirty(level(second)) && session.find_level(second)->document->record_at(0).name == "Unsaved second Level",
            "Rename keeps the registered identity and its dirty draft.");
     auto const fork_path = session.project()->levels_directory() / L"Fork.tlevel";
     auto const fork = session.save_level_as(second, fork_path);
     expect(fork != second && session.project()->read_level(fork_path).level.id == fork && session.dirty(level(second)) &&
-               session.project()->read_level(moved).level.document.objects.front().name != "Unsaved second Level" &&
-               session.find_level(fork)->document->objects.front().name == "Unsaved second Level",
+               session.project()->read_level(moved).level.document.record_at(0).name != "Unsaved second Level" &&
+               session.find_level(fork)->document->record_at(0).name == "Unsaved second Level",
            "Save As publishes a new identity and the working content while preserving the original draft and saved file.");
     session.save_all();
-    expect(!session.dirty() && session.project()->read_level(moved).level.document.objects.front().name == "Unsaved second Level" &&
+    expect(!session.dirty() && session.project()->read_level(moved).level.document.record_at(0).name == "Unsaved second Level" &&
                std::abs(saved_roughness(fixture, fixture.second_material) - .37F) < .0001F,
            "Save All publishes all remaining drafts in the project.");
 }
@@ -178,7 +178,7 @@ void dependency_and_discard(fs::path const& root) {
     catalog->set_material_parameter(fixture.first_material, "roughness", "0.73");
     auto const material = catalog->create("New assigned material", assets::MaterialAsset{}, L"Materials");
     auto const mesh_entity = create_entity(draft, *catalog, EntityTemplate::Box, {});
-    auto const mesh = draft.objects.back().components.static_mesh->mesh;
+    auto const mesh = draft.record(draft.entities().back()).components.static_mesh->mesh;
     auto const slot = catalog->find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier();
     set_material_slot(draft, mesh_entity, slot, material);
     set_entity_name(sibling, sibling.active_camera, "Sibling edit in one transaction");
@@ -202,7 +202,7 @@ void dependency_and_discard(fs::path const& root) {
            "Save Level publishes new Mesh and Material dependencies, leaving compatible saved dependencies and sibling drafts alone.");
     NativeProject reopened(fixture.project);
     expect(reopened.asset_store().find(material) && reopened.asset_store().find(mesh) && reopened.read_level(new_path).level.id == second &&
-               reopened.read_level(reopened.startup_level()).level.document.objects.front().name != "Sibling edit in one transaction",
+               reopened.read_level(reopened.startup_level()).level.document.record_at(0).name != "Sibling edit in one transaction",
            "The Level and its required asset writes are visible as one batch on disk.");
 
     session.discard(level(first));
@@ -280,7 +280,7 @@ void refresh_external_documents(fs::path const& root) {
     rename_camera(local, first, "Local unsaved camera");
     rejects([&] { local.refresh(); }, "An external refresh must never replace unsaved drafts.");
     expect(local.dirty(level(first)) && local.can_undo() &&
-               local.find_level(first)->document->objects.front().name == "Local unsaved camera" && local.find_level(deleted)->document &&
+               local.find_level(first)->document->record_at(0).name == "Local unsaved camera" && local.find_level(deleted)->document &&
                local.settings() != settings,
            "A rejected refresh preserves local state and history.");
     local.discard(level(first));
@@ -292,7 +292,7 @@ void refresh_external_documents(fs::path const& root) {
            "Refresh identifies the externally edited asset and settings and the moved and deleted Levels.");
     expect(!local.dirty() && !local.can_undo() && !local.can_redo() && !local.find_level(deleted) &&
                local.find_level(first)->path == moved && local.settings() == settings &&
-               local.find_level(first)->document->objects.front().name == "Camera changed externally" &&
+               local.find_level(first)->document->record_at(0).name == "Camera changed externally" &&
                std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
            "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
 }
@@ -322,7 +322,7 @@ void authoring_validation_is_independent_of_render_payloads() {
     auto                    draft = create_default_level();
     auto const              material = catalog.create("Authored Material", assets::MaterialAsset{});
     auto const              mesh_entity = create_entity(draft, catalog, EntityTemplate::Box, {});
-    auto const              mesh_id = draft.objects.back().components.static_mesh->mesh;
+    auto const              mesh_id = draft.record(draft.entities().back()).components.static_mesh->mesh;
     auto const              slot = catalog.find(mesh_id)->get<assets::StaticMeshAsset>()->slots.front().identifier();
     set_material_slot(draft, mesh_entity, slot, material);
     draft.active_environment = create_entity(draft, catalog, EntityTemplate::Environment, {});
@@ -356,7 +356,7 @@ void authoring_validation_is_independent_of_render_payloads() {
          .import_provenance = {}});
     auto assets = std::make_shared<assets::AssetDatabase>(assets::AssetDatabase::from_records(records));
     assets->set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture});
-    authored_environment(draft)->texture = environment;
+    draft.patch<Environment>(draft.active_environment, [&](auto& component) { component.texture = environment; });
     session.reset({}, std::move(assets));
     auto const id = session.add_level(std::move(draft), "Headless Level");
     auto       renamed = *session.find_level(id)->document;
@@ -381,7 +381,7 @@ void authoring_validation_is_independent_of_render_payloads() {
            "A transform edit identifies the affected render inputs.");
 
     auto invalid = *session.find_level(id)->document;
-    authored_environment(invalid)->texture = material;
+    invalid.patch<Environment>(invalid.active_environment, [&](auto& component) { component.texture = material; });
     rejects([&] { session.commit({.level = id, .document = std::move(invalid)}); },
             "Headless validation must reject an environment reference with the wrong asset type.");
     auto invalid_assets = std::make_shared<assets::AssetDatabase>(*session.database());
@@ -399,7 +399,7 @@ void saved_levels_protect_material_compatibility(fs::path const& root) {
     auto       document = *setup.find_level(id)->document;
     auto       catalog = std::make_shared<assets::AssetDatabase>(*setup.database());
     auto const mesh_entity = create_entity(document, *catalog, EntityTemplate::Box, {});
-    auto const mesh = document.objects.back().components.static_mesh->mesh;
+    auto const mesh = document.record(document.entities().back()).components.static_mesh->mesh;
     auto const slot = std::string(catalog->find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier());
     auto const png_path = fixture.directory / L"Color.png";
     platform::write_png(png_path, 1, 1, {128, 64, 32, 255});

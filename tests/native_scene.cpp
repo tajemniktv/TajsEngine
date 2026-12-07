@@ -63,7 +63,6 @@ void native_scene() {
     scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Activate, "environment");
     scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Attach, "collider");
     scene::edit_entity_component(scene_doc, first, scene::ComponentOperation::Attach, "script", {}, "chair.script");
-    auto& parts = scene_doc.objects[0].components;
     expect(scene::apply_property_edit(scene_doc, {first, "transform.position.y", "2 m"}) &&
                scene::apply_property_edit(scene_doc, {first, "camera.fov", "37"}),
            "Camera optics and the owning entity's pose are separately authored");
@@ -73,10 +72,10 @@ void native_scene() {
     } catch (const std::invalid_argument&) {
         duplicate_camera_rejected = true;
     }
-    expect(duplicate_camera_rejected && close(parts.camera->vertical_fov_degrees, 37),
+    expect(duplicate_camera_rejected && close(scene_doc.get<scene::CameraComponent>(first).vertical_fov_degrees, 37),
            "attaching a duplicate Camera preserves its existing settings");
-    parts.environment->strength = .8f;
-    parts.collider = scene::ColliderComponent{scene::ColliderComponent::Kind::Mesh, {1, 1, 1}, mesh_id};
+    scene_doc.patch<scene::Environment>(first, [](auto& environment) { environment.strength = .8f; });
+    scene_doc.set<scene::ColliderComponent>(first, {scene::ColliderComponent::Kind::Mesh, {1, 1, 1}, mesh_id});
     const auto published = scene::extract_render_world(scene_doc, database);
     expect(published.sections.size() == 6 && published.sections[1].id == first && published.sections[1].primitive == 1,
            "all native primitives publish with common entity ID and separate surface identity");
@@ -100,9 +99,9 @@ void native_scene() {
 
     const auto saved = scene::encode_native_level({assets::new_asset_id(), "Chairs", 1, scene_doc});
     auto       restored = scene::decode_native_level(saved).document;
-    expect(restored.active_camera == first && restored.active_environment == first && restored.objects[2].parent == first &&
-               restored.objects[2].id == child && restored.objects[0].components.collider->mesh == mesh_id &&
-               restored.objects[0].components.script.has_value() && close(scene::scene_environment(restored).strength, .8f),
+    expect(restored.active_camera == first && restored.active_environment == first && restored.record_at(2).parent == first &&
+               restored.record_at(2).id == child && restored.record_at(0).components.collider->mesh == mesh_id &&
+               restored.record_at(0).components.script.has_value() && close(scene::scene_environment(restored).strength, .8f),
            "components, hierarchy, and active selectors round-trip");
     expect(close(scene::extract_render_world(restored, database).sections[0].material.roughness, .24f),
            "restored material slots are resolved from the same native assets");
@@ -117,25 +116,26 @@ void native_scene() {
     scene::reparent(graph, child, 0);
     scene::replace_composition_graph(database, composition_id, std::move(graph));
     auto const& edited = database.find(composition_id)->get<assets::CompositionAsset>()->graph;
-    expect(edited.objects[0].name == "Reusable chair" && !edited.objects[0].components.camera && edited.objects[1].id == child &&
-               edited.objects[1].parent == 0 && restored.active_camera == first && restored.objects[0].components.camera,
+    expect(edited.record_at(0).name == "Reusable chair" && !edited.record_at(0).components.camera && edited.record_at(1).id == child &&
+               edited.record_at(1).parent == 0 && restored.active_camera == first && restored.record_at(0).components.camera,
            "composition edits preserve graph identity and do not alter the source Level");
     const auto& composition = captured;
     const auto  roots = scene::instantiate_composition(restored, composition, database, second, {8, 0, 0});
-    expect(roots.size() == 1 && roots.front() != first && restored.objects.size() == 5 && restored.objects[3].id == roots.front() &&
-               restored.objects[3].parent == second && restored.objects[4].parent == roots.front() && restored.objects[4].id != child,
+    expect(roots.size() == 1 && roots.front() != first && restored.size() == 5 && restored.record_at(3).id == roots.front() &&
+               restored.record_at(3).parent == second && restored.record_at(4).parent == roots.front() && restored.record_at(4).id != child,
            "composition placements remap every ID and internal parent, then attach by stable ID");
-    expect(restored.objects[3].components.static_mesh->mesh == mesh_id && close(restored.objects[3].position.x, 8),
+    expect(restored.record_at(3).components.static_mesh->mesh == mesh_id && close(restored.record_at(3).position.x, 8),
            "composition placements share the same authored mesh and apply the requested root offset");
 
     scene::edit_entity_component(restored, first, scene::ComponentOperation::Remove, "camera");
-    expect(restored.active_camera == 0 && !restored.objects[0].components.camera && restored.objects[0].components.static_mesh.has_value(),
+    expect(restored.active_camera == 0 && !restored.record_at(0).components.camera &&
+               restored.record_at(0).components.static_mesh.has_value(),
            "removing an active Camera clears the active selector and keeps the entity's other components");
     scene::remove_entity(restored, first);
     expect(restored.active_environment == 0, "deleting the active Environment's owner restores the world default");
 
     scene::LevelDocument bulk;
-    bulk.objects.reserve(10000);
+    bulk.reserve(10000);
     for (unsigned i = 0; i < 10000; ++i)
         scene::place_mesh(bulk, mesh_id, "Chair");
     const auto reused = scene::extract_render_world(bulk, database);
@@ -157,7 +157,7 @@ void shared_authoring() {
     ProjectAuthoringSession session;
     auto                    level = create_default_level();
     const auto              camera = level.active_camera;
-    const auto              original_name = level.objects.front().name;
+    const auto              original_name = level.record_at(0).name;
     const auto              id = session.add_level(std::move(level), "Test", {}, {}, true);
     const DocumentKey       key{DocumentKind::Level, id};
     const auto              document = [&]() -> LevelDocument const& { return *session.find_level(id)->document; };
@@ -170,12 +170,12 @@ void shared_authoring() {
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    expect(rejected && staged.objects.front().name == original_name && !session.can_undo(),
+    expect(rejected && staged.record_at(0).name == original_name && !session.can_undo(),
            "A rejected property batch must not publish its first edit.");
 
     auto       assets = std::make_shared<assets::AssetDatabase>(*session.database());
     const auto entity = create_entity(staged, *assets, EntityTemplate::Box, {});
-    const auto asset = staged.objects.back().components.static_mesh->mesh;
+    const auto asset = staged.record(staged.entities().back()).components.static_mesh->mesh;
     const auto next_entity = staged.next_entity_id;
     rejected = false;
     try {
@@ -194,20 +194,21 @@ void shared_authoring() {
     expect(!session.dirty(key) && session.database()->find(asset) == nullptr && document().next_entity_id == next_entity,
            "Undo must restore the saved Level and catalog while preserving entity ID allocation.");
     session.restore(HistoryDirection::Redo);
-    expect(session.dirty(key) && session.database()->find(asset) != nullptr && document().objects.back().id == entity,
+    expect(session.dirty(key) && session.database()->find(asset) != nullptr && document().record(document().entities().back()).id == entity,
            "Redo must restore the asset and Level together.");
 
     staged = document();
     set_world_position(staged, entity, {2, 0, 0});
     session.commit({.level = id, .document = std::move(staged)});
     session.restore(HistoryDirection::Undo);
-    expect(close(document().objects.back().position.x, 0), "Undo must recover the placement before its move.");
+    expect(close(document().record(document().entities().back()).position.x, 0), "Undo must recover the placement before its move.");
 
     staged = document();
     expect(apply_property_edits(staged, std::array{PropertyEdit{entity, "name", "Fixture"}}),
            "Valid shared property values must update a draft.");
     session.commit({.level = id, .document = std::move(staged)});
-    expect(!session.can_redo() && document().objects.back().name == "Fixture", "A new edit after undo replaces the redo branch.");
+    expect(!session.can_redo() && document().record(document().entities().back()).name == "Fixture",
+           "A new edit after undo replaces the redo branch.");
 }
 } // namespace
 

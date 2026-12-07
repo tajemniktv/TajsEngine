@@ -31,14 +31,12 @@ void near_matrix(FXMMATRIX actual, CXMMATRIX expected, const char* message) {
     }
 }
 
-void set_basis(EntityRecord& object, FXMMATRIX matrix) { XMStoreFloat4x4(&object.local_basis, matrix); }
+void set_basis(EntityWorld& document, EntityId id, FXMMATRIX matrix) {
+    document.patch<TransformComponent>(id, [&](TransformComponent& transform) { XMStoreFloat4x4(&transform.local_basis, matrix); });
+}
 
-EntityRecord& add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
-    auto& object = document.objects.emplace_back();
-    object.id = allocate_entity_id(document);
-    object.position = position;
-    object.parent = parent;
-    return object;
+EntityId add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
+    return document.insert({.position = position, .id = allocate_entity_id(document), .parent = parent});
 }
 
 void verify_primitive_reuse() {
@@ -66,22 +64,20 @@ void verify_primitive_reuse() {
 void verify_publication() {
     using namespace tajs::renderer;
     LevelDocument document;
-    auto&         group = add(document, {10, 20, 30});
-    const auto    group_id = group.id;
-    set_basis(group, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
+    auto const    group_id = add(document, {10, 20, 30});
+    set_basis(document, group_id, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
 
     tajs::assets::AssetDatabase assets;
-    auto&                       box = add(document, {2, 1, -1}, group_id);
-    const auto                  box_id = box.id;
-    auto&                       geometry = add(document, {}, box_id);
-    const auto                  geometry_id = geometry.id;
-    geometry.components.static_mesh = StaticMeshComponent{.mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box)};
-    set_basis(geometry, XMMatrixScaling(1, 2, 4));
-    auto&      spot = add(document, {0, 1, 0}, box_id);
-    const auto spotlight_id = spot.id;
-    spot.components.light = LightComponent{.kind = LightKind::Spot};
-    spot.components.light->properties.range = 8.25f;
-    std::swap(document.objects.front(), document.objects.back());
+    auto const                  box_id = add(document, {2, 1, -1}, group_id);
+    auto const                  geometry_id = add(document, {}, box_id);
+    document.set<StaticMeshComponent>(geometry_id, {.mesh = ensure_primitive_asset(assets, tajs::assets::PrimitiveKind::Box)});
+    set_basis(document, geometry_id, XMMatrixScaling(1, 2, 4));
+    auto const spotlight_id = add(document, {0, 1, 0}, box_id);
+    document.set<LightComponent>(spotlight_id, {.kind = LightKind::Spot});
+    document.patch<LightComponent>(spotlight_id, [](auto& light) { light.properties.range = 8.25f; });
+    std::vector<EntityId> order(document.entities().begin(), document.entities().end());
+    std::swap(order.front(), order.back());
+    document.reorder(order);
 
     const EntityTransforms transforms(document);
     require(transforms.index(spotlight_id) == 0 && transforms.index(group_id) == 3,
@@ -98,8 +94,8 @@ void verify_publication() {
     near(lights.back().direction, {1, 0, 0}, "Spot directions use the inherited world rotation.");
     require(lights.back().range == 8.25f, "Hierarchy scaling must preserve the authored photometric range.");
 
-    const auto other_id = add(document, {-10, 2, 4}).id;
-    set_basis(document.objects.back(), XMMatrixScaling(-2, 1, 3) * XMMatrixRotationZ(XM_PIDIV4));
+    const auto other_id = add(document, {-10, 2, 4});
+    set_basis(document, other_id, XMMatrixScaling(-2, 1, 3) * XMMatrixRotationZ(XM_PIDIV4));
     reparent(document, box_id, other_id);
     auto current = EntityTransforms(document);
     near_matrix(current.world(1), transforms.world(1), "A reparent must preserve the affine world transform.");
@@ -111,7 +107,7 @@ void verify_publication() {
     } catch (const std::invalid_argument&) {
         cycle_rejected = true;
     }
-    require(cycle_rejected && document.objects.back().parent == 0 && document.objects[1].parent == other_id,
+    require(cycle_rejected && document.record(document.entities().back()).parent == 0 && document.record_at(1).parent == other_id,
             "Reject a cycle before changing the scene.");
 
     set_world_position(document, box_id, {0, 1, 2});
@@ -120,23 +116,21 @@ void verify_publication() {
     near(current.position(0), {0, 4, 2}, "A world-space drag must carry the child along.");
     remove_entity(document, box_id);
     const EntityTransforms removed(document);
-    require(!removed.index(box_id) && document.objects.front().parent == other_id,
+    require(!removed.index(box_id) && document.record_at(0).parent == other_id,
             "Deleting a parent promotes its direct children to its own parent.");
     near_matrix(removed.world(0), current.world(0), "Promoted children must preserve their affine world transforms.");
 
     reparent(document, spotlight_id, 0);
-    require(document.objects.front().parent == 0, "Root is a valid reparent destination.");
+    require(document.record_at(0).parent == 0, "Root is a valid reparent destination.");
     near_matrix(EntityTransforms(document).world(0), removed.world(0), "Detaching must preserve the world transform.");
 }
 
 void verify_camera_pose() {
     auto       document = create_default_level();
-    auto&      parent = add(document, {10, 20, 30});
-    auto const parent_id = parent.id;
-    set_basis(parent, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
-    auto&      camera = add(document, {1, 2, 3}, parent_id);
-    auto const camera_id = camera.id;
-    camera.components.camera = CameraComponent{.vertical_fov_degrees = 43.0F};
+    auto const parent_id = add(document, {10, 20, 30});
+    set_basis(document, parent_id, XMMatrixScaling(2, 3, 4) * XMMatrixRotationY(XM_PIDIV2));
+    auto const camera_id = add(document, {1, 2, 3}, parent_id);
+    document.set<CameraComponent>(camera_id, {.vertical_fov_degrees = 43.0F});
 
     auto view = evaluate_entity_camera(document, camera_id);
     near(view.position, {22, 26, 28}, "Camera position uses its entity hierarchy.");
@@ -159,17 +153,17 @@ void verify_camera_pose() {
 
 void verify_level_io() {
     LevelDocument document;
-    document.objects = {{.name = "Child", .position = {1, 2, 3}, .id = 42, .parent = 17},
-                        {.name = "Root", .position = {2, 3, 4}, .id = 17}};
+    document.replace_all(
+        {{.name = "Child", .position = {1, 2, 3}, .id = 42, .parent = 17}, {.name = "Root", .position = {2, 3, 4}, .id = 17}});
     document.next_entity_id = 43;
-    set_basis(document.objects.back(), XMMatrixScaling(-2, 3, 4));
+    set_basis(document, 17, XMMatrixScaling(-2, 3, 4));
     const EntityTransforms transforms(document);
     near(transforms.position(0), {0, 9, 16}, "Read parents and local bases before evaluating world position.");
     const auto id = tajs::assets::new_asset_id();
     const auto saved = encode_native_level({id, "Tree", 1, document});
     const auto reopened = decode_native_level(saved);
-    require(reopened.id == id && reopened.document.next_entity_id == 43 && reopened.document.objects.size() == 2 &&
-                reopened.document.objects.front().parent == 17,
+    require(reopened.id == id && reopened.document.next_entity_id == 43 && reopened.document.size() == 2 &&
+                reopened.document.record_at(0).parent == 17,
             "The serialized hierarchy must retain transform-only entities and its ID allocator.");
     near_matrix(EntityTransforms(reopened.document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
 
@@ -183,23 +177,23 @@ void verify_level_io() {
         require(rejected, "Malformed hierarchy accepted.");
     };
     auto invalid = document;
-    invalid.objects.front().parent = 19;
+    invalid.set<ParentComponent>(42, {19});
     reject(invalid);
     invalid = document;
-    invalid.objects.front().parent = 42;
+    invalid.set<ParentComponent>(42, {42});
     reject(invalid);
     invalid = document;
-    invalid.objects.back().parent = 42;
+    invalid.set<ParentComponent>(17, {42});
     reject(invalid);
     invalid = document;
-    set_basis(invalid.objects.back(), XMMatrixScaling(0, 3, 4));
+    set_basis(invalid, 17, XMMatrixScaling(0, 3, 4));
     reject(invalid);
 }
 
 void verify_transform_authoring() {
     LevelDocument document;
-    const auto    parent = add(document, {10, 1, 0}).id;
-    const auto    child = add(document, {1, 1, 0}, parent).id;
+    const auto    parent = add(document, {10, 1, 0});
+    const auto    child = add(document, {1, 1, 0}, parent);
     add(document, {0, 0, 2}, child);
 
     require(apply_property_edit(document, {parent, "transform.scale.x", "2"}) &&
@@ -207,7 +201,7 @@ void verify_transform_authoring() {
             "Authoring must expose independent local rotation and scale.");
     auto transforms = EntityTransforms(document);
     near(transforms.position(1), {9, 3, 0}, "Children inherit the full entity rotation and scale.");
-    near(local_transform_values(document.objects.front()).scale, {2, 1, 1}, "Rotation must preserve local scale.");
+    near(local_transform_values(document.record_at(0)).scale, {2, 1, 1}, "Rotation must preserve local scale.");
     require(!apply_property_edit(document, {parent, "transform.rotation.z", "450"}),
             "An equivalent rotation must preserve the exact existing basis.");
 
@@ -233,22 +227,22 @@ void verify_transform_authoring() {
     transforms = EntityTransforms(document);
     near(transforms.position(2), {6, 3, 0}, "World-axis scaling must convert through the nonuniform parent.");
 
-    auto& grandchild = document.objects.back();
-    set_basis(grandchild, XMMatrixSet(2, 0, 0, 0, 1, 3, 0, 0, .5f, .75f, -4, 0, 0, 0, 0, 1));
-    const auto shear = XMLoadFloat4x4(&grandchild.local_basis);
-    near(local_transform_values(grandchild).scale, {2, 3, -4}, "Mirrored shear must retain a signed scale.");
-    set_local_rotation_axis(document, grandchild.id, 2, 90);
-    near_matrix(XMLoadFloat4x4(&grandchild.local_basis), shear * XMMatrixRotationZ(XM_PIDIV2),
+    auto const grandchild = document.entities().back();
+    set_basis(document, grandchild, XMMatrixSet(2, 0, 0, 0, 1, 3, 0, 0, .5f, .75f, -4, 0, 0, 0, 0, 1));
+    const auto shear = XMLoadFloat4x4(&document.get<TransformComponent>(grandchild).local_basis);
+    near(local_transform_values(document.record(grandchild)).scale, {2, 3, -4}, "Mirrored shear must retain a signed scale.");
+    set_local_rotation_axis(document, grandchild, 2, 90);
+    near_matrix(XMLoadFloat4x4(&document.get<TransformComponent>(grandchild).local_basis), shear * XMMatrixRotationZ(XM_PIDIV2),
                 "Editing rotation must retain the affine shear and reflection.");
-    const auto valid = grandchild.local_basis;
+    const auto valid = document.get<TransformComponent>(grandchild).local_basis;
     bool       rejected = false;
     try {
-        static_cast<void>(apply_property_edit(document, {grandchild.id, "transform.scale.z", "0"}));
+        static_cast<void>(apply_property_edit(document, {grandchild, "transform.scale.z", "0"}));
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
     require(rejected, "Zero scale must be rejected before the graph becomes singular.");
-    near_matrix(XMLoadFloat4x4(&grandchild.local_basis), XMLoadFloat4x4(&valid),
+    near_matrix(XMLoadFloat4x4(&document.get<TransformComponent>(grandchild).local_basis), XMLoadFloat4x4(&valid),
                 "An invalid scale edit must leave the original basis unchanged.");
     const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Transforms", 1, document});
     near_matrix(EntityTransforms(decode_native_level(saved).document).world(2), EntityTransforms(document).world(2),
@@ -267,13 +261,13 @@ void verify_depth() {
 
 void verify_authored_angles() {
     LevelDocument document;
-    auto&         light = add(document, {});
-    light.components.light = LightComponent{.kind = LightKind::Directional};
+    auto const    id = add(document, {});
+    document.set<LightComponent>(id, {.kind = LightKind::Directional});
     // The old-format Fixture Level light at (65, 25, 1) degrees.
-    set_basis(light, XMMatrixSet(.90616953F, .01581727F, -.42261818F, 0.F, .37558818F, .42923865F, .82139379F, 0.F, .19439618F, -.90305263F,
-                                 .38302201F, 0.F, 0.F, 0.F, 0.F, 1.F));
-    auto const id = light.id;
-    auto const angles = [&] { return local_transform_values(light).rotation_degrees; };
+    set_basis(document, id,
+              XMMatrixSet(.90616953F, .01581727F, -.42261818F, 0.F, .37558818F, .42923865F, .82139379F, 0.F, .19439618F, -.90305263F,
+                          .38302201F, 0.F, 0.F, 0.F, 0.F, 1.F));
+    auto const angles = [&] { return local_transform_values(document.record(id)).rotation_degrees; };
     require(apply_property_edit(document, {id, "transform.rotation.z", "0"}) && angles().z == 0.F,
             "Clearing roll on an existing directional light must display exact zero.");
     require(apply_property_edit(document, {id, "transform.rotation.y", "90"}) &&
@@ -285,7 +279,7 @@ void verify_authored_angles() {
     require(apply_property_edit(document, {id, "transform.rotation.x", "50"}) &&
                 apply_property_edit(document, {id, "transform.rotation.y", "125"}),
             "Authored rotation axes must remain independently editable after reopening.");
-    auto const result = local_transform_values(document.objects.front());
+    auto const result = local_transform_values(document.record_at(0));
     near(result.rotation_degrees, {50.F, 125.F, 23.F}, "Editing yaw past 90 degrees must preserve the other authored angles.");
     near(result.scale, {1.F, 1.F, 1.F}, "Editing the directional light's rotation must preserve all three scale axes.");
 }

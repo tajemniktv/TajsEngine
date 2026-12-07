@@ -18,14 +18,14 @@ LightKind light_kind(ComponentKind kind) {
     }
 }
 
-template <class Component> void edit_slot(std::optional<Component>& slot, EntityId* active, EntityId entity, ComponentOperation operation) {
+template <class Component> void edit_slot(EntityWorld& world, EntityId* active, EntityId entity, ComponentOperation operation) {
     if (operation == ComponentOperation::Remove) {
-        slot.reset();
+        world.remove<Component>(entity);
         if (active != nullptr && *active == entity) {
             *active = 0U;
         }
     } else {
-        if (!slot || active == nullptr) {
+        if (!world.try_get<Component>(entity) || active == nullptr) {
             throw std::invalid_argument("Attach the component before making it active.");
         }
         *active = entity;
@@ -91,19 +91,38 @@ void attach_component(EntityComponents& parts, ComponentKind kind, assets::Asset
 }
 
 namespace {
-void edit_graph_component(EntityGraph& document, LevelDocument* level, EntityId const entity, ComponentOperation operation,
+void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId const entity, ComponentOperation operation,
                           std::string_view const kind, assets::AssetId const reference, std::filesystem::path const& source) {
-    auto const found = std::ranges::find(document.objects, entity, &EntityRecord::id);
-    if (found == document.objects.end() || entity == 0U) {
+    if (!document.contains(entity)) {
         throw std::invalid_argument("Select an entity.");
     }
     auto const descriptor = std::ranges::find(component_descriptors, kind, &ComponentDescriptor::key);
     if (descriptor == component_descriptors.end()) {
         throw std::invalid_argument("Unknown entity component.");
     }
-    auto& parts = found->components;
     if (operation == ComponentOperation::Attach) {
+        auto parts = document.record(entity).components;
         attach_component(parts, descriptor->kind, reference, source);
+        switch (descriptor->family) {
+            case ComponentFamily::StaticMesh:
+                document.set<StaticMeshComponent>(entity, std::move(*parts.static_mesh));
+                break;
+            case ComponentFamily::Light:
+                document.set<LightComponent>(entity, std::move(*parts.light));
+                break;
+            case ComponentFamily::Camera:
+                document.set<CameraComponent>(entity, std::move(*parts.camera));
+                break;
+            case ComponentFamily::Environment:
+                document.set<Environment>(entity, std::move(*parts.environment));
+                break;
+            case ComponentFamily::Collider:
+                document.set<ColliderComponent>(entity, std::move(*parts.collider));
+                break;
+            case ComponentFamily::Script:
+                document.set<ScriptComponent>(entity, std::move(*parts.script));
+                break;
+        }
         return;
     }
     if (operation == ComponentOperation::Activate && (!descriptor->can_activate || level == nullptr)) {
@@ -111,31 +130,32 @@ void edit_graph_component(EntityGraph& document, LevelDocument* level, EntityId 
     }
     switch (descriptor->family) {
         case ComponentFamily::StaticMesh:
-            edit_slot(parts.static_mesh, nullptr, entity, operation);
+            edit_slot<StaticMeshComponent>(document, nullptr, entity, operation);
             break;
         case ComponentFamily::Light:
-            if (operation == ComponentOperation::Activate && (!parts.light || parts.light->kind != LightKind::Directional)) {
+            if (auto const* light = document.try_get<LightComponent>(entity);
+                operation == ComponentOperation::Activate && (!light || light->kind != LightKind::Directional)) {
                 throw std::invalid_argument("Only an attached directional light can be the Level sun.");
             }
-            edit_slot(parts.light, level ? &level->active_sun : nullptr, entity, operation);
+            edit_slot<LightComponent>(document, level ? &level->active_sun : nullptr, entity, operation);
             break;
         case ComponentFamily::Camera:
-            edit_slot(parts.camera, level ? &level->active_camera : nullptr, entity, operation);
+            edit_slot<CameraComponent>(document, level ? &level->active_camera : nullptr, entity, operation);
             break;
         case ComponentFamily::Environment:
-            edit_slot(parts.environment, level ? &level->active_environment : nullptr, entity, operation);
+            edit_slot<Environment>(document, level ? &level->active_environment : nullptr, entity, operation);
             break;
         case ComponentFamily::Collider:
-            edit_slot(parts.collider, nullptr, entity, operation);
+            edit_slot<ColliderComponent>(document, nullptr, entity, operation);
             break;
         case ComponentFamily::Script:
-            edit_slot(parts.script, nullptr, entity, operation);
+            edit_slot<ScriptComponent>(document, nullptr, entity, operation);
             break;
     }
 }
 } // namespace
 
-void edit_entity_component(EntityGraph& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(EntityWorld& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference, std::filesystem::path const& source) {
     edit_graph_component(graph, nullptr, entity, operation, kind, reference, source);
 }

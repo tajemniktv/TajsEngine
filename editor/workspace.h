@@ -88,11 +88,11 @@ public:
     void commit_pending_input();
     void close_active_document();
     void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);
-    void set_graph(scene::EntityGraph const& graph, std::span<std::uint8_t const> hidden);
-    void set_composition_context(scene::EntityGraph const& authored, scene::ResolvedCompositionGraph const& resolved);
+    void set_graph(scene::EntityWorld const& graph, std::span<std::uint8_t const> hidden);
+    void set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved);
     void clear_composition_context();
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
-    void set_inspector(scene::EntityGraph const& document, int selection);
+    void set_inspector(scene::EntityWorld const& document, int selection);
     void update_drag(scene::EntityRecord const& object, bool dirty);
     void set_transform_options(bool local, bool snap);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
@@ -136,7 +136,7 @@ public:
     void bind_preferences(std::shared_ptr<PreferencesView> view, bool detached);
     void close_preferences();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
-    void show_parent_menu(scene::EntityGraph const& document, int selection);
+    void show_parent_menu(scene::EntityWorld const& document, int selection);
 
     static constexpr ui::TextureId viewport_texture = 1;
     static constexpr ui::TextureId asset_document_texture = 2;

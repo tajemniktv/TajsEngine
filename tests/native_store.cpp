@@ -59,7 +59,7 @@ void check_project_slots(const fs::path& base) {
     scene::LevelDocument  level;
     const auto            entity_id = scene::place_mesh(level, mesh, "Closed placement");
     scene::set_material_slot(level, entity_id, "panel", material);
-    level.objects.front().components.static_mesh->visible = false;
+    level.patch<scene::StaticMeshComponent>(entity_id, [](auto& component) { component.visible = false; });
     const auto composition = authored.create("Assembly", scene::capture_composition(level, entity_id));
     auto       revisions = scene::project_asset_revisions(project);
     const auto saved = scene::save_project_level(project, closed_path, level, nullptr, empty, authored, revisions);
@@ -128,7 +128,7 @@ void check_project_slots(const fs::path& base) {
     require(updated.level.revision == saved.level.revision + 1 && persisted.contents == updated.contents &&
                 reopened.asset_store().find(mesh)->metadata.mesh_slots == std::vector<std::string>{"insert"} &&
                 reopened.asset_store().find(composition)->metadata.slot_references.front().slot == "insert" &&
-                persisted.level.document.objects.front().components.static_mesh->materials.front().slot == "insert",
+                persisted.level.document.record_at(0).components.static_mesh->materials.front().slot == "insert",
             "A single save must be able to replace a slot and repair its Level and composition assignments together.");
 }
 
@@ -213,9 +213,11 @@ void run(const fs::path& base) {
     reopen();
     require(!fs::exists(journal), "Reopening did not finish cleaning up a committed transaction.");
     const auto opened = scene::open_level(descriptor);
-    const auto placement = std::ranges::find(opened.document.objects, "Placed triangle", &scene::EntityRecord::name);
+    const auto placement = std::ranges::find_if(opened.document.entities(), [&](scene::EntityId id) {
+        return opened.document.get<scene::NameComponent>(id).value == "Placed triangle";
+    });
     const auto evaluated = scene::extract_render_world(opened.document, opened.assets);
-    require(placement != opened.document.objects.end() && evaluated.sections.size() == 1 &&
+    require(placement != opened.document.entities().end() && evaluated.sections.size() == 1 &&
                 evaluated.sections.front().mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
             "The closed level lost the geometry of an independently moved asset.");
 
@@ -228,15 +230,14 @@ void run(const fs::path& base) {
     auto authored = reopened.read_level(level.path);
     auto revised_level = authored.level;
     ++revised_level.revision;
-    scene::set_material_slot(revised_level.document, placement->id, "surface", material);
+    scene::set_material_slot(revised_level.document, *placement, "surface", material);
     const auto revised_write = reopened.level_write(authored.path, revised_level, &authored);
     const auto revised_mesh = assets::NativeAssetWrite{updated, 2, {}};
     reopened.write(std::span(&revised_mesh, 1), std::span(&revised_write, 1));
-    const auto final = scene::open_level(descriptor);
-    const auto final_world = scene::extract_render_world(final.document, final.assets);
-    const auto entity = std::ranges::find(final.document.objects, placement->id, &scene::EntityRecord::id);
-    require(entity != final.document.objects.end() && entity->components.static_mesh->materials.front().slot == "surface" &&
-                final_world.sections.size() == 1,
+    const auto  final = scene::open_level(descriptor);
+    const auto  final_world = scene::extract_render_world(final.document, final.assets);
+    const auto* entity = final.document.try_get<scene::StaticMeshComponent>(*placement);
+    require(entity && entity->materials.front().slot == "surface" && final_world.sections.size() == 1,
             "Renaming a material slot label invalidated its placement assignment.");
 
     fs::rename(root / L"Bulk", root / L"offline-bulk");
@@ -256,7 +257,7 @@ void run(const fs::path& base) {
     const auto saved_level = reopened.read_level(authored.path);
     auto       removed_level = saved_level.level;
     ++removed_level.revision;
-    scene::remove_entity(removed_level.document, placement->id);
+    scene::remove_entity(removed_level.document, *placement);
     const auto removed_write = reopened.level_write(saved_level.path, removed_level, &saved_level);
     scene::write_project_changes(reopened, saved_assets, removed_assets, revisions, std::span(&removed_write, 1));
     require(!reopened_store.find(mesh), "Removing the final level reference in the same save should allow deletion.");
@@ -328,7 +329,7 @@ void check_level_file_operations(fs::path const& base) {
     auto const copy_path = root / L"Content/Example/Copy.tlevel";
     auto const copy = publish(scene::prepare_level_duplicate(project, original, copy_path));
     require(copy.level.id != original.level.id && copy.level.name == "Copy" &&
-                copy.level.document.objects.size() == original.level.document.objects.size() &&
+                copy.level.document.size() == original.level.document.size() &&
                 project.read_level(original.path).contents == original.contents,
             "Duplicating a Level must copy its authored graph and leave the source intact.");
     expect_failure([&] { static_cast<void>(publish(scene::prepare_level_duplicate(project, original, copy_path))); }, "already exists");

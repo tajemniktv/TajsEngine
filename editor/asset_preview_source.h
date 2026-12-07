@@ -10,7 +10,7 @@ namespace tajs::editor {
 using AssetPreviewSource = std::variant<platform::RgbaImage, scene::RenderWorldSnapshot>;
 
 std::vector<assets::AssetId> asset_preview_dependencies(assets::AssetDatabase const& database, assets::AssetId id);
-scene::RenderWorldSnapshot build_composition_preview(scene::EntityGraph const& graph, assets::AssetDatabase const& database,
+scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& graph, assets::AssetDatabase const& database,
                                                      std::unordered_set<scene::EntityId> const& hidden = {});
 // Thumbnails fit in a square. Document images keep the source aspect ratio.
 AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square,

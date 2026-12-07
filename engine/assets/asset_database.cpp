@@ -211,7 +211,7 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         }
     }
     if (auto const* composition = record.get<CompositionAsset>()) {
-        for (auto const& entity : composition->graph.objects) {
+        for (auto const& entity : composition->graph.records()) {
             if (entity.composition && require_input(entity.composition->source) != AssetKind::Composition) {
                 throw std::invalid_argument("A linked Composition instance needs a Composition source asset.");
             }

@@ -44,6 +44,6 @@ struct RenderWorldSnapshot {
 };
 
 RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {});
-RenderWorldSnapshot extract_render_world(EntityGraph const& graph, assets::AssetDatabase const& database);
+RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);
 } // namespace tajs::scene

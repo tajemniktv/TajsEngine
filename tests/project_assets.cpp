@@ -75,7 +75,7 @@ void check_slot_commands(assets::AssetDatabase database, assets::AssetId mesh_id
     auto const    entity = place_asset(level, database, mesh_id);
     auto assign = AssetEdit{.operation = AssetOperation::AssignMaterial, .asset = original_material, .property = slot, .entity = entity};
     apply_asset_edit(level, database, assign);
-    auto const& overrides = level.objects.front().components.static_mesh.value().materials;
+    auto const& overrides = level.get<StaticMeshComponent>(entity).materials;
     require(overrides.size() == 1 && overrides.front().slot == slot && overrides.front().material == original_material,
             "The entity override targets the same slot ID after reordering.");
     assign.property.clear();
@@ -184,12 +184,12 @@ void check_imported_hierarchy_identity(std::filesystem::path const& directory) {
     assets::AssetDatabase database;
     auto const initial = assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Composition), {});
     auto const composition = initial.asset;
-    auto const member = [](EntityGraph const& graph, std::string_view name) -> EntityRecord const& {
-        auto const found = std::ranges::find(graph.objects, name, &EntityRecord::name);
-        if (found == graph.objects.end()) {
+    auto const member = [](EntityWorld const& graph, std::string_view name) -> EntityRecord {
+        auto const found = std::ranges::find_if(graph.entities(), [&](EntityId id) { return graph.get<NameComponent>(id).value == name; });
+        if (found == graph.entities().end()) {
             throw std::runtime_error("Expected imported hierarchy member.");
         }
-        return *found;
+        return graph.record(*found);
     };
     auto const    initial_graph = database.find(composition)->get<assets::CompositionAsset>()->graph;
     auto const    source_member = member(initial_graph, "Beacon one").id;
@@ -247,9 +247,9 @@ void check_imported_hierarchy_identity(std::filesystem::path const& directory) {
     auto const replaced = database.find(composition)->get<assets::CompositionAsset>()->graph;
     resolved = resolve_compositions(level, database);
     auto const replacement_member = member(resolved.graph, "Beacon one").id;
-    require(std::ranges::all_of(replaced.objects, [high_water](auto const& item) { return item.id >= high_water; }) &&
+    require(std::ranges::all_of(replaced.entities(), [high_water](EntityId id) { return id >= high_water; }) &&
                 replacement_member != linked_member && member(resolved.graph, "Beacon one").components.static_mesh->visible &&
-                !std::ranges::find(level.objects, instance, &EntityRecord::id)->composition->overrides.empty(),
+                !level.get<CompositionInstance>(instance).overrides.empty(),
             "Explicit hierarchy replacement allocates fresh IDs and cannot retarget an old local override to reordered source nodes.");
     refreshed = assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Composition),
                                             {.project_root = {}, .existing = composition});
@@ -339,7 +339,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
             "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
 
     auto edited = *database.find(composition)->get<assets::CompositionAsset>();
-    edited.graph.objects.front().name = "Designer root";
+    edited.graph.patch<NameComponent>(edited.graph.entities().front(), [](auto& name) { name.value = "Designer root"; });
     database.replace(composition, edited);
     auto relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Composition, true),
                                               {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
@@ -349,8 +349,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
                 database.find(composition)->source != snapshot &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&
-                database.find(composition)->get<assets::CompositionAsset>()->graph.objects.front().name ==
-                    edited.graph.objects.front().name &&
+                database.find(composition)->get<assets::CompositionAsset>()->graph.record_at(0).name == edited.graph.record_at(0).name &&
                 database.find(removed_mesh) &&
                 std::ranges::any_of(relink.diagnostics,
                                     [](const auto& message) { return message.find("Source object missing") != std::string::npos; }) &&
@@ -358,7 +357,7 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
                                     [](const auto& message) { return message.find("Index-only source match") != std::string::npos; }),
             "Relink must preserve identities, compatible authored edits, and missing or ambiguous assets.");
     assets::replace_imported_hierarchy(database, std::move(*relink.replace_hierarchy));
-    require(database.find(composition)->get<assets::CompositionAsset>()->graph.objects.front().name != edited.graph.objects.front().name,
+    require(database.find(composition)->get<assets::CompositionAsset>()->graph.record_at(0).name != edited.graph.record_at(0).name,
             "Explicit hierarchy replacement must publish the staged Composition.");
     const auto updated_snapshot = database.find(composition)->source;
     assets::apply_native_import(database, assets::read_native_import(updated_snapshot, assets::AssetKind::Composition, true),

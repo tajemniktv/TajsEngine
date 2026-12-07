@@ -9,6 +9,11 @@
 #include <utility>
 
 namespace tajs::scene {
+struct TransformSnapshot {
+    std::unordered_map<EntityId, std::size_t> indices;
+    std::vector<DirectX::XMFLOAT4X4>          world;
+};
+
 namespace {
 using namespace DirectX;
 
@@ -22,11 +27,11 @@ bool invertible(FXMMATRIX transform) {
     return std::isfinite(determinant) && determinant != 0.0F;
 }
 
-XMMATRIX local_transform(EntityRecord const& object) {
+XMMATRIX local_transform(TransformComponent const& object, EntityId id) {
     auto const& basis = object.local_basis;
     if (basis._14 != 0.0F || basis._24 != 0.0F || basis._34 != 0.0F || basis._41 != 0.0F || basis._42 != 0.0F || basis._43 != 0.0F ||
         basis._44 != 1.0F) {
-        throw std::invalid_argument(std::format("Entity {} must have an affine local basis without translation.", object.id));
+        throw std::invalid_argument(std::format("Entity {} must have an affine local basis without translation.", id));
     }
     auto transform = XMLoadFloat4x4(&basis);
     transform.r[3] = XMVectorSetW(XMLoadFloat3(&object.position), 1.0F);
@@ -44,7 +49,7 @@ XMMATRIX parent_world(EntityTransforms const& transforms, EntityId parent) {
     return transforms.world(*index);
 }
 
-void store_local_transform(EntityRecord& object, FXMMATRIX local) {
+void store_local_transform(TransformComponent& object, FXMMATRIX local) {
     XMStoreFloat3(&object.position, local.r[3]);
     auto basis = local;
     basis.r[0] = XMVectorSetW(basis.r[0], 0.0F);
@@ -112,7 +117,7 @@ XMMATRIX rotation_from_degrees(XMFLOAT3 angles) {
            XMMatrixRotationZ(XMConvertToRadians(angles.z));
 }
 
-XMFLOAT3 rotation_degrees(EntityRecord const& object, FXMMATRIX rotation) {
+XMFLOAT3 rotation_degrees(TransformComponent const& object, FXMMATRIX rotation) {
     if (auto const& authored = object.authored_rotation_degrees;
         authored && XMVector3InBounds(XMLoadFloat3(&*authored), XMVectorReplicate(180.F))) {
         auto const reconstructed = rotation_from_degrees(*authored);
@@ -133,49 +138,64 @@ XMMATRIX axis_rotation(unsigned const axis, float const degrees) {
     return XMMatrixRotationNormal(basis.r[axis], XMConvertToRadians(degrees));
 }
 
-void set_local_basis(EntityGraph& document, std::size_t const row, FXMMATRIX value) {
+void set_local_basis(EntityWorld& document, EntityId const entity, FXMMATRIX value, std::optional<XMFLOAT3> authored_rotation = {}) {
     if (!invertible(value)) {
         throw std::invalid_argument("The transform must be finite with nonzero scale.");
     }
-    auto&      object = document.objects[row];
-    auto&      basis = object.local_basis;
-    auto const previous = basis;
-    XMStoreFloat4x4(&basis, without_position(value));
-    try {
-        static_cast<void>(EntityTransforms(document));
-    } catch (...) {
-        basis = previous;
-        throw;
-    }
-    object.authored_rotation_degrees.reset();
+    auto next = document.get<TransformComponent>(entity);
+    XMStoreFloat4x4(&next.local_basis, without_position(value));
+    next.authored_rotation_degrees = authored_rotation;
+    static_cast<void>(EntityTransforms(document, entity, next, document.get<ParentComponent>(entity).entity));
+    document.set<TransformComponent>(entity, next);
 }
 
 } // namespace
 
-EntityTransforms::EntityTransforms(EntityGraph const& document) : world_(document.objects.size()) {
-    auto const& objects = document.objects;
-    indices_.reserve(objects.size());
-    for (std::size_t row = 0U; row < objects.size(); ++row) {
-        if (auto const id = objects[row].id; id != 0U && !indices_.emplace(id, row).second) {
-            throw std::invalid_argument(std::format("Duplicate entity ID {}.", id));
-        }
+std::shared_ptr<TransformSnapshot const> TransformSystem::evaluate(EntityWorld const& world) {
+    auto const& registry = world.registry();
+    if (!snapshot_ || registry.structure_changed_since(cursor_) || registry.changed_since<TransformComponent>(cursor_) ||
+        registry.changed_since<ParentComponent>(cursor_)) {
+        EntityTransforms evaluated(world, 0, TransformComponent{}, 0);
+        snapshot_ = evaluated.snapshot_;
+        cursor_ = registry.cursor();
+        ++evaluations_;
     }
-    std::vector<std::size_t> parents(objects.size(), root_node);
-    for (std::size_t row = 0U; row < objects.size(); ++row) {
-        if (auto const parent = objects[row].parent; parent != 0U) {
+    return snapshot_;
+}
+
+EntityTransforms::EntityTransforms(EntityWorld const& document) : snapshot_(document.transforms_.evaluate(document)) {}
+
+EntityTransforms::EntityTransforms(EntityWorld const& document, EntityId const edited, TransformComponent const& proposed,
+                                   EntityId const proposed_parent) {
+    auto snapshot = std::make_shared<TransformSnapshot>();
+    snapshot->world.resize(document.size());
+    snapshot_ = snapshot;
+    auto const entities = document.entities();
+    if (edited != 0 && !document.contains(edited)) {
+        throw std::invalid_argument(std::format("Entity {} does not exist.", edited));
+    }
+    snapshot->indices.reserve(entities.size());
+    for (std::size_t row = 0; row < entities.size(); ++row) {
+        snapshot->indices.emplace(entities[row], row);
+    }
+    std::vector<std::size_t> parents(entities.size(), root_node);
+    for (std::size_t row = 0; row < entities.size(); ++row) {
+        auto const id = entities[row];
+        if (auto const parent = id == edited ? proposed_parent : document.get<ParentComponent>(id).entity; parent != 0) {
             auto const found = index(parent);
-            if (!found.has_value()) {
-                throw std::invalid_argument(std::format("Entity {} references missing parent {}.", objects[row].id, parent));
+            if (!found) {
+                throw std::invalid_argument(std::format("Entity {} references missing parent {}.", id, parent));
             }
             parents[row] = *found;
         }
     }
 
-    // Follow each unevaluated chain once so file order and hierarchy depth are independent.
+    // Follow each unevaluated chain once. Parent order and hierarchy depth are
+    // independent of pool packing and document order, without recursive traversal.
     enum class State : unsigned char { Pending, Visiting, Evaluated };
-    std::vector<State>       states(objects.size(), State::Pending);
+    std::vector<State>       states(entities.size(), State::Pending);
     std::vector<std::size_t> chain;
-    for (std::size_t row = 0U; row < objects.size(); ++row) {
+    for (std::size_t row = 0; row < entities.size(); ++row) {
         auto cursor = row;
         while (cursor != root_node && states[cursor] == State::Pending) {
             states[cursor] = State::Visiting;
@@ -183,132 +203,143 @@ EntityTransforms::EntityTransforms(EntityGraph const& document) : world_(documen
             cursor = parents[cursor];
         }
         if (cursor != root_node && states[cursor] == State::Visiting) {
-            throw std::invalid_argument(std::format("Entity {} is part of a hierarchy cycle.", objects[cursor].id));
+            throw std::invalid_argument(std::format("Entity {} is part of a hierarchy cycle.", entities[cursor]));
         }
         while (!chain.empty()) {
             cursor = chain.back();
             chain.pop_back();
-            auto transform = local_transform(objects[cursor]);
+            auto const  id = entities[cursor];
+            auto const& component = id == edited ? proposed : document.get<TransformComponent>(id);
+            auto        transform = local_transform(component, id);
             if (parents[cursor] != root_node) {
                 transform *= world(parents[cursor]);
             }
             if (!invertible(transform)) {
-                throw std::invalid_argument(std::format("Entity {} must have a finite, invertible transform.", objects[cursor].id));
+                throw std::invalid_argument(std::format("Entity {} must have a finite, invertible transform.", id));
             }
-            XMStoreFloat4x4(&world_[cursor], transform);
+            XMStoreFloat4x4(&snapshot->world[cursor], transform);
             states[cursor] = State::Evaluated;
         }
     }
 }
 
 std::optional<std::size_t> EntityTransforms::index(EntityId const id) const {
-    auto const found = indices_.find(id);
-    if (found == indices_.end()) {
+    auto const found = snapshot_->indices.find(id);
+    if (found == snapshot_->indices.end()) {
         return std::nullopt;
     }
     return found->second;
 }
 
-XMMATRIX EntityTransforms::world(std::size_t const index) const { return XMLoadFloat4x4(&world_.at(index)); }
+XMMATRIX EntityTransforms::world(std::size_t const index) const { return XMLoadFloat4x4(&snapshot_->world.at(index)); }
 
 XMFLOAT3 EntityTransforms::position(std::size_t const index) const {
-    auto const& transform = world_.at(index);
+    auto const& transform = snapshot_->world.at(index);
     return {transform._41, transform._42, transform._43};
 }
 
-void reparent(EntityGraph& document, EntityId const entity, EntityId const parent) {
+void reparent(EntityWorld& document, EntityId const entity, EntityId const parent) {
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto&                  object = document.objects[row];
-    if (object.parent == parent) {
+    if (document.get<ParentComponent>(entity).entity == parent) {
         return;
     }
-    for (auto cursor = parent; cursor != 0U;) {
+    for (auto cursor = parent; cursor != 0;) {
         if (cursor == entity) {
             throw std::invalid_argument("An entity cannot be parented to itself or one of its descendants.");
         }
-        cursor = document.objects[entity_index(transforms, cursor)].parent;
+        static_cast<void>(entity_index(transforms, cursor));
+        cursor = document.get<ParentComponent>(cursor).entity;
     }
-
     auto const local = transforms.world(row) * XMMatrixInverse(nullptr, parent_world(transforms, parent));
     if (!invertible(local)) {
         throw std::invalid_argument("The new parent cannot represent the entity's world transform.");
     }
-    store_local_transform(object, local);
-    object.parent = parent;
+    auto next = document.get<TransformComponent>(entity);
+    store_local_transform(next, local);
+    static_cast<void>(EntityTransforms(document, entity, next, parent));
+    auto value = document.record(entity);
+    value.parent = parent;
+    value.position = next.position;
+    value.local_basis = next.local_basis;
+    value.authored_rotation_degrees = next.authored_rotation_degrees;
+    document.replace(std::move(value));
 }
 
-void remove_entity(EntityGraph& document, EntityId const entity) {
-    EntityTransforms const                          transforms(document);
-    auto const                                      row = entity_index(transforms, entity);
-    auto const                                      parent = document.objects[row].parent;
-    auto const                                      removed = local_transform(document.objects[row]);
-    std::vector<std::pair<std::size_t, XMFLOAT4X4>> children;
-    for (std::size_t index = 0U; index < document.objects.size(); ++index) {
-        if (auto const& object = document.objects[index]; object.parent == entity) {
-            auto const promoted = local_transform(object) * removed;
-            if (!invertible(promoted)) {
-                throw std::invalid_argument("The removed entity's child cannot be promoted with its world transform.");
-            }
-            XMStoreFloat4x4(&children.emplace_back(index, XMFLOAT4X4{}).second, promoted);
-        }
-    }
-    for (auto const& [index, local] : children) {
-        auto& object = document.objects[index];
-        store_local_transform(object, XMLoadFloat4x4(&local));
-        object.parent = parent;
-    }
-    static_cast<void>(document.objects.erase(document.objects.begin() + static_cast<std::ptrdiff_t>(row)));
-}
-
-void set_world_position(EntityGraph& document, EntityId const entity, XMFLOAT3 position) {
+void remove_entity(EntityWorld& document, EntityId const entity) {
     EntityTransforms const transforms(document);
-    auto&                  object = document.objects[entity_index(transforms, entity)];
-    auto const local = XMVector3TransformCoord(XMLoadFloat3(&position), XMMatrixInverse(nullptr, parent_world(transforms, object.parent)));
-    XMFLOAT3   next{};
-    XMStoreFloat3(&next, local);
-    if (!std::isfinite(next.x) || !std::isfinite(next.y) || !std::isfinite(next.z)) {
+    static_cast<void>(entity_index(transforms, entity));
+    auto const                                           parent = document.get<ParentComponent>(entity).entity;
+    auto const                                           removed = local_transform(document.get<TransformComponent>(entity), entity);
+    std::vector<std::pair<EntityId, TransformComponent>> children;
+    document.each<TransformComponent, ParentComponent>(
+        [&](EntityId id, TransformComponent const& transform, ParentComponent const& relation) {
+            if (relation.entity == entity) {
+                auto const promoted = local_transform(transform, id) * removed;
+                if (!invertible(promoted)) {
+                    throw std::invalid_argument("The removed entity's child cannot be promoted with its world transform.");
+                }
+                auto next = transform;
+                store_local_transform(next, promoted);
+                children.emplace_back(id, next);
+            }
+        });
+    // All allocations and arithmetic finish first. Erasing may reserve the free list;
+    // after it succeeds the required child components can be replaced without allocation.
+    document.registry_.ensure_revision_capacity(children.size() * 2 + 1);
+    document.erase(entity);
+    for (auto const& [id, transform] : children) {
+        document.set<TransformComponent>(id, transform);
+        document.set<ParentComponent>(id, {parent});
+    }
+}
+
+void set_world_position(EntityWorld& document, EntityId const entity, XMFLOAT3 position) {
+    EntityTransforms const transforms(document);
+    static_cast<void>(entity_index(transforms, entity));
+    auto const parent = document.get<ParentComponent>(entity).entity;
+    auto const local = XMVector3TransformCoord(XMLoadFloat3(&position), XMMatrixInverse(nullptr, parent_world(transforms, parent)));
+    auto       next = document.get<TransformComponent>(entity);
+    XMStoreFloat3(&next.position, local);
+    if (!std::isfinite(next.position.x) || !std::isfinite(next.position.y) || !std::isfinite(next.position.z)) {
         throw std::invalid_argument("The requested world position is outside the scene transform range.");
     }
-    object.position = next;
+    static_cast<void>(EntityTransforms(document, entity, next, parent));
+    document.set<TransformComponent>(entity, next);
 }
 
-void set_world_view(EntityGraph& document, EntityId const entity, Camera const& view) {
+void set_world_view(EntityWorld& document, EntityId const entity, Camera const& view) {
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto&                  object = document.objects[row];
+    auto const             parent = document.get<ParentComponent>(entity).entity;
     auto const             current = transforms.world(row);
     auto next = without_position(current) * XMMatrixTranspose(forward_rotation(current.r[2])) * forward_rotation(view.forward());
     next.r[3] = XMVectorSetW(XMLoadFloat3(&view.position), 1.0F);
-    auto const local = next * XMMatrixInverse(nullptr, parent_world(transforms, object.parent));
-    auto const previous = local_transform(object);
-    auto const previous_rotation = object.authored_rotation_degrees;
-    store_local_transform(object, local);
-    try {
-        static_cast<void>(EntityTransforms(document));
-    } catch (...) {
-        store_local_transform(object, previous);
-        object.authored_rotation_degrees = previous_rotation;
-        throw;
-    }
+    auto const local = next * XMMatrixInverse(nullptr, parent_world(transforms, parent));
+    auto       component = document.get<TransformComponent>(entity);
+    store_local_transform(component, local);
+    static_cast<void>(EntityTransforms(document, entity, component, parent));
+    document.set<TransformComponent>(entity, component);
 }
 
-TransformValues local_transform_values(EntityRecord const& object) {
+TransformValues local_transform_values(TransformComponent const& object) {
     auto const local = XMLoadFloat4x4(&object.local_basis);
     auto const rotation = orientation(local);
     auto const length = [&](unsigned const row) { return XMVectorGetX(XMVector3Dot(local.r[row], rotation.r[row])); };
     return {.rotation_degrees = rotation_degrees(object, rotation), .scale = {length(0U), length(1U), length(2U)}};
 }
 
-bool set_local_rotation_axis(EntityGraph& document, EntityId const entity, unsigned const axis, float const degrees) {
+TransformValues local_transform_values(EntityRecord const& object) {
+    return local_transform_values(TransformComponent{object.position, object.local_basis, object.authored_rotation_degrees});
+}
+
+bool set_local_rotation_axis(EntityWorld& document, EntityId const entity, unsigned const axis, float const degrees) {
     if (axis > 2U || !std::isfinite(degrees)) {
         throw std::invalid_argument("Enter a finite angle in degrees.");
     }
-    EntityTransforms const transforms(document);
-    auto const             row = entity_index(transforms, entity);
-    auto&                  object = document.objects[row];
-    auto const             basis = XMLoadFloat4x4(&object.local_basis);
-    auto const             rotation = orientation(basis);
+    auto const& object = document.get<TransformComponent>(entity);
+    auto const  basis = XMLoadFloat4x4(&object.local_basis);
+    auto const  rotation = orientation(basis);
     auto [x, y, z] = rotation_degrees(object, rotation);
     auto&      angle = axis == 0U ? x : axis == 1U ? y : z;
     auto const wrapped = std::remainder(degrees, 360.F);
@@ -317,59 +348,54 @@ bool set_local_rotation_axis(EntityGraph& document, EntityId const entity, unsig
     }
     angle = wrapped != 0.0F ? wrapped : 0.0F;
     auto stretch = basis * XMMatrixTranspose(rotation);
-    // The decomposition is lower triangular. Discard roundoff in the upper triangle before recomposing.
+    // The decomposition is lower triangular. Discard roundoff before recomposing.
     stretch.r[0] = XMVectorSet(XMVectorGetX(stretch.r[0]), 0.0F, 0.0F, 0.0F);
     stretch.r[1] = XMVectorSetZ(stretch.r[1], 0.0F);
     XMFLOAT3 const authored{x, y, z};
-    set_local_basis(document, row, stretch * rotation_from_degrees(authored));
-    object.authored_rotation_degrees = authored;
+    set_local_basis(document, entity, stretch * rotation_from_degrees(authored), authored);
     return true;
 }
 
-bool set_local_scale_axis(EntityGraph& document, EntityId const entity, unsigned const axis, float const scale) {
+bool set_local_scale_axis(EntityWorld& document, EntityId const entity, unsigned const axis, float const scale) {
     if (axis > 2U || !std::isfinite(scale) || scale == 0.0F || (axis < 2U && scale < 0.0F)) {
         throw std::invalid_argument("Scale must be nonzero. Use negative Z scale to mirror the entity.");
     }
-    EntityTransforms const transforms(document);
-    auto const             row = entity_index(transforms, entity);
-    auto&                  object = document.objects[row];
-    auto                   basis = XMLoadFloat4x4(&object.local_basis);
-    auto const             previous = XMVectorGetX(XMVector3Dot(basis.r[axis], orientation(basis).r[axis]));
+    auto const& object = document.get<TransformComponent>(entity);
+    auto        basis = XMLoadFloat4x4(&object.local_basis);
+    auto const  previous = XMVectorGetX(XMVector3Dot(basis.r[axis], orientation(basis).r[axis]));
     if (scale == previous) {
         return false;
     }
     basis.r[axis] *= scale / previous;
-    auto const authored = object.authored_rotation_degrees;
-    set_local_basis(document, row, basis);
-    object.authored_rotation_degrees = authored;
+    set_local_basis(document, entity, basis, object.authored_rotation_degrees);
     return true;
 }
 
-void rotate_entity(EntityGraph& document, EntityId const entity, unsigned const axis, float const degrees, TransformSpace space) {
+void rotate_entity(EntityWorld& document, EntityId const entity, unsigned const axis, float const degrees, TransformSpace space) {
     auto const             delta = axis_rotation(axis, degrees);
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto const&            object = document.objects[row];
+    auto const&            object = document.get<TransformComponent>(entity);
     if (space == TransformSpace::World) {
-        auto const parent = without_position(parent_world(transforms, object.parent));
-        set_local_basis(document, row, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
+        auto const parent = without_position(parent_world(transforms, document.get<ParentComponent>(entity).entity));
+        set_local_basis(document, entity, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
     } else {
         auto const basis = XMLoadFloat4x4(&object.local_basis);
         auto const rotation = orientation(basis);
-        set_local_basis(document, row, basis * XMMatrixTranspose(rotation) * delta * rotation);
+        set_local_basis(document, entity, basis * XMMatrixTranspose(rotation) * delta * rotation);
     }
 }
 
-void scale_entity(EntityGraph& document, EntityId const entity, XMFLOAT3 factors, TransformSpace space) {
+void scale_entity(EntityWorld& document, EntityId const entity, XMFLOAT3 factors, TransformSpace space) {
     auto const             delta = XMMatrixScalingFromVector(XMLoadFloat3(&factors));
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto const&            object = document.objects[row];
+    auto const&            object = document.get<TransformComponent>(entity);
     if (space == TransformSpace::World) {
-        auto const parent = without_position(parent_world(transforms, object.parent));
-        set_local_basis(document, row, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
+        auto const parent = without_position(parent_world(transforms, document.get<ParentComponent>(entity).entity));
+        set_local_basis(document, entity, without_position(transforms.world(row)) * delta * XMMatrixInverse(nullptr, parent));
     } else {
-        set_local_basis(document, row, delta * XMLoadFloat4x4(&object.local_basis));
+        set_local_basis(document, entity, delta * XMLoadFloat4x4(&object.local_basis));
     }
 }
 

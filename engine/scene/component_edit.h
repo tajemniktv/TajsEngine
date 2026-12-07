@@ -37,7 +37,7 @@ bool has_component(EntityComponents const& parts, ComponentFamily family);
 void attach_component(EntityComponents& parts, ComponentKind kind, assets::AssetId reference = {},
                       std::filesystem::path const& source = {});
 
-void edit_entity_component(EntityGraph& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
+void edit_entity_component(EntityWorld& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, std::filesystem::path const& source = {});
 void edit_entity_component(LevelDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
                            assets::AssetId reference = {}, std::filesystem::path const& source = {});

@@ -101,7 +101,7 @@ struct EnvironmentTextureAsset {
 };
 
 struct CompositionAsset {
-    scene::EntityGraph graph;
+    scene::EntityWorld graph;
 };
 
 using AssetPayload =

@@ -195,10 +195,9 @@ bool AssetDocumentPreview::frame(scene::EntityId entity) {
     fitted_ = latest_fit_;
     distance_ = XMVectorGetX(XMVector3Length(XMLoadFloat3(&center_) - XMLoadFloat3(&fitted_.position)));
     if (entity) {
-        auto const selected = std::ranges::find(graph_.objects, entity, &scene::EntityRecord::id);
-        if (selected != graph_.objects.end()) {
-            auto const bounds =
-                entity_bounds(world_, graph_, scene::EntityTransforms(graph_), static_cast<std::size_t>(selected - graph_.objects.begin()));
+        auto const selected = graph_.index(entity);
+        if (selected) {
+            auto const bounds = entity_bounds(world_, graph_, scene::EntityTransforms(graph_), *selected);
             auto const min = XMLoadFloat3(&bounds.min);
             auto const max = XMLoadFloat3(&bounds.max);
             auto const center = min * .5F + max * .5F;
@@ -239,7 +238,7 @@ void AssetDocumentPreview::stage_composition(scene::LevelDocument const& resolve
         return;
     }
     auto world = build_composition_preview(resolved, *database_, hidden_);
-    auto graph = static_cast<scene::EntityGraph const&>(resolved);
+    auto graph = static_cast<scene::EntityWorld const&>(resolved);
     static_cast<void>(renderer_->set_world(world, false));
     world_ = std::move(world);
     graph_ = graph;
@@ -304,11 +303,11 @@ void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
         if (dirty_ || overlay_dirty_) {
             std::optional<scene::Bounds> selection;
             if (selected_ && diagnostic_.empty()) {
-                if (!graph_.objects.empty()) {
+                if (!graph_.empty()) {
                     auto const& graph = graph_;
-                    auto const  entity = std::ranges::find(graph.objects, selected_, &scene::EntityRecord::id);
-                    if (entity != graph.objects.end()) {
-                        auto const index = static_cast<std::size_t>(entity - graph.objects.begin());
+                    auto const  entity = graph.index(selected_);
+                    if (entity) {
+                        auto const index = *entity;
                         auto const visibility = hidden_graph_entities(graph, hidden_);
                         if (visibility.empty() || !visibility[index]) {
                             selection = entity_bounds(world_, graph, scene::EntityTransforms(graph), index);

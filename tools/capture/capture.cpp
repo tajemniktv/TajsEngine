@@ -41,13 +41,14 @@ scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
         throw std::runtime_error("The glTF is too large to frame.");
     }
     auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
-    auto&      camera = *authored_camera(opened.document);
+    auto       camera = *authored_camera(opened.document);
     XMFLOAT3   position{};
     XMStoreFloat3(&position, center + camera_offset * static_cast<float>(distance));
     if (distance < 0.25 || far_distance > Camera::far_clip) {
         camera.near_distance_m = static_cast<float>(std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
         camera.far_distance_m = static_cast<float>(far_distance);
         validate_camera_clip(camera);
+        opened.document.set<CameraComponent>(opened.document.active_camera, camera);
     }
     XMFLOAT3 direction{};
     XMStoreFloat3(&direction, -camera_offset);
@@ -263,7 +264,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         renderer->reset_surface_history();
         SceneReport report{
             .path = std::filesystem::absolute(level.path).lexically_normal(),
-            .entities = opened.document.objects.size(),
+            .entities = opened.document.size(),
             .uploads = uploads,
             .local_memory = graphics->video_memory_budget(),
             .staging = graphics->upload_staging_stats(),

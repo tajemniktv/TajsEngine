@@ -78,6 +78,7 @@ add_library(tajs_engine STATIC
 add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
+target_link_libraries(tajs_engine PUBLIC Tajs::ECS)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

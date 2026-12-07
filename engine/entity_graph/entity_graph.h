@@ -1,12 +1,19 @@
 #pragma once
 
 #include "engine/core/asset_id.h"
+#include "engine/ecs/world.h"
 
 #include <DirectXMath.h>
 
 #include <cstdint>
 #include <filesystem>
 #include <optional>
+#include <functional>
+#include <memory>
+#include <span>
+#include <stdexcept>
+#include <type_traits>
+#include <utility>
 #include <string>
 #include <string_view>
 #include <unordered_map>
@@ -123,6 +130,7 @@ struct ScriptComponent {
     std::filesystem::path source;
 };
 
+// Aggregate values used only at serialization and transaction boundaries.
 struct EntityComponents {
     std::optional<StaticMeshComponent> static_mesh;
     std::optional<LightComponent>      light;
@@ -150,32 +158,154 @@ constexpr float rec709_luminance(DirectX::XMFLOAT3 color) { return 0.2126F * col
 
 inline constexpr float default_directional_intensity = rec709_luminance(default_directional_color);
 constexpr float        local_light_marker_radius = 0.25F;
-struct EntityGraph {
-    std::vector<EntityRecord> objects;
-    EntityId                  next_entity_id = 1;
-    // Transient expanded data for editing/rendering; never a second authored document.
+struct NameComponent {
+    std::string value;
+};
+
+struct TransformComponent {
+    DirectX::XMFLOAT3                position{};
+    DirectX::XMFLOAT4X4              local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
+    std::optional<DirectX::XMFLOAT3> authored_rotation_degrees{};
+};
+
+struct ParentComponent {
+    EntityId entity = 0;
+};
+
+struct PersistentIdentity {
+    EntityId id = 0;
+};
+
+class EntityWorld;
+struct TransformSnapshot;
+
+// Reuses an immutable evaluated hierarchy until transforms, parents, identity or
+// ordering change. Consumers share snapshots without copying matrices or ID maps.
+class TransformSystem {
+public:
+    [[nodiscard]] std::uint64_t evaluation_count() const { return evaluations_; }
+
+private:
+    friend class EntityTransforms;
+    std::shared_ptr<TransformSnapshot const> evaluate(EntityWorld const& world);
+    std::shared_ptr<TransformSnapshot const> snapshot_;
+    ecs::ChangeCursor                        cursor_{};
+    std::uint64_t                            evaluations_ = 0;
+};
+
+// The editor, previews, headless authoring and runtime own this same native ECS world.
+// Document order and persistent IDs are independent of component-pool ordering and
+// generation-checked runtime handles. EntityRecord is a detached value, never storage.
+class EntityWorld {
+public:
+    EntityWorld() = default;
+    EntityWorld(EntityWorld const&) = default;
+    EntityWorld& operator=(EntityWorld const&);
+    // Preserve the registry's throwing lifetime and query/patch guard contract.
+    EntityWorld(EntityWorld&& other) noexcept(false);
+    EntityWorld& operator=(EntityWorld&&) noexcept(false);
+    void swap(EntityWorld& other) noexcept(false);
+
+    [[nodiscard]] std::span<EntityId const> entities() const { return order_; }
+    [[nodiscard]] std::size_t size() const { return order_.size(); }
+    [[nodiscard]] bool empty() const { return order_.empty(); }
+    void reserve(std::size_t count);
+    [[nodiscard]] bool contains(EntityId id) const { return locations_.contains(id); }
+    [[nodiscard]] std::optional<std::size_t> index(EntityId id) const;
+    [[nodiscard]] EntityRecord record(EntityId id) const;
+    [[nodiscard]] EntityRecord record_at(std::size_t index) const { return record(order_.at(index)); }
+    [[nodiscard]] std::vector<EntityRecord> records() const;
+    EntityId insert(EntityRecord entity);
+    void replace(EntityRecord entity);
+    bool erase(EntityId entity);
+    void replace_all(std::vector<EntityRecord> entities);
+    void reorder(std::span<EntityId const> entities);
+    [[nodiscard]] ecs::Entity handle(EntityId id) const;
+    [[nodiscard]] EntityId persistent_id(ecs::Entity entity) const;
+    [[nodiscard]] ecs::World const& registry() const { return registry_; }
+    [[nodiscard]] TransformSystem const& transform_system() const { return transforms_; }
+
+    template <class T> [[nodiscard]] T const& get(EntityId id) const { return registry_.get<T>(handle(id)); }
+
+    template <class T> [[nodiscard]] T const* try_get(EntityId id) const { return registry_.try_get<T>(handle(id)); }
+
+    template <class T> [[nodiscard]] bool has(EntityId id) const { return try_get<T>(id) != nullptr; }
+
+    template <class T> T const& set(EntityId id, T value) {
+        if constexpr (std::is_same_v<T, PersistentIdentity>) {
+            if (value.id != id) {
+                throw std::invalid_argument("An entity's persistent identity cannot be changed.");
+            }
+        }
+        return registry_.set<T>(handle(id), std::move(value));
+    }
+
+    template <class T, class Function> void patch(EntityId id, Function&& edit) {
+        registry_.patch<T>(handle(id), [&](T& value) {
+            std::invoke(std::forward<Function>(edit), value);
+            if constexpr (std::is_same_v<T, PersistentIdentity>) {
+                if (value.id != id) {
+                    throw std::invalid_argument("An entity's persistent identity cannot be changed.");
+                }
+            }
+        });
+    }
+
+    template <class T> bool remove(EntityId id) {
+        static_assert(!std::is_same_v<T, PersistentIdentity> && !std::is_same_v<T, NameComponent> &&
+                          !std::is_same_v<T, TransformComponent> && !std::is_same_v<T, ParentComponent>,
+                      "Scene identity, name, transform and parent are required components.");
+        return registry_.remove<T>(handle(id));
+    }
+
+    // Query callbacks are borrowed and repeatedly invoked as lvalues.
+    template <class... T, class Function> void each(Function&& visit) const { // NOLINT(cppcoreguidelines-missing-std-forward)
+        registry_.each<T...>(
+            [&](ecs::Entity entity, T const&... values) { std::invoke(visit, registry_.get<PersistentIdentity>(entity).id, values...); });
+    }
+
+    EntityId next_entity_id = 1;
+    // Expanded Composition members are live entities; projection metadata controls saving.
     bool composition_projection = false;
+
+private:
+    friend void remove_entity(EntityWorld& document, EntityId entity);
+    friend class EntityTransforms;
+
+    struct Location {
+        std::uint32_t slot;
+        std::size_t   order;
+    };
+    void prepare_record(ecs::Entity entity, EntityRecord const& value);
+    void commit_record(ecs::Entity entity, EntityRecord value);
+
+    ecs::World                             registry_;
+    std::vector<EntityId>                  order_;
+    std::unordered_map<EntityId, Location> locations_;
+    mutable TransformSystem                transforms_;
 };
 
 // An evaluated snapshot indexed in document order. Object dimensions and imported
 // mesh geometry are separate from the transforms inherited by child nodes.
 class EntityTransforms {
 public:
-    explicit EntityTransforms(EntityGraph const& document);
+    explicit EntityTransforms(EntityWorld const& document);
+    // Evaluate a proposed hierarchy edit without publishing it.
+    EntityTransforms(EntityWorld const& document, EntityId edited, TransformComponent const& transform, EntityId parent);
     [[nodiscard]] std::optional<std::size_t> index(EntityId id) const;
     [[nodiscard]] DirectX::XMMATRIX world(std::size_t index) const;
     [[nodiscard]] DirectX::XMFLOAT3 position(std::size_t index) const;
 
 private:
-    std::unordered_map<EntityId, std::size_t> indices_;
-    std::vector<DirectX::XMFLOAT4X4>          world_;
+    friend class TransformSystem;
+    std::shared_ptr<TransformSnapshot const> snapshot_;
 };
 
-EntityId allocate_entity_id(EntityGraph& document);
-void reparent(EntityGraph& document, EntityId entity, EntityId parent);
-void remove_entity(EntityGraph& document, EntityId entity);
-void set_world_position(EntityGraph& document, EntityId entity, DirectX::XMFLOAT3 position);
-void set_world_view(EntityGraph& document, EntityId entity, Camera const& view);
+EntityId allocate_entity_id(EntityWorld& document);
+void reparent(EntityWorld& document, EntityId entity, EntityId parent);
+void remove_entity(EntityWorld& document, EntityId entity);
+void set_world_position(EntityWorld& document, EntityId entity, DirectX::XMFLOAT3 position);
+void set_world_view(EntityWorld& document, EntityId entity, Camera const& view);
 
 enum class TransformSpace { Local, World };
 
@@ -186,10 +316,11 @@ struct TransformValues {
 
 // Decompose the editable values without discarding any shear in the authored basis.
 TransformValues local_transform_values(EntityRecord const& object);
-bool set_local_rotation_axis(EntityGraph& document, EntityId entity, unsigned axis, float degrees);
-bool set_local_scale_axis(EntityGraph& document, EntityId entity, unsigned axis, float scale);
-void rotate_entity(EntityGraph& document, EntityId entity, unsigned axis, float degrees, TransformSpace space);
-void scale_entity(EntityGraph& document, EntityId entity, DirectX::XMFLOAT3 factors, TransformSpace space);
+TransformValues local_transform_values(TransformComponent const& transform);
+bool set_local_rotation_axis(EntityWorld& document, EntityId entity, unsigned axis, float degrees);
+bool set_local_scale_axis(EntityWorld& document, EntityId entity, unsigned axis, float scale);
+void rotate_entity(EntityWorld& document, EntityId entity, unsigned axis, float degrees, TransformSpace space);
+void scale_entity(EntityWorld& document, EntityId entity, DirectX::XMFLOAT3 factors, TransformSpace space);
 DirectX::XMMATRIX transform_orientation(DirectX::FXMMATRIX affine);
 // Camera, spot and directional components use the entity's local +Z axis.
 DirectX::XMMATRIX forward_rotation(DirectX::FXMVECTOR forward);
@@ -197,7 +328,7 @@ void validate_camera_clip(Camera const& camera);
 void validate_camera_clip(CameraComponent const& camera);
 void validate_light(LightKind kind, LightProperties const& light);
 void validate_environment(Environment const& environment);
-EntityTransforms validate_graph(EntityGraph const& document);
+EntityTransforms validate_graph(EntityWorld const& document);
 
 struct MeshSlotReference {
     assets::AssetId mesh;
@@ -211,13 +342,13 @@ struct GraphReferences {
     std::vector<MeshSlotReference> mesh_slots;
 };
 
-void validate_components(EntityGraph const& graph);
+void validate_components(EntityWorld const& graph);
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity);
 std::vector<assets::AssetId> composition_override_references(CompositionInstance const& instance);
 void validate_composition_instance(CompositionInstance const& instance);
-std::vector<assets::AssetId> graph_asset_references(EntityGraph const& graph);
-GraphReferences graph_references(EntityGraph const& graph);
-EntityGraph capture_subgraph(EntityGraph const& graph, EntityId root);
-EntityId place_mesh(EntityGraph& graph, assets::AssetId mesh, std::string name, DirectX::XMFLOAT3 position = {}, EntityId parent = 0);
-void set_material_slot(EntityGraph& graph, EntityId entity, std::string_view slot, assets::AssetId material);
+std::vector<assets::AssetId> graph_asset_references(EntityWorld const& graph);
+GraphReferences graph_references(EntityWorld const& graph);
+EntityWorld capture_subgraph(EntityWorld const& graph, EntityId root);
+EntityId place_mesh(EntityWorld& graph, assets::AssetId mesh, std::string name, DirectX::XMFLOAT3 position = {}, EntityId parent = 0);
+void set_material_slot(EntityWorld& graph, EntityId entity, std::string_view slot, assets::AssetId material);
 } // namespace tajs::scene

@@ -99,16 +99,17 @@ void check_scene_units(const std::filesystem::path& folder) {
     camera.position = {0, 0, -0.00011f};
     camera.near_distance_m = 0.0001f;
     camera.far_distance_m = 0.0001015f;
-    auto  document = create_default_level(camera);
-    auto& sun = authored_sun(document)->properties;
-    sun.intensity = 100000;
-    sun.color = {2, 4, 1};
+    auto document = create_default_level(camera);
+    document.patch<LightComponent>(document.active_sun, [](auto& sun) {
+        sun.properties.intensity = 100000;
+        sun.properties.color = {2, 4, 1};
+    });
     EntityRecord point;
     point.id = allocate_entity_id(document);
     point.components.light.emplace();
     point.components.light->properties.intensity = 0.25f;
     point.components.light->properties.range = 0.003f;
-    document.objects.push_back(point);
+    static_cast<void>(document.insert(point));
     check_projection(camera);
 
     auto kilometers = camera;

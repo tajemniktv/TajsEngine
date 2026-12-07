@@ -43,7 +43,7 @@ LevelDocument create_default_level(Camera camera) {
     XMStoreFloat4x4(&camera_entity.local_basis, forward_rotation(camera.forward()));
     camera_entity.components.camera = CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees};
     document.active_camera = camera_entity.id;
-    document.objects.push_back(std::move(camera_entity));
+    document.insert(std::move(camera_entity));
 
     EntityRecord sun_entity;
     sun_entity.id = allocate_entity_id(document);
@@ -52,12 +52,12 @@ LevelDocument create_default_level(Camera camera) {
     sun_entity.components.light = LightComponent{
         .kind = LightKind::Directional, .properties = {.color = default_directional_color, .intensity = default_directional_intensity}};
     document.active_sun = sun_entity.id;
-    document.objects.push_back(std::move(sun_entity));
+    document.insert(std::move(sun_entity));
     return document;
 }
 
 void remove_entity(LevelDocument& document, EntityId const entity) {
-    remove_entity(static_cast<EntityGraph&>(document), entity);
+    remove_entity(static_cast<EntityWorld&>(document), entity);
     if (document.active_camera == entity) {
         document.active_camera = 0U;
     }

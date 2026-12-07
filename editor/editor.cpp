@@ -57,7 +57,6 @@ using platform::PointerPhase;
 using scene::Bounds;
 using scene::Camera;
 using scene::LevelDocument;
-using scene::EntityRecord;
 
 using scene::DocumentKey;
 using scene::DocumentKind;
@@ -195,12 +194,12 @@ private:
     struct GraphProjection {
         scene::AssetCatalog                  catalog;
         std::shared_ptr<LevelDocument const> level;
-        scene::EntityGraph const*            source = nullptr;
+        scene::EntityWorld const*            source = nullptr;
         scene::ResolvedCompositionGraph      resolved;
         LevelDocument                        document;
     };
 
-    scene::EntityGraph const* authored_graph(DocumentView const& view) const {
+    scene::EntityWorld const* authored_graph(DocumentView const& view) const {
         if (view.document.kind == DocumentKind::Level) {
             auto const* level = project_.session().find_level(view.document.id);
             return level && level->document ? level->document.get() : nullptr;
@@ -226,7 +225,7 @@ private:
             if (next.level) {
                 next.document = *next.level;
             }
-            static_cast<scene::EntityGraph&>(next.document) = next.resolved.graph;
+            static_cast<scene::EntityWorld&>(next.document) = next.resolved.graph;
             cached = std::move(next);
         }
         return cached;
@@ -1245,12 +1244,12 @@ private:
         return asset ? asset->get<assets::CompositionAsset>() : nullptr;
     }
 
-    static int graph_entity_index(scene::EntityGraph const& graph, scene::EntityId entity) {
-        auto const item = std::ranges::find(graph.objects, entity, &EntityRecord::id);
-        return item == graph.objects.end() ? no_selection : static_cast<int>(item - graph.objects.begin());
+    static int graph_entity_index(scene::EntityWorld const& graph, scene::EntityId entity) {
+        auto const item = graph.index(entity);
+        return item ? static_cast<int>(*item) : no_selection;
     }
 
-    void sync_composition_host(Workspace& workspace, DocumentView const& view, scene::EntityGraph const& graph) {
+    void sync_composition_host(Workspace& workspace, DocumentView const& view, scene::EntityWorld const& graph) {
         auto&       state = *view.level_state;
         auto const& projection = graph_projection(view);
         auto const& resolved = projection.resolved.graph;
@@ -1304,11 +1303,11 @@ private:
         }
     }
 
-    scene::EntityGraph const* active_graph(DocumentView const& view) const {
+    scene::EntityWorld const* active_graph(DocumentView const& view) const {
         return view.level_state ? &graph_projection(view).resolved.graph : nullptr;
     }
 
-    void sync_graph_selection(DocumentView const& view, scene::EntityGraph const&) {
+    void sync_graph_selection(DocumentView const& view, scene::EntityWorld const&) {
         if (view.document.kind == DocumentKind::Level) {
             sync_outliner();
             sync_inspector();
@@ -1347,7 +1346,7 @@ private:
                             return graph_entity_index(draft, state.selected_entity) == no_selection ? scene::EntityId{}
                                                                                                     : state.selected_entity;
                         }
-                        if (draft.objects[static_cast<std::size_t>(index)].parent == event.target_entity) {
+                        if (draft.template get<scene::ParentComponent>(entity).entity == event.target_entity) {
                             return std::nullopt;
                         }
                         scene::reparent(draft, entity, event.target_entity);
@@ -1414,13 +1413,21 @@ private:
                     if (descriptor == scene::entity_template_descriptors.end()) {
                         throw std::invalid_argument("Unknown entity creation template.");
                     }
-                    auto       position = level ? placement_position(5.0F) : XMFLOAT3{};
+                    if (event.entity && !graph.contains(event.entity)) {
+                        throw std::invalid_argument("The parent entity is no longer available.");
+                    }
+                    auto       position = level && !event.entity ? placement_position(5.0F) : XMFLOAT3{};
                     auto const kind = descriptor->kind;
-                    if (level && (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box ||
-                                  kind == scene::EntityTemplate::Column)) {
+                    if (level && !event.entity &&
+                        (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box ||
+                         kind == scene::EntityTemplate::Column)) {
                         position.y = std::max(kind == scene::EntityTemplate::Box ? 0.5F : 0.0F, position.y);
                     }
-                    return scene::create_entity(graph, assets.write(), kind, position);
+                    auto const created = scene::create_entity(graph, assets.write(), kind, position);
+                    if (event.entity) {
+                        graph.template set<scene::ParentComponent>(created, {event.entity});
+                    }
+                    return created;
                 }
                 case AssignMesh:
                     return scene::assign_entity_mesh(graph, assets.read(), event.entity, event.reference) ? std::optional(event.entity)
@@ -1700,7 +1707,7 @@ private:
         DocumentKey const key{DocumentKind::Level, reference.owner};
         open_document(key);
         HostScope const scope(context_host_, views_.find(key)->host);
-        if (!std::ranges::contains(level_document().objects, reference.entity, &scene::EntityRecord::id)) {
+        if (!level_document().contains(reference.entity)) {
             throw std::invalid_argument("The Level entity is no longer available.");
         }
         context_workspace().show_reference_entity();
@@ -1782,7 +1789,7 @@ private:
                                                .collision = event.collision,
                                                .entity = event.entity,
                                                .texture = event.texture_binding};
-        std::optional<scene::EntityGraph> document;
+        std::optional<scene::EntityWorld> document;
         if (scene::asset_edit_requires_graph(edit)) {
             auto const* view = views_.find(views_.active(context_host_));
             auto const* graph = view ? authored_graph(*view) : nullptr;
@@ -2178,8 +2185,7 @@ private:
     }
 
     void align_camera_to_viewport(scene::EntityId const id) {
-        auto const found = std::ranges::find(level_document().objects, id, &scene::EntityRecord::id);
-        if (found == level_document().objects.end() || !found->components.camera) {
+        if (!level_document().try_get<scene::CameraComponent>(id)) {
             throw std::invalid_argument("Select an entity with a Camera component.");
         }
         auto document = level_document();
@@ -2678,7 +2684,7 @@ private:
                 source.stage_composition(level_document());
                 auto const index = selection_index();
                 if (index >= 0) {
-                    context_workspace().update_drag(level_document().objects[static_cast<std::size_t>(index)], true);
+                    context_workspace().update_drag(level_document().record_at(static_cast<std::size_t>(index)), true);
                 }
                 sync_outline(index);
                 host_window(context_host_).dirty = true;
@@ -2706,7 +2712,7 @@ private:
             }
             auto const [axis, tool, delta, world, factor] = std::tuple{next->axis, next->tool, next->delta, next->world, next->factor};
             runtime.gesture.accept(std::move(*next));
-            context_workspace().update_drag(level_document().objects[index], level_dirty());
+            context_workspace().update_drag(level_document().record_at(index), level_dirty());
             try {
                 runtime.viewport.stage(level_document(), *project_.session().database(), level_view(),
                                        renderer::frame_needs_ray_scene(runtime.viewport.frame()));
@@ -2746,7 +2752,7 @@ private:
             DocumentKey                       key;
             bool                              changed;
             std::optional<LevelDocument>      level{};
-            std::optional<scene::EntityGraph> graph{};
+            std::optional<scene::EntityWorld> graph{};
         };
         std::vector<FinishedGesture> finished;
         // Convert every preview against its original projection before any source asset is published.

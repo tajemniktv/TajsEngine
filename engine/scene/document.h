@@ -7,7 +7,7 @@ struct MeshAsset;
 }
 
 namespace tajs::scene {
-struct LevelDocument : EntityGraph {
+struct LevelDocument : EntityWorld {
     EntityId active_camera = 0;
     EntityId active_environment = 0;
     EntityId active_sun = 0;

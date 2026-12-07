@@ -30,25 +30,26 @@ std::uint64_t next_revision(std::uint64_t const revision) {
 }
 
 void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId const target, std::vector<ProjectReference>& refs) {
-    for (auto const& entity : draft.document->objects) {
+    auto const& world = *draft.document;
+    for (auto const entity : world.entities()) {
         auto const add = [&](assets::AssetId const asset, std::string property) {
             if (asset == target) {
                 refs.push_back({.kind = ProjectReferenceKind::Level,
                                 .owner = draft.id,
                                 .name = draft.name,
                                 .path = draft.path,
-                                .entity = entity.id,
-                                .entity_name = entity.name,
+                                .entity = entity,
+                                .entity_name = world.get<NameComponent>(entity).value,
                                 .property = std::move(property)});
             }
         };
-        if (entity.composition) {
-            add(entity.composition->source, "Composition source");
-            if (entity.composition->source != target && std::ranges::contains(entity_asset_references(entity), target)) {
+        if (auto const* composition = world.try_get<CompositionInstance>(entity)) {
+            add(composition->source, "Composition source");
+            if (composition->source != target && std::ranges::contains(entity_asset_references(world.record(entity)), target)) {
                 add(target, "Composition override");
             }
         }
-        if (auto const& mesh = entity.components.static_mesh) {
+        if (auto const* mesh = world.try_get<StaticMeshComponent>(entity)) {
             add(mesh->mesh, "Static Mesh");
             for (auto const& material : mesh->materials) {
                 if (material.material == target) {
@@ -56,10 +57,10 @@ void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId c
                 }
             }
         }
-        if (auto const& environment = entity.components.environment) {
+        if (auto const* environment = world.try_get<Environment>(entity)) {
             add(environment->texture, "Environment texture");
         }
-        if (auto const& collider = entity.components.collider) {
+        if (auto const* collider = world.try_get<ColliderComponent>(entity)) {
             add(collider->mesh, "Collider mesh");
         }
     }

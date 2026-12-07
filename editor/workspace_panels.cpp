@@ -142,30 +142,27 @@ void Workspace::set_scene(scene::LevelDocument const& document, std::span<std::u
     set_graph(document, hidden);
 }
 
-void Workspace::set_composition_context(scene::EntityGraph const& authored, scene::ResolvedCompositionGraph const& resolved) {
+void Workspace::set_composition_context(scene::EntityWorld const& authored, scene::ResolvedCompositionGraph const& resolved) {
     auto& contexts = state_->composition_context;
     contexts.clear();
-    for (auto const& entity : authored.objects) {
-        if (entity.composition) {
+    authored.each<scene::CompositionInstance, scene::NameComponent>(
+        [&](scene::EntityId id, scene::CompositionInstance const& link, scene::NameComponent const& name) {
             std::size_t overrides = 0;
-            for (auto const& entry : entity.composition->overrides) {
+            for (auto const& entry : link.overrides) {
                 overrides += entry.properties.size();
             }
-            contexts.emplace(entity.id, State::CompositionContext{.source = entity.composition->source,
-                                                                  .instance = entity.id,
-                                                                  .overrides = overrides,
-                                                                  .instance_name = wide(entity.name)});
-        }
-    }
+            contexts.emplace(id, State::CompositionContext{
+                                     .source = link.source, .instance = id, .overrides = overrides, .instance_name = wide(name.value)});
+        });
     for (auto const& origin : resolved.origins) {
         if (origin.entity == origin.instance) {
             continue;
         }
-        auto const instance = std::ranges::find(authored.objects, origin.instance, &scene::EntityRecord::id);
-        if (instance == authored.objects.end() || !instance->composition) {
+        auto const* instance = authored.try_get<scene::CompositionInstance>(origin.instance);
+        if (!instance) {
             continue;
         }
-        auto const& link = *instance->composition;
+        auto const& link = *instance;
         std::size_t overrides = 0;
         for (auto const& entry : link.overrides) {
             if (entry.path == origin.path) {
@@ -176,26 +173,26 @@ void Workspace::set_composition_context(scene::EntityGraph const& authored, scen
                          State::CompositionContext{.source = origin.path.empty() ? link.source : origin.path.back().composition,
                                                    .instance = origin.instance,
                                                    .overrides = overrides,
-                                                   .instance_name = wide(instance->name)});
+                                                   .instance_name = wide(authored.get<scene::NameComponent>(origin.instance).value)});
     }
 }
 
 void Workspace::clear_composition_context() { state_->composition_context.clear(); }
 
-void Workspace::set_graph(scene::EntityGraph const& document, std::span<std::uint8_t const> hidden) {
+void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uint8_t const> hidden) {
     auto& s = *state_;
     s.outliner.clear();
-    s.outliner.reserve(document.objects.size());
+    s.outliner.reserve(document.size());
     std::unordered_set<scene::EntityId> parents;
-    for (auto const& entity : document.objects) {
-        if (entity.parent) {
-            parents.insert(entity.parent);
+    document.each<scene::ParentComponent>([&](scene::EntityId, scene::ParentComponent const& parent) {
+        if (parent.entity) {
+            parents.insert(parent.entity);
         }
-    }
+    });
     for (auto const& entry : scene_outliner(document)) {
-        auto const& object = document.objects[entry.object];
-        auto        title = object.name.empty() ? L"Entity " + std::to_wstring(object.id) : wide(object.name);
-        auto        glyph = State::Icon::Group;
+        auto const object = document.record_at(entry.object);
+        auto       title = object.name.empty() ? L"Entity " + std::to_wstring(object.id) : wide(object.name);
+        auto       glyph = State::Icon::Group;
         if (object.components.static_mesh) {
             glyph = State::Icon::Mesh;
         } else if (auto const kind = light_kind(object)) {
@@ -346,6 +343,15 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     float const     content = static_cast<float>(count_rows) * row_height;
     auto&           list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
     list.role = Role::Tree;
+    auto scroll_input = list.on_input;
+    list.on_input = [this, handler = std::move(scroll_input)](Item& self, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
+            open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y},
+                      {{.id = "outliner.context.add", .label = L"Add entity\u2026", .children = entity_creation_items()}});
+            return InputReply::Handled;
+        }
+        return handler ? handler(self, event) : InputReply::Ignored;
+    };
     if (level_view().expand_objects && shown == 0ULL) {
         label(list, "outliner.empty", {.x = 18.0F, .y = 0.0F, .width = view.width - 26.0F, .height = row_height}, L"No matching objects",
               muted);
@@ -372,7 +378,8 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         widget.on_input = [this, select, row, handler = std::move(handler)](Item& self, InputEvent const& event) {
             if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
                 std::vector<MenuItem> items;
-                if (auto const linked = composition_context.find(row.entity); linked != composition_context.end()) {
+                auto const            linked = composition_context.find(row.entity);
+                if (linked != composition_context.end()) {
                     auto const context = linked->second;
                     items.push_back({.id = "outliner.context.source", .label = L"Edit source", .choose = [this, context] {
                                          open_asset_document(context.source);
@@ -398,6 +405,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     return InputReply::Handled;
                 }
                 if (row.object >= 0) {
+                    bool const local_parent = linked == composition_context.end() || linked->second.instance == row.entity;
+                    items.push_back({.id = "outliner.context.add_child",
+                                     .label = L"Add child\u2026",
+                                     .enabled = local_parent,
+                                     .tooltip = local_parent ? L"" : L"Edit Source or Detach before adding children to inherited entities.",
+                                     .children = entity_creation_items(row.entity)});
                     items.push_back({.id = "outliner.context.frame", .label = L"Frame selection", .choose = [select] {
                                          select(Action::SelectObject);
                                          select(Action::FrameSelection);
@@ -508,10 +521,11 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             level_view().selected_component.empty() ? L"Delete" : L"Remove", Action::DeleteObject, selection >= 0);
 }
 
-void Workspace::set_inspector(scene::EntityGraph const& document, int const selection) {
+void Workspace::set_inspector(scene::EntityWorld const& document, int const selection) {
     auto&       s = *state_;
-    bool const  valid = selection >= 0 && static_cast<std::size_t>(selection) < document.objects.size();
-    auto const* object = valid ? &document.objects[static_cast<std::size_t>(selection)] : nullptr;
+    bool const  valid = selection >= 0 && static_cast<std::size_t>(selection) < document.size();
+    auto const  snapshot = valid ? std::optional(document.record_at(static_cast<std::size_t>(selection))) : std::nullopt;
+    auto const* object = snapshot ? &*snapshot : nullptr;
     auto const  selected = valid ? selection : no_selection;
     auto const  entity = object ? object->id : scene::EntityId{};
     auto&       view = s.level_view();

@@ -79,13 +79,14 @@ float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& secti
 }
 } // namespace
 
-std::vector<OutlinerEntry> scene_outliner(scene::EntityGraph const& document) {
+std::vector<OutlinerEntry> scene_outliner(scene::EntityWorld const& document) {
     std::unordered_map<scene::EntityId, std::vector<std::size_t>> children;
-    for (std::size_t index = 0ULL; index < document.objects.size(); ++index) {
-        children[document.objects[index].parent].push_back(index);
+    for (std::size_t index = 0ULL; index < document.size(); ++index) {
+        auto const id = document.entities()[index];
+        children[document.get<scene::ParentComponent>(id).entity].push_back(index);
     }
     std::vector<OutlinerEntry> ordered, pending;
-    ordered.reserve(document.objects.size());
+    ordered.reserve(document.size());
     auto const push_children = [&](scene::EntityId parent, unsigned const depth) {
         if (auto const found = children.find(parent); found != children.end()) {
             for (auto const item : found->second | std::views::reverse) {
@@ -98,23 +99,23 @@ std::vector<OutlinerEntry> scene_outliner(scene::EntityGraph const& document) {
         auto const entry = pending.back();
         pending.pop_back();
         ordered.push_back(entry);
-        if (auto const id = document.objects[entry.object].id) {
+        if (auto const id = document.entities()[entry.object]) {
             push_children(id, entry.depth + 1U);
         }
     }
     return ordered;
 }
 
-std::vector<std::uint8_t> hidden_graph_entities(scene::EntityGraph const& graph, std::unordered_set<scene::EntityId> const& hidden) {
+std::vector<std::uint8_t> hidden_graph_entities(scene::EntityWorld const& graph, std::unordered_set<scene::EntityId> const& hidden) {
     if (hidden.empty()) {
         return {};
     }
-    std::vector<std::uint8_t> result(graph.objects.size());
+    std::vector<std::uint8_t> result(graph.size());
     std::vector<std::uint8_t> ancestry;
     for (auto const& entry : scene_outliner(graph)) {
         ancestry.resize(entry.depth);
         bool const inherited = !ancestry.empty() && ancestry.back() != 0;
-        bool const invisible = inherited || hidden.contains(graph.objects[entry.object].id);
+        bool const invisible = inherited || hidden.contains(graph.entities()[entry.object]);
         auto const flag = invisible ? std::uint8_t{1} : std::uint8_t{0};
         result[entry.object] = flag;
         ancestry.push_back(flag);
@@ -127,28 +128,24 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
     if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
-    auto&       preview = result.preview.emplace(authored);
-    std::size_t written = 0ULL;
-    for (std::size_t index = 0ULL; index < preview.objects.size(); ++index) {
-        if (!result.is_hidden(index)) {
-            if (written != index) {
-                preview.objects[written] = std::move(preview.objects[index]);
-            }
-            ++written;
-        } else {
-            auto const id = preview.objects[index].id;
+    auto& preview = result.preview.emplace(authored);
+    for (std::size_t remaining = authored.size(); remaining != 0; --remaining) {
+        auto const index = remaining - 1;
+        if (result.is_hidden(index)) {
+            auto const id = authored.entities()[index];
             if (id == preview.active_camera) {
-                preview.active_camera = 0ULL;
+                preview.active_camera = 0;
             }
             if (id == preview.active_environment) {
-                preview.active_environment = 0ULL;
+                preview.active_environment = 0;
             }
             if (id == preview.active_sun) {
-                preview.active_sun = 0ULL;
+                preview.active_sun = 0;
             }
+            // The visibility mask includes descendants, so no remaining entity loses its parent.
+            static_cast<void>(preview.erase(id));
         }
     }
-    preview.objects.resize(written);
     return result;
 }
 
@@ -179,13 +176,12 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
     return selected;
 }
 
-scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityGraph const& document,
+scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityWorld const& document,
                             scene::EntityTransforms const& transforms, std::size_t entity) {
-    auto const                                                        root = document.objects.at(entity).id;
+    auto const                                                        root = document.entities()[entity];
     std::unordered_map<scene::EntityId, std::vector<scene::EntityId>> children;
-    for (auto const& object : document.objects) {
-        children[object.parent].push_back(object.id);
-    }
+    document.each<scene::ParentComponent>(
+        [&](scene::EntityId id, scene::ParentComponent const& parent) { children[parent.entity].push_back(id); });
     std::vector subtree{root};
     for (std::size_t i = 0ULL; i < subtree.size(); ++i) {
         if (auto const found = children.find(subtree[i]); found != children.end()) {
@@ -216,9 +212,9 @@ scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::Enti
         return point;
     };
     for (auto const child : subtree) {
-        auto const  index = *transforms.index(child);
-        auto const& parts = document.objects[index].components;
-        if (parts.camera || parts.light || parts.collider) {
+        auto const index = *transforms.index(child);
+        if (document.try_get<scene::CameraComponent>(child) || document.try_get<scene::LightComponent>(child) ||
+            document.try_get<scene::ColliderComponent>(child)) {
             include(marker(index));
         }
     }

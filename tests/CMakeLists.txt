@@ -6,6 +6,24 @@ endif()
 set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab")
 add_compile_definitions(TAJS_LAB_DIR="${tajs_lab_directory}")
 
+add_executable(tajs_ecs_core_test ecs_core.cpp)
+target_link_libraries(tajs_ecs_core_test PRIVATE Tajs::ECS)
+add_test(NAME ecs.core COMMAND tajs_ecs_core_test)
+add_executable(tajs_ecs_world_test ecs_world.cpp)
+target_link_libraries(tajs_ecs_world_test PRIVATE Tajs::Engine)
+add_test(NAME ecs.world COMMAND tajs_ecs_world_test)
+add_executable(tajs_ecs_integration_test ecs_integration.cpp)
+target_link_libraries(tajs_ecs_integration_test PRIVATE Tajs::Engine)
+add_test(NAME ecs.publication COMMAND tajs_ecs_integration_test)
+add_executable(tajs_ecs_benchmark ecs_benchmark.cpp)
+target_link_libraries(tajs_ecs_benchmark PRIVATE Tajs::ECS)
+if(MSVC)
+    target_compile_options(tajs_ecs_core_test PRIVATE /W4 /permissive-)
+    target_compile_options(tajs_ecs_world_test PRIVATE /W4 /permissive-)
+    target_compile_options(tajs_ecs_integration_test PRIVATE /W4 /permissive-)
+    target_compile_options(tajs_ecs_benchmark PRIVATE /W4 /permissive-)
+endif()
+
 add_test(NAME renderer.warp_capture
     COMMAND TajsEngine --open "${tajs_lab_directory}/Lab.tproject" --all-levels --warp --size 320x180
             --capture-dir "${CMAKE_CURRENT_BINARY_DIR}/captures"
@@ -240,4 +258,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/composition_authoring.py" "$<TARGET_FILE:TajsEngine>"
     )
     set_tests_properties(editor.composition_authoring PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 LABELS "interactive")
+    add_test(NAME editor.hierarchy_creation
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/hierarchy_creation.py" "$<TARGET_FILE:TajsEngine>"
+    )
+    set_tests_properties(editor.hierarchy_creation PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 LABELS "interactive")
 endif()

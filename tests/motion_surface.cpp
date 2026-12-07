@@ -185,15 +185,15 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     scene::EntityRecord group;
     group.id = 11;
     group.position.x = -0.4f;
-    hierarchy.objects.push_back(child);
-    hierarchy.objects.push_back(group);
+    static_cast<void>(hierarchy.insert(child));
+    static_cast<void>(hierarchy.insert(group));
 
     viewer.reset_surface_history();
     frame.output = renderer::Output::MotionVectors;
     viewer.set_world(scene::extract_render_world(hierarchy, hierarchy_assets), true);
     viewer.draw(hierarchy_camera, frame, renderer::FrameExecution::Queued);
     const auto before_group_move = project({-0.4f, 0, -0.5f}, hierarchy_camera);
-    hierarchy.objects.back().position.x = 0.6f;
+    hierarchy.patch<scene::TransformComponent>(group.id, [](auto& transform) { transform.position.x = 0.6f; });
     const auto publication = viewer.set_world(scene::extract_render_world(hierarchy, hierarchy_assets), true);
     require(publication.ray_tlas_refitted && !publication.ray_blas_uploaded,
             "Moving a group must refit the child's world-space TLAS placement and retain mesh BLAS data.");

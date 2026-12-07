@@ -33,25 +33,29 @@ std::string hash_text(std::string_view const text) {
     return hash_asset_bytes({reinterpret_cast<std::uint8_t const*>(text.data()), text.size()});
 }
 
-std::string graph_fingerprint(scene::EntityGraph const& graph) { return hash_text(scene::encode_native_graph(graph)); }
+std::string graph_fingerprint(scene::EntityWorld const& graph) { return hash_text(scene::encode_native_graph(graph)); }
 
-scene::EntityGraph remap_graph_ids(scene::EntityGraph graph, scene::EntityId first) {
+scene::EntityWorld remap_graph_ids(scene::EntityWorld graph, scene::EntityId first) {
     std::unordered_map<scene::EntityId, scene::EntityId> ids;
     graph.next_entity_id = first;
-    for (auto& entity : graph.objects) {
+    auto records = graph.records();
+    for (auto& entity : records) {
         auto const id = scene::allocate_entity_id(graph);
         ids.emplace(entity.id, id);
         entity.id = id;
     }
-    for (auto& entity : graph.objects) {
+    for (auto& entity : records) {
         if (entity.parent != 0) {
             entity.parent = ids.at(entity.parent);
         }
     }
+    auto const next = graph.next_entity_id;
+    graph.replace_all(std::move(records));
+    graph.next_entity_id = next;
     return graph;
 }
 
-bool same_imported_hierarchy(scene::EntityGraph const& current, scene::EntityGraph const& incoming) {
+bool same_imported_hierarchy(scene::EntityWorld const& current, scene::EntityWorld const& incoming) {
     return graph_fingerprint(remap_graph_ids(current, 1)) == graph_fingerprint(remap_graph_ids(incoming, 1));
 }
 
@@ -263,13 +267,13 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
 }
 
 CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes) {
-    scene::EntityGraph  definition;
+    scene::EntityWorld  definition;
     scene::EntityRecord root;
     root.name = clean_import_name(utf8_stem(input));
     root.id = scene::allocate_entity_id(definition);
     auto const root_id = root.id;
-    definition.objects.push_back(std::move(root));
-    definition.objects.reserve(gltf.nodes.size() + 1U);
+    definition.insert(std::move(root));
+    definition.reserve(gltf.nodes.size() + 1U);
     std::vector<scene::EntityId> ids;
     ids.reserve(gltf.nodes.size());
     for (auto const& node : gltf.nodes) {
@@ -282,15 +286,16 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
             group.name = clean_import_name(node.name);
             group.parent = parent;
             ids.push_back(group.id);
-            definition.objects.push_back(std::move(group));
+            definition.insert(std::move(group));
         }
-        auto& entity = definition.objects.back();
+        auto entity = definition.record(ids.back());
         entity.parent = parent;
         entity.local_basis = node.transform;
         entity.position = {node.transform._41, node.transform._42, node.transform._43};
         entity.local_basis._41 = 0.0F;
         entity.local_basis._42 = 0.0F;
         entity.local_basis._43 = 0.0F;
+        definition.replace(std::move(entity));
     }
     return {.graph = scene::capture_subgraph(definition, root_id)};
 }

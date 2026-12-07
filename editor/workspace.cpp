@@ -1309,19 +1309,30 @@ void Workspace::show_add_menu() {
     } else if (auto const* outliner = s.tree.find("outliner.more")) {
         anchor = outliner->bounds;
     }
-    std::vector<State::MenuItem> items;
+    s.open_menu("menu.add", anchor, s.entity_creation_items());
+}
+
+std::vector<Workspace::State::MenuItem> Workspace::State::entity_creation_items(scene::EntityId const parent) {
+    std::vector<MenuItem> items;
     items.reserve(scene::entity_template_descriptors.size() + 1U);
     for (auto const& descriptor : scene::entity_template_descriptors) {
-        items.push_back(
-            {.id = "create.entity." + std::string(descriptor.key), .label = wide(descriptor.label), .choose = [&s, key = descriptor.key] {
-                 s.send_asset({.action = AssetAction::CreateEntity, .property = std::string(key)});
-             }});
+        items.push_back({.id = "create.entity." + std::string(descriptor.key),
+                         .label = wide(descriptor.label),
+                         .choose = [this, parent, key = descriptor.key] {
+                             auto& view = level_view();
+                             view.expand_objects = true;
+                             view.collapsed_entities.erase(parent);
+                             view.selected_component.clear();
+                             send_asset({.action = AssetAction::CreateEntity, .property = std::string(key), .entity = parent});
+                         }});
     }
-    items.push_back({.id = "add.import_mesh",
-                     .label = L"Import glTF / GLB\u2026",
-                     .choose = [&s] { s.send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
-                     .enabled = !s.assets_busy});
-    s.open_menu("menu.add", anchor, std::move(items));
+    if (!parent) {
+        items.push_back({.id = "add.import_mesh",
+                         .label = L"Import glTF / GLB\u2026",
+                         .choose = [this] { send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
+                         .enabled = !assets_busy});
+    }
+    return items;
 }
 
 void Workspace::show_view_picker() {
@@ -1376,9 +1387,9 @@ void Workspace::show_project_levels(bool const from_tabs) {
                 true);
 }
 
-void Workspace::show_parent_menu(scene::EntityGraph const& document, int const selection) {
+void Workspace::show_parent_menu(scene::EntityWorld const& document, int const selection) {
     auto& s = *state_;
-    if (selection < 0 || static_cast<std::size_t>(selection) >= document.objects.size()) {
+    if (selection < 0 || static_cast<std::size_t>(selection) >= document.size()) {
         return;
     }
     auto const hierarchy = scene_outliner(document);
@@ -1387,7 +1398,7 @@ void Workspace::show_parent_menu(scene::EntityGraph const& document, int const s
         return;
     }
     auto const subtree_end = std::find_if(row + 1, hierarchy.end(), [&](auto const& entry) { return entry.depth <= row->depth; });
-    auto const entity = document.objects[static_cast<std::size_t>(selection)].id;
+    auto const entity = document.entities()[static_cast<std::size_t>(selection)];
     std::vector<State::MenuItem> menu{{.id = "parent.root",
                                        .label = s.active_document(scene::DocumentKind::Level) ? L"Level root" : L"Composition root",
                                        .choose = [&s, entity] { s.send({.action = Action::SetParent, .entity = entity}); }}};
@@ -1395,13 +1406,12 @@ void Workspace::show_parent_menu(scene::EntityGraph const& document, int const s
         if (it >= row && it < subtree_end) {
             continue;
         }
-        auto const  i = static_cast<int>(it->object);
-        auto const& object = document.objects[i];
-        auto        label = std::wstring(std::min(it->depth, 8U) * 2U, L' ') + wide(object.name);
-        menu.push_back(
-            {.id = State::key("parent.entity", object.id), .label = std::move(label), .choose = [&s, entity, parent = object.id] {
-                 s.send({.action = Action::SetParent, .entity = entity, .target_entity = parent});
-             }});
+        auto const  id = document.entities()[it->object];
+        auto const& name = document.get<scene::NameComponent>(id).value;
+        auto        label = std::wstring(std::min(it->depth, 8U) * 2U, L' ') + wide(name);
+        menu.push_back({.id = State::key("parent.entity", id), .label = std::move(label), .choose = [&s, entity, parent = id] {
+                            s.send({.action = Action::SetParent, .entity = entity, .target_entity = parent});
+                        }});
     }
     auto const* outliner = s.tree.find("dock.outliner");
     auto const  b = outliner ? outliner->bounds : State::box(s.regions_.outliner);

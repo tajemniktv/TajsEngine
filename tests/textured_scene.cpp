@@ -364,17 +364,17 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 && !unchanged.ray_tlas_rebuilt,
             "Unchanged material instances should reuse their GPU resources.");
 
-    const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::EntityRecord::id);
-    require(first_entity != imported.document.objects.end() && first_entity->components.static_mesh,
-            "The first evaluated surface must reference its authored placement.");
-    const auto                    mesh = imported.assets.find(first_entity->components.static_mesh->mesh)->get<assets::StaticMeshAsset>();
+    const auto  first_entity = document.sections.front().id;
+    auto const* placement = imported.document.try_get<scene::StaticMeshComponent>(first_entity);
+    require(placement != nullptr, "The first evaluated surface must reference its authored placement.");
+    const auto                    mesh = imported.assets.find(placement->mesh)->get<assets::StaticMeshAsset>();
     const auto&                   slot = mesh->slots.at(mesh->primitives.front().slot);
     assets::MaterialInstanceAsset painted;
     painted.parent = slot.material;
     painted.overrides.surface.roughness = .25f;
     painted.overridden.set(static_cast<unsigned>(assets::MaterialProperty::Roughness));
     const auto painted_id = imported.assets.create("Rough panel", painted);
-    scene::set_material_slot(imported.document, first_entity->id, slot.identifier(), painted_id);
+    scene::set_material_slot(imported.document, first_entity, slot.identifier(), painted_id);
     const auto saved = scene::encode_native_level({assets::new_asset_id(), "Textured", 1, imported.document});
     const auto reopened = scene::decode_native_level(saved);
     auto       restored = scene::extract_render_world(reopened.document, imported.assets);

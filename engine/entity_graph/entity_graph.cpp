@@ -12,20 +12,33 @@ namespace tajs::scene {
 namespace {
 using namespace DirectX;
 
-EntityRecord* find_entity(EntityGraph& document, EntityId const id) {
-    auto const found = std::ranges::find(document.objects, id, &EntityRecord::id);
-    return id != 0U && found != document.objects.end() ? &*found : nullptr;
-}
-
-EntityRecord const& require_entity(EntityGraph const& document, EntityId id) {
-    auto const found = std::ranges::find(document.objects, id, &EntityRecord::id);
-    if (id == 0U || found == document.objects.end()) {
+void require_entity(EntityWorld const& document, EntityId id) {
+    if (!document.contains(id)) {
         throw std::invalid_argument(std::format("Scene entity {} was not found.", id));
     }
-    return *found;
 }
 
 bool valid_point(XMFLOAT3 point) { return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z); }
+
+bool same_point(XMFLOAT3 first, XMFLOAT3 second) { return first.x == second.x && first.y == second.y && first.z == second.z; }
+
+bool same_transform(TransformComponent const& first, TransformComponent const& second) {
+    if (!same_point(first.position, second.position) ||
+        first.authored_rotation_degrees.has_value() != second.authored_rotation_degrees.has_value()) {
+        return false;
+    }
+    if (first.authored_rotation_degrees && !same_point(*first.authored_rotation_degrees, *second.authored_rotation_degrees)) {
+        return false;
+    }
+    for (unsigned row = 0; row < 4; ++row) {
+        for (unsigned column = 0; column < 4; ++column) {
+            if (first.local_basis(row, column) != second.local_basis(row, column)) {
+                return false;
+            }
+        }
+    }
+    return true;
+}
 
 void validate_directional_light(LightProperties const& light) {
     auto const& [red, green, blue] = light.color;
@@ -47,6 +60,245 @@ void validate_directional_light(LightProperties const& light) {
     }
 }
 } // namespace
+
+EntityWorld::EntityWorld(EntityWorld&& other) noexcept(false)
+    : next_entity_id(other.next_entity_id), composition_projection(other.composition_projection), registry_(std::move(other.registry_)),
+      order_(std::move(other.order_)), locations_(std::move(other.locations_)), transforms_(std::move(other.transforms_)) {
+    other.order_.clear();
+    other.locations_.clear();
+    other.next_entity_id = 1;
+    other.composition_projection = false;
+    other.transforms_ = TransformSystem{};
+}
+
+EntityWorld& EntityWorld::operator=(EntityWorld const& other) {
+    if (this != &other) {
+        auto replacement = other;
+        swap(replacement);
+    }
+    return *this;
+}
+
+EntityWorld& EntityWorld::operator=(EntityWorld&& other) noexcept(false) {
+    if (this != &other) {
+        // Check both worlds' query/patch guards before transferring either one's
+        // contents. A rejected destination must not consume the source world.
+        EntityWorld discarded;
+        swap(other);
+        other.swap(discarded);
+    }
+    return *this;
+}
+
+void EntityWorld::swap(EntityWorld& other) noexcept(false) {
+    registry_.swap(other.registry_);
+    order_.swap(other.order_);
+    locations_.swap(other.locations_);
+    std::swap(transforms_, other.transforms_);
+    std::swap(next_entity_id, other.next_entity_id);
+    std::swap(composition_projection, other.composition_projection);
+}
+
+void EntityWorld::reserve(std::size_t const count) {
+    registry_.reserve(count);
+    order_.reserve(count);
+    locations_.reserve(count);
+}
+
+std::optional<std::size_t> EntityWorld::index(EntityId const id) const {
+    auto const found = locations_.find(id);
+    return found == locations_.end() ? std::nullopt : std::optional(found->second.order);
+}
+
+ecs::Entity EntityWorld::handle(EntityId const id) const {
+    auto const found = locations_.find(id);
+    return found == locations_.end() ? ecs::Entity{} : registry_.entity_at_slot(found->second.slot);
+}
+
+EntityId EntityWorld::persistent_id(ecs::Entity const entity) const {
+    auto const* identity = registry_.try_get<PersistentIdentity>(entity);
+    return identity != nullptr ? identity->id : 0;
+}
+
+EntityRecord EntityWorld::record(EntityId const id) const {
+    auto const   entity = handle(id);
+    auto const&  transform = registry_.get<TransformComponent>(entity);
+    EntityRecord value{.name = registry_.get<NameComponent>(entity).value,
+                       .position = transform.position,
+                       .id = id,
+                       .parent = registry_.get<ParentComponent>(entity).entity,
+                       .local_basis = transform.local_basis,
+                       .authored_rotation_degrees = transform.authored_rotation_degrees};
+    auto const   read = [&]<class T>(std::optional<T>& destination) {
+        if (auto const* component = registry_.try_get<T>(entity)) {
+            destination = *component;
+        }
+    };
+    read(value.components.static_mesh);
+    read(value.components.light);
+    read(value.components.camera);
+    read(value.components.environment);
+    read(value.components.collider);
+    read(value.components.script);
+    read(value.composition);
+    return value;
+}
+
+std::vector<EntityRecord> EntityWorld::records() const {
+    std::vector<EntityRecord> result;
+    result.reserve(size());
+    for (auto const id : order_) {
+        result.push_back(record(id));
+    }
+    return result;
+}
+
+void EntityWorld::prepare_record(ecs::Entity const entity, EntityRecord const& value) {
+    // Prepare every potentially allocating pool operation before publishing any field.
+    // The commit uses noexcept moves of the domain component value types.
+    registry_.ensure_revision_capacity(32);
+    registry_.prepare<PersistentIdentity>(entity);
+    registry_.prepare<NameComponent>(entity);
+    registry_.prepare<TransformComponent>(entity);
+    registry_.prepare<ParentComponent>(entity);
+    auto const prepare = [&]<class T>(std::optional<T> const& component) {
+        if (component) {
+            registry_.prepare<T>(entity);
+        }
+    };
+    prepare(value.components.static_mesh);
+    prepare(value.components.light);
+    prepare(value.components.camera);
+    prepare(value.components.environment);
+    prepare(value.components.collider);
+    prepare(value.components.script);
+    prepare(value.composition);
+}
+
+void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
+    if (auto const* identity = registry_.try_get<PersistentIdentity>(entity); identity == nullptr) {
+        registry_.set<PersistentIdentity>(entity, {value.id});
+    }
+    if (auto const* name = registry_.try_get<NameComponent>(entity); name == nullptr || name->value != value.name) {
+        registry_.set<NameComponent>(entity, {std::move(value.name)});
+    }
+    TransformComponent const transform{value.position, value.local_basis, value.authored_rotation_degrees};
+    if (auto const* previous = registry_.try_get<TransformComponent>(entity);
+        previous == nullptr || !same_transform(*previous, transform)) {
+        registry_.set<TransformComponent>(entity, transform);
+    }
+    if (auto const* parent = registry_.try_get<ParentComponent>(entity); parent == nullptr || parent->entity != value.parent) {
+        registry_.set<ParentComponent>(entity, {value.parent});
+    }
+    auto const commit = [&]<class T>(std::optional<T>& component) {
+        if (component) {
+            registry_.set<T>(entity, std::move(*component));
+        } else {
+            registry_.remove<T>(entity);
+        }
+    };
+    commit(value.components.static_mesh);
+    commit(value.components.light);
+    commit(value.components.camera);
+    commit(value.components.environment);
+    commit(value.components.collider);
+    commit(value.components.script);
+    commit(value.composition);
+}
+
+EntityId EntityWorld::insert(EntityRecord value) {
+    auto const id = value.id != 0 ? value.id : next_entity_id;
+    if (id == 0 || (value.id == 0 && id >= first_composition_entity_id)) {
+        throw std::runtime_error("The scene has exhausted its entity IDs.");
+    }
+    if (contains(id)) {
+        throw std::invalid_argument(std::format("Duplicate entity ID {}.", id));
+    }
+    value.id = id;
+    auto const next = id < first_composition_entity_id ? std::max(next_entity_id, id + 1) : next_entity_id;
+    if (order_.size() == order_.max_size()) {
+        throw std::length_error("The scene has exhausted its entity storage.");
+    }
+    registry_.ensure_revision_capacity(64);
+    // The registry checks structural guards before order_ can grow and invalidate
+    // a document-order span. Its new entity already reserves rollback capacity.
+    auto const entity = registry_.create();
+    bool       indexed = false;
+    try {
+        if (order_.size() == order_.capacity()) {
+            auto const growth = std::min(order_.max_size() - order_.size(), std::max<std::size_t>(8, order_.size()));
+            order_.reserve(order_.size() + growth);
+        }
+        prepare_record(entity, value);
+        locations_.emplace(id, Location{entity.slot, order_.size()});
+        indexed = true;
+        commit_record(entity, std::move(value));
+        order_.push_back(id);
+        next_entity_id = next;
+        return id;
+    } catch (...) {
+        if (indexed) {
+            locations_.erase(id);
+        }
+        registry_.destroy(entity);
+        throw;
+    }
+}
+
+void EntityWorld::replace(EntityRecord value) {
+    require_entity(*this, value.id);
+    auto const entity = handle(value.id);
+    prepare_record(entity, value);
+    commit_record(entity, std::move(value));
+}
+
+bool EntityWorld::erase(EntityId const id) {
+    auto const found = locations_.find(id);
+    if (found == locations_.end()) {
+        return false;
+    }
+    auto const row = found->second.order;
+    registry_.destroy(registry_.entity_at_slot(found->second.slot));
+    locations_.erase(found);
+    order_.erase(order_.begin() + static_cast<std::ptrdiff_t>(row));
+    for (auto index = row; index < order_.size(); ++index) {
+        locations_.at(order_[index]).order = index;
+    }
+    return true;
+}
+
+void EntityWorld::replace_all(std::vector<EntityRecord> values) {
+    EntityWorld replacement;
+    replacement.next_entity_id = next_entity_id;
+    replacement.composition_projection = composition_projection;
+    replacement.reserve(values.size());
+    for (auto& value : values) {
+        replacement.insert(std::move(value));
+    }
+    *this = std::move(replacement);
+}
+
+void EntityWorld::reorder(std::span<EntityId const> const entities) {
+    if (entities.size() != size()) {
+        throw std::invalid_argument("An entity order must contain every entity exactly once.");
+    }
+    std::unordered_set<EntityId> unique;
+    unique.reserve(size());
+    for (auto const id : entities) {
+        if (!contains(id) || !unique.insert(id).second) {
+            throw std::invalid_argument("An entity order must contain every entity exactly once.");
+        }
+    }
+    if (std::ranges::equal(entities, order_)) {
+        return;
+    }
+    std::vector<EntityId> replacement(entities.begin(), entities.end());
+    registry_.touch_structure();
+    order_ = std::move(replacement);
+    for (std::size_t row = 0; row < order_.size(); ++row) {
+        locations_.at(order_[row]).order = row;
+    }
+}
 
 DirectX::XMVECTOR Camera::forward() const {
     float const horizontal = std::cos(pitch);
@@ -76,7 +328,7 @@ void Camera::turn(float const yaw_delta, float const pitch_delta) {
     pitch = std::clamp(pitch + pitch_delta, -1.55F, 1.55F);
 }
 
-EntityId allocate_entity_id(EntityGraph& document) {
+EntityId allocate_entity_id(EntityWorld& document) {
     if (document.next_entity_id == 0U || document.next_entity_id >= first_composition_entity_id) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
@@ -132,7 +384,7 @@ void validate_environment(Environment const& environment) {
     }
 }
 
-EntityId place_mesh(EntityGraph& document, assets::AssetId const mesh, std::string name, XMFLOAT3 position, EntityId const parent) {
+EntityId place_mesh(EntityWorld& document, assets::AssetId const mesh, std::string name, XMFLOAT3 position, EntityId const parent) {
     if (!mesh || !valid_point(position)) {
         throw std::invalid_argument("A mesh placement needs an asset ID and a finite position.");
     }
@@ -145,65 +397,56 @@ EntityId place_mesh(EntityGraph& document, assets::AssetId const mesh, std::stri
     entity.parent = parent;
     entity.components.static_mesh = StaticMeshComponent{.mesh = mesh, .materials = {}};
     entity.id = allocate_entity_id(document);
-    return document.objects.emplace_back(std::move(entity)).id;
+    return document.insert(std::move(entity));
 }
 
-void set_material_slot(EntityGraph& document, EntityId const entity, std::string_view const slot, assets::AssetId const material) {
-    auto* object = find_entity(document, entity);
-    if (object == nullptr || !object->components.static_mesh || slot.empty()) {
+void set_material_slot(EntityWorld& document, EntityId const entity, std::string_view const slot, assets::AssetId const material) {
+    if (!document.has<StaticMeshComponent>(entity) || slot.empty()) {
         throw std::invalid_argument("A material assignment needs a Static Mesh component and a named slot.");
     }
-    auto&      overrides = object->components.static_mesh->materials;
-    auto const found = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
-    if (!material) {
-        if (found != overrides.end()) {
-            static_cast<void>(overrides.erase(found));
+    document.patch<StaticMeshComponent>(entity, [&](StaticMeshComponent& mesh) {
+        auto&      overrides = mesh.materials;
+        auto const found = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
+        if (!material) {
+            if (found != overrides.end()) {
+                overrides.erase(found);
+            }
+        } else if (found == overrides.end()) {
+            overrides.push_back({.slot = std::string(slot), .material = material});
+        } else {
+            found->material = material;
         }
-    } else if (found == overrides.end()) {
-        overrides.push_back({.slot = std::string(slot), .material = material});
-    } else {
-        found->material = material;
-    }
+    });
 }
 
-void validate_components(EntityGraph const& document) {
-    for (auto const& entity : document.objects) {
-        if (entity.composition) {
-            validate_composition_instance(*entity.composition);
+void validate_components(EntityWorld const& document) {
+    document.each<CompositionInstance>([](EntityId, CompositionInstance const& instance) { validate_composition_instance(instance); });
+    document.each<StaticMeshComponent>([](EntityId, StaticMeshComponent const& mesh) {
+        if (!mesh.mesh) {
+            throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
         }
-        auto const& parts = entity.components;
-        if (parts.static_mesh) {
-            if (!parts.static_mesh->mesh) {
-                throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
-            }
-            std::unordered_set<std::string_view> slots;
-            for (auto const& override : parts.static_mesh->materials) {
-                if (override.slot.empty() || !override.material || !slots.insert(override.slot).second) {
-                    throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
-                }
+        std::unordered_set<std::string_view> slots;
+        for (auto const& override : mesh.materials) {
+            if (override.slot.empty() || !override.material || !slots.insert(override.slot).second) {
+                throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
             }
         }
-        if (parts.light) {
-            validate_light(parts.light->kind, parts.light->properties);
+    });
+    document.each<LightComponent>([](EntityId, LightComponent const& light) { validate_light(light.kind, light.properties); });
+    document.each<CameraComponent>([](EntityId, CameraComponent const& camera) { validate_camera_clip(camera); });
+    document.each<Environment>([](EntityId, Environment const& environment) { validate_environment(environment); });
+    document.each<ColliderComponent>([](EntityId, ColliderComponent const& collider) {
+        if (auto const size = collider.dimensions_m; !valid_point(size) || size.x <= 0.0F || size.y <= 0.0F || size.z <= 0.0F ||
+                                                     collider.kind > ColliderComponent::Kind::Mesh ||
+                                                     (collider.kind == ColliderComponent::Kind::Mesh && !collider.mesh)) {
+            throw std::invalid_argument("A collider needs a valid shape and positive dimensions.");
         }
-        if (parts.camera) {
-            validate_camera_clip(*parts.camera);
-        }
-        if (parts.environment) {
-            validate_environment(*parts.environment);
-        }
-        if (parts.collider) {
-            auto const& collider = *parts.collider;
-            if (auto const size = collider.dimensions_m; !valid_point(size) || size.x <= 0.0F || size.y <= 0.0F || size.z <= 0.0F ||
-                                                         collider.kind > ColliderComponent::Kind::Mesh ||
-                                                         (collider.kind == ColliderComponent::Kind::Mesh && !collider.mesh)) {
-                throw std::invalid_argument("A collider needs a valid shape and positive dimensions.");
-            }
-        }
-        if (parts.script && parts.script->source.empty()) {
+    });
+    document.each<ScriptComponent>([](EntityId, ScriptComponent const& script) {
+        if (script.source.empty()) {
             throw std::invalid_argument("A script component needs a source path.");
         }
-    }
+    });
 }
 
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
@@ -231,37 +474,49 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
     return references;
 }
 
-std::vector<assets::AssetId> graph_asset_references(EntityGraph const& document) {
+std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document) {
     std::vector<assets::AssetId> references;
-    for (auto const& entity : document.objects) {
-        auto const used = entity_asset_references(entity);
-        static_cast<void>(references.insert(references.end(), used.begin(), used.end()));
-    }
+    document.each<CompositionInstance>([&](EntityId, CompositionInstance const& instance) {
+        auto const used = composition_override_references(instance);
+        references.insert(references.end(), used.begin(), used.end());
+        references.push_back(instance.source);
+    });
+    document.each<StaticMeshComponent>([&](EntityId, StaticMeshComponent const& mesh) {
+        references.push_back(mesh.mesh);
+        for (auto const& slot : mesh.materials) {
+            references.push_back(slot.material);
+        }
+    });
+    document.each<Environment>([&](EntityId, Environment const& environment) {
+        if (environment.texture) {
+            references.push_back(environment.texture);
+        }
+    });
+    document.each<ColliderComponent>([&](EntityId, ColliderComponent const& collider) {
+        if (collider.mesh) {
+            references.push_back(collider.mesh);
+        }
+    });
     std::ranges::sort(references);
     auto const unique = std::ranges::unique(references);
-    static_cast<void>(references.erase(unique.begin(), unique.end()));
+    references.erase(unique.begin(), unique.end());
     return references;
 }
 
-GraphReferences graph_references(EntityGraph const& graph) {
+GraphReferences graph_references(EntityWorld const& graph) {
     GraphReferences result{.dependencies = graph_asset_references(graph), .mesh_slots = {}};
-    for (auto const& entity : graph.objects) {
-        if (auto const& mesh = entity.components.static_mesh; mesh.has_value()) {
-            for (auto const& material : mesh->materials) {
-                result.mesh_slots.push_back(
-                    {.mesh = mesh->mesh, .slot = material.slot, .entity = entity.id, .material = material.material});
-            }
+    graph.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& mesh) {
+        for (auto const& material : mesh.materials) {
+            result.mesh_slots.push_back({.mesh = mesh.mesh, .slot = material.slot, .entity = entity, .material = material.material});
         }
-    }
+    });
     return result;
 }
 
-EntityGraph capture_subgraph(EntityGraph const& document, EntityId const root) {
-    static_cast<void>(require_entity(document, root));
+EntityWorld capture_subgraph(EntityWorld const& document, EntityId const root) {
+    require_entity(document, root);
     std::unordered_multimap<EntityId, EntityId> children;
-    for (auto const& entity : document.objects) {
-        static_cast<void>(children.emplace(entity.parent, entity.id));
-    }
+    document.each<ParentComponent>([&](EntityId id, ParentComponent const& parent) { children.emplace(parent.entity, id); });
     std::unordered_set<EntityId> included{root};
     std::vector<EntityId>        pending{root};
     while (!pending.empty()) {
@@ -275,32 +530,33 @@ EntityGraph capture_subgraph(EntityGraph const& document, EntityId const root) {
             pending.push_back(child->second);
         }
     }
-    EntityGraph composition;
+    EntityWorld composition;
     composition.next_entity_id = document.next_entity_id;
-    composition.objects.reserve(included.size());
-    for (auto const& entity : document.objects) {
-        if (!included.contains(entity.id)) {
+    composition.reserve(included.size());
+    for (auto const id : document.entities()) {
+        if (!included.contains(id)) {
             continue;
         }
-        if (auto& entry = composition.objects.emplace_back(entity); entry.id == root) {
-            entry.parent = 0U;
-            entry.position = {};
+        auto entity = document.record(id);
+        if (id == root) {
+            entity.parent = 0;
+            entity.position = {};
         }
+        composition.insert(std::move(entity));
     }
     return composition;
 }
 
-EntityTransforms validate_graph(EntityGraph const& document) {
+EntityTransforms validate_graph(EntityWorld const& document) {
     validate_components(document);
-    std::unordered_set<EntityId> ids;
-    for (auto const& object : document.objects) {
-        bool const derived = document.composition_projection && object.id >= first_composition_entity_id;
-        if (object.id == 0U || (!derived && object.id >= document.next_entity_id) || !ids.insert(object.id).second) {
+    for (auto const id : document.entities()) {
+        bool const derived = document.composition_projection && id >= first_composition_entity_id;
+        if (id == 0 || (id >= first_composition_entity_id && !derived) || (!derived && id >= document.next_entity_id)) {
             throw std::runtime_error("Entity IDs must be unique, positive, and less than the next entity ID.");
         }
     }
-    if (document.next_entity_id == 0U) {
-        throw std::runtime_error("Expected a positive next entity ID.");
+    if (document.next_entity_id == 0 || document.next_entity_id > first_composition_entity_id) {
+        throw std::runtime_error("Expected a positive authored entity allocator outside the Composition ID range.");
     }
     return EntityTransforms(document);
 }
