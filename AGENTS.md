@@ -1,13 +1,11 @@
 # TajsEngine repository guidance
 
 - Follow the [source layout and boundaries](docs/architecture.md) when adding files. Put implementation in the owning
-  subsystem. Remove a folder's `.gitkeep` when it gets its first real file.
+  subsystem.
 - Keep the engine independent of the viewer and editor. Route windowing and native input through `engine/platform/` and
   GPU operations through `engine/graphics/`. Put pass and technique decisions in `engine/renderer/`.
-- Reuse the CMake preset build directories. Follow the build commands in [README.md](README.md) and verify the affected
-  behavior before committing.
+- Reuse the CMake preset build directories. Use development preset for dogfood.
 - Use `docs/` for project documentation.
-
 - Follow [the coding standard](docs/coding-standard.md). Let the pinned clang-format handle presentation; do not spend
   time manually aligning code or reformat unrelated files.
 - Use python tools/analysis/quality.py format --files <touched C++ paths> for intentional formatting and
