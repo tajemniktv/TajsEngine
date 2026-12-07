@@ -127,34 +127,9 @@ artifacts. For initial migration, use a dedicated formatting-only commit after
 reviewing the diff; do semantic fixes separately. Do not combine it with feature
 work. No full-format migration is performed by installing this configuration.
 
-## CLion setup
-
-1. Settings > Editor > Code Style > C/C++ > General: select Clang-Format, not
-   the CLion formatter or its compatibility mode. Select the external
-   clang-format.exe matching the pinned version. The current Windows install is
-   C:\Program Files\Microsoft Visual Studio\18\Community\VC\Tools\Llvm\x64\bin\clang-format.exe.
-2. Settings > Editor > Inspections: select the project profile TajsEngine (the XML is in .idea/inspectionProfiles/). If
-   the running IDE has not picked
-   it up, reopen the project or import it as a project profile. Keep the old
-   Project Default profile inactive; remove it locally if no longer needed.
-3. C/C++ > Static Analysis Tools > Clang-Tidy: prefer .clang-tidy files over IDE
-   settings, and use external clang-tidy 22.1.3 if offered. The exact check list
-   resides in the repository. CLion naming and overlapping formatting checks
-   are deliberately disabled in the profile. Do not set contradictory IDE rules.
-4. Set Actions on Save to reformat changed files/changed lines if desired, but
-   turn off automatic code cleanup, rearrangement and optimize imports/includes.
-   Commit checks may analyze changed files; Git/Codex CLI commits do not use them.
-5. Inspect first-party project source (engine, editor, tests, tools and owned
-   project code); exclude thirdparty, build outputs and local scratch directories.
-   Slang naming is documented but not enforced by CLion's default naming preset:
-   it disagrees with existing snake_case identifiers and required entry points.
-   Slang compiler diagnostics remain enabled. Keep Slang indentation, braces and
-   naming consistent manually or use a verified Slang-aware formatter later.
-
 ## CLI / agent workflow
 
-Use the Visual Studio x64 Developer PowerShell with clang-format, clang-tidy,
-cmake, ninja, slangc and Python (3.10+) available. From the repository root:
+From the repository root:
 
     cmake --preset debug
     python tools/analysis/quality.py format
@@ -195,8 +170,7 @@ run the build/tests, or run a CLion headless scan automatically.
 ## Agent expectations
 
 Write clear, correct code without spending output tokens manually aligning it.
-Run the formatter on touched first-party files, inspect the resulting diff,
-perform static analysis as appropriate, compile and test relevant behavior.
+Run the formatter on touched first-party files, perform static analysis as appropriate, compile and test relevant behavior.
 Keep reports concise; consult per-TU logs only where useful. Preserve semantics
-and ABI, do not rewrite unrelated files, and disclose any skipped validation.
+and ABI, and disclose any skipped validation.
 
