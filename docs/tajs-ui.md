@@ -10,6 +10,8 @@ Widget paint callbacks consume theme tokens. They receive the arranged bounds an
 
 Use `visible_items` with a fixed row height to realize only the visible rows and any desired overscan. Asset grids can virtualize their rows and place a fixed number of assets in each realized row. Use per-item IDs from the underlying model so input state follows the item when the realized range changes.
 
+The `engine/ui/controls` layer builds on the tree with editable fields, sliders, scrollbars, popup menus, dialog barriers, and tab and splitter helpers. Inspector rows determine the scroll extent from their laid-out content. Text fields accept host clipboard callbacks, while the platform supplies the Windows clipboard.
+
 ## Input and semantics
 
 Pointer hit testing starts at the frontmost eligible widget. Input bubbles toward its ancestors. A handler can take capture for a drag, and subsequent pointer input follows its stable ID. Escape, loss of platform focus, and platform capture loss cancel the drag. Tab walks the enabled, focusable widgets in tree order. A transparent widget can block pointer input for a popup backdrop.
@@ -20,7 +22,7 @@ Give interactive widgets stable IDs and explicit roles, labels, values, and supp
 
 Layout invalidation requests a new arrangement, paint, and presentation. Paint invalidation requests composition and presentation. Scene and View invalidation are explicit host decisions. UI interactions can reuse the published viewport texture, so opening or scrolling a panel leaves both scene data and temporal history alone. The host acknowledges paint and presentation after using the recorded work.
 
-The Win64 compositor uses DirectWrite to shape text and caches glyph coverage in GPU atlases. It reuses vertex uploads and shader descriptors per command slot. Batches retain painter order and share scissors and texture bindings where adjacent commands agree. The compositor accepts display-space viewport pixels and blends the UI after the scene's display transform. The editor limits scene submissions to one in flight. Window work can skip upcoming scene samples, and work already submitted to the direct queue completes in order.
+The Win64 compositor uses DirectWrite to shape text and caches glyph coverage in GPU atlases. It reuses vertex uploads and shader descriptors per command slot. Batches retain painter order and share scissors and texture bindings where adjacent commands agree. The compositor accepts display-space viewport pixels and blends the UI after the scene's display transform. Each Level view limits its own scene submissions to one in flight. Window work can skip upcoming scene samples, and work already submitted to the direct queue completes in order.
 
 ## Text and display color
 

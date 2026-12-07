@@ -144,13 +144,6 @@ void CommandQueue::retire(bool const wait) {
     }
 }
 
-bool CommandQueue::all_complete() const {
-    if (state_ != State::Idle) {
-        throw std::logic_error("Completion queries require a closed graphics command list.");
-    }
-    return submission_complete(last_submission());
-}
-
 void CommandQueue::wait_idle() {
     fence_.wait(fence_.latest());
     for (auto& slot : slots_) {

@@ -74,7 +74,7 @@ void check_pixel(const platform::LinearImage& capture, unsigned x, unsigned y, R
     require(pixel[3] == 1.0f, "Reference output must carry opaque alpha.");
 }
 
-scene::EvaluatedStaticMeshSection& add_patch(scene::EvaluatedWorld& document) {
+scene::EvaluatedStaticMeshSection& add_patch(scene::RenderWorldSnapshot& document) {
     auto& patch = document.sections.emplace_back(test::section(document.sections.size() + 1));
     test::set_scale(patch, {4, 4, 0.1f});
     return patch;
@@ -375,7 +375,7 @@ void verify_indirect(renderer::Renderer& viewer, const std::filesystem::path& en
 
 void verify_lab_material_check(renderer::Renderer& viewer) {
     const auto fixture = scene::open_level(test::lab_level("MaterialChecks.tlevel"));
-    const auto document = scene::evaluate_world(fixture.document, fixture.assets);
+    const auto document = scene::extract_render_world(fixture.document, fixture.assets);
     auto       frame = renderer::frame_options(fixture.render_settings);
     frame.output = renderer::Output::PathReference;
     frame.reference_samples = 8;
@@ -393,7 +393,7 @@ void verify_lab_material_check(renderer::Renderer& viewer) {
 }
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    graphics::Device   device(nullptr, warp, validate);
+    graphics::Device   device(warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
 

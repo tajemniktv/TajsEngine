@@ -1,9 +1,9 @@
 #include "engine/scene/authoring.h"
 #include "engine/scene/component_edit.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/components.h"
-#include "engine/scene/project_authoring_session.h"
+#include "engine/project/project_authoring_session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -37,7 +37,7 @@ void native_scene() {
     assets::MaterialInstanceAsset satin;
     satin.parent = oak_id;
     satin.overrides.surface.roughness = .24f;
-    satin.overridden.set(static_cast<unsigned>(scene::MaterialProperty::Roughness));
+    satin.overridden.set(static_cast<unsigned>(assets::MaterialProperty::Roughness));
     const auto satin_id = database.create("Satin", satin);
     const auto seat = triangle(0);
     const auto frame = triangle(2);
@@ -47,7 +47,7 @@ void native_scene() {
     const auto           first = scene::place_mesh(scene_doc, mesh_id, "Chair 1");
     const auto           second = scene::place_mesh(scene_doc, mesh_id, "Chair 2", {5, 0, 0});
     const auto           child = scene::place_mesh(scene_doc, mesh_id, "Child", {0, 1, 0}, first);
-    const auto           placements = scene::evaluate_world(scene_doc, database);
+    const auto           placements = scene::extract_render_world(scene_doc, database);
     expect(placements.sections[0].mesh == seat && placements.sections[2].mesh == seat,
            "ordinary placements share immutable geometry by address");
 
@@ -77,7 +77,7 @@ void native_scene() {
            "attaching a duplicate Camera preserves its existing settings");
     parts.environment->strength = .8f;
     parts.collider = scene::ColliderComponent{scene::ColliderComponent::Kind::Mesh, {1, 1, 1}, mesh_id};
-    const auto published = scene::evaluate_world(scene_doc, database);
+    const auto published = scene::extract_render_world(scene_doc, database);
     expect(published.sections.size() == 6 && published.sections[1].id == first && published.sections[1].primitive == 1,
            "all native primitives publish with common entity ID and separate surface identity");
     expect(published.sections[0].mesh == published.sections[2].mesh && published.sections[1].mesh == published.sections[3].mesh,
@@ -93,7 +93,7 @@ void native_scene() {
 
     oak.surface.roughness = .68f;
     database.replace(oak_id, oak);
-    const auto updated = scene::evaluate_world(scene_doc, database);
+    const auto updated = scene::extract_render_world(scene_doc, database);
     expect(close(updated.sections[0].material.roughness, .24f) && close(updated.sections[1].material.roughness, .68f) &&
                close(updated.sections[2].material.roughness, .8f) && close(updated.sections[5].material.roughness, .68f),
            "the material edit reaches inherited users and preserves explicit overrides on material instances");
@@ -104,11 +104,24 @@ void native_scene() {
                restored.objects[2].id == child && restored.objects[0].components.collider->mesh == mesh_id &&
                restored.objects[0].components.script.has_value() && close(scene::scene_environment(restored).strength, .8f),
            "components, hierarchy, and active selectors round-trip");
-    expect(close(scene::evaluate_world(restored, database).sections[0].material.roughness, .24f),
+    expect(close(scene::extract_render_world(restored, database).sections[0].material.roughness, .24f),
            "restored material slots are resolved from the same native assets");
 
-    const auto composition = scene::capture_composition(restored, first);
-    const auto roots = scene::instantiate_composition(restored, composition, database, second, {8, 0, 0});
+    const auto captured = scene::capture_composition(restored, first);
+    const auto composition_id = database.create("Chair assembly", captured);
+    auto       graph = captured.graph;
+    expect(scene::apply_property_edit(graph, {first, "name", "Reusable chair"}) &&
+               scene::apply_property_edit(graph, {child, "transform.position.y", "4 cm"}),
+           "the same property operations edit reusable entities");
+    scene::edit_entity_component(graph, first, scene::ComponentOperation::Remove, "camera");
+    scene::reparent(graph, child, 0);
+    scene::replace_composition_graph(database, composition_id, std::move(graph));
+    auto const& edited = database.find(composition_id)->get<assets::CompositionAsset>()->graph;
+    expect(edited.objects[0].name == "Reusable chair" && !edited.objects[0].components.camera && edited.objects[1].id == child &&
+               edited.objects[1].parent == 0 && restored.active_camera == first && restored.objects[0].components.camera,
+           "composition edits preserve graph identity and do not alter the source Level");
+    const auto& composition = captured;
+    const auto  roots = scene::instantiate_composition(restored, composition, database, second, {8, 0, 0});
     expect(roots.size() == 1 && roots.front() != first && restored.objects.size() == 5 && restored.objects[3].id == roots.front() &&
                restored.objects[3].parent == second && restored.objects[4].parent == roots.front() && restored.objects[4].id != child,
            "composition placements remap every ID and internal parent, then attach by stable ID");
@@ -125,14 +138,14 @@ void native_scene() {
     bulk.objects.reserve(10000);
     for (unsigned i = 0; i < 10000; ++i)
         scene::place_mesh(bulk, mesh_id, "Chair");
-    const auto reused = scene::evaluate_world(bulk, database);
+    const auto reused = scene::extract_render_world(bulk, database);
     expect(reused.sections.size() == 20000 &&
                std::ranges::all_of(reused.sections,
                                    [&](const auto& section) { return section.mesh == (section.primitive == 0 ? seat : frame); }),
            "10,000 ordinary placements share immutable primitive geometry");
     const auto new_seat = triangle(-1);
     database.replace(mesh_id, assets::StaticMeshAsset{{{new_seat, 0}, {frame, 1}}, {{"Seat", oak_id}, {"Frame", oak_id}}});
-    const auto refreshed = scene::evaluate_world(bulk, database);
+    const auto refreshed = scene::extract_render_world(bulk, database);
     expect(refreshed.sections.size() == reused.sections.size() &&
                std::ranges::all_of(refreshed.sections,
                                    [&](const auto& section) { return section.mesh == (section.primitive == 0 ? new_seat : frame); }),
@@ -175,7 +188,7 @@ void shared_authoring() {
     auto result = session.commit({.level = id, .document = std::move(staged), .database = assets});
     expect(std::ranges::contains(result.documents, key) &&
                std::ranges::contains(result.documents, DocumentKey{DocumentKind::Asset, asset}) &&
-               evaluate_world(document(), *session.database()).sections.size() == 1 && session.dirty(key),
+               extract_render_world(document(), *session.database()).sections.size() == 1 && session.dirty(key),
            "Authoring must publish a placement and its asset as one edit.");
     session.restore(HistoryDirection::Undo);
     expect(!session.dirty(key) && session.database()->find(asset) == nullptr && document().next_entity_id == next_entity,

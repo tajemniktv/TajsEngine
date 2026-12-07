@@ -1,9 +1,9 @@
 #include "tools/capture/capture.h"
-#include "engine/scene/native_project.h"
+#include "engine/project/native_project.h"
 
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <algorithm>
 #include <format>
@@ -206,12 +206,12 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
         // Keep GPU validation state local to each level, as in a standalone validation run.
         if (!renderer || options.validation) {
             renderer.reset();
-            graphics.emplace(nullptr, options.warp, options.validation);
+            graphics.emplace(options.warp, options.validation);
             renderer.emplace(*graphics, assets);
             renderer->resize(options.width, options.height);
         }
         const auto opened = scene::open_level(level.path);
-        auto       world = scene::evaluate_world(opened.document, opened.assets);
+        auto       world = scene::extract_render_world(opened.document, opened.assets);
         const auto camera = world.camera;
         const auto frames = capture_frames(options, opened.render_settings);
         const auto uploads =

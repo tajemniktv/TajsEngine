@@ -1,10 +1,11 @@
 #include "engine/assets/native_asset_codec.h"
 
+#include "engine/platform/native_file_transaction.h"
+
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/image.h"
-#include "engine/scene/components.h"
-#include "engine/scene/material_edit.h"
-#include "engine/scene/native_level.h"
+#include "engine/assets/material_edit.h"
+#include "engine/entity_graph/native_graph_json.h"
 
 #include <nlohmann/json.hpp>
 #include <windows.h>
@@ -23,9 +24,7 @@
 namespace tajs::assets {
 namespace {
 using Json = nlohmann::json;
-using MaterialMask = std::bitset<scene::material_property_count>;
-using scene::MaterialProperty;
-using scene::MaterialPropertyKind;
+using MaterialMask = std::bitset<material_property_count>;
 
 constexpr std::uint64_t                    schema_version = 2U;
 constexpr std::uint64_t                    mesh_bulk_version = 1U;
@@ -210,7 +209,7 @@ std::filesystem::path bulk_path(std::filesystem::path const& project_root, std::
     if (project_root.empty() || hash.size() != 64U || hash.find_first_not_of(hex_digits) != std::string_view::npos) {
         throw std::runtime_error("Invalid native asset bulk location or digest.");
     }
-    auto const directory = project_root / native_bulk_directory_name;
+    auto const directory = project_root / project::native_files::native_bulk_directory_name;
     auto       type = attributes(directory);
     if (!type.has_value() && create_directory) {
         static_cast<void>(std::filesystem::create_directory(directory));
@@ -298,12 +297,12 @@ AssetTextureBinding read_binding(Json const& serialized) {
 
 Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool const include_cleared_bindings) {
     auto result = Json::object();
-    for (std::size_t index = 0U; index < scene::material_properties.size(); ++index) {
+    for (std::size_t index = 0U; index < material_properties.size(); ++index) {
         if (!active.test(index)) {
             continue;
         }
         auto const property = static_cast<MaterialProperty>(index);
-        auto const key = scene::material_properties[index].name;
+        auto const key = material_properties[index].name;
         if (index >= first_texture) {
             if (auto const& binding = asset.textures[index - first_texture]; binding.texture || include_cleared_bindings) {
                 result[key] = write_binding(binding);
@@ -318,7 +317,7 @@ Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool
                     return value;
                 }
             },
-            scene::material_property_value(asset.surface, property));
+            material_property_value(asset.surface, property));
     }
     return result;
 }
@@ -326,27 +325,27 @@ Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool
 MaterialAsset read_material(Json const& serialized, MaterialMask& present) {
     MaterialAsset result{};
     for (auto const& [key, value] : read_object(serialized).items()) {
-        auto const found = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
-        if (found == scene::material_properties.end()) {
+        auto const found = std::ranges::find(material_properties, key, &MaterialPropertyMetadata::name);
+        if (found == material_properties.end()) {
             throw std::runtime_error("Unknown native material property '" + key + "'.");
         }
-        auto const index = static_cast<std::size_t>(found - scene::material_properties.begin());
+        auto const index = static_cast<std::size_t>(found - material_properties.begin());
         auto const property = static_cast<MaterialProperty>(index);
         static_cast<void>(present.set(index));
         switch (found->kind) {
             case MaterialPropertyKind::Number:
-                static_cast<void>(scene::material_detail::set_value(result.surface, property, read_number(value)));
+                static_cast<void>(material_detail::set_value(result.surface, property, read_number(value)));
                 break;
             case MaterialPropertyKind::Color: {
                 if (read_array(value).size() != 3U) {
                     throw std::runtime_error("A native material color needs three values.");
                 }
                 DirectX::XMFLOAT3 const color{read_number(value[0U]), read_number(value[1U]), read_number(value[2U])};
-                static_cast<void>(scene::material_detail::set_value(result.surface, property, color));
+                static_cast<void>(material_detail::set_value(result.surface, property, color));
                 break;
             }
             case MaterialPropertyKind::Toggle:
-                static_cast<void>(scene::material_detail::set_value(result.surface, property, value.get<bool>()));
+                static_cast<void>(material_detail::set_value(result.surface, property, value.get<bool>()));
                 break;
             case MaterialPropertyKind::Texture:
                 result.textures[index - first_texture] = read_binding(value);
@@ -401,7 +400,7 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
             include_textures(payload.at("overrides"));
             break;
         case AssetKind::Composition: {
-            auto graph = scene::inspect_native_graph_references(payload.at("graph").dump());
+            auto graph = scene::native_graph_json::inspect(payload.at("graph"));
             dependencies = std::move(graph.dependencies);
             metadata.slot_references = std::move(graph.mesh_slots);
             return;
@@ -500,16 +499,6 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
     return asset;
 }
 
-Json write_composition(CompositionAsset const& asset) {
-    auto const composition = scene::decode_native_graph(asset.graph);
-    auto       references = asset.references;
-    std::ranges::sort(references);
-    if (scene::scene_asset_references(composition) != references) {
-        throw std::runtime_error("Composition dependency metadata does not match its graph.");
-    }
-    return Json::parse(scene::encode_native_graph(composition));
-}
-
 AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metadata, std::filesystem::path const& root) {
     switch (metadata.kind) {
         case AssetKind::StaticMesh:
@@ -543,11 +532,8 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
         }
         case AssetKind::EnvironmentTexture:
             return EnvironmentTextureAsset{load_bulk(root, payload.at("image"))};
-        case AssetKind::Composition: {
-            auto graph = payload.at("graph").dump();
-            auto references = scene::scene_asset_references(scene::decode_native_graph(graph));
-            return CompositionAsset{.graph = std::move(graph), .references = std::move(references)};
-        }
+        case AssetKind::Composition:
+            return CompositionAsset{.graph = scene::native_graph_json::decode(payload.at("graph"))};
     }
     throw std::runtime_error("Unknown native asset kind.");
 }
@@ -577,7 +563,7 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
                 return {{"image", publish_bulk(project_root, asset.encoded)}};
             } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-                return {{"graph", write_composition(asset)}};
+                return {{"graph", scene::native_graph_json::encode(asset.graph)}};
             } else {
                 throw std::runtime_error("A level is an independent .tlevel document.");
             }

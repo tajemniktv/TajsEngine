@@ -173,7 +173,7 @@ std::vector<SampledTexture> upload_sampled_texture_products(Device& device, std:
         }
         Device::transition(list, *texture.resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
     }
-    device.submit(false, false);
+    device.submit(false);
     return textures;
 }
 

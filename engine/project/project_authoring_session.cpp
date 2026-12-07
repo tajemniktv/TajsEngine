@@ -1,7 +1,7 @@
-#include "engine/scene/project_authoring_session.h"
+#include "engine/project/project_authoring_session.h"
 
 #include "engine/scene/components.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -62,7 +62,7 @@ template <typename Replacement> AssetCatalog replace_records(AssetCatalog const&
 }
 
 bool depends_on(LevelDocument const& document, AssetDatabase const& database, AssetIds const& roots) {
-    auto     pending = scene_asset_references(document);
+    auto     pending = graph_asset_references(document);
     AssetIds visited;
     for (std::size_t index = 0; index < pending.size(); ++index) {
         auto const id = pending[index];
@@ -89,7 +89,7 @@ public:
     }
 
     void level(LevelDocument const& document) {
-        for (auto const dependency : scene_asset_references(document)) {
+        for (auto const dependency : graph_asset_references(document)) {
             require(dependency);
         }
         for (auto const& entity : document.objects) {
@@ -111,7 +111,7 @@ public:
                 require(dependency);
             }
             if (auto const* composition = record->get<assets::CompositionAsset>()) {
-                auto const graph = inspect_native_graph_references(composition->graph);
+                auto const graph = graph_references(composition->graph);
                 for (auto const& slot : graph.mesh_slots) {
                     require_slot(slot.mesh, slot.slot);
                 }
@@ -145,11 +145,11 @@ private:
         }
     }
 
-    void require_texture_modes(assets::MaterialAsset const& material, std::bitset<material_property_count> const* overridden) {
-        constexpr auto first = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
+    void require_texture_modes(assets::MaterialAsset const& material, std::bitset<assets::material_property_count> const* overridden) {
+        constexpr auto first = static_cast<std::size_t>(assets::MaterialProperty::BaseColorTexture);
         for (std::size_t index = 0; index < material.textures.size(); ++index) {
-            constexpr auto normal = static_cast<std::size_t>(MaterialProperty::NormalTexture);
-            constexpr auto coat_normal = static_cast<std::size_t>(MaterialProperty::CoatNormalTexture);
+            constexpr auto normal = static_cast<std::size_t>(assets::MaterialProperty::NormalTexture);
+            constexpr auto coat_normal = static_cast<std::size_t>(assets::MaterialProperty::CoatNormalTexture);
             auto const     property = first + index;
             if (property == normal || property == coat_normal || (overridden && !overridden->test(property))) {
                 continue;
@@ -227,7 +227,7 @@ AssetId ProjectAuthoringSession::add_level(LevelDocument document, std::string n
         std::ranges::any_of(levels_, [&](auto const& entry) { return entry.second.document && same_path(entry.second.path, path); })) {
         throw std::invalid_argument("A Level is already open at that path.");
     }
-    static_cast<void>(evaluate_world(document, *database_));
+    static_cast<void>(extract_render_world(document, *database_));
     if (!id) {
         id = assets::new_asset_id();
     }
@@ -397,7 +397,7 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std:
             level_changed ? versions[static_cast<std::size_t>(edit - transaction.levels.begin())].document : level.document;
         if (document && (level_changed || (!assets_changed.empty() && depends_on(*document, database, assets_changed)))) {
             try {
-                static_cast<void>(evaluate_world(*document, database));
+                static_cast<void>(extract_render_world(*document, database));
             } catch (std::exception const& error) {
                 throw std::invalid_argument(std::format("Level '{}': {}", level.name, error.what()));
             }
@@ -547,10 +547,10 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
         fs::path            path;
         std::string         name;
     };
-    std::vector<LevelWrite>                  level_writes;
-    std::vector<assets::NativeDocumentWrite> documents;
-    AssetSavePlan                            plan(*saved_database_, *database_);
-    SessionChange                            result;
+    std::vector<LevelWrite>                   level_writes;
+    std::vector<project::NativeDocumentWrite> documents;
+    AssetSavePlan                             plan(*saved_database_, *database_);
+    SessionChange                             result;
     for (auto const key : requested) {
         if (key.kind == DocumentKind::Asset) {
             if (!destination.empty()) {
@@ -585,21 +585,17 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     auto const selected = plan.finish();
     auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return database_->find(id); });
     for (auto const& level : level_writes) {
-        static_cast<void>(evaluate_world(level.snapshot.level.document, *baseline));
+        static_cast<void>(extract_render_world(level.snapshot.level.document, *baseline));
     }
     auto sorted = std::vector<AssetId>(selected.begin(), selected.end());
     std::ranges::sort(sorted);
     for (auto const id : sorted) {
         result.documents.push_back({DocumentKind::Asset, id});
     }
-    std::optional<ProjectRenderSettings> next_settings, descriptor_settings;
-    std::string                          settings_contents;
+    std::optional<ProjectRenderSettings> next_settings;
     if (save_settings) {
         next_settings = settings();
-        descriptor_settings = *next_settings;
-        auto write = project.settings_write(*next_settings);
-        settings_contents = write.contents;
-        documents.push_back(std::move(write));
+        documents.push_back(project.settings_write(*next_settings));
     }
     if (result.documents.empty() && !next_settings) {
         return {};
@@ -615,7 +611,6 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
         level.saved_version = level.version;
     }
     if (next_settings) {
-        project.accept_settings_write(std::move(*descriptor_settings), std::move(settings_contents));
         saved_settings_ = std::move(*next_settings);
         result.settings = true;
     }
@@ -694,7 +689,7 @@ void ProjectAuthoringSession::delete_level(AssetId id, AssetId replacement) {
     if (dirty({DocumentKind::Level, id})) {
         throw std::invalid_argument("Save or undo the Level's changes before deleting it.");
     }
-    delete_project_level(project, saved_level(id), replacement);
+    project.delete_level(saved_level(id), replacement);
     levels_.erase(id);
     auto const affected = [id](Transaction const& transaction) { return std::ranges::contains(transaction.levels, id, &LevelChange::id); };
     // Transactions touching the deleted Level cannot be replayed atomically; preserve independent object history.
@@ -707,7 +702,7 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
     auto const from = project.checked_content_path(source);
     auto const to = project.checked_content_path(destination);
     auto&      store = project.asset_store();
-    auto const moved = [&](fs::path const& path) { return assets::path_after_folder_move(path, from, to); };
+    auto const moved = [&](fs::path const& path) { return project::native_files::path_after_folder_move(path, from, to); };
     auto const inside = [&](auto const& entry) { return moved(entry.path).has_value(); };
     if ((assets_dirty() || std::ranges::any_of(levels_, [&](auto const& entry) { return dirty({DocumentKind::Level, entry.first}); })) &&
         (std::ranges::any_of(store.entries(), inside) || std::ranges::any_of(project.levels(), inside))) {

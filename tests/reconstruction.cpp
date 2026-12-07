@@ -58,7 +58,7 @@ void verify_reflections(renderer::Renderer& renderer) {
 
 void verify_temporal(renderer::Renderer& renderer) {
     const auto level = scene::open_level(test::lab_directory / "Lab.tproject");
-    auto       document = scene::evaluate_world(level.document, level.assets);
+    auto       document = scene::extract_render_world(level.document, level.assets);
     require(document.sections.size() == 7 && document.local_lights.size() == 2,
             "Opening the Lab project must resolve the Cornell startup Level.");
     test::publish(renderer, document, false);
@@ -143,7 +143,7 @@ void verify_selection_overlay(renderer::Renderer& renderer) {
         renderer.draw(document.camera, frame);
         const auto previous = renderer.capture();
         const auto reference = output == Output::PathReference ? renderer.capture_linear(output).pixels : std::vector<float>{};
-        renderer.draw(document.camera, frame, FrameDestination::Offscreen, &selection);
+        renderer.draw(document.camera, frame, FrameExecution::Wait, &selection);
         require((renderer.capture() != previous) == (output != Output::ShadowMap),
                 "Selection outlines belong on camera outputs and stay clear of the shadow map view.");
         if (output == Output::PathReference) {
@@ -166,7 +166,7 @@ int wmain(int argc, wchar_t** argv) {
             warp &= option != L"--hardware";
             validate |= option == L"--validate";
         }
-        graphics::Device   device(nullptr, warp, validate);
+        graphics::Device   device(warp, validate);
         renderer::Renderer renderer(device, argv[1]);
         renderer.resize(width, height);
         verify_reflections(renderer);

@@ -1,7 +1,7 @@
 #pragma once
 
-#include "engine/scene/document_key.h"
-#include "engine/scene/project_authoring.h"
+#include "engine/project/document_key.h"
+#include "engine/project/project_authoring.h"
 
 #include <deque>
 #include <memory>

@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <optional>
 #include <string_view>
@@ -12,7 +12,7 @@ struct OutlinerEntry {
     unsigned    depth;
 };
 
-std::vector<OutlinerEntry> scene_outliner(scene::LevelDocument const& document);
+std::vector<OutlinerEntry> scene_outliner(scene::EntityGraph const& document);
 
 struct ViewportScene {
     std::optional<scene::LevelDocument> preview;
@@ -23,11 +23,13 @@ struct ViewportScene {
     [[nodiscard]] scene::LevelDocument const& document(scene::LevelDocument const& authored) const { return preview ? *preview : authored; }
 };
 
+std::vector<std::uint8_t> hidden_graph_entities(scene::EntityGraph const& graph, std::unordered_set<scene::EntityId> const& hidden);
 ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden);
 
-scene::EntityId pick_object(scene::EvaluatedWorld const& world, scene::Camera const& camera, float x, float y, float width, float height);
-scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::LevelDocument const& document,
-                            scene::SceneTransforms const& transforms, std::size_t entity);
+scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
+                            float height);
+scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::LevelDocument const& document,
+                            scene::EntityTransforms const& transforms, std::size_t entity);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
                                                       DirectX::XMFLOAT3 point, DirectX::XMFLOAT3 normal);
 std::wstring wide(std::string_view text);

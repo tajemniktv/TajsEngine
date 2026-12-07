@@ -41,11 +41,10 @@ inline constexpr std::array static_mesh_properties{
                        .default_value = true},
 };
 
-bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit);
-bool apply_property_edits(LevelDocument& document, std::span<PropertyEdit const> edits);
-MaterialValue parse_material_parameter(MaterialProperty property, std::string_view value);
-bool set_entity_name(LevelDocument& document, EntityId entity, std::string_view name);
-bool set_local_position_component(LevelDocument& document, EntityId entity, unsigned component, std::string_view distance);
+bool apply_property_edit(EntityGraph& document, PropertyEdit const& edit);
+bool apply_property_edits(EntityGraph& document, std::span<PropertyEdit const> edits);
+bool set_entity_name(EntityGraph& document, EntityId entity, std::string_view name);
+bool set_local_position_component(EntityGraph& document, EntityId entity, unsigned component, std::string_view distance);
 
 enum class EntityTemplate { Group, Box, Column, PointLight, SpotLight, DirectionalLight, Camera, Environment };
 
@@ -72,12 +71,14 @@ inline constexpr std::array entity_template_descriptors{
     component_entity_template(EntityTemplate::Environment, ComponentKind::Environment),
 };
 
-EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
-EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
-bool assign_entity_mesh(LevelDocument& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
-bool assign_entity_environment_texture(LevelDocument& document, assets::AssetDatabase const& database, EntityId entity,
+EntityId create_entity(EntityGraph& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
+EntityId place_asset(EntityGraph& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
+bool assign_entity_mesh(EntityGraph& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
+bool assign_entity_environment_texture(EntityGraph& document, assets::AssetDatabase const& database, EntityId entity,
                                        assets::AssetId texture);
 void set_level_environment(LevelDocument& document, assets::AssetDatabase const& database, Environment environment);
+
+void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityGraph graph);
 
 enum class AssetOperation {
     Create,
@@ -118,8 +119,8 @@ struct AssetEditResult {
     bool            level_changed = false;
 };
 
-[[nodiscard]] bool asset_edit_requires_level(AssetEdit const& edit);
+[[nodiscard]] bool asset_edit_requires_graph(AssetEdit const& edit);
 // Catalog edits validate asset-to-asset dependencies. The project session checks Level references.
 AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit);
-AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase& database, AssetEdit const& edit);
+AssetEditResult apply_asset_edit(EntityGraph& document, assets::AssetDatabase& database, AssetEdit const& edit);
 } // namespace tajs::scene

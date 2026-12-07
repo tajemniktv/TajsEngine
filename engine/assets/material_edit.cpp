@@ -1,11 +1,12 @@
-#include "engine/scene/material_edit.h"
+#include "engine/assets/material_edit.h"
+#include "engine/core/units.h"
 
 #include <cmath>
 #include <stdexcept>
 #include <type_traits>
 #include <utility>
 
-namespace tajs::scene {
+namespace tajs::assets {
 namespace {
 using assets::SurfaceMaterial;
 using assets::TextureAddress;
@@ -121,7 +122,37 @@ void validate_texture(assets::MeshAsset const& mesh, MaterialProperty const prop
         throw std::runtime_error("A texture address mode must be repeat, clamp, or mirror.");
     }
 }
+float material_number(MaterialPropertyMetadata const& metadata, std::string_view const value) {
+    return metadata.unit == MaterialPropertyUnit::Meters ? scene::parse_distance_meters(value) : scene::parse_finite_number(value);
+}
+
+DirectX::XMFLOAT3 color(std::string_view value) {
+    auto const first = value.find(',');
+    auto const second = first == std::string_view::npos ? std::string_view::npos : value.find(',', first + 1U);
+    if (second == std::string_view::npos || value.find(',', second + 1U) != std::string_view::npos) {
+        throw std::invalid_argument("Enter three linear RGB channels separated by commas.");
+    }
+    return {scene::parse_finite_number(value.substr(0U, first)), scene::parse_finite_number(value.substr(first + 1U, second - first - 1U)),
+            scene::parse_finite_number(value.substr(second + 1U))};
+}
 } // namespace
+
+MaterialValue parse_material_parameter(MaterialProperty const property, std::string_view const value) {
+    switch (auto const& metadata = material_property_metadata(property); metadata.kind) {
+        case MaterialPropertyKind::Number:
+            return material_number(metadata, value);
+        case MaterialPropertyKind::Color:
+            return color(value);
+        case MaterialPropertyKind::Toggle:
+            if (value != "true" && value != "false") {
+                throw std::invalid_argument("Enter true or false for this property.");
+            }
+            return value == "true";
+        case MaterialPropertyKind::Texture:
+            throw std::invalid_argument("Select a texture binding for this property.");
+    }
+    throw std::invalid_argument("Unknown material property type.");
+}
 
 MaterialValue material_property_value(SurfaceMaterial const& material, MaterialProperty const property) {
     return std::visit(
@@ -167,4 +198,4 @@ void validate_material_geometry(assets::MeshAsset const& mesh, SurfaceMaterial c
         validate_texture(mesh, property, material.*texture_member(property));
     }
 }
-} // namespace tajs::scene
+} // namespace tajs::assets

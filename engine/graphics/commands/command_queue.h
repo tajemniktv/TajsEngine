@@ -27,7 +27,6 @@ public:
     void retire(bool wait);
     [[nodiscard]] std::uint64_t last_submission() const { return fence_.latest(); }
     [[nodiscard]] bool submission_complete(std::uint64_t const submission) const { return fence_.completed() >= submission; }
-    [[nodiscard]] bool all_complete() const;
     void wait_idle();
 
 private:

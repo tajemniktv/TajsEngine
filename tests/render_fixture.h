@@ -2,7 +2,7 @@
 
 #include "engine/assets/primitive_mesh.h"
 #include "engine/renderer/frame/renderer.h"
-#include "engine/scene/native_project.h"
+#include "engine/project/native_project.h"
 #include "lab_fixture.h"
 
 #include <algorithm>
@@ -10,8 +10,8 @@
 
 namespace tajs::test {
 
-inline scene::EvaluatedWorld world() {
-    scene::EvaluatedWorld world;
+inline scene::RenderWorldSnapshot world() {
+    scene::RenderWorldSnapshot world;
     world.sun = {{-0.62f, 0.95f, -0.48f}, scene::default_directional_color, scene::default_directional_intensity, true};
     return world;
 }
@@ -41,7 +41,7 @@ inline scene::Bounds bounds(const scene::EvaluatedStaticMeshSection& section) {
     return scene::mesh_bounds(*section.mesh, DirectX::XMLoadFloat4x4(&section.transform));
 }
 
-inline auto publish(renderer::Renderer& renderer, scene::EvaluatedWorld world, bool rays) {
+inline auto publish(renderer::Renderer& renderer, scene::RenderWorldSnapshot world, bool rays) {
     using namespace DirectX;
     XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
     for (auto& section : world.sections)
@@ -58,7 +58,7 @@ inline auto publish(renderer::Renderer& renderer, scene::EvaluatedWorld world, b
 
 inline auto open_world(const std::filesystem::path& path) {
     auto level = scene::open_level(path);
-    return scene::evaluate_world(level.document, level.assets);
+    return scene::extract_render_world(level.document, level.assets);
 }
 
 } // namespace tajs::test

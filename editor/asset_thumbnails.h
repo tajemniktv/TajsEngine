@@ -2,7 +2,7 @@
 
 #include "engine/assets/asset_database.h"
 #include "engine/platform/image.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 #include "engine/ui/d3d12_compositor.h"
 
 #include <filesystem>
@@ -15,6 +15,7 @@
 
 namespace tajs::renderer {
 class Renderer;
+class RenderResources;
 }
 
 namespace tajs::editor {
@@ -23,20 +24,20 @@ struct AssetPreviewStatus;
 
 class AssetThumbnails {
 public:
-    explicit AssetThumbnails(std::filesystem::path assets);
+    AssetThumbnails(std::filesystem::path assets, std::shared_ptr<renderer::RenderResources> resources);
     ~AssetThumbnails();
 
     void set_database(std::shared_ptr<assets::AssetDatabase const> database);
     [[nodiscard]] AssetPreviewStatus status(assets::AssetId id) const;
     // Finish worker requests and publish a preview scene between command lists.
-    bool prepare(graphics::Device& device, renderer::Renderer const& viewport);
+    bool prepare(graphics::Device& device);
     [[nodiscard]] bool pending() const;
     void clear();
     void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, Workspace const& workspace,
                 std::vector<ui::ImageBinding>& images);
 
 private:
-    using Product = std::variant<platform::RgbaImage, scene::EvaluatedWorld>;
+    using Product = std::variant<platform::RgbaImage, scene::RenderWorldSnapshot>;
     struct Request {
         assets::AssetId id;
         std::uint64_t   ticket;
@@ -54,8 +55,8 @@ private:
         std::future<Product> result;
     };
     struct Prepared {
-        Request               request;
-        scene::EvaluatedWorld world;
+        Request                    request;
+        scene::RenderWorldSnapshot world;
     };
     struct Draw {
         Request       request;
@@ -67,6 +68,7 @@ private:
     void start(assets::AssetId id);
     void render(graphics::Device& device, ID3D12GraphicsCommandList& list);
 
+    std::shared_ptr<renderer::RenderResources>                      resources_;
     std::filesystem::path                                           assets_;
     std::shared_ptr<assets::AssetDatabase const>                    database_;
     std::unique_ptr<renderer::Renderer>                             renderer_;

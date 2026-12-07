@@ -15,7 +15,7 @@
 
 namespace tajs::graphics {
 namespace {
-using platform::LinearImage;
+using core::LinearImage;
 using DirectX::PackedVector::HALF;
 using DirectX::PackedVector::XMConvertFloatToHalfStream;
 using DirectX::PackedVector::XMConvertHalfToFloatStream;
@@ -132,7 +132,7 @@ SampledTexture upload_hdr_texture(Device& device, LinearImage const& image, wcha
         list.CopyTextureRegion(&destination, 0U, 0U, 0U, &source, nullptr);
     }
     Device::transition(list, *resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
-    device.submit(false, false);
+    device.submit(false);
     return {.resource = std::move(resource), .srv_format = format, .mip_levels = levels};
 }
 

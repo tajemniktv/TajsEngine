@@ -61,7 +61,7 @@ std::vector<Microsoft::WRL::ComPtr<ID3D12Resource>> upload_static_buffers(Device
             Device::transition(list, *destination, D3D12_RESOURCE_STATE_COPY_DEST, request.final_state);
         }
     }
-    device.submit(false, false);
+    device.submit(false);
     return buffers;
 }
 } // namespace tajs::graphics

@@ -3,13 +3,18 @@ add_library(tajs_engine STATIC
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
         assets/gltf.cpp
+        assets/material_edit.cpp
         assets/native_import.cpp
         assets/native_asset_codec.cpp
         assets/native_asset_store.cpp
         assets/primitive_mesh.cpp
         assets/texture_product.cpp
+        core/asset_id.cpp
         core/log.cpp
         core/settings.cpp
+        entity_graph/entity_graph.cpp
+        entity_graph/native_graph.cpp
+        entity_graph/transforms.cpp
         graphics/commands/command_queue.cpp
         graphics/d3d12/device.cpp
         graphics/descriptors/descriptor_heap.cpp
@@ -23,12 +28,14 @@ add_library(tajs_engine STATIC
         graphics/shaders/bytecode.cpp
         graphics/synchronization/fence.cpp
         platform/atomic_file.cpp
+        platform/clipboard.cpp
         platform/hdr_image.cpp
         platform/image.cpp
         platform/png.cpp
         platform/system_utilization.cpp
-        platform/ui_automation.cpp
+        ui/windows_automation.cpp
         platform/window.cpp
+        platform/native_file_transaction.cpp
         renderer/emitters/lights.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
@@ -36,6 +43,7 @@ add_library(tajs_engine STATIC
         renderer/frame/frame_targets.cpp
         renderer/indirect/diffuse_probes.cpp
         renderer/geometry/indexed_mesh.cpp
+        renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp
         renderer/materials/material_textures.cpp
         renderer/reconstruction/view_history.cpp
@@ -48,16 +56,17 @@ add_library(tajs_engine STATIC
         scene/component_edit.cpp
         scene/components.cpp
         scene/document.cpp
-        scene/evaluated_world.cpp
+        scene/render_world.cpp
         scene/primitive_authoring.cpp
-        scene/material_edit.cpp
         scene/native_level.cpp
-        scene/native_project.cpp
-        scene/project_authoring.cpp
-        scene/project_authoring_session.cpp
+        project/native_project.cpp
+        project/project_authoring.cpp
+        project/project_authoring_session.cpp
         scene/render_settings.cpp
-        scene/transforms.cpp
         ui/tajs_ui.cpp
+        ui/controls/containers.cpp
+        ui/controls/controls.cpp
+        ui/controls/popup_menu.cpp
         ui/d3d12_compositor.cpp
         ui/glyph_atlas.cpp
         ui/text_layout.cpp

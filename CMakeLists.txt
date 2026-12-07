@@ -40,6 +40,8 @@ endif()
 add_executable(TajsEngine
     editor/main.cpp
     editor/tool_window.cpp
+    editor/asset_document_preview.cpp
+    editor/asset_preview_source.cpp
     editor/asset_thumbnails.cpp
     editor/editor.cpp
     editor/editor_commands.cpp

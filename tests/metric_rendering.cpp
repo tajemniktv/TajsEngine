@@ -111,7 +111,7 @@ void verify_metric_camera(renderer::Renderer& renderer) {
 
 void verify_probes(renderer::Renderer& renderer) {
     const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
-    auto       scene = scene::evaluate_world(level.document, level.assets);
+    auto       scene = scene::extract_render_world(level.document, level.assets);
     for (auto& object : scene.sections) {
         object.transform._41 += 50.0f;
     }
@@ -160,7 +160,7 @@ int wmain(int argc, wchar_t** argv) {
             warp &= option != L"--hardware";
             validate |= option == L"--validate";
         }
-        graphics::Device   device(nullptr, warp, validate);
+        graphics::Device   device(warp, validate);
         renderer::Renderer renderer(device, argv[1]);
         renderer.resize(width, height);
         verify_photometry(renderer);

@@ -32,7 +32,7 @@ A Static Mesh Component references a Static Mesh asset by ID. Each named slot ca
 
 Material assets record the engine's `pbr` shading model. Texture 2D dimensions are available in the asset manifest when the asset has been saved with extent metadata. The Static Mesh inspector can set exact vertex welding for the next reimport and adjust the padding in meters used for shared bounds collision. A Static Mesh Component controls whether its placement participates in collision.
 
-Create or update a Composition from a selected hierarchy. A Composition can contain a reusable object or a spatial group of entities. Its editor lets you choose an entity and edit its name and parent-local position. Editable-copy placement remaps entity IDs and parent links while retaining mesh and material references. Definition edits are available to future placements.
+Create or update a Composition from a selected hierarchy. A Composition can contain a reusable object or a spatial group of entities. Edit its hierarchy, transforms, components, and material assignments through the same Outliner and Details controls as a Level. Editable-copy placement remaps entity IDs and parent links while retaining mesh and material references. Definition edits are available to future placements.
 
 Entities can carry static mesh, light, camera, environment, collider, and script components. Camera, directional light, and environment components can be selected as the level defaults. Collider dimensions use meters. Collider and script components persist authored data and references for future physics and gameplay runtimes. Skeletal meshes, animation, terrain, particle systems, audio, and node-based material authoring are future capabilities.
 

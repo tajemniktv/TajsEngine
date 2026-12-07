@@ -2,7 +2,7 @@
 
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/document.h"
-#include "engine/scene/document_key.h"
+#include "engine/project/document_key.h"
 
 #include <algorithm>
 #include <array>
@@ -23,7 +23,6 @@ inline constexpr HostId main_document_host = 0;
 struct AssetDocumentViewState {
     float               y = 0.F;
     std::array<bool, 3> sections{true, false, true};
-    scene::EntityId     composition_entity = 0;
 };
 
 enum class OutlinerFilter { All, Visible, Hidden };
@@ -74,7 +73,7 @@ public:
         return found == views_.end() ? nullptr : &*found;
     }
 
-    ViewId open(scene::DocumentKey document, bool activate_view = true) {
+    ViewId open(scene::DocumentKey document, bool activate_view = true, bool graph_asset = false) {
         if (auto const* existing = find(document)) {
             if (activate_view) {
                 activate(existing->id);
@@ -87,7 +86,7 @@ public:
                           .document = document,
                           .host = main_document_host,
                           .asset_state = asset ? std::make_shared<AssetDocumentViewState>() : nullptr,
-                          .level_state = asset ? nullptr : std::make_shared<LevelDocumentViewState>()});
+                          .level_state = !asset || graph_asset ? std::make_shared<LevelDocumentViewState>() : nullptr});
         if (activate_view) {
             activate(view);
         }

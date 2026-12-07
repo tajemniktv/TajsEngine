@@ -1,9 +1,10 @@
 #pragma once
 
-#include "engine/assets/asset_id.h"
+#include "engine/core/asset_id.h"
+#include "engine/entity_graph/entity_graph.h"
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
-#include "engine/scene/material_property_types.h"
+#include "engine/assets/material_property_types.h"
 
 #include <array>
 #include <bitset>
@@ -72,14 +73,14 @@ enum class ShadingModel { PhysicallyBased };
 struct MaterialAsset {
     SurfaceMaterial surface;
     // Matches the existing material schema starting at BaseColorTexture.
-    std::array<AssetTextureBinding, scene::material_texture_count> textures;
-    ShadingModel                                                   shading_model = ShadingModel::PhysicallyBased;
+    std::array<AssetTextureBinding, material_texture_count> textures;
+    ShadingModel                                            shading_model = ShadingModel::PhysicallyBased;
 };
 
 struct MaterialInstanceAsset {
-    AssetId                                     parent;
-    MaterialAsset                               overrides{};
-    std::bitset<scene::material_property_count> overridden{};
+    AssetId                              parent;
+    MaterialAsset                        overrides{};
+    std::bitset<material_property_count> overridden{};
 };
 
 struct TextureExtent {
@@ -100,8 +101,7 @@ struct EnvironmentTextureAsset {
 };
 
 struct CompositionAsset {
-    std::string          graph;
-    std::vector<AssetId> references;
+    scene::EntityGraph graph;
 };
 
 using AssetPayload =

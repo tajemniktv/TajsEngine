@@ -8,7 +8,7 @@ struct RenderSettings;
 }
 
 namespace tajs::renderer {
-enum class FrameDestination { Offscreen, Window };
+enum class FrameExecution { Wait, Queued };
 
 enum class Technique { Hard, Filtered, Soft, RayTraced };
 

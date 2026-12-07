@@ -1,4 +1,4 @@
-#include "engine/platform/ui_automation.h"
+#include "engine/ui/windows_automation.h"
 #include "engine/core/log.h"
 
 #include <oleauto.h>
@@ -17,7 +17,7 @@
 #include <new>
 #include <utility>
 
-namespace tajs::platform {
+namespace tajs::ui {
 namespace {
 using ui::Action;
 using ui::Role;
@@ -561,4 +561,4 @@ void UiAutomation::detach() {
         static_cast<void>(UiaReturnRawElementProvider(window, 0U, 0, nullptr));
     }
 }
-} // namespace tajs::platform
+} // namespace tajs::ui

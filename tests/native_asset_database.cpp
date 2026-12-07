@@ -1,4 +1,4 @@
-#include "engine/assets/native_asset_store.h"
+#include "engine/project/native_project.h"
 #include "engine/scene/components.h"
 #include "engine/platform/png.h"
 
@@ -108,12 +108,15 @@ void native_assets(const std::filesystem::path& folder) {
     assets.replace(texture, Texture2DAsset{replacement});
     expect(assets.resolve_material(smooth).normal_texture.image == replacement, "A texture replacement did not propagate.");
 
-    NativeAssetStore              store(folder, {"Content"});
+    auto const path = folder / "Catalog.tproject";
+    tajs::scene::create_native_project(path, "Asset catalog");
+    tajs::scene::NativeProject    project(path);
+    auto const&                   store = project.asset_store();
     std::vector<NativeAssetWrite> writes;
     for (const auto& record : assets.records()) {
         writes.push_back({record, std::nullopt, {}});
     }
-    store.write(writes);
+    project.write(writes);
     expect(store.find(texture)->metadata.texture_extent == TextureExtent{2, 1},
            "Registry must expose native texture dimensions before opening the bulk payload.");
     const auto snapshot = store.load_catalog();
@@ -145,7 +148,7 @@ void native_assets(const std::filesystem::path& folder) {
     const auto portable = NativeAssetStore(moved, {"Content"}).load_catalog();
     expect(portable.find(moved / source.filename(), "normal")->id == texture, "Moving the project lost its relative source metadata.");
     std::ofstream(store.find(texture)->path, std::ios::binary | std::ios::app).put('x');
-    rejects([&] { store.rebuild(); }, "Unexpected trailing asset document bytes were accepted.");
+    rejects([&] { NativeAssetStore reread(folder, {"Content"}); }, "Unexpected trailing asset document bytes were accepted.");
 }
 }
 

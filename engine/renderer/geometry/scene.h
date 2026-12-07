@@ -2,7 +2,7 @@
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/renderer/materials/material_layers.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <array>
 

@@ -1,11 +1,9 @@
 #pragma once
 
 #include "engine/assets/asset_database.h"
-#include "engine/scene/native_level.h"
+#include "engine/entity_graph/entity_graph.h"
 
 namespace tajs::assets {
-inline constexpr auto native_bulk_directory_name = L"Bulk";
-
 struct NativeAssetMetadata {
     AssetId                               id;
     AssetKind                             kind;

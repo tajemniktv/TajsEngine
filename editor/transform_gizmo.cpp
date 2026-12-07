@@ -370,7 +370,7 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
     if (!entity || viewport.x <= 0.0F || viewport.y <= 0.0F) {
         return;
     }
-    auto const found = std::ranges::find(document.objects, entity, &scene::SceneObject::id);
+    auto const found = std::ranges::find(document.objects, entity, &scene::EntityRecord::id);
     if (found == document.objects.end() || (!found->components.camera && !found->components.light)) {
         return;
     }
@@ -384,7 +384,7 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
             shape.stroke(*first, *last, 1.1F, color);
         }
     };
-    auto const transforms = scene::SceneTransforms(document);
+    auto const transforms = scene::EntityTransforms(document);
     auto const world = transforms.world(static_cast<std::size_t>(found - document.objects.begin()));
     auto const position = world.r[3];
     if (found->components.camera) {

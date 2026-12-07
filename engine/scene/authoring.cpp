@@ -1,22 +1,20 @@
 #include "engine/scene/authoring.h"
 
-#include "engine/scene/material_properties.h"
 #include "engine/scene/components.h"
 #include "engine/scene/primitive_authoring.h"
-#include "engine/scene/native_level.h"
+#include "engine/scene/render_world.h"
 #include "engine/platform/image.h"
 #include <cwchar>
-#include "engine/scene/units.h"
+#include "engine/core/units.h"
 
 #include <algorithm>
-#include <charconv>
 #include <cmath>
 #include <stdexcept>
 
 namespace tajs::scene {
 namespace {
-SceneObject& find_entity(LevelDocument& document, EntityId const entity) {
-    auto const found = std::ranges::find(document.objects, entity, &SceneObject::id);
+EntityRecord& find_entity(EntityGraph& document, EntityId const entity) {
+    auto const found = std::ranges::find(document.objects, entity, &EntityRecord::id);
     if (entity == 0U || found == document.objects.end()) {
         throw std::invalid_argument("The scene has no entity with the requested ID.");
     }
@@ -34,29 +32,6 @@ float& axis(DirectX::XMFLOAT3& vector, unsigned const component) {
         default:
             throw std::invalid_argument("This property has three components.");
     }
-}
-
-float number(std::string_view text) {
-    constexpr std::string_view whitespace = " \t\r\n";
-    auto const                 first = text.find_first_not_of(whitespace);
-    if (first == std::string_view::npos) {
-        throw std::invalid_argument("Enter a number for this property.");
-    }
-    text = text.substr(first, text.find_last_not_of(whitespace) - first + 1U);
-    if (text.starts_with('+') && text.size() > 1U && text[1U] != '-') {
-        text.remove_prefix(1U);
-    }
-    auto const end = text.data() + text.size();
-    float      result{};
-    if (auto const [parsed, error] = std::from_chars(text.data(), end, result);
-        error != std::errc{} || parsed != end || !std::isfinite(result)) {
-        throw std::invalid_argument("Enter a finite number for this property.");
-    }
-    return result;
-}
-
-float material_number(MaterialPropertyMetadata const& metadata, std::string_view const value) {
-    return metadata.unit == MaterialPropertyUnit::Meters ? parse_distance_meters(value) : number(value);
 }
 
 template <class Component> struct NumericComponentProperty {
@@ -83,7 +58,7 @@ bool edit_component_number(std::optional<Component>& component, std::array<Numer
     if (!component || field == properties.end()) {
         throw std::invalid_argument(std::format("The entity does not expose property '{}'.", key));
     }
-    float const next = field->distance ? parse_distance_meters(input) : number(input);
+    float const next = field->distance ? parse_distance_meters(input) : parse_finite_number(input);
     if ((*component).*field->member == next) {
         return false;
     }
@@ -94,34 +69,9 @@ bool edit_component_number(std::optional<Component>& component, std::array<Numer
     return true;
 }
 
-DirectX::XMFLOAT3 color(std::string_view value) {
-    auto const first = value.find(',');
-    auto const second = first == std::string_view::npos ? std::string_view::npos : value.find(',', first + 1U);
-    if (second == std::string_view::npos || value.find(',', second + 1U) != std::string_view::npos) {
-        throw std::invalid_argument("Enter three linear RGB channels separated by commas.");
-    }
-    return {number(value.substr(0U, first)), number(value.substr(first + 1U, second - first - 1U)), number(value.substr(second + 1U))};
-}
 } // namespace
 
-MaterialValue parse_material_parameter(MaterialProperty const property, std::string_view const value) {
-    switch (auto const& metadata = material_property_metadata(property); metadata.kind) {
-        case MaterialPropertyKind::Number:
-            return material_number(metadata, value);
-        case MaterialPropertyKind::Color:
-            return color(value);
-        case MaterialPropertyKind::Toggle:
-            if (value != "true" && value != "false") {
-                throw std::invalid_argument("Enter true or false for this property.");
-            }
-            return value == "true";
-        case MaterialPropertyKind::Texture:
-            throw std::invalid_argument("Select a texture binding for this property.");
-    }
-    throw std::invalid_argument("Unknown material property type.");
-}
-
-bool set_entity_name(LevelDocument& document, EntityId const entity, std::string_view const name) {
+bool set_entity_name(EntityGraph& document, EntityId const entity, std::string_view const name) {
     if (name.find_first_of("\r\n") != std::string_view::npos || name.find('\0') != std::string_view::npos) {
         throw std::invalid_argument("An entity name must fit on one line.");
     }
@@ -133,8 +83,7 @@ bool set_entity_name(LevelDocument& document, EntityId const entity, std::string
     return true;
 }
 
-bool set_local_position_component(LevelDocument& document, EntityId const entity, unsigned const component,
-                                  std::string_view const distance) {
+bool set_local_position_component(EntityGraph& document, EntityId const entity, unsigned const component, std::string_view const distance) {
     auto const position = parse_distance_meters(distance);
     auto&      current = axis(find_entity(document, entity).position, component);
     if (current == position) {
@@ -144,7 +93,7 @@ bool set_local_position_component(LevelDocument& document, EntityId const entity
     return true;
 }
 
-bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
+bool apply_property_edit(EntityGraph& document, PropertyEdit const& edit) {
     if (auto const mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
         mesh_property != static_mesh_properties.end()) {
         auto& mesh = find_entity(document, edit.entity).components.static_mesh;
@@ -175,11 +124,11 @@ bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
         if (auto const rotation = std::ranges::find(local_rotation_properties, edit.property);
             rotation != local_rotation_properties.end()) {
             return set_local_rotation_axis(document, edit.entity, static_cast<unsigned>(rotation - local_rotation_properties.begin()),
-                                           number(value));
+                                           parse_finite_number(value));
         }
         if (auto const scale = std::ranges::find(local_scale_properties, edit.property); scale != local_scale_properties.end()) {
             return set_local_scale_axis(document, edit.entity, static_cast<unsigned>(scale - local_scale_properties.begin()),
-                                        number(value));
+                                        parse_finite_number(value));
         }
         auto& entity = find_entity(document, edit.entity);
         if (edit.property.starts_with("camera.")) {
@@ -212,7 +161,7 @@ bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
                 if (target == nullptr) {
                     throw std::invalid_argument("This light does not expose that property.");
                 }
-                float const next = edit.property == "light.range" ? parse_distance_meters(value) : number(value);
+                float const next = edit.property == "light.range" ? parse_distance_meters(value) : parse_finite_number(value);
                 if (*target == next) {
                     return false;
                 }
@@ -228,7 +177,7 @@ bool apply_property_edit(LevelDocument& document, PropertyEdit const& edit) {
     throw std::invalid_argument(std::format("Unsupported property {} '{}'.", edit.value ? "edit for" : "reset for", edit.property));
 }
 
-bool apply_property_edits(LevelDocument& document, std::span<PropertyEdit const> edits) {
+bool apply_property_edits(EntityGraph& document, std::span<PropertyEdit const> edits) {
     if (edits.empty()) {
         return false;
     }
@@ -249,12 +198,12 @@ bool apply_property_edits(LevelDocument& document, std::span<PropertyEdit const>
     return changed;
 }
 
-EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
+EntityId create_entity(EntityGraph& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position) {
     if (!std::isfinite(position.x) || !std::isfinite(position.y) || !std::isfinite(position.z)) {
         throw std::invalid_argument("Entity position must be finite.");
     }
-    auto const& descriptor = entity_template_descriptors.at(static_cast<unsigned>(kind));
-    SceneObject entity;
+    auto const&  descriptor = entity_template_descriptors.at(static_cast<unsigned>(kind));
+    EntityRecord entity;
     entity.name = descriptor.label;
     entity.position = position;
     if (auto const component = descriptor.component) {
@@ -274,7 +223,7 @@ EntityId create_entity(LevelDocument& document, assets::AssetDatabase& database,
     return document.objects.emplace_back(std::move(entity)).id;
 }
 
-EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
+EntityId place_asset(EntityGraph& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
     auto const* record = database.find(id);
     if (record == nullptr) {
         throw std::invalid_argument("Unknown asset ID.");
@@ -290,7 +239,7 @@ EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& datab
     throw std::invalid_argument("Select a Static Mesh or Composition to place.");
 }
 
-bool assign_entity_mesh(LevelDocument& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
+bool assign_entity_mesh(EntityGraph& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
     auto&       component = find_entity(document, entity).components.static_mesh;
     auto const* record = database.find(mesh);
     if (!component || record == nullptr || record->kind() != assets::AssetKind::StaticMesh) {
@@ -304,7 +253,7 @@ bool assign_entity_mesh(LevelDocument& document, assets::AssetDatabase const& da
     return true;
 }
 
-bool assign_entity_environment_texture(LevelDocument& document, assets::AssetDatabase const& database, EntityId const entity,
+bool assign_entity_environment_texture(EntityGraph& document, assets::AssetDatabase const& database, EntityId const entity,
                                        assets::AssetId const texture) {
     auto&       component = find_entity(document, entity).components.environment;
     auto const* record = database.find(texture);
@@ -329,7 +278,7 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
     if (auto* active = authored_environment(document)) {
         *active = environment;
     } else if (environment != Environment{}) {
-        SceneObject entity;
+        EntityRecord entity;
         entity.name = "Environment";
         entity.id = allocate_entity_id(document);
         entity.components.environment = environment;
@@ -338,7 +287,16 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
     }
 }
 
-bool asset_edit_requires_level(AssetEdit const& edit) {
+void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId id, EntityGraph graph) {
+    auto const* record = database.find(id);
+    if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
+        throw std::invalid_argument("Select a Composition.");
+    }
+    static_cast<void>(extract_render_world(graph, database));
+    database.replace(id, assets::CompositionAsset{.graph = std::move(graph)});
+}
+
+bool asset_edit_requires_graph(AssetEdit const& edit) {
     using enum AssetOperation;
     switch (edit.operation) {
         case Create:
@@ -352,7 +310,7 @@ bool asset_edit_requires_level(AssetEdit const& edit) {
     }
 }
 
-AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase& database, AssetEdit const& edit) {
+AssetEditResult apply_asset_edit(EntityGraph& document, assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
     switch (edit.operation) {
         case Create:
@@ -361,11 +319,7 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             }
             break;
         case UpdateComposition: {
-            auto const* record = database.find(edit.asset);
-            if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
-                throw std::invalid_argument("Select a Composition.");
-            }
-            database.replace(edit.asset, capture_composition(document, edit.entity));
+            replace_composition_graph(database, edit.asset, capture_subgraph(document, edit.entity));
             return {.selected = edit.asset};
         }
         case CreateSlotInstance:
@@ -394,8 +348,8 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             return {.selected = material, .affects_world = true, .level_changed = true};
         }
         case Delete:
-            if (std::ranges::contains(scene_asset_references(document), edit.asset)) {
-                throw std::invalid_argument("Remove the asset's level references before deleting it.");
+            if (std::ranges::contains(graph_asset_references(document), edit.asset)) {
+                throw std::invalid_argument("Remove the asset's entity references before deleting it.");
             }
             break;
         default:
@@ -406,8 +360,8 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
 
 AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
-    if (asset_edit_requires_level(edit)) {
-        throw std::invalid_argument("This asset edit requires a Level.");
+    if (asset_edit_requires_graph(edit)) {
+        throw std::invalid_argument("This asset edit requires an entity graph.");
     }
     auto const* record = database.find(edit.asset);
     if (record == nullptr && edit.operation != Create) {
@@ -445,12 +399,11 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             if (!composition) {
                 throw std::invalid_argument("Select a Composition.");
             }
-            auto graph = decode_native_graph(composition->graph);
+            auto graph = composition->graph;
             if (!apply_property_edit(graph, {.entity = edit.entity, .property = edit.property, .value = edit.value})) {
                 return {.selected = edit.asset, .changed = false};
             }
-            database.replace(edit.asset,
-                             assets::CompositionAsset{.graph = encode_native_graph(graph), .references = scene_asset_references(graph)});
+            replace_composition_graph(database, edit.asset, std::move(graph));
             break;
         }
         case SetMaterialParent: {
@@ -586,7 +539,7 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
         case UpdateComposition:
         case CreateSlotInstance:
         case AssignMaterial:
-            throw std::invalid_argument("This asset edit requires a Level.");
+            throw std::invalid_argument("This asset edit requires an entity graph.");
     }
     return result;
 }

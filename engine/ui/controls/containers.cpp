@@ -1,0 +1,75 @@
+#include "engine/ui/controls/containers.h"
+
+#include <algorithm>
+#include <utility>
+
+namespace tajs::ui {
+TabStripLayout layout_tab_strip(std::size_t count, std::optional<std::size_t> selected, float available, float minimum_tab,
+                                float maximum_tab, float overflow_width) {
+    auto const fit = std::max<std::size_t>(1, static_cast<std::size_t>(std::max(0.0F, available) / minimum_tab));
+    bool const overflow = count > fit;
+    auto const tab_space = std::max(0.0F, available - (overflow ? overflow_width : 0.0F));
+    auto const shown = overflow ? std::max<std::size_t>(1, static_cast<std::size_t>(tab_space / minimum_tab)) : count;
+    auto const first = overflow && selected ? std::min(*selected, count - shown) : 0;
+    auto const width = std::min(maximum_tab, tab_space / static_cast<float>(std::max<std::size_t>(1, shown)));
+    return {.visible = {.begin = first, .end = first + shown}, .width = width, .overflow = overflow};
+}
+
+void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint) {
+    auto const disable = [](auto&& visit, Widget& item) -> void {
+        item.enabled = false;
+        item.focusable = false;
+        item.actions.clear();
+        item.on_action = {};
+        item.on_input = {};
+        for (auto const& child : item.children) {
+            visit(visit, *child);
+        }
+    };
+    for (auto const& child : root.children) {
+        disable(disable, *child);
+    }
+    Widget backdrop;
+    backdrop.id = std::move(id);
+    backdrop.block_input = true;
+    backdrop.placement = viewport;
+    backdrop.on_paint = [tint](Widget const& self, DrawList& out) { out.rectangle(self.bounds, tint, 9.0F); };
+    backdrop.on_input = [](Widget&, InputEvent const&) { return InputReply::Handled; };
+    root.add(std::move(backdrop));
+}
+
+void bind_disclosure(Widget& widget, std::function<void(bool)> expand) {
+    widget.actions.push_back(Action::Expand);
+    widget.actions.push_back(Action::Collapse);
+    widget.on_action = [normal = std::move(widget.on_action), expand = std::move(expand)](Widget& self, Action action,
+                                                                                          std::wstring_view value) {
+        if (action == Action::Expand || action == Action::Collapse) {
+            expand(action == Action::Expand);
+            return true;
+        }
+        return normal && normal(self, action, value);
+    };
+}
+
+void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::function<void()> begin, std::function<void(Point)> move,
+                        std::function<void(bool cancel)> finish) {
+    widget.on_input = [&origin, begin = std::move(begin), move = std::move(move), finish = std::move(finish)](Widget&           self,
+                                                                                                              InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+            origin = event.position;
+            begin();
+            return InputReply::Capture;
+        }
+        if (origin && self.captured && event.type == InputType::PointerMove) {
+            move({.x = event.position.x - origin->x, .y = event.position.y - origin->y});
+            return InputReply::Handled;
+        }
+        if (origin && (event.type == InputType::PointerUp || event.type == InputType::PointerCancel)) {
+            origin.reset();
+            finish(event.type == InputType::PointerCancel);
+            return InputReply::Release;
+        }
+        return InputReply::Ignored;
+    };
+}
+} // namespace tajs::ui

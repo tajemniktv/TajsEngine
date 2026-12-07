@@ -19,9 +19,9 @@ struct ScenePublication {
 
 class RenderScene {
 public:
-    RenderScene(graphics::Device& graphics, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
+    RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                 unsigned material_capacity);
-    ScenePublication publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows, RenderScene const* shared_resources);
+    ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
     void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
@@ -33,40 +33,29 @@ public:
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
-    [[nodiscard]] bool has_environment() const { return environment_texture_.resource != nullptr; }
+    [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }
 
-    [[nodiscard]] graphics::SampledTexture const* sampled_image(assets::ImageAsset const& image) const {
-        return material_textures_.sampled_image(image);
-    }
-
 private:
-    graphics::Device&                      graphics_;
-    graphics::DescriptorHeap const&        srvs_;
-    MaterialTextures                       material_textures_;
-    FrustumCulling                         culling_;
-    graphics::SampledTexture               environment_texture_;
-    scene::EvaluatedEnvironment            environment_;
-    scene::Bounds                          world_bounds_{};
-    std::vector<AnalyticLight>             lights_;
-    RayScene                               rays_;
-    Microsoft::WRL::ComPtr<ID3D12Resource> light_buffer_, local_shadow_matrices_;
+    RenderResources&                         resources_;
+    graphics::Device&                        graphics_;
+    graphics::DescriptorHeap const&          srvs_;
+    MaterialTextures                         material_textures_;
+    FrustumCulling                           culling_;
+    std::shared_ptr<RenderEnvironment const> environment_texture_;
+    scene::EvaluatedEnvironment              environment_;
+    scene::Bounds                            world_bounds_{};
+    std::vector<AnalyticLight>               lights_;
+    RayScene                                 rays_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, local_shadow_matrices_;
 
-    struct ResidentMesh {
-        std::shared_ptr<RayBlas const>         blas;
-        Microsoft::WRL::ComPtr<ID3D12Resource> vertices, indices;
-        D3D12_VERTEX_BUFFER_VIEW               vertex_view{};
-        D3D12_INDEX_BUFFER_VIEW                index_view{};
-    };
-
-    static ResidentMesh resident_mesh(Microsoft::WRL::ComPtr<ID3D12Resource> vertices, Microsoft::WRL::ComPtr<ID3D12Resource> indices);
     void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling) const;
-    std::unordered_map<assets::MeshAsset const*, ResidentMesh> meshes_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>                     instance_buffer_;
-    std::vector<SceneInstance>                                 instances_;
-    std::vector<InstanceData>                                  instance_data_;
-    std::vector<CullingBatch>                                  batches_;
-    std::vector<CullingBatch>                                  shadow_batches_;
+    std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
+    std::vector<SceneInstance>                                                instances_;
+    std::vector<InstanceData>                                                 instance_data_;
+    std::vector<CullingBatch>                                                 batches_;
+    std::vector<CullingBatch>                                                 shadow_batches_;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;

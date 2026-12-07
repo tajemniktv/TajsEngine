@@ -3,9 +3,9 @@
 #include "editor/scene_tools.h"
 #include "engine/platform/image.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/material_edit.h"
-#include "engine/scene/material_properties.h"
-#include "engine/scene/units.h"
+#include "engine/assets/material_edit.h"
+#include "engine/assets/material_properties.h"
+#include "engine/core/units.h"
 
 #include <algorithm>
 #include <array>
@@ -645,7 +645,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
               extent);
 }
 
-void Workspace::State::build_add_component(Item& parent, Box area, scene::SceneObject const& selected_object) {
+void Workspace::State::build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object) {
     auto&       card = region(parent, "details.components", Role::Group, area, L"Add component", header);
     auto const  entity = selected_object.id;
     auto const& components = selected_object.components;
@@ -694,15 +694,15 @@ void Workspace::State::build_add_component(Item& parent, Box area, scene::SceneO
                  Icon::Plus, false, true, true);
 }
 
-void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObject const& selected_object) {
+float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object) {
     auto const& component = *selected_object.components.static_mesh;
     auto const* record = native_assets.find(component.mesh);
     if (!record) {
-        return;
+        return 0.0F;
     }
     auto const* mesh = record->get<assets::StaticMeshAsset>();
     if (!mesh) {
-        return;
+        return 0.0F;
     }
     auto const mesh_id = component.mesh;
     auto const entity = selected_object.id;
@@ -774,6 +774,25 @@ void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObje
                      Icon::Check, current, false, true);
         y += 28.0F;
     }
+    slots.placement.height = y + 5.0F;
+    return slots.placement.height;
+}
+
+void Workspace::set_live_asset_preview(LiveAssetPreview preview) {
+    if (state_->live_asset_preview != preview) {
+        state_->live_asset_preview = std::move(preview);
+        state_->request();
+    }
+}
+
+void Workspace::set_asset_document_input(std::function<bool(ui::InputEvent const&)> input) {
+    state_->asset_document_input = std::move(input);
+}
+
+ui::Rect Workspace::asset_document_preview_rect() {
+    state_->arrange_workspace();
+    auto const* item = state_->tree.find("asset_document.preview");
+    return item ? item->bounds : ui::Rect{};
 }
 
 void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const& tab) {
@@ -807,33 +826,110 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                      document, "asset_document.redo", {.x = 115.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Redo",
                      [this] { send({.action = Action::Redo}); }, can_redo),
                  Icon::Redo, false, true, true);
-    auto const body_top = 37.F;
-    auto const status_height = detached_document && !status.empty() ? 25.F : 0.F;
-    auto const body_height = b.height - body_top - 7.F - status_height;
-    auto const preview_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
-    if (preview_width > 0.F) {
-        auto       item = node("asset_document.preview", Role::Image,
-                               {.x = 7.F, .y = body_top, .width = preview_width - 14.F, .height = body_height}, L"Asset preview");
-        auto const status = asset_preview(asset);
-        item.value = preview_value(status);
-        if (!status.diagnostic.empty()) {
-            tooltips[item.id] = item.value;
+    auto const  body_top = 37.F;
+    auto const  status_height = detached_document && !status.empty() ? 25.F : 0.F;
+    auto const  body_height = b.height - body_top - 7.F - status_height;
+    bool const  composition = record->kind() == AssetKind::Composition;
+    float const side_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
+    float const top_height = side_width == 0.F ? std::max(0.F, body_height * .46F) : 0.F;
+    Box         preview{.x = 7.F,
+                        .y = body_top,
+                        .width = (side_width > 0.F ? side_width : b.width) - 14.F,
+                        .height = side_width > 0.F ? body_height : top_height};
+    if (composition && detached_document) {
+        constexpr float gap = 7.F;
+        if (b.width >= 680.F) {
+            float const outliner_width = std::clamp(b.width * .21F, 184.F, 240.F);
+            float const details_width = std::clamp(b.width * .30F, 252.F, 340.F);
+            build_outliner(document, {gap, body_top, outliner_width, body_height});
+            build_details(document, {b.width - details_width - gap, body_top, details_width, body_height});
+            preview = {outliner_width + 2.F * gap, body_top, b.width - outliner_width - details_width - 4.F * gap, body_height};
+        } else {
+            float const preview_height = std::max(0.F, body_height * .42F);
+            float const panels_top = body_top + preview_height + gap;
+            float const outliner_width = (b.width - 3.F * gap) * .43F;
+            build_outliner(document, {gap, panels_top, outliner_width, body_height - preview_height - gap});
+            build_details(document, {outliner_width + 2.F * gap, panels_top, b.width - outliner_width - 3.F * gap,
+                                     body_height - preview_height - gap});
+            preview.height = preview_height;
         }
-        item.on_paint = [this, asset, kind = record->kind()](Item const& self, DrawList& out) {
-            auto const bounds = self.bounds;
-            surface(out, bounds, canvas, true);
-            auto const icon = material_kind(kind) ? Icon::Material : kind == AssetKind::Texture2D ? Icon::Image : Icon::Box;
-            paint_asset_preview(out, {.x = bounds.x + 4.F, .y = bounds.y + 4.F, .width = bounds.width - 8.F, .height = bounds.height - 8.F},
-                                asset, icon, 34.F);
-        };
-        document.add(std::move(item));
+    } else if (composition) {
+        preview.width = b.width - 14.F;
+        preview.height = body_height;
     }
+    if (right_controls > 221.F) {
+        style_button(button(document, "asset_document.frame", {.x = 149.F, .y = 5.F, .width = 67.F, .height = 26.F}, L"Frame",
+                            [this] {
+                                if (asset_document_input && asset_document_input({.type = ui::InputType::KeyDown, .key = 'F'})) {
+                                    request();
+                                }
+                            }),
+                     Icon::None);
+    }
+    auto item = node("asset_document.preview", Role::Image, preview, L"Asset preview");
+    item.value = preview_value(live_asset_preview.status);
+    item.clip_children = true;
+    if (!live_asset_preview.status.diagnostic.empty()) {
+        tooltips[item.id] = item.value;
+    }
+    item.on_paint = [this, kind = record->kind()](Item const& self, DrawList& out) {
+        auto const bounds = self.bounds;
+        surface(out, bounds, canvas, true);
+        auto const& preview = live_asset_preview;
+        if (preview.status.state != AssetPreviewState::Ready || preview.image_extent.width <= 0.F || preview.image_extent.height <= 0.F) {
+            auto const icon = material_kind(kind) ? Icon::Material : kind == AssetKind::Texture2D ? Icon::Image : Icon::Box;
+            draw_icon(out, bounds, icon, muted, 34.F);
+            return;
+        }
+        auto const scale = std::min(bounds.width / preview.image_extent.width, bounds.height / preview.image_extent.height) * preview.zoom;
+        auto const w = preview.image_extent.width * scale;
+        auto const h = preview.image_extent.height * scale;
+        out.push_clip(bounds);
+        out.image({.x = bounds.x + (bounds.width - w) * .5F + preview.pan.x,
+                   .y = bounds.y + (bounds.height - h) * .5F + preview.pan.y,
+                   .width = w,
+                   .height = h},
+                  Workspace::asset_document_texture);
+        out.pop_clip();
+    };
+    item.on_input = [this](Item&, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
+            asset_preview_drag = event.position;
+            return InputReply::Capture;
+        }
+        if (event.type == InputType::PointerUp || event.type == InputType::PointerCancel) {
+            return std::exchange(asset_preview_drag, {}).has_value() ? InputReply::Release : InputReply::Ignored;
+        }
+        if (!asset_document_input) {
+            return InputReply::Ignored;
+        }
+        if (event.type == InputType::Wheel) {
+            if (asset_document_input(event)) {
+                request();
+                return InputReply::Handled;
+            }
+        } else if (event.type == InputType::PointerMove && asset_preview_drag) {
+            auto delta = event;
+            delta.position = {event.position.x - asset_preview_drag->x, event.position.y - asset_preview_drag->y};
+            asset_preview_drag = event.position;
+            if (asset_document_input(delta)) {
+                request();
+                return InputReply::Handled;
+            }
+        }
+        return InputReply::Ignored;
+    };
+    document.add(std::move(item));
     if (status_height > 0.F) {
         label(document, "asset_document.status",
               {.x = 8.F, .y = b.height - status_height, .width = b.width - 16.F, .height = status_height}, status, muted);
     }
-    build_asset_inspector(
-        document, {.x = preview_width + 6.F, .y = body_top, .width = b.width - preview_width - 12.F, .height = body_height}, asset, true);
+    if (!composition) {
+        build_asset_inspector(
+            document,
+            {.x = side_width + 6.F, .y = body_top + top_height, .width = b.width - side_width - 12.F, .height = body_height - top_height},
+            asset, true);
+    }
 }
 
 void Workspace::State::build_asset_inspector(Item& root, Box b) { build_asset_inspector(root, b, active_asset, false); }
@@ -897,7 +993,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
     auto const*     tab = document ? active_tab() : nullptr;
     auto const      document_view = tab ? tab->asset_state : nullptr;
     auto&           view = document_view ? *document_view : cache.contextual;
-    using MaterialProperty = scene::MaterialProperty;
+    using MaterialProperty = assets::MaterialProperty;
     constexpr auto       first_binding = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
     constexpr std::array binding_properties{MaterialProperty::BaseColor,
                                             MaterialProperty::Metallic,
@@ -915,60 +1011,29 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                                             MaterialProperty::Thickness,
                                             MaterialProperty::DiffuseTransmission,
                                             MaterialProperty::DiffuseTransmissionColor};
-    static_assert(binding_properties.size() == scene::material_texture_count);
+    static_assert(binding_properties.size() == assets::material_texture_count);
     auto const section_for = [](unsigned const index) {
-        if (index <= static_cast<unsigned>(scene::MaterialProperty::DoubleSided) ||
-            index == static_cast<unsigned>(scene::MaterialProperty::Unlit)) {
+        if (index <= static_cast<unsigned>(assets::MaterialProperty::DoubleSided) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::Unlit)) {
             return 0U;
         }
         return 1U;
     };
     auto const            dependencies = record->dependencies();
     bool const            can_act = placeable_kind(kind) || environment_asset;
-    float                 extent = 71.0F + row * (2.f + (!record->source.empty() ? 1.f : 0.f) + (can_act ? 1.f : 0.f));
     std::vector<unsigned> material_order;
-    if (mesh) {
-        extent += row * (4.f + (mesh->collision == assets::SharedCollision::Bounds ? 1.f : 0.f) + static_cast<float>(mesh->slots.size()));
-    }
     if (material) {
-        extent += row * (3.f + (instance ? 1.f : 0.f));
         for (unsigned i = 0U; i < first_binding; ++i) {
             material_order.push_back(i);
-            if (view.sections[section_for(i)]) {
-                extent += row;
-            }
             for (unsigned binding = 0U; binding < binding_properties.size(); ++binding) {
                 if (binding_properties[binding] == static_cast<MaterialProperty>(i)) {
                     material_order.push_back(first_binding + binding);
-                    if (view.sections[section_for(i)]) {
-                        extent += 39.0F;
-                    }
                 }
             }
         }
     }
-    if (image) {
-        extent += row * 5;
-    }
-    if (environment_asset || composition) {
-        extent += row;
-    }
-    if (document && composition) {
-        auto const& payload = record->payload_data();
-        if (!cache.composition_graph || cache.composition_source.lock() != payload) {
-            cache.composition_graph = scene::decode_native_graph(composition->graph);
-            cache.composition_source = payload;
-        }
-        if (!cache.composition_graph->objects.empty()) {
-            extent += row * 5.F;
-        }
-    }
-    if (!dependencies.empty()) {
-        extent += row * static_cast<float>(dependencies.size() + 1ULL);
-    }
-
-    auto&       list = scroll(dock, "asset_inspector.properties", area, L"Asset properties", view.y, extent);
-    float       y = -view.y;
+    auto&       list = dock.add(node("asset_inspector.properties", Role::Panel, area, L"Asset properties"));
+    float       y = 0.0F;
     float const w = area.width - 7;
     auto&       card =
         region(list, "asset_inspector.identity", Role::Group, {.x = 0.0F, .y = y, .width = w, .height = 64.0F}, record_name, header);
@@ -1130,14 +1195,14 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                 if (section_for(owner) != group) {
                     continue;
                 }
-                auto const  property_id = static_cast<scene::MaterialProperty>(i);
-                auto const& metadata = scene::material_properties[i];
+                auto const  property_id = static_cast<assets::MaterialProperty>(i);
+                auto const& metadata = assets::material_properties[i];
                 auto const  property = std::string(metadata.name);
                 auto const  widget_id = "asset_inspector.material." + property;
                 bool const  inherited = instance && !instance->overridden.test(i);
                 auto const  value_color = inherited ? muted : instance ? accent : text;
                 auto const  title =
-                    std::wstring(metadata.label) + (metadata.unit == scene::MaterialPropertyUnit::Luminance ? L" (cd/m\u00b2)" : L"");
+                    std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance ? L" (cd/m\u00b2)" : L"");
                 if (is_binding) {
                     auto const binding = authored.textures.at(i - first_binding);
                     auto const apply = [this, id, property](assets::AssetTextureBinding value) {
@@ -1220,7 +1285,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                 auto const change = [this, id, property](std::optional<std::wstring> value) {
                     send_asset({.action = AssetAction::SetMaterialParameter, .asset = id, .property = property, .value = std::move(value)});
                 };
-                auto const  value = scene::material_property_value(authored.surface, property_id);
+                auto const  value = assets::material_property_value(authored.surface, property_id);
                 float const reset_width = instance && !inherited ? 27.F : 0.f;
                 float const label_width = w * .49F - 6.0F;
                 Box const   row_field{.x = w * .49F, .y = y, .width = w * .51F - reset_width, .height = 25.0F};
@@ -1249,7 +1314,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                     };
                 } else if (auto const* numeric = std::get_if<float>(&value)) {
                     label(list, widget_id + ".title", {.x = 4.0F, .y = y, .width = label_width, .height = 25.0F}, title, value_color);
-                    auto const value_text = metadata.unit == scene::MaterialPropertyUnit::Meters
+                    auto const value_text = metadata.unit == assets::MaterialPropertyUnit::Meters
                                                 ? scene::format_distance_meters(*numeric, meters)
                                                 : number(*numeric);
                     edit_field(list, widget_id, row_field, title, value_text, [change](std::wstring result) { change(std::move(result)); });
@@ -1371,60 +1436,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
         readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
     }
     if (composition) {
-        readout("asset_inspector.composition_refs", L"Asset references", std::to_wstring(composition->references.size()));
-        if (document_view && cache.composition_graph && !cache.composition_graph->objects.empty()) {
-            auto const& objects = cache.composition_graph->objects;
-            auto        selected_entity = std::ranges::find(objects, view.composition_entity, &scene::SceneObject::id);
-            if (selected_entity == objects.end()) {
-                selected_entity = objects.begin();
-                view.composition_entity = selected_entity->id;
-            }
-            constexpr std::string_view selector = "asset_inspector.composition_entity";
-            style_button(button(list, std::string(selector), {.x = 0.F, .y = y, .width = w, .height = row - 2.F},
-                                L"Entity  " + wide(selected_entity->name),
-                                [this, id, selector, document_view] {
-                                    auto const* anchor = tree.find(selector);
-                                    if (!anchor) {
-                                        return;
-                                    }
-                                    auto const&           graph = *asset_views.at(id).composition_graph;
-                                    std::vector<MenuItem> entities;
-                                    for (auto const& entity : graph.objects) {
-                                        auto const parent = std::ranges::find(graph.objects, entity.parent, &scene::SceneObject::id);
-                                        auto       title = parent == graph.objects.end() ? wide(entity.name)
-                                                                                         : wide(parent->name) + L" / " + wide(entity.name);
-                                        entities.push_back({.id = key("asset_inspector.composition_entity", entity.id),
-                                                            .label = std::move(title),
-                                                            .choose = [this, document_view, entity = entity.id] {
-                                                                document_view->composition_entity = entity;
-                                                                request();
-                                                            }});
-                                    }
-                                    open_menu("menu.composition_entities", anchor->bounds, std::move(entities), true);
-                                }),
-                         Icon::Hierarchy, false, false, true, true);
-            y += row;
-            auto const field = [&](std::string property, std::wstring title, std::wstring value) {
-                auto const widget_id = "asset_inspector.composition." + property;
-                label(list, widget_id + ".title", {.x = 5.F, .y = y, .width = w * .43F - 8.F, .height = row - 2.F}, title);
-                edit_field(list, widget_id, {.x = w * .43F, .y = y, .width = w * .57F, .height = row - 2.F}, std::move(title),
-                           std::move(value), [this, id, entity = selected_entity->id, property = std::move(property)](std::wstring text) {
-                               send_asset({.action = AssetAction::SetCompositionProperty,
-                                           .asset = id,
-                                           .property = property,
-                                           .value = std::move(text),
-                                           .entity = entity});
-                           });
-                y += row;
-            };
-            field("name", L"Name", wide(selected_entity->name));
-            auto const& position = selected_entity->position;
-            auto const  values = std::array{position.x, position.y, position.z};
-            for (unsigned i = 0; i < values.size(); ++i) {
-                field(std::string(scene::local_position_properties[i]), std::wstring(L"Position ") + L"XYZ"[i],
-                      scene::format_distance_meters(values[i], meters));
-            }
-        }
+        readout("asset_inspector.composition_refs", L"Asset references", std::to_wstring(dependencies.size()));
     }
     if (!dependencies.empty()) {
         label(list, "asset_inspector.dependencies", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Dependencies", text, true);
@@ -1437,6 +1449,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
             y += row;
         }
     }
-    scrollbar(dock, "asset_inspector.scroll", {.x = b.width - 11.0F, .y = area.y, .width = 9.0F, .height = area.height}, view.y, extent);
+    controls.layout_scroll_content(list, view.y, y);
+    scrollbar(dock, "asset_inspector.scroll", {.x = b.width - 11.0F, .y = area.y, .width = 9.0F, .height = area.height}, view.y, y);
 }
 } // namespace tajs::editor

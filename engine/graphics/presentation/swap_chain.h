@@ -7,6 +7,7 @@
 #include <wrl/client.h>
 
 #include <array>
+#include <cstdint>
 #include <memory>
 
 namespace tajs::graphics {
@@ -16,7 +17,6 @@ public:
     SwapChain(SwapChain const&) = delete;
     SwapChain& operator=(SwapChain const&) = delete;
 
-    void resize(unsigned width, unsigned height);
     HANDLE frame_ready_event() const { return frame_ready_event_.get(); }
     HRESULT present(bool vsync) const;
     ID3D12Resource& back_buffer() const;
@@ -25,6 +25,10 @@ public:
     SIZE size() const { return {.cx = static_cast<LONG>(width_), .cy = static_cast<LONG>(height_)}; }
 
 private:
+    friend class Device;
+    void resize(unsigned width, unsigned height);
+    std::uint64_t last_submission_ = 0;
+
     struct CloseEvent {
         void operator()(HANDLE event) const noexcept { CloseHandle(event); }
     };

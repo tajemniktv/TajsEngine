@@ -59,7 +59,7 @@ void check_probe_grid_validation(graphics::Device& device) {
             "Rejected updates must leave the cached probe grid usable.");
 }
 
-void check_probe_grid_fallback(renderer::Renderer& viewer, const scene::EvaluatedWorld& world, const scene::RenderSettings& settings) {
+void check_probe_grid_fallback(renderer::Renderer& viewer, const scene::RenderWorldSnapshot& world, const scene::RenderSettings& settings) {
     using namespace renderer;
     auto frame = frame_options(settings);
     frame.diffuse_probes = true;
@@ -149,7 +149,7 @@ void check_nonblocking_submissions(graphics::Device& device) {
     require(status == std::future_status::ready, "All free ring slots should submit while the GPU is gated.");
 }
 
-void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld document, const scene::RenderSettings& settings) {
+void check_submission_ring(renderer::Renderer& viewer, scene::RenderWorldSnapshot document, const scene::RenderSettings& settings) {
     constexpr unsigned width = 64;
     constexpr unsigned height = 48;
     auto               frame = renderer::frame_options(settings);
@@ -157,9 +157,9 @@ void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld doc
     frame.reference_bounces = 2;
     frame.reference_samples = graphics::CommandQueue::slot_count + 2;
     const auto capture = [&] { return viewer.capture_linear(renderer::Output::PathReference); };
-    const auto sequence = [&](renderer::FrameDestination destination) {
+    const auto sequence = [&](renderer::FrameExecution execution) {
         for (unsigned index = 0; index < frame.reference_samples; ++index) {
-            viewer.draw(document.camera, frame, destination);
+            viewer.draw(document.camera, frame, execution);
         }
         require(viewer.path_samples() == frame.reference_samples, "Each submitted reference frame must add one sample.");
         return capture();
@@ -167,28 +167,29 @@ void check_submission_ring(renderer::Renderer& viewer, scene::EvaluatedWorld doc
 
     test::publish(viewer, document, true);
     viewer.resize(width, height);
-    const auto serial = sequence(renderer::FrameDestination::Offscreen);
+    const auto serial = sequence(renderer::FrameExecution::Wait);
     viewer.resize(width + 1, height);
     viewer.resize(width, height);
-    const auto queued = sequence(renderer::FrameDestination::Window);
+    const auto queued = sequence(renderer::FrameExecution::Queued);
     require(queued.pixels == serial.pixels, "In-flight draws must preserve constants and reference history across slot reuse.");
 
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
     for (auto& light : document.local_lights) {
         light.properties.intensity = 0;
     }
     test::publish(viewer, document, true);
     require(viewer.path_samples() == 0, "Publishing over in-flight frames should reset reference accumulation.");
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
     viewer.resize(width / 2, height / 2);
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
     const auto republished = capture();
     require(republished.width == width / 2 && republished.height == height / 2 && viewer.path_samples() == 1 &&
                 linear_sum(republished) < linear_sum(queued) / 4,
             "Scene publication and resize must safely retire queued work and capture the new frame.");
 }
 
-void check_placement_shadows(renderer::Renderer& viewer, const scene::EvaluatedWorld& document, const scene::RenderSettings& settings) {
+void check_placement_shadows(renderer::Renderer& viewer, const scene::RenderWorldSnapshot& document,
+                             const scene::RenderSettings& settings) {
     const auto& casting = document;
     auto        noncasting = casting;
     for (auto& section : noncasting.sections) {
@@ -253,11 +254,11 @@ void check_placement_shadows(renderer::Renderer& viewer, const scene::EvaluatedW
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
     const auto  level = scene::open_level(test::lab_level("Cornell.tlevel"));
-    const auto  doc = scene::evaluate_world(level.document, level.assets);
+    const auto  doc = scene::extract_render_world(level.document, level.assets);
     const auto& settings = level.render_settings;
     require(doc.local_lights.size() == 2 && doc.sun.illuminance == 0, "Cornell fixture must exercise both local light kinds.");
 
-    graphics::Device device(nullptr, warp, validate);
+    graphics::Device device(warp, validate);
     check_probe_grid_validation(device);
     check_local_shadow_budget(device);
     check_nonblocking_submissions(device);
@@ -265,7 +266,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     renderer.resize(160, 120);
     auto frame = renderer::frame_options(settings);
     frame.ambient_occlusion = false;
-    const auto capture = [&](const scene::EvaluatedWorld& scene, renderer::Technique technique) {
+    const auto capture = [&](const scene::RenderWorldSnapshot& scene, renderer::Technique technique) {
         frame.technique = technique;
         test::publish(renderer, scene, technique == renderer::Technique::RayTraced);
         renderer.draw(scene.camera, frame);

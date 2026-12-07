@@ -23,7 +23,7 @@ void check(HRESULT const result, char const* operation) {
     }
 }
 
-Device::Device(HWND window, bool const warp, bool const validation) {
+Device::Device(bool const warp, bool const validation) {
     bool debug_layer = false;
     bool request_debug_layer = validation;
 #ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
@@ -65,11 +65,8 @@ Device::Device(HWND window, bool const warp, bool const validation) {
     }
 
     static_cast<void>(commands_.emplace(*device_.Get()));
-    if (window != nullptr) {
-        static_cast<void>(swap_chain_.emplace(native(), *factory_.Get(), commands_->native(), window, color_format));
-    }
-    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | {} | debug layer {} | GPU validation {}", warp ? "WARP" : "Hardware",
-                     window != nullptr ? "windowed" : "offscreen", debug_layer ? "on" : "off", validation ? "on" : "off");
+    core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | debug layer {} | GPU validation {}", warp ? "WARP" : "Hardware",
+                     debug_layer ? "on" : "off", validation ? "on" : "off");
     DXGI_ADAPTER_DESC description{};
     if (adapter_ != nullptr && SUCCEEDED(adapter_->GetDesc(&description))) {
         constexpr unsigned mib = 1024U * 1024U;
@@ -111,11 +108,11 @@ ID3D12GraphicsCommandList* Device::try_begin_frame() try { return commands_->try
     throw;
 }
 
-void Device::submit(bool const present_frame, bool const wait) { submit_to(present_frame && swap_chain_ ? &*swap_chain_ : nullptr, wait); }
+void Device::submit(bool const wait) { submit_to(nullptr, false, wait); }
 
-void Device::submit(SwapChain& surface, bool const wait) { submit_to(&surface, wait); }
+void Device::submit(SwapChain& surface, bool const vsync, bool const wait) { submit_to(&surface, vsync, wait); }
 
-void Device::submit_to(SwapChain const* surface, bool const wait) {
+void Device::submit_to(SwapChain* surface, bool const vsync, bool const wait) {
     if (back_buffer_recording_) {
         throw std::logic_error("End back-buffer composition before submitting graphics commands.");
     }
@@ -125,8 +122,11 @@ void Device::submit_to(SwapChain const* surface, bool const wait) {
         check_device_removed(native(), "Submit graphics commands");
         throw;
     }
-    HRESULT const present_result = surface ? surface->present(vsync_) : S_OK;
+    HRESULT const present_result = surface ? surface->present(vsync) : S_OK;
     commands_->retire(wait);
+    if (surface) {
+        surface->last_submission_ = commands_->last_submission();
+    }
     if (FAILED(present_result)) {
         check_device_removed(native(), "Present window frame");
         check(present_result, "Present window frame");
@@ -168,43 +168,22 @@ void Device::validate(bool const clear) {
     }
 }
 
-void Device::resize_swap_chain(unsigned const width, unsigned const height) try {
-    if (swap_chain_ && swap_chain_->needs_resize(width, height)) {
-        if (!commands_->all_complete()) {
-            wait_idle();
-        }
-        swap_chain_->resize(width, height);
-    }
-} catch (...) {
-    check_device_removed(native(), "Resize swap chain");
-    throw;
-}
-
-bool Device::try_resize_swap_chain(unsigned const width, unsigned const height) try {
-    if (!swap_chain_.has_value() || !swap_chain_->needs_resize(width, height)) {
+bool Device::try_resize_surface(SwapChain& surface, unsigned const width, unsigned const height) try {
+    if (!surface.needs_resize(width, height)) {
         return true;
     }
-    if (!commands_->all_complete()) {
+    if (!submission_complete(surface.last_submission_)) {
         return false;
     }
-    swap_chain_->resize(width, height);
+    surface.resize(width, height);
     return true;
 } catch (...) {
     check_device_removed(native(), "Resize swap chain");
     throw;
 }
 
-HANDLE Device::frame_ready_event() const { return swap_chain_ ? swap_chain_->frame_ready_event() : nullptr; }
-
 std::unique_ptr<SwapChain> Device::create_presentation_surface(HWND window) {
     return std::make_unique<SwapChain>(native(), *factory_.Get(), commands_->native(), window, color_format);
-}
-
-D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer() {
-    if (!swap_chain_) {
-        throw std::logic_error("A window back buffer is unavailable for composition.");
-    }
-    return begin_back_buffer(*swap_chain_);
 }
 
 D3D12_CPU_DESCRIPTOR_HANDLE Device::begin_back_buffer(SwapChain& surface) {
@@ -222,25 +201,6 @@ void Device::end_back_buffer() {
     }
     transition(recording_list(), back_buffer_recording_->back_buffer(), D3D12_RESOURCE_STATE_RENDER_TARGET, D3D12_RESOURCE_STATE_PRESENT);
     back_buffer_recording_ = nullptr;
-}
-
-void Device::copy_to_back_buffer(ID3D12Resource& image) {
-    if (!swap_chain_.has_value()) {
-        return;
-    }
-    if (back_buffer_recording_) {
-        throw std::logic_error("Finish back-buffer composition before copying to the window.");
-    }
-    auto&      list = recording_list();
-    auto&      back_buffer = swap_chain_->back_buffer();
-    auto const source = image.GetDesc();
-    if (auto const destination = back_buffer.GetDesc();
-        source.Width != destination.Width || source.Height != destination.Height || source.Format != destination.Format) {
-        throw std::invalid_argument("Full-window copying requires a preview matching the swap chain dimensions and format.");
-    }
-    transition(list, back_buffer, D3D12_RESOURCE_STATE_PRESENT, D3D12_RESOURCE_STATE_COPY_DEST);
-    list.CopyResource(&back_buffer, &image);
-    transition(list, back_buffer, D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PRESENT);
 }
 
 ComPtr<ID3D12Resource> Device::upload(std::span<std::byte const> bytes) const {

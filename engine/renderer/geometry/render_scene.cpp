@@ -2,7 +2,6 @@
 #include "engine/core/log.h"
 
 #include "engine/graphics/d3d12/device.h"
-#include "engine/graphics/memory/hdr_texture.h"
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
@@ -160,11 +159,12 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
 }
 } // namespace
 
-RenderScene::RenderScene(Device& graphics, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
+RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                          unsigned material_capacity)
-    : graphics_(graphics), srvs_(srvs), material_textures_(graphics, srvs, material_texture_srv, material_capacity),
-      culling_(graphics, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(graphics, srvs) {
-    auto&                                     device = graphics.native();
+    : resources_(resources), graphics_(resources.device()), srvs_(srvs),
+      material_textures_(resources, srvs, material_texture_srv, material_capacity),
+      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(graphics_, srvs) {
+    auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,
         .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
@@ -180,21 +180,8 @@ void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_p
     culling_.record(list, view_projection, *instance_buffer_.Get());
 }
 
-RenderScene::ResidentMesh RenderScene::resident_mesh(ComPtr<ID3D12Resource> vertices, ComPtr<ID3D12Resource> indices) {
-    ResidentMesh mesh;
-    mesh.vertices = std::move(vertices);
-    mesh.indices = std::move(indices);
-    mesh.vertex_view = {.BufferLocation = mesh.vertices->GetGPUVirtualAddress(),
-                        .SizeInBytes = static_cast<UINT>(mesh.vertices->GetDesc().Width),
-                        .StrideInBytes = graphics::d3d_uint<sizeof(Vertex)>()};
-    mesh.index_view = {.BufferLocation = mesh.indices->GetGPUVirtualAddress(),
-                       .SizeInBytes = static_cast<UINT>(mesh.indices->GetDesc().Width),
-                       .Format = DXGI_FORMAT_R32_UINT};
-    return mesh;
-}
-
-ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_queries, ShadowSystem& shadows,
-                                      RenderScene const* shared_resources) {
+ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows) {
+    resources_.prune();
     auto& sections = world.sections;
     if (sections.size() > std::numeric_limits<UINT>::max() / sizeof(InstanceData)) {
         throw std::length_error("The scene exceeds the D3D12 instance view limit.");
@@ -208,27 +195,22 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     bool const environment_changed = environment_ != pending_environment;
     bool const environment_source_changed =
         environment_.texture != pending_environment.texture || environment_.encoded != pending_environment.encoded;
-    graphics::SampledTexture next_environment;
+    std::shared_ptr<RenderEnvironment const> next_environment;
     if (pending_environment.texture && pending_environment.encoded == nullptr) {
         throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
     }
     if (environment_source_changed && pending_environment.encoded) {
-        if (shared_resources != nullptr && shared_resources->environment_.encoded == pending_environment.encoded) {
-            next_environment = shared_resources->environment_texture_;
-        } else {
-            auto const image = platform::decode_radiance_hdr(*pending_environment.encoded);
-            next_environment = graphics::upload_hdr_texture(graphics_, image, L"Scene HDR environment");
-        }
+        next_environment = resources_.environment(pending_environment.encoded);
     }
-    auto                                      local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
-    auto&                                     local_shadows = shadows.local_maps();
-    auto const                                light_bytes = std::as_bytes(std::span(lights));
-    auto const                                current_light_bytes = std::as_bytes(std::span(lights_));
-    bool const                                lights_changed = !std::ranges::equal(light_bytes, current_light_bytes);
-    SceneUploadStats                          stats;
-    decltype(meshes_)                         new_meshes;
-    std::vector<assets::MeshAsset const*>     new_mesh_sources;
-    std::vector<graphics::StaticBufferUpload> mesh_requests;
+    auto                                                  local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
+    auto&                                                 local_shadows = shadows.local_maps();
+    auto const                                            light_bytes = std::as_bytes(std::span(lights));
+    auto const                                            current_light_bytes = std::as_bytes(std::span(lights_));
+    bool const                                            lights_changed = !std::ranges::equal(light_bytes, current_light_bytes);
+    SceneUploadStats                                      stats;
+    decltype(meshes_)                                     new_meshes;
+    std::vector<std::shared_ptr<assets::MeshAsset const>> new_mesh_sources;
+    std::vector<graphics::StaticBufferUpload>             mesh_requests;
     for (auto const& instance : sections) {
         auto const* source = instance.mesh.get();
         if (source == nullptr || source->vertices.empty() || source->indices.empty()) {
@@ -237,30 +219,23 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
         if (new_meshes.contains(source)) {
             continue;
         }
-        if (auto const existing = meshes_.find(source); existing != meshes_.end()) {
-            static_cast<void>(new_meshes.emplace(source, existing->second));
+        if (auto shared = resources_.find_mesh(*source)) {
+            static_cast<void>(new_meshes.emplace(source, std::move(shared)));
             continue;
-        }
-        if (shared_resources != nullptr) {
-            auto const shared = shared_resources->meshes_.find(source);
-            if (shared != shared_resources->meshes_.end()) {
-                static_cast<void>(new_meshes.emplace(source, shared->second));
-                continue;
-            }
         }
         if (source->indices.size() % 3U != 0U ||
             std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
             throw std::invalid_argument("An evaluated mesh section has invalid triangle indices.");
         }
         static_cast<void>(new_meshes.try_emplace(source));
-        new_mesh_sources.push_back(source);
+        new_mesh_sources.push_back(instance.mesh);
         auto const requests = mesh_uploads(source->vertices, source->indices);
         static_cast<void>(mesh_requests.insert(mesh_requests.end(), requests.begin(), requests.end()));
     }
     auto mesh_buffers = graphics::upload_static_buffers(graphics_, mesh_requests);
     for (std::size_t index = 0U; index < new_mesh_sources.size(); ++index) {
-        new_meshes.at(new_mesh_sources[index]) =
-            resident_mesh(std::move(mesh_buffers[2U * index]), std::move(mesh_buffers[2U * index + 1U]));
+        new_meshes.at(new_mesh_sources[index].get()) = resources_.remember_mesh(
+            new_mesh_sources[index], std::move(mesh_buffers[2U * index]), std::move(mesh_buffers[2U * index + 1U]));
     }
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
@@ -283,7 +258,7 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
                 ++end;
             }
             auto const& mesh = new_meshes.at(instance.mesh.get());
-            auto const  index_count = static_cast<UINT>(mesh.index_view.SizeInBytes / sizeof(std::uint32_t));
+            auto const  index_count = static_cast<UINT>(mesh->index_view.SizeInBytes / sizeof(std::uint32_t));
             batches.push_back(
                 {.first = static_cast<unsigned>(first), .count = static_cast<unsigned>(end - first), .index_count = index_count});
             first = end;
@@ -293,7 +268,7 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     if (geometry_changed || caster_flags_changed) {
         shadow_batches = caster_batches(geometry_changed ? batches : batches_, sections);
     }
-    auto textures = material_textures_.prepare(sections, shared_resources ? &shared_resources->material_textures_ : nullptr);
+    auto textures = material_textures_.prepare(sections);
     stats.texture_uploads = textures.uploads;
     std::vector<InstanceData> new_data;
     new_data.reserve(sections.size());
@@ -310,11 +285,11 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
         placements.reserve(sections.size());
         for (auto const& instance : sections) {
             auto& mesh = new_meshes.at(instance.mesh.get());
-            if (mesh.blas == nullptr) {
-                mesh.blas = build_ray_blas(instance.mesh->vertices, instance.mesh->indices);
+            if (mesh->blas == nullptr) {
+                mesh->blas = build_ray_blas(instance.mesh->vertices, instance.mesh->indices);
             }
             placements.push_back(
-                {.blas = mesh.blas, .local_to_world = instance.transform, .key = instance.id, .casts_shadows = instance.casts_shadows});
+                {.blas = mesh->blas, .local_to_world = instance.transform, .key = instance.id, .casts_shadows = instance.casts_shadows});
         }
     }
 
@@ -386,13 +361,13 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     if (instance_count_changed && instance_buffer_ != nullptr) {
         retiring.push_back(instance_buffer_.Get());
     }
-    if (environment_source_changed && environment_texture_.resource != nullptr) {
-        retiring.push_back(environment_texture_.resource.Get());
+    if (environment_source_changed && environment_texture_ != nullptr) {
+        retiring.push_back(environment_texture_->texture.resource.Get());
     }
     for (auto const& [source, mesh] : meshes_) {
         if (!new_meshes.contains(source)) {
-            retiring.push_back(mesh.vertices.Get());
-            retiring.push_back(mesh.indices.Get());
+            retiring.push_back(mesh->vertices.Get());
+            retiring.push_back(mesh->indices.Get());
         }
     }
     if (lights_changed) {
@@ -433,7 +408,7 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
             source_offset += length;
         }
         Device::transition(list, *instance_buffer_.Get(), copy_state, vertex_state);
-        graphics_.submit(false, false);
+        graphics_.submit(false);
     }
     if (instance_count_changed) {
         instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
@@ -444,8 +419,8 @@ ScenePublication RenderScene::publish(scene::EvaluatedWorld world, bool ray_quer
     stats.instance_bytes = instance_bytes.size();
     if (environment_source_changed) {
         environment_texture_ = std::move(next_environment);
-        if (environment_texture_.resource != nullptr) {
-            environment_texture_.write_srv(graphics_.native(), srvs_.cpu(environment_srv));
+        if (environment_texture_ != nullptr) {
+            environment_texture_->texture.write_srv(graphics_.native(), srvs_.cpu(environment_srv));
         } else {
             constexpr D3D12_SHADER_RESOURCE_VIEW_DESC view{
                 .Format = scene_color_format,
@@ -581,8 +556,8 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
         auto const& batch = batches[index];
         auto const& instance = instances_[batch.first];
         auto const& mesh = meshes_.at(instance.mesh.get());
-        list.IASetVertexBuffers(0U, 1U, &mesh.vertex_view);
-        list.IASetIndexBuffer(&mesh.index_view);
+        list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
+        list.IASetIndexBuffer(&mesh->index_view);
         if (use_culling) {
             culling_.draw(list, index);
         } else {

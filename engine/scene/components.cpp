@@ -1,6 +1,5 @@
 #include "engine/scene/components.h"
-#include "engine/scene/native_level.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <algorithm>
 #include <cmath>
@@ -14,13 +13,8 @@ namespace tajs::scene {
 namespace {
 using namespace DirectX;
 
-SceneObject* find_entity(LevelDocument& document, EntityId const id) {
-    auto const found = std::ranges::find(document.objects, id, &SceneObject::id);
-    return id != 0U && found != document.objects.end() ? &*found : nullptr;
-}
-
-SceneObject const& require_entity(LevelDocument const& document, EntityId id) {
-    auto const found = std::ranges::find(document.objects, id, &SceneObject::id);
+EntityRecord const& require_entity(EntityGraph const& document, EntityId id) {
+    auto const found = std::ranges::find(document.objects, id, &EntityRecord::id);
     if (id == 0U || found == document.objects.end()) {
         throw std::invalid_argument(std::format("Scene entity {} was not found.", id));
     }
@@ -39,7 +33,7 @@ XMVECTOR normalized_direction(FXMVECTOR vector) {
     return XMVector3Normalize(vector / extent);
 }
 
-Camera evaluate_camera(SceneObject const& entity, FXMMATRIX world) {
+Camera evaluate_camera(EntityRecord const& entity, FXMMATRIX world) {
     if (!entity.components.camera) {
         throw std::invalid_argument("The entity needs a Camera component.");
     }
@@ -58,7 +52,7 @@ Camera evaluate_camera(SceneObject const& entity, FXMMATRIX world) {
 
 template <typename Document, typename Component>
 auto active_component(Document& document, EntityId id, std::optional<Component> EntityComponents::* field) {
-    auto found = std::ranges::find(document.objects, id, &SceneObject::id);
+    auto found = std::ranges::find(document.objects, id, &EntityRecord::id);
     using Pointer = decltype(std::addressof(*(found->components.*field)));
     if (id == 0U || found == document.objects.end() || !(found->components.*field)) {
         return Pointer{};
@@ -67,75 +61,7 @@ auto active_component(Document& document, EntityId id, std::optional<Component> 
 }
 } // namespace
 
-EntityId place_mesh(LevelDocument& document, assets::AssetId const mesh, std::string name, XMFLOAT3 position, EntityId const parent) {
-    if (!mesh || !valid_point(position)) {
-        throw std::invalid_argument("A mesh placement needs an asset ID and a finite position.");
-    }
-    if (parent != 0U) {
-        static_cast<void>(require_entity(document, parent));
-    }
-    SceneObject entity;
-    entity.name = std::move(name);
-    entity.position = position;
-    entity.parent = parent;
-    entity.components.static_mesh = StaticMeshComponent{.mesh = mesh, .materials = {}};
-    entity.id = allocate_entity_id(document);
-    return document.objects.emplace_back(std::move(entity)).id;
-}
-
-void set_material_slot(LevelDocument& document, EntityId const entity, std::string_view const slot, assets::AssetId const material) {
-    auto* object = find_entity(document, entity);
-    if (object == nullptr || !object->components.static_mesh || slot.empty()) {
-        throw std::invalid_argument("A material assignment needs a Static Mesh component and a named slot.");
-    }
-    auto&      overrides = object->components.static_mesh->materials;
-    auto const found = std::ranges::find(overrides, slot, &MaterialSlotOverride::slot);
-    if (!material) {
-        if (found != overrides.end()) {
-            static_cast<void>(overrides.erase(found));
-        }
-    } else if (found == overrides.end()) {
-        overrides.push_back({.slot = std::string(slot), .material = material});
-    } else {
-        found->material = material;
-    }
-}
-
-void validate_components(LevelDocument const& document) {
-    for (auto const& entity : document.objects) {
-        auto const& parts = entity.components;
-        if (parts.static_mesh) {
-            if (!parts.static_mesh->mesh) {
-                throw std::invalid_argument("A Static Mesh component requires a mesh asset ID.");
-            }
-            std::unordered_set<std::string_view> slots;
-            for (auto const& override : parts.static_mesh->materials) {
-                if (override.slot.empty() || !override.material || !slots.insert(override.slot).second) {
-                    throw std::invalid_argument("Material overrides must name unique slots and valid asset IDs.");
-                }
-            }
-        }
-        if (parts.light) {
-            validate_light(parts.light->kind, parts.light->properties);
-        }
-        if (parts.camera) {
-            validate_camera_clip(*parts.camera);
-        }
-        if (parts.environment) {
-            validate_environment(*parts.environment);
-        }
-        if (parts.collider) {
-            auto const& collider = *parts.collider;
-            if (auto const size = collider.dimensions_m; !valid_point(size) || size.x <= 0.0F || size.y <= 0.0F || size.z <= 0.0F ||
-                                                         collider.kind > ColliderComponent::Kind::Mesh ||
-                                                         (collider.kind == ColliderComponent::Kind::Mesh && !collider.mesh)) {
-                throw std::invalid_argument("A collider needs a valid shape and positive dimensions.");
-            }
-        }
-        if (parts.script && parts.script->source.empty()) {
-            throw std::invalid_argument("A script component needs a source path.");
-        }
-    }
+void validate_active_components(LevelDocument const& document) {
     if (document.active_camera != 0U && !require_entity(document, document.active_camera).components.camera) {
         throw std::invalid_argument("The active camera entity needs a camera component.");
     }
@@ -150,47 +76,14 @@ void validate_components(LevelDocument const& document) {
     }
 }
 
-std::vector<assets::AssetId> entity_asset_references(SceneObject const& entity) {
-    std::vector<assets::AssetId> references;
-    auto const&                  parts = entity.components;
-    if (parts.static_mesh) {
-        references.push_back(parts.static_mesh->mesh);
-        for (auto const& override : parts.static_mesh->materials) {
-            references.push_back(override.material);
-        }
-    }
-    if (parts.environment && parts.environment->texture) {
-        references.push_back(parts.environment->texture);
-    }
-    if (parts.collider && parts.collider->mesh) {
-        references.push_back(parts.collider->mesh);
-    }
-    std::ranges::sort(references);
-    auto const unique = std::ranges::unique(references);
-    static_cast<void>(references.erase(unique.begin(), unique.end()));
-    return references;
-}
-
-std::vector<assets::AssetId> scene_asset_references(LevelDocument const& document) {
-    std::vector<assets::AssetId> references;
-    for (auto const& entity : document.objects) {
-        auto const used = entity_asset_references(entity);
-        static_cast<void>(references.insert(references.end(), used.begin(), used.end()));
-    }
-    std::ranges::sort(references);
-    auto const unique = std::ranges::unique(references);
-    static_cast<void>(references.erase(unique.begin(), unique.end()));
-    return references;
-}
-
 Camera evaluate_scene_camera(LevelDocument const& document) {
     if (document.active_camera == 0U) {
         return {};
     }
-    return evaluate_scene_camera(document, SceneTransforms(document));
+    return evaluate_scene_camera(document, EntityTransforms(document));
 }
 
-Camera evaluate_scene_camera(LevelDocument const& document, SceneTransforms const& transforms) {
+Camera evaluate_scene_camera(LevelDocument const& document, EntityTransforms const& transforms) {
     if (document.active_camera == 0U) {
         return {};
     }
@@ -198,9 +91,9 @@ Camera evaluate_scene_camera(LevelDocument const& document, SceneTransforms cons
     return evaluate_camera(entity, transforms.world(static_cast<std::size_t>(&entity - document.objects.data())));
 }
 
-Camera evaluate_entity_camera(LevelDocument const& document, EntityId const entity) {
-    auto const&           object = require_entity(document, entity);
-    SceneTransforms const transforms(document);
+Camera evaluate_entity_camera(EntityGraph const& document, EntityId const entity) {
+    auto const&            object = require_entity(document, entity);
+    EntityTransforms const transforms(document);
     return evaluate_camera(object, transforms.world(static_cast<std::size_t>(&object - document.objects.data())));
 }
 
@@ -232,7 +125,7 @@ Environment const& scene_environment(LevelDocument const& document) {
     return environment != nullptr ? *environment : empty;
 }
 
-DirectionalLight evaluate_scene_sun(LevelDocument const& document, SceneTransforms const& transforms) {
+DirectionalLight evaluate_scene_sun(LevelDocument const& document, EntityTransforms const& transforms) {
     if (document.active_sun == 0U) {
         return {.direction_to_light = {0.0F, 1.0F, 0.0F}, .color = {}, .illuminance = 0.0F, .shadows = false};
     }
@@ -244,41 +137,11 @@ DirectionalLight evaluate_scene_sun(LevelDocument const& document, SceneTransfor
     return result;
 }
 
-assets::CompositionAsset capture_composition(LevelDocument const& document, EntityId const root) {
-    static_cast<void>(require_entity(document, root));
-    std::unordered_multimap<EntityId, EntityId> children;
-    for (auto const& entity : document.objects) {
-        static_cast<void>(children.emplace(entity.parent, entity.id));
-    }
-    std::unordered_set<EntityId> included{root};
-    std::vector<EntityId>        pending{root};
-    while (!pending.empty()) {
-        auto const id = pending.back();
-        pending.pop_back();
-        auto const [first, last] = children.equal_range(id);
-        for (auto child = first; child != last; ++child) {
-            if (!included.insert(child->second).second) {
-                throw std::invalid_argument("Cannot capture a cyclic hierarchy.");
-            }
-            pending.push_back(child->second);
-        }
-    }
-    LevelDocument composition;
-    composition.next_entity_id = document.next_entity_id;
-    composition.objects.reserve(included.size());
-    for (auto const& entity : document.objects) {
-        if (!included.contains(entity.id)) {
-            continue;
-        }
-        if (auto& entry = composition.objects.emplace_back(entity); entry.id == root) {
-            entry.parent = 0U;
-            entry.position = {};
-        }
-    }
-    return {.graph = encode_native_graph(composition), .references = scene_asset_references(composition)};
+assets::CompositionAsset capture_composition(EntityGraph const& document, EntityId const root) {
+    return {.graph = capture_subgraph(document, root)};
 }
 
-std::vector<EntityId> instantiate_composition(LevelDocument& document, assets::CompositionAsset const& composition,
+std::vector<EntityId> instantiate_composition(EntityGraph& document, assets::CompositionAsset const& composition,
                                               assets::AssetDatabase const& database, EntityId const parent, XMFLOAT3 offset) {
     if (!valid_point(offset)) {
         throw std::invalid_argument("A composition placement needs a finite offset.");
@@ -286,16 +149,11 @@ std::vector<EntityId> instantiate_composition(LevelDocument& document, assets::C
     if (parent != 0U) {
         static_cast<void>(require_entity(document, parent));
     }
-    auto parsed = decode_native_graph(composition.graph);
+    auto parsed = composition.graph;
     if (parsed.objects.empty()) {
         throw std::invalid_argument("A reusable composition needs at least one entity.");
     }
-    auto references = composition.references;
-    std::ranges::sort(references);
-    if (scene_asset_references(parsed) != references) {
-        throw std::invalid_argument("Composition dependency metadata does not match its entity references.");
-    }
-    static_cast<void>(evaluate_world(parsed, database));
+    static_cast<void>(extract_render_world(parsed, database));
     auto                                   next = document.next_entity_id;
     std::unordered_map<EntityId, EntityId> remapping;
     std::vector<EntityId>                  roots;

@@ -1,6 +1,6 @@
 #include "engine/renderer/emitters/lights.h"
 #include "engine/scene/authoring.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/primitive_authoring.h"
 
@@ -31,9 +31,9 @@ void near_matrix(FXMMATRIX actual, CXMMATRIX expected, const char* message) {
     }
 }
 
-void set_basis(SceneObject& object, FXMMATRIX matrix) { XMStoreFloat4x4(&object.local_basis, matrix); }
+void set_basis(EntityRecord& object, FXMMATRIX matrix) { XMStoreFloat4x4(&object.local_basis, matrix); }
 
-SceneObject& add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
+EntityRecord& add(LevelDocument& document, XMFLOAT3 position, EntityId parent = 0) {
     auto& object = document.objects.emplace_back();
     object.id = allocate_entity_id(document);
     object.position = position;
@@ -83,11 +83,11 @@ void verify_publication() {
     spot.components.light->properties.range = 8.25f;
     std::swap(document.objects.front(), document.objects.back());
 
-    const SceneTransforms transforms(document);
+    const EntityTransforms transforms(document);
     require(transforms.index(spotlight_id) == 0 && transforms.index(group_id) == 3,
             "Unordered scene rows must resolve to their stable entities.");
     near(transforms.position(1), {6, 23, 26}, "The child must inherit the parent's scaled rotation in world space.");
-    const auto published = evaluate_world(document, assets);
+    const auto published = extract_render_world(document, assets);
     require(published.sections.size() == 1 && published.sections.front().id == geometry_id,
             "Only drawable geometry should enter scene instances.");
     near(published.bounds.min, {-2, 20, 25}, "The published minimum must bound transformed primitive geometry.");
@@ -101,7 +101,7 @@ void verify_publication() {
     const auto other_id = add(document, {-10, 2, 4}).id;
     set_basis(document.objects.back(), XMMatrixScaling(-2, 1, 3) * XMMatrixRotationZ(XM_PIDIV4));
     reparent(document, box_id, other_id);
-    auto current = SceneTransforms(document);
+    auto current = EntityTransforms(document);
     near_matrix(current.world(1), transforms.world(1), "A reparent must preserve the affine world transform.");
     near_matrix(current.world(0), transforms.world(0), "A reparent must preserve descendant transforms.");
 
@@ -115,18 +115,18 @@ void verify_publication() {
             "Reject a cycle before changing the scene.");
 
     set_world_position(document, box_id, {0, 1, 2});
-    current = SceneTransforms(document);
+    current = EntityTransforms(document);
     near(current.position(1), {0, 1, 2}, "A world-space drag must convert through the parent basis.");
     near(current.position(0), {0, 4, 2}, "A world-space drag must carry the child along.");
     remove_entity(document, box_id);
-    const SceneTransforms removed(document);
+    const EntityTransforms removed(document);
     require(!removed.index(box_id) && document.objects.front().parent == other_id,
             "Deleting a parent promotes its direct children to its own parent.");
     near_matrix(removed.world(0), current.world(0), "Promoted children must preserve their affine world transforms.");
 
     reparent(document, spotlight_id, 0);
     require(document.objects.front().parent == 0, "Root is a valid reparent destination.");
-    near_matrix(SceneTransforms(document).world(0), removed.world(0), "Detaching must preserve the world transform.");
+    near_matrix(EntityTransforms(document).world(0), removed.world(0), "Detaching must preserve the world transform.");
 }
 
 void verify_camera_pose() {
@@ -163,7 +163,7 @@ void verify_level_io() {
                         {.name = "Root", .position = {2, 3, 4}, .id = 17}};
     document.next_entity_id = 43;
     set_basis(document.objects.back(), XMMatrixScaling(-2, 3, 4));
-    const SceneTransforms transforms(document);
+    const EntityTransforms transforms(document);
     near(transforms.position(0), {0, 9, 16}, "Read parents and local bases before evaluating world position.");
     const auto id = tajs::assets::new_asset_id();
     const auto saved = encode_native_level({id, "Tree", 1, document});
@@ -171,7 +171,7 @@ void verify_level_io() {
     require(reopened.id == id && reopened.document.next_entity_id == 43 && reopened.document.objects.size() == 2 &&
                 reopened.document.objects.front().parent == 17,
             "The serialized hierarchy must retain transform-only entities and its ID allocator.");
-    near_matrix(SceneTransforms(reopened.document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
+    near_matrix(EntityTransforms(reopened.document).world(0), transforms.world(0), "Hierarchy transforms must survive save and reopen.");
 
     const auto reject = [&](LevelDocument invalid) {
         bool rejected = false;
@@ -205,14 +205,14 @@ void verify_transform_authoring() {
     require(apply_property_edit(document, {parent, "transform.scale.x", "2"}) &&
                 apply_property_edit(document, {parent, "transform.rotation.z", "90"}),
             "Authoring must expose independent local rotation and scale.");
-    auto transforms = SceneTransforms(document);
+    auto transforms = EntityTransforms(document);
     near(transforms.position(1), {9, 3, 0}, "Children inherit the full entity rotation and scale.");
     near(local_transform_values(document.objects.front()).scale, {2, 1, 1}, "Rotation must preserve local scale.");
     require(!apply_property_edit(document, {parent, "transform.rotation.z", "450"}),
             "An equivalent rotation must preserve the exact existing basis.");
 
     rotate_entity(document, child, 2, 90, TransformSpace::World);
-    transforms = SceneTransforms(document);
+    transforms = EntityTransforms(document);
     near(transforms.position(1), {9, 3, 0}, "World rotation must keep the entity pivot under a nonuniform parent.");
     XMFLOAT3 world_x, world_y;
     XMStoreFloat3(&world_x, transforms.world(1).r[0]);
@@ -221,16 +221,16 @@ void verify_transform_authoring() {
     near(world_y, {0, -1, 0}, "World rotation must respect the selected world axis.");
 
     rotate_entity(document, child, 1, 90, TransformSpace::Local);
-    transforms = SceneTransforms(document);
+    transforms = EntityTransforms(document);
     near(transforms.position(1), {9, 3, 0}, "Local rotation must also keep the parented pivot.");
     require(std::abs(transforms.position(2).z) < 0.0001f, "Local rotation must carry the child offset.");
 
     scale_entity(document, child, {1, 1, 3}, TransformSpace::Local);
-    transforms = SceneTransforms(document);
+    transforms = EntityTransforms(document);
     auto offset = transforms.position(2);
     near(offset, {3, 3, 0}, "Local scaling must carry descendant distances along the scaled axis.");
     scale_entity(document, child, {.5f, 1, 1}, TransformSpace::World);
-    transforms = SceneTransforms(document);
+    transforms = EntityTransforms(document);
     near(transforms.position(2), {6, 3, 0}, "World-axis scaling must convert through the nonuniform parent.");
 
     auto& grandchild = document.objects.back();
@@ -251,7 +251,7 @@ void verify_transform_authoring() {
     near_matrix(XMLoadFloat4x4(&grandchild.local_basis), XMLoadFloat4x4(&valid),
                 "An invalid scale edit must leave the original basis unchanged.");
     const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Transforms", 1, document});
-    near_matrix(SceneTransforms(decode_native_level(saved).document).world(2), SceneTransforms(document).world(2),
+    near_matrix(EntityTransforms(decode_native_level(saved).document).world(2), EntityTransforms(document).world(2),
                 "The edited affine hierarchy must survive a native Level round trip.");
 }
 
@@ -261,7 +261,7 @@ void verify_depth() {
     for (unsigned row = 0; row < depth; ++row) {
         add(document, {0, 0, 1}, row == depth - 1 ? 0 : row + 2);
     }
-    const SceneTransforms transforms(document);
+    const EntityTransforms transforms(document);
     near(transforms.position(0), {0, 0, static_cast<float>(depth)}, "Deep graphs must evaluate without recursion.");
 }
 } // namespace

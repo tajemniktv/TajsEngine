@@ -90,11 +90,12 @@ void attach_component(EntityComponents& parts, ComponentKind kind, assets::Asset
     }
 }
 
-void edit_entity_component(LevelDocument& document, EntityId const entity, ComponentOperation operation, std::string_view const kind,
-                           assets::AssetId const reference, std::filesystem::path const& source) {
-    auto const found = std::ranges::find(document.objects, entity, &SceneObject::id);
+namespace {
+void edit_graph_component(EntityGraph& document, LevelDocument* level, EntityId const entity, ComponentOperation operation,
+                          std::string_view const kind, assets::AssetId const reference, std::filesystem::path const& source) {
+    auto const found = std::ranges::find(document.objects, entity, &EntityRecord::id);
     if (found == document.objects.end() || entity == 0U) {
-        throw std::invalid_argument("Select a scene entity.");
+        throw std::invalid_argument("Select an entity.");
     }
     auto const descriptor = std::ranges::find(component_descriptors, kind, &ComponentDescriptor::key);
     if (descriptor == component_descriptors.end()) {
@@ -105,7 +106,7 @@ void edit_entity_component(LevelDocument& document, EntityId const entity, Compo
         attach_component(parts, descriptor->kind, reference, source);
         return;
     }
-    if (operation == ComponentOperation::Activate && !descriptor->can_activate) {
+    if (operation == ComponentOperation::Activate && (!descriptor->can_activate || level == nullptr)) {
         throw std::invalid_argument("This component has no active Level slot.");
     }
     switch (descriptor->family) {
@@ -116,13 +117,13 @@ void edit_entity_component(LevelDocument& document, EntityId const entity, Compo
             if (operation == ComponentOperation::Activate && (!parts.light || parts.light->kind != LightKind::Directional)) {
                 throw std::invalid_argument("Only an attached directional light can be the Level sun.");
             }
-            edit_slot(parts.light, &document.active_sun, entity, operation);
+            edit_slot(parts.light, level ? &level->active_sun : nullptr, entity, operation);
             break;
         case ComponentFamily::Camera:
-            edit_slot(parts.camera, &document.active_camera, entity, operation);
+            edit_slot(parts.camera, level ? &level->active_camera : nullptr, entity, operation);
             break;
         case ComponentFamily::Environment:
-            edit_slot(parts.environment, &document.active_environment, entity, operation);
+            edit_slot(parts.environment, level ? &level->active_environment : nullptr, entity, operation);
             break;
         case ComponentFamily::Collider:
             edit_slot(parts.collider, nullptr, entity, operation);
@@ -131,5 +132,16 @@ void edit_entity_component(LevelDocument& document, EntityId const entity, Compo
             edit_slot(parts.script, nullptr, entity, operation);
             break;
     }
+}
+} // namespace
+
+void edit_entity_component(EntityGraph& graph, EntityId entity, ComponentOperation operation, std::string_view kind,
+                           assets::AssetId reference, std::filesystem::path const& source) {
+    edit_graph_component(graph, nullptr, entity, operation, kind, reference, source);
+}
+
+void edit_entity_component(LevelDocument& document, EntityId entity, ComponentOperation operation, std::string_view kind,
+                           assets::AssetId reference, std::filesystem::path const& source) {
+    edit_graph_component(document, &document, entity, operation, kind, reference, source);
 }
 } // namespace tajs::scene

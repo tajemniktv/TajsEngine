@@ -9,9 +9,9 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
-#include "engine/scene/material_properties.h"
-#include "engine/scene/native_project.h"
-#include "engine/scene/project_authoring_session.h"
+#include "engine/assets/material_properties.h"
+#include "engine/project/native_project.h"
+#include "engine/project/project_authoring_session.h"
 #include "tools/capture/capture.h"
 
 #include <charconv>
@@ -328,7 +328,7 @@ void write_property_list(std::ostream& out) {
            "light.inner_angle\tnumber\tdegrees\tfalse\n"
            "light.outer_angle\tnumber\tdegrees\tfalse\n"
            "light.casts_shadows\tboolean\t-\tfalse\n";
-    for (auto const& material : material_properties) {
+    for (auto const& material : assets::material_properties) {
         out << "material." << material.name << '\t' << kinds[static_cast<unsigned>(material.kind)] << '\t'
             << units[static_cast<unsigned>(material.unit)] << "\ttrue\n";
     }
@@ -388,7 +388,7 @@ void apply_edits(Options const& options) {
     }
     auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
     auto                           opened = project->read_level(scene::is_native_project(input) ? project->startup_level() : input);
-    auto const                     references = scene::scene_asset_references(opened.level.document);
+    auto const                     references = scene::graph_asset_references(opened.level.document);
     auto                           database = assets::AssetDatabase::from_records(project->asset_store().load_closure(references));
     scene::ProjectAuthoringSession session;
     session.reset(std::move(project), std::make_shared<assets::AssetDatabase const>(std::move(database)));
@@ -440,7 +440,7 @@ void author_native_assets(Options const& options) {
         needed.push_back(*options.place_asset);
         if (!options.capture.input.empty()) {
             opened = project->read_level(options.capture.input);
-            auto const references = scene::scene_asset_references(opened->level.document);
+            auto const references = scene::graph_asset_references(opened->level.document);
             needed.insert(needed.end(), references.begin(), references.end());
         }
     }

@@ -1,6 +1,6 @@
 # Editor UI
 
-The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The main workspace and detached asset editors each present through their own swap chain on the shared D3D12 device. File selection uses the Windows file picker.
+The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The main workspace and floating document windows each present through their own swap chain on the shared D3D12 device. File selection uses the Windows file picker.
 
 ## Design tokens and components
 
@@ -15,11 +15,11 @@ The Win64 editor uses [TajsUI](tajs-ui.md) with Catppuccin Frappé styling. The 
 | Type | Segoe UI, 14 DIP body | Regular body and semibold headings |
 | Spacing and control height | 8 and 28 DIP | Standard control geometry |
 
-Use the shared workspace button, numeric field, slider, and disclosure widgets. They handle focus, Tab traversal, and keyboard activation. Reserve dropdowns for choosing between options. Display editable values in labeled rows with scrollable groups.
+Use the shared TajsUI button, numeric field, slider, and disclosure widgets. They handle focus, Tab traversal, and keyboard activation. Reserve dropdowns for choosing between options. Display editable values in labeled rows with scrollable groups.
 
 ## Documents and windows
 
-Open a Level or asset from Content to add it to the document tab strip. Opening a document with an existing view focuses that view. Levels open in the main workspace. Asset views can **Detach to window** and **Dock in workspace** with the same draft and view state.
+Open a Level or asset from Content to add it to the document tab strip. Opening a document with an existing view focuses that view. Levels and asset views can **Detach to window** and **Dock in workspace** with the same draft and view state.
 
 **File → Save Document** (Ctrl+S) saves the current document in the focused window and the dependencies its saved version requires. **File → Save All** saves every dirty Level, asset, and applied project setting together. An asterisk marks the documents that have unsaved changes.
 
@@ -81,6 +81,6 @@ Save drafts before renaming or moving a folder that contains native documents. O
 
 Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
 
-Use Details for quick contextual asset edits. A Composition document can edit names and local positions in its reusable graph. Existing editable placements keep their own entity data.
+Use Details for quick contextual asset edits. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. The Outliner adds, deletes, reparents, and hides entities in the preview. Existing editable placements keep their own entity data.
 
-The Content Browser and asset inspectors share one bounded preview cache. Meshes, materials, and Compositions render with a dedicated camera and lighting on the editor's graphics device. Matching resident geometry and images can be shared with the Level viewport. Texture previews fit the native aspect ratio and show transparency over a checkerboard. Preview requests rerun when the asset or a dependency changes. Unavailable previews offer a diagnostic in the tooltip and Output Log.
+Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. The Content Browser and contextual inspectors use the bounded thumbnail cache.

@@ -1,7 +1,7 @@
-#include "engine/scene/evaluated_world.h"
-#include "engine/scene/native_project.h"
-#include "engine/scene/project_authoring.h"
-#include "engine/scene/units.h"
+#include "engine/scene/render_world.h"
+#include "engine/project/native_project.h"
+#include "engine/project/project_authoring.h"
+#include "engine/core/units.h"
 
 #include <cmath>
 #include <format>
@@ -102,7 +102,7 @@ void check_scene_units(const std::filesystem::path& folder) {
     auto& sun = authored_sun(document)->properties;
     sun.intensity = 100000;
     sun.color = {2, 4, 1};
-    SceneObject point;
+    EntityRecord point;
     point.id = allocate_entity_id(document);
     point.components.light.emplace();
     point.components.light->properties.intensity = 0.25f;
@@ -119,7 +119,7 @@ void check_scene_units(const std::filesystem::path& folder) {
 
     const auto serialized = encode_native_level({tajs::assets::new_asset_id(), "Metric", 1, document});
     const auto reopened = decode_native_level(serialized);
-    const auto evaluated = evaluate_world(reopened.document, {});
+    const auto evaluated = extract_render_world(reopened.document, {});
     require(evaluated.sun.illuminance == 100000 && evaluated.camera.near_distance_m == camera.near_distance_m &&
                 evaluated.camera.far_distance_m == camera.far_distance_m,
             "Reopening preserves lux and camera clip distances.");
@@ -144,12 +144,12 @@ void check_project_settings(const std::filesystem::path& folder) {
     edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "75 cm");
     settings.selected_profile = "Preview";
     auto                              write = project.settings_write(settings);
-    auto                              accepted = settings;
     const tajs::assets::AssetDatabase empty;
     auto                              revisions = project_asset_revisions(project);
     write_project_changes(project, empty, empty, revisions, std::span(&write, 1));
-    project.accept_settings_write(std::move(accepted), std::move(write.contents));
 
+    require(project.descriptor().render_settings == settings,
+            "The project store must advance its descriptor state as part of publication.");
     const auto opened = open_level(level_path);
     require(opened.render_settings.ao_radius == 0.75f && before.contents == project.read_level(level_path).contents,
             "Opening a Level resolves the active quality profile without rewriting the Level.");

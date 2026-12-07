@@ -15,7 +15,7 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, ToolRole tool_role)
         if (message == WM_GETOBJECT) {
             return automation.object(wparam, lparam, workspace.semantic_tree());
         }
-        if (message == platform::UiAutomation::action_message) {
+        if (message == ui::UiAutomation::action_message) {
             automation.perform_pending(workspace.semantic_tree());
             return 0;
         }
@@ -23,8 +23,7 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, ToolRole tool_role)
             if (role == ToolRole::Document) {
                 workspace.close_active_document();
             } else {
-                workspace.cancel_input();
-                closing = true;
+                workspace.command({.action = Action::CloseSettings});
             }
             return 0;
         }
@@ -48,7 +47,11 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, ToolRole tool_role)
             window.set_ui_capture(workspace.input_captured());
             return handled;
         },
-        {}, [this] { return workspace.text_caret(); });
+        [this](POINT point) {
+            auto const scale = window.dpi_scale();
+            return workspace.viewport_interactive({static_cast<float>(point.x) / scale, static_cast<float>(point.y) / scale});
+        },
+        [this] { return workspace.text_caret(); });
 }
 
 } // namespace tajs::editor

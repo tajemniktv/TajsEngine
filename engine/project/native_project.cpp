@@ -1,12 +1,17 @@
-#include "engine/scene/native_project.h"
+#include "engine/project/native_project.h"
+
+#include "engine/platform/native_file_transaction.h"
 
 #include "engine/scene/components.h"
 #include "engine/assets/native_import.h"
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 #include <nlohmann/json.hpp>
 
 #include <algorithm>
+#include <array>
+#include <format>
+#include <iterator>
 #include <cwchar>
 #include <cmath>
 #include <fstream>
@@ -20,6 +25,7 @@ namespace tajs::scene {
 namespace {
 using Json = nlohmann::json;
 namespace fs = std::filesystem;
+using namespace project::native_files;
 
 std::string read_document(fs::path const& path) {
     constexpr auto size_limit = 256ULL * 1024U * 1024U;
@@ -173,20 +179,6 @@ std::string encode_project(NativeProjectDescriptor const& descriptor) {
     return text;
 }
 
-void publish_new_project(fs::path const& output, NativeProjectDescriptor const& descriptor,
-                         std::span<assets::NativeAssetWrite const> asset_writes, std::vector<assets::NativeDocumentWrite> documents) {
-    auto const path = fs::weakly_canonical(fs::absolute(output));
-    if (!is_native_project(path)) {
-        throw std::invalid_argument("Use a .tproject descriptor for the new project.");
-    }
-    static_cast<void>(fs::create_directories(path.parent_path()));
-    if (descriptor_in(path.parent_path())) {
-        throw std::runtime_error("The directory already contains a native project.");
-    }
-    assets::NativeAssetStore store(path.parent_path(), descriptor.layout.content_roots);
-    documents.push_back({.path = path, .expected_contents = std::nullopt, .contents = encode_project(descriptor)});
-    store.write(asset_writes, documents);
-}
 } // namespace
 
 bool is_native_project(fs::path const& path) { return _wcsicmp(path.extension().c_str(), L".tproject") == 0; }
@@ -211,8 +203,7 @@ NativeProject::OpenDescriptor NativeProject::open_descriptor(fs::path const& des
     if (!is_native_project(opened.path)) {
         throw std::invalid_argument("Expected a .tproject descriptor.");
     }
-    assets::NativeAssetStore const journal(opened.path.parent_path(), {});
-    journal.with_read_lock([&] {
+    with_transaction_lock(opened.path.parent_path(), [&] {
         opened.contents = read_document(opened.path);
         opened.descriptor = decode_project(opened.contents);
     });
@@ -259,36 +250,40 @@ fs::path NativeProject::checked_level_path(fs::path const& path) const {
 
 std::vector<NativeLevelEntry> NativeProject::levels() const {
     std::vector<NativeLevelEntry> result;
-    auto const                    roots = level_roots();
-    assets_.with_read_lock([&] {
-        std::unordered_set<assets::AssetId, assets::AssetIdHash> ids;
-        for (auto const& root : roots) {
-            if (!fs::is_directory(root)) {
+    assets_.with_read_lock([&] { result = levels_locked(); });
+    return result;
+}
+
+std::vector<NativeLevelEntry> NativeProject::levels_locked() const {
+    std::vector<NativeLevelEntry>                            result;
+    auto const                                               roots = level_roots();
+    std::unordered_set<assets::AssetId, assets::AssetIdHash> ids;
+    for (auto const& root : roots) {
+        if (!fs::is_directory(root)) {
+            continue;
+        }
+        if (fs::weakly_canonical(root) != root) {
+            throw std::runtime_error("Level discovery roots must not traverse links or junctions.");
+        }
+        for (auto cursor = fs::recursive_directory_iterator(root); cursor != fs::recursive_directory_iterator{}; ++cursor) {
+            auto const& entry = *cursor;
+            if (entry.is_directory()) {
+                if (fs::weakly_canonical(entry.path()) != entry.path()) {
+                    cursor.disable_recursion_pending();
+                }
                 continue;
             }
-            if (fs::weakly_canonical(root) != root) {
-                throw std::runtime_error("Level discovery roots must not traverse links or junctions.");
+            if (!entry.is_regular_file() || !is_native_level(entry.path())) {
+                continue;
             }
-            for (auto cursor = fs::recursive_directory_iterator(root); cursor != fs::recursive_directory_iterator{}; ++cursor) {
-                auto const& entry = *cursor;
-                if (entry.is_directory()) {
-                    if (fs::weakly_canonical(entry.path()) != entry.path()) {
-                        cursor.disable_recursion_pending();
-                    }
-                    continue;
-                }
-                if (!entry.is_regular_file() || !is_native_level(entry.path())) {
-                    continue;
-                }
-                auto const path = checked_level_path(entry.path());
-                auto       metadata = inspect_native_level(read_document(path));
-                if (!ids.insert(metadata.id).second) {
-                    throw std::runtime_error("Duplicate native level identity: " + path.string());
-                }
-                result.push_back({.metadata = std::move(metadata), .path = path});
+            auto const path = checked_level_path(entry.path());
+            auto       metadata = inspect_native_level(read_document(path));
+            if (!ids.insert(metadata.id).second) {
+                throw std::runtime_error("Duplicate native level identity: " + path.string());
             }
+            result.push_back({.metadata = std::move(metadata), .path = path});
         }
-    });
+    }
     std::ranges::sort(result, {}, &NativeLevelEntry::path);
     return result;
 }
@@ -304,16 +299,10 @@ fs::path NativeProject::startup_level() const {
 
 RenderSettings NativeProject::effective_render_settings() const { return resolve_render_settings(descriptor_.render_settings).values; }
 
-assets::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings const& settings) const {
+project::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings const& settings) const {
     auto json = Json::parse(descriptor_contents_);
     write_render_settings(json, settings);
     return {.path = path_, .expected_contents = descriptor_contents_, .contents = json.dump(2) + '\n'};
-}
-
-void NativeProject::accept_settings_write(ProjectRenderSettings&& settings, std::string&& contents) noexcept {
-    static_assert(std::is_nothrow_move_assignable_v<ProjectRenderSettings> && std::is_nothrow_move_assignable_v<std::string>);
-    descriptor_.render_settings = std::move(settings);
-    descriptor_contents_ = std::move(contents);
 }
 
 NativeLevelSnapshot NativeProject::read_level(fs::path const& source) const {
@@ -326,26 +315,42 @@ NativeLevelSnapshot NativeProject::read_level(fs::path const& source) const {
 
 void NativeProject::relocate_content_folder(fs::path const& source, fs::path const& destination,
                                             std::span<NativeLevelSnapshot const* const> opened_levels) {
-    auto const from = checked_content_path(source);
-    auto const to = checked_content_path(destination);
-    if (contained_by(levels_directory(), from)) {
-        throw std::invalid_argument("The configured Levels root cannot be moved with its folder.");
-    }
-    assets_.relocate_content_folder(from, to, [&] {
+    assets_.with_read_lock([&] {
+        auto const from = checked_content_path(source);
+        auto const to = checked_content_path(destination);
+        if (from == to) {
+            return;
+        }
+        if (contained_by(levels_directory(), from)) {
+            throw std::invalid_argument("The configured Levels root cannot be moved with its folder.");
+        }
+        if (std::ranges::any_of(assets_.content_roots_, [&](auto const& root) { return contained_by(root, from); })) {
+            throw std::invalid_argument("A project content root cannot be moved with its folder.");
+        }
+        bool const case_only = same_path(from, to);
+        if (!case_only && contained_by(to, from)) {
+            throw std::invalid_argument("A folder cannot be placed inside itself.");
+        }
+        if (!fs::is_directory(from) || !fs::is_directory(to.parent_path()) || (!case_only && present(to))) {
+            throw std::invalid_argument("Choose an existing source folder and an unused name in an existing destination folder.");
+        }
         if (read_document(path_) != descriptor_contents_) {
             throw std::invalid_argument("The project descriptor changed on disk. Reopen it before moving folders.");
         }
         for (auto const* level : opened_levels) {
-            if (level != nullptr && assets::path_after_folder_move(level->path, from, to) &&
-                read_document(level->path) != level->contents) {
+            if (level != nullptr && path_after_folder_move(level->path, from, to) && read_document(level->path) != level->contents) {
                 throw std::invalid_argument("A Level in the folder changed on disk. Reopen it before moving the folder.");
             }
         }
+        auto locations = assets_.stage_folder_move(from, to);
+        // One same-volume metadata operation publishes the whole tree without rewriting its files.
+        move_file(from, to);
+        assets_.accept_folder_move(locations);
     });
 }
 
-assets::NativeDocumentWrite NativeProject::level_write(fs::path const& path, NativeLevel const& level,
-                                                       NativeLevelSnapshot const* expected) const {
+project::NativeDocumentWrite NativeProject::level_write(fs::path const& path, NativeLevel const& level,
+                                                        NativeLevelSnapshot const* expected) const {
     auto destination = checked_level_path(path);
     if (expected != nullptr && (_wcsicmp(expected->path.c_str(), destination.c_str()) != 0 || level.id != expected->level.id ||
                                 level.revision <= expected->level.revision)) {
@@ -356,33 +361,177 @@ assets::NativeDocumentWrite NativeProject::level_write(fs::path const& path, Nat
             .contents = encode_native_level(level)};
 }
 
-assets::NativeDocumentWrite NativeProject::startup_level_write(assets::AssetId const replacement) const {
-    auto contents = descriptor_contents_;
-    if (replacement != descriptor_.startup_level) {
-        if (!replacement || std::ranges::none_of(levels(), [&](auto const& entry) { return entry.metadata.id == replacement; })) {
+struct NativeProject::DocumentBatch {
+    std::vector<FileEdit>                  files;
+    std::vector<NativeLevelEntry>          levels;
+    std::optional<NativeProjectDescriptor> descriptor;
+    std::string                            descriptor_contents;
+    bool                                   changes_level_set = false;
+};
+
+NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::NativeDocumentWrite const> writes) const {
+    DocumentBatch batch;
+    for (auto const& document : writes) {
+        auto const destination = document.path.empty() ? fs::path{} : assets_.checked_project_path(document.path);
+        auto const previous = !document.previous_path.empty() ? checked_level_path(assets_.checked_project_path(document.previous_path))
+                              : document.expected_contents    ? destination
+                                                              : fs::path{};
+        if (!document.previous_path.empty()) {
+            if (!document.expected_contents || (!destination.empty() && !is_native_level(destination))) {
+                throw std::invalid_argument("Only a previously read .tlevel document can be moved or removed.");
+            }
+        } else if (!is_native_level(destination) && !is_native_project(destination)) {
+            throw std::invalid_argument("A native document write requires a .tlevel or .tproject path.");
+        }
+        if (document.copy_source && (document.previous_path.empty() || destination.empty() || same_path(previous, destination))) {
+            throw std::invalid_argument("A Level copy requires a separate source and destination.");
+        }
+        auto const& expected = document.expected_contents;
+        if ((expected && (!present(previous) || read_document(previous) != *expected)) || (!expected && present(destination))) {
+            throw std::runtime_error("The project document changed since editing began: " + path_string(expected ? previous : destination));
+        }
+        if (is_native_project(destination)) {
+            if (!same_path(destination, path_) || batch.descriptor || (expected != std::nullopt && *expected != descriptor_contents_)) {
+                throw std::invalid_argument("Only this project's open descriptor may be updated in its transaction.");
+            }
+            auto next = decode_project(document.contents);
+            if (next.id != descriptor_.id || next.layout.content_roots != descriptor_.layout.content_roots ||
+                next.layout.levels_root != descriptor_.layout.levels_root) {
+                throw std::invalid_argument("Project publication must preserve the project identity and mounted roots.");
+            }
+            batch.changes_level_set |= next.startup_level != descriptor_.startup_level;
+            batch.descriptor = std::move(next);
+            batch.descriptor_contents = document.contents;
+        } else if (!destination.empty()) {
+            static_cast<void>(checked_level_path(destination));
+            auto level = inspect_native_level(document.contents);
+            if (expected) {
+                auto const source = inspect_native_level(*expected);
+                bool const valid = document.copy_source ? level.id != source.id && level.revision == 1U
+                                                        : level.id == source.id && level.revision > source.revision;
+                if (!valid) {
+                    throw std::invalid_argument(
+                        "A Level update keeps its identity and advances its revision. A copy needs a new identity.");
+                }
+            }
+            batch.levels.push_back({.metadata = std::move(level), .path = destination});
+            batch.changes_level_set |= !expected || document.copy_source;
+        } else {
+            batch.changes_level_set = true;
+        }
+        batch.files.push_back(
+            {.previous = document.copy_source ? fs::path{} : previous, .destination = destination, .contents = document.contents});
+    }
+    return batch;
+}
+
+void NativeProject::validate_saved_levels(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
+                                          std::span<std::pair<assets::AssetId, std::string> const> removed_slots,
+                                          assets::AssetId                                          startup) const {
+    if (!batch.changes_level_set && deletions.empty() && removed_slots.empty()) {
+        return;
+    }
+
+    std::unordered_set<assets::AssetId, assets::AssetIdHash> ids;
+    for (auto const& entry : levels_locked()) {
+        if (std::ranges::any_of(batch.files, [&](auto const& file) {
+                return same_path(file.previous, entry.path) || same_path(file.destination, entry.path);
+            })) {
+            continue;
+        }
+        ids.insert(entry.metadata.id);
+        for (auto const& deletion : deletions) {
+            if (std::ranges::contains(entry.metadata.dependencies, deletion.id)) {
+                throw std::runtime_error("An authored level refers to this asset: " + path_string(entry.path));
+            }
+        }
+        for (auto const& reference : entry.metadata.mesh_slots) {
+            if (std::ranges::contains(removed_slots, std::pair{reference.mesh, reference.slot})) {
+                throw std::invalid_argument(std::format("Material slot '{}' on mesh {} is missing for entity {} in {}.", reference.slot,
+                                                        assets::asset_id_string(reference.mesh), reference.entity,
+                                                        path_string(entry.path)));
+            }
+        }
+    }
+    if (batch.changes_level_set) {
+        for (auto const& entry : batch.levels) {
+            if (!ids.insert(entry.metadata.id).second) {
+                throw std::invalid_argument("The transaction would duplicate a native Level identity: " + path_string(entry.path));
+            }
+        }
+        if (!ids.contains(startup)) {
             throw std::invalid_argument("Choose a saved Level as the startup Level.");
         }
-        auto json = Json::parse(contents);
-        json["startup_level"] = assets::asset_id_string(replacement);
-        contents = json.dump(2) + '\n';
     }
-    return {.path = path_, .expected_contents = descriptor_contents_, .contents = std::move(contents)};
 }
 
-void NativeProject::accept_startup_level_write(assets::AssetId const replacement, std::string&& contents) noexcept {
-    descriptor_.startup_level = replacement;
-    descriptor_contents_ = std::move(contents);
-}
-
-void NativeProject::check_level_references(assets::AssetId const asset, fs::path const& ignored_level) const {
-    for (auto const& entry : levels()) {
-        if (entry.path != ignored_level && std::ranges::contains(entry.metadata.dependencies, asset)) {
-            throw std::runtime_error("An authored level refers to this asset: " + entry.path.string());
+void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std::span<project::NativeDocumentWrite const> documents,
+                          std::span<assets::NativeAssetDelete const> deletions) {
+    if (writes.empty() && documents.empty() && deletions.empty()) {
+        return;
+    }
+    assets_.with_read_lock([&] {
+        bool const creating = descriptor_contents_.empty();
+        auto const root = path_.parent_path();
+        if (creating && descriptor_in(root)) {
+            throw std::runtime_error("The directory already contains a native project.");
         }
-    }
+        auto const on_disk = creating ? descriptor_ : decode_project(read_document(path_));
+        if (on_disk.id != descriptor_.id || on_disk.layout.content_roots != descriptor_.layout.content_roots ||
+            on_disk.layout.levels_root != descriptor_.layout.levels_root) {
+            throw std::runtime_error("The project identity or content roots changed on disk. Reopen the project before editing.");
+        }
+
+        assets_.refresh_for_write(writes, deletions);
+        auto                                                            batch = stage_documents(documents);
+        std::vector<assets::NativeAssetStore::StagedDocumentReferences> references;
+        references.reserve(batch.levels.size());
+        for (auto& entry : batch.levels) {
+            references.push_back({entry.path, {std::move(entry.metadata.dependencies), std::move(entry.metadata.mesh_slots)}});
+        }
+        auto staged = assets_.stage(writes, deletions, references);
+        validate_saved_levels(batch, deletions, staged.removed_slots,
+                              batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
+        std::ranges::move(batch.files, std::back_inserter(staged.files));
+        check_edits(staged.files);
+        assets_.encode(staged);
+        publish_files(root, staged.files);
+        assets_.accept(staged, deletions);
+        if (batch.descriptor) {
+            static_assert(std::is_nothrow_move_assignable_v<NativeProjectDescriptor>);
+            descriptor_ = std::move(*batch.descriptor);
+            descriptor_contents_ = std::move(batch.descriptor_contents);
+        }
+    });
 }
 
-static void create_project(fs::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
+void NativeProject::delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement) {
+    auto const saved = inspect_native_level(source.contents);
+    if (saved.id != source.level.id || saved.revision != source.level.revision) {
+        throw std::invalid_argument("Use the saved Level snapshot when removing a document.");
+    }
+    bool const deleting_startup = saved.id == descriptor_.startup_level;
+    if (deleting_startup && (!replacement || replacement == saved.id)) {
+        throw std::invalid_argument("Choose a replacement before deleting the startup Level.");
+    }
+    if (!deleting_startup && replacement) {
+        throw std::invalid_argument("A startup replacement applies only when deleting the startup Level.");
+    }
+
+    auto next = descriptor_contents_;
+    if (deleting_startup) {
+        auto json = Json::parse(next);
+        json["startup_level"] = assets::asset_id_string(replacement);
+        next = json.dump(2) + '\n';
+    }
+    std::array writes{
+        project::NativeDocumentWrite{.path = path_, .expected_contents = descriptor_contents_, .contents = std::move(next)},
+        project::NativeDocumentWrite{
+            .path = {}, .expected_contents = source.contents, .contents = {}, .previous_path = checked_level_path(source.path)}};
+    write({}, writes);
+}
+
+void NativeProject::create(fs::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
                            ProjectContentLayout layout) {
     normalize_layout(layout);
     if (!level.id) {
@@ -393,22 +542,31 @@ static void create_project(fs::path const& destination, std::string name, Native
     for (auto const& asset : database.records()) {
         writes.push_back({.record = asset, .expected_revision = std::nullopt, .path = {}});
     }
-    auto const level_path = layout.levels_root / L"Main.tlevel";
-    publish_new_project(destination,
-                        {.id = assets::new_asset_id(),
-                         .name = std::move(name),
-                         .startup_level = level.id,
-                         .render_settings = {},
-                         .layout = std::move(layout)},
-                        writes, {{.path = level_path, .expected_contents = std::nullopt, .contents = encode_native_level(level)}});
+    auto const path = fs::weakly_canonical(fs::absolute(destination));
+    if (!is_native_project(path)) {
+        throw std::invalid_argument("Use a .tproject descriptor for the new project.");
+    }
+    static_cast<void>(fs::create_directories(path.parent_path()));
+    auto const    level_path = path.parent_path() / layout.levels_root / L"Main.tlevel";
+    NativeProject project(OpenDescriptor{.path = path,
+                                         .descriptor = {.id = assets::new_asset_id(),
+                                                        .name = std::move(name),
+                                                        .startup_level = level.id,
+                                                        .render_settings = {},
+                                                        .layout = std::move(layout)},
+                                         .contents = {}});
+    std::array    documents{
+        project::NativeDocumentWrite{.path = level_path, .expected_contents = std::nullopt, .contents = encode_native_level(level)},
+        project::NativeDocumentWrite{.path = path, .expected_contents = std::nullopt, .contents = encode_project(project.descriptor())}};
+    project.write(writes, documents);
 }
 
 void create_native_project(fs::path const& destination, std::string name, ProjectContentLayout layout) {
-    create_project(destination, std::move(name), {.name = "Main", .document = create_default_level()}, {}, std::move(layout));
+    NativeProject::create(destination, std::move(name), {.name = "Main", .document = create_default_level()}, {}, std::move(layout));
 }
 
 void create_native_project(fs::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database) {
-    create_project(destination, std::move(name), std::move(level), database, {});
+    NativeProject::create(destination, std::move(name), std::move(level), database, {});
 }
 
 namespace {
@@ -418,7 +576,7 @@ OpenedLevel open_source_model(fs::path const& source) {
     auto const  composition_asset = assets::import_gltf_composition(opened.assets, source, assets::load_gltf(source));
     auto const& composition = *opened.assets.find(composition_asset)->get<assets::CompositionAsset>();
     static_cast<void>(instantiate_composition(opened.document, composition, opened.assets));
-    auto const world = evaluate_world(opened.document, opened.assets);
+    auto const world = extract_render_world(opened.document, opened.assets);
     if (world.sections.empty()) {
         throw std::runtime_error("The selected glTF has no mesh placements.");
     }
@@ -462,7 +620,7 @@ OpenedLevel open_level(fs::path const& source) {
     auto const descriptor = is_native_project(source) ? std::optional(source) : find_native_project(source);
     if (!descriptor.has_value()) {
         auto document = decode_native_level(read_document(source)).document;
-        if (!scene_asset_references(document).empty()) {
+        if (!graph_asset_references(document).empty()) {
             throw std::runtime_error("This level needs its owning .tproject.");
         }
         return {.document = std::move(document), .assets = {}};
@@ -470,10 +628,10 @@ OpenedLevel open_level(fs::path const& source) {
     NativeProject project(*descriptor);
     OpenedLevel   opened;
     opened.render_settings = project.effective_render_settings();
-    project.asset_store().with_read_lock([&] {
-        project.asset_store().rebuild();
+    project.assets_.with_read_lock([&] {
+        project.assets_.rebuild();
         opened.document = project.read_level(is_native_project(source) ? project.startup_level() : source).level.document;
-        auto const references = scene_asset_references(opened.document);
+        auto const references = graph_asset_references(opened.document);
         opened.assets = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
     });
     return opened;

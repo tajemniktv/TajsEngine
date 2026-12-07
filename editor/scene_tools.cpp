@@ -79,7 +79,7 @@ float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& secti
 }
 } // namespace
 
-std::vector<OutlinerEntry> scene_outliner(scene::LevelDocument const& document) {
+std::vector<OutlinerEntry> scene_outliner(scene::EntityGraph const& document) {
     std::unordered_map<scene::EntityId, std::vector<std::size_t>> children;
     for (std::size_t index = 0ULL; index < document.objects.size(); ++index) {
         children[document.objects[index].parent].push_back(index);
@@ -105,23 +105,26 @@ std::vector<OutlinerEntry> scene_outliner(scene::LevelDocument const& document) 
     return ordered;
 }
 
-ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden) {
-    ViewportScene result;
-    bool          has_hidden = false;
-    if (!hidden.empty()) {
-        result.hidden.resize(authored.objects.size());
-        std::vector<std::uint8_t> ancestry;
-        for (auto const& entry : scene_outliner(authored)) {
-            ancestry.resize(entry.depth);
-            bool const inherited = !ancestry.empty() && ancestry.back() != 0;
-            bool const invisible = inherited || hidden.contains(authored.objects[entry.object].id);
-            auto const flag = invisible ? std::uint8_t{1} : std::uint8_t{0};
-            result.hidden[entry.object] = flag;
-            ancestry.push_back(flag);
-            has_hidden = has_hidden || invisible;
-        }
+std::vector<std::uint8_t> hidden_graph_entities(scene::EntityGraph const& graph, std::unordered_set<scene::EntityId> const& hidden) {
+    if (hidden.empty()) {
+        return {};
     }
-    if (!has_hidden) {
+    std::vector<std::uint8_t> result(graph.objects.size());
+    std::vector<std::uint8_t> ancestry;
+    for (auto const& entry : scene_outliner(graph)) {
+        ancestry.resize(entry.depth);
+        bool const inherited = !ancestry.empty() && ancestry.back() != 0;
+        bool const invisible = inherited || hidden.contains(graph.objects[entry.object].id);
+        auto const flag = invisible ? std::uint8_t{1} : std::uint8_t{0};
+        result[entry.object] = flag;
+        ancestry.push_back(flag);
+    }
+    return result;
+}
+
+ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordered_set<scene::EntityId> const& hidden) {
+    ViewportScene result{.preview = {}, .hidden = hidden_graph_entities(authored, hidden)};
+    if (std::ranges::none_of(result.hidden, [](auto const flag) { return flag != 0; })) {
         return result;
     }
     auto&       preview = result.preview.emplace(authored);
@@ -149,7 +152,7 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
     return result;
 }
 
-scene::EntityId pick_object(scene::EvaluatedWorld const& world, scene::Camera const& camera, float const x, float const y,
+scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float const x, float const y,
                             float const width, float const height) {
     if (width <= 0.0F || height <= 0.0F) {
         return 0ULL;
@@ -176,8 +179,8 @@ scene::EntityId pick_object(scene::EvaluatedWorld const& world, scene::Camera co
     return selected;
 }
 
-scene::Bounds entity_bounds(scene::EvaluatedWorld const& world, scene::LevelDocument const& document,
-                            scene::SceneTransforms const& transforms, std::size_t entity) {
+scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::LevelDocument const& document,
+                            scene::EntityTransforms const& transforms, std::size_t entity) {
     auto const                                                        root = document.objects.at(entity).id;
     std::unordered_map<scene::EntityId, std::vector<scene::EntityId>> children;
     for (auto const& object : document.objects) {

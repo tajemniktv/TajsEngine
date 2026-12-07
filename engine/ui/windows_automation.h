@@ -6,7 +6,7 @@
 
 #include <memory>
 
-namespace tajs::platform {
+namespace tajs::ui {
 // Providers consume immutable snapshots. UI Automation actions re-enter the
 // editor through the owning window's message loop.
 class UiAutomation {
@@ -28,4 +28,4 @@ public:
 private:
     std::shared_ptr<State> state_;
 };
-} // namespace tajs::platform
+} // namespace tajs::ui

@@ -54,7 +54,7 @@ void check_motion(std::array<float, 4> value, float x, float y, float depth) {
 }
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    graphics::Device   device(nullptr, warp, validate);
+    graphics::Device   device(warp, validate);
     renderer::Renderer viewer(device, assets);
     viewer.resize(width, height);
     auto document = test::world();
@@ -148,8 +148,8 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     frame.temporal_antialiasing = true;
     constexpr unsigned resized_width = 96, resized_height = 80;
     // Two queued temporal frames use Halton (0.5, 1/3) then (0.25, 2/3). Motion includes both jitters.
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
     const auto jittered = project(moved_front, document.camera, resized_width, resized_height);
     check_motion(sample(viewer.capture_linear(renderer::Output::MotionVectors), pixel(jittered, resized_width, resized_height)),
                  0.25f / resized_width, (1.0f / 3.0f) / resized_height, jittered.depth);
@@ -178,11 +178,11 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     assets::AssetDatabase hierarchy_assets;
     const auto            mesh_id = scene::ensure_primitive_asset(hierarchy_assets, assets::PrimitiveKind::Box);
     hierarchy.next_entity_id = 12;
-    scene::SceneObject child;
+    scene::EntityRecord child;
     child.id = 10;
     child.parent = 11;
     child.components.static_mesh = scene::StaticMeshComponent{.mesh = mesh_id};
-    scene::SceneObject group;
+    scene::EntityRecord group;
     group.id = 11;
     group.position.x = -0.4f;
     hierarchy.objects.push_back(child);
@@ -190,14 +190,14 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 
     viewer.reset_surface_history();
     frame.output = renderer::Output::MotionVectors;
-    viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
-    viewer.draw(hierarchy_camera, frame, renderer::FrameDestination::Window);
+    viewer.set_world(scene::extract_render_world(hierarchy, hierarchy_assets), true);
+    viewer.draw(hierarchy_camera, frame, renderer::FrameExecution::Queued);
     const auto before_group_move = project({-0.4f, 0, -0.5f}, hierarchy_camera);
     hierarchy.objects.back().position.x = 0.6f;
-    const auto publication = viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
+    const auto publication = viewer.set_world(scene::extract_render_world(hierarchy, hierarchy_assets), true);
     require(publication.ray_tlas_refitted && !publication.ray_blas_uploaded,
             "Moving a group must refit the child's world-space TLAS placement and retain mesh BLAS data.");
-    viewer.draw(hierarchy_camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(hierarchy_camera, frame, renderer::FrameExecution::Queued);
     const auto after_group_move = project({0.6f, 0, -0.5f}, hierarchy_camera);
     const auto location = pixel(after_group_move);
     require(viewer.capture_surface_ids().pixels[location] == child.id,
@@ -206,7 +206,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
                  before_group_move.depth);
 
     scene::remove_entity(hierarchy, group.id);
-    viewer.set_world(scene::evaluate_world(hierarchy, hierarchy_assets), true);
+    viewer.set_world(scene::extract_render_world(hierarchy, hierarchy_assets), true);
     viewer.draw(hierarchy_camera, frame);
     require(viewer.capture_surface_ids().pixels[location] == child.id,
             "Removing the group should preserve the child's world position and surface identity.");

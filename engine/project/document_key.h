@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/assets/asset_id.h"
+#include "engine/core/asset_id.h"
 
 namespace tajs::scene {
 enum class DocumentKind { Level, Asset };

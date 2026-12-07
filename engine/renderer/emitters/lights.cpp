@@ -20,7 +20,7 @@ XMFLOAT3 photometric_rgb(XMFLOAT3 const& color, float const magnitude) {
 }
 } // namespace
 
-std::vector<AnalyticLight> build_lights(scene::EvaluatedWorld const& world) {
+std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world) {
     std::vector<AnalyticLight> lights;
     lights.reserve(1U + world.local_lights.size());
     auto&       sun = lights.emplace_back();

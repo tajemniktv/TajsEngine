@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
 namespace tajs::renderer {
 struct AnalyticLight {
@@ -16,5 +16,5 @@ struct AnalyticLight {
     std::uint32_t     padding = 0;
 };
 
-std::vector<AnalyticLight> build_lights(scene::EvaluatedWorld const& world);
+std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world);
 } // namespace tajs::renderer

@@ -9,6 +9,25 @@
 #include <string_view>
 
 namespace tajs::scene {
+inline float parse_finite_number(std::string_view text) {
+    constexpr std::string_view whitespace = " \t\r\n";
+    auto const                 first = text.find_first_not_of(whitespace);
+    if (first == std::string_view::npos) {
+        throw std::invalid_argument("Enter a number for this property.");
+    }
+    text = text.substr(first, text.find_last_not_of(whitespace) - first + 1U);
+    if (text.starts_with('+') && text.size() > 1U && text[1U] != '-') {
+        text.remove_prefix(1U);
+    }
+    auto const end = text.data() + text.size();
+    float      result{};
+    if (auto const [parsed, error] = std::from_chars(text.data(), end, result);
+        error != std::errc{} || parsed != end || !std::isfinite(result)) {
+        throw std::invalid_argument("Enter a finite number for this property.");
+    }
+    return result;
+}
+
 inline float parse_distance_meters(std::string_view text) {
     auto const trim = [](std::string_view const value) {
         constexpr std::string_view whitespace = " \t\r\n";

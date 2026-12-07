@@ -172,7 +172,7 @@ void Window::set_ui_capture(bool const capture) {
     if (capture && GetForegroundWindow() == window_ && !acquire_pointer_capture(window_)) {
         // The UI already began the interaction. Cancel it if Windows cannot route the release.
         if (ui_input_) {
-            static_cast<void>(ui_input_({.type = ui::InputType::PointerCancel, .position = {}}));
+            static_cast<void>(ui_input_({.type = core::InputType::PointerCancel, .position = {}}));
         }
         return;
     }
@@ -260,7 +260,7 @@ void Window::title(std::wstring const& text) const {
     }
 }
 
-std::filesystem::path Window::select_scene() const { return file_dialog(false, open_filter, nullptr, {}); }
+std::filesystem::path Window::select_document_file() const { return file_dialog(false, open_filter, nullptr, {}); }
 
 std::filesystem::path Window::select_mesh_asset() const { return file_dialog(false, mesh_asset_filter, L"gltf", {}); }
 
@@ -268,7 +268,7 @@ std::filesystem::path Window::select_material_texture() const { return file_dial
 
 void Window::wait_for_events(DWORD const timeout) { wait_for_window_messages(timeout); }
 
-std::filesystem::path Window::select_scene_destination(std::wstring const& filename) const {
+std::filesystem::path Window::select_level_destination(std::wstring const& filename) const {
     return file_dialog(true, native_level_filter, L"tlevel", filename);
 }
 
@@ -368,7 +368,7 @@ LRESULT Window::on_message(UINT const message, WPARAM const wparam, LPARAM const
         return 0;
     }
     if (caption_maximize_ && message == WM_NCMOUSELEAVE && ui_input_) {
-        static_cast<void>(ui_input_({.type = ui::InputType::PointerLeave, .position = {}}));
+        static_cast<void>(ui_input_({.type = core::InputType::PointerLeave, .position = {}}));
     }
     if (handler_) {
         if (auto const result = handler_(message, wparam, lparam)) {
@@ -585,7 +585,7 @@ void Window::cancel_pointer_interaction() {
         pointer_events_.push_back({.phase = PointerPhase::Cancel, .point = {}});
     }
     if (bool const ui_captured = std::exchange(ui_capture_, false); ui_captured && ui_input_) {
-        static_cast<void>(ui_input_({.type = ui::InputType::PointerCancel, .position = {}}));
+        static_cast<void>(ui_input_({.type = core::InputType::PointerCancel, .position = {}}));
     }
     release_pointer_capture(window_);
 }
@@ -599,31 +599,33 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
     bool const  shift = GetKeyState(VK_SHIFT) < 0;
     bool const  control = GetKeyState(VK_CONTROL) < 0;
     bool const  alt = GetKeyState(VK_MENU) < 0;
-    auto const route = [&](ui::InputType const type, ui::PointerButton const button = ui::PointerButton::None, unsigned const clicks = 1U) {
+    auto const  route = [&](core::InputType const type, core::PointerButton const button = core::PointerButton::None,
+                            unsigned const clicks = 1U) {
         if (!ui_input_) {
             return false;
         }
-        float const    scale = dpi_scale();
-        ui::InputEvent event{.type = type,
-                             .position = {.x = static_cast<float>(window_point.x) / scale, .y = static_cast<float>(window_point.y) / scale},
-                             .button = button};
+        float const      scale = dpi_scale();
+        core::InputEvent event{
+            .type = type,
+            .position = {.x = static_cast<float>(window_point.x) / scale, .y = static_cast<float>(window_point.y) / scale},
+            .button = button};
         event.shift = shift;
         event.control = control;
         event.alt = alt;
         event.clicks = clicks;
-        if (type == ui::InputType::Wheel) {
+        if (type == core::InputType::Wheel) {
             event.wheel = static_cast<float>(GET_WHEEL_DELTA_WPARAM(wparam)) / static_cast<float>(WHEEL_DELTA);
         }
-        if (type == ui::InputType::KeyDown || type == ui::InputType::KeyUp) {
+        if (type == core::InputType::KeyDown || type == core::InputType::KeyUp) {
             event.key = static_cast<unsigned>(wparam);
         }
-        if (type == ui::InputType::Text) {
+        if (type == core::InputType::Text) {
             event.character = static_cast<wchar_t>(wparam);
         }
         return ui_input_(event);
     };
-    using enum ui::InputType;
-    using enum ui::PointerButton;
+    using enum core::InputType;
+    using enum core::PointerButton;
     auto const over_scene = [&] { return scene_hit_ && scene_hit_(window_point); };
     auto const ime_update = [&](LPARAM const flags) {
         if (!ui_input_ || !caret_) {

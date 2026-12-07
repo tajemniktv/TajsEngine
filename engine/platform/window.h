@@ -1,6 +1,6 @@
 #pragma once
 
-#include "engine/ui/tajs_ui.h"
+#include "engine/core/input_event.h"
 
 #include <windows.h>
 
@@ -33,8 +33,8 @@ public:
     using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
     void set_handler(Handler handler);
     using PointTest = std::function<bool(POINT)>;
-    using UiHandler = std::function<bool(ui::InputEvent const&)>;
-    using CaretQuery = std::function<std::optional<ui::Rect>()>;
+    using UiHandler = std::function<bool(core::InputEvent const&)>;
+    using CaretQuery = std::function<std::optional<core::Rect>()>;
     void use_client_caption(PointTest draggable, PointTest maximize_button);
     void set_ui_input(UiHandler input, PointTest scene_hit, CaretQuery caret);
     void set_ui_capture(bool capture);
@@ -53,11 +53,11 @@ public:
     [[nodiscard]] SIZE client_size() const;
     [[nodiscard]] float dpi_scale() const;
     void title(std::wstring const& text) const;
-    [[nodiscard]] std::filesystem::path select_scene() const;
+    [[nodiscard]] std::filesystem::path select_document_file() const;
     [[nodiscard]] std::filesystem::path select_mesh_asset() const;
     [[nodiscard]] std::filesystem::path select_material_texture() const;
     static void wait_for_events(DWORD timeout = INFINITE);
-    [[nodiscard]] std::filesystem::path select_scene_destination(std::wstring const& filename) const;
+    [[nodiscard]] std::filesystem::path select_level_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_environment() const;
     [[nodiscard]] std::filesystem::path select_capture(std::wstring const& filename) const;

@@ -1,11 +1,16 @@
 #pragma once
 
 #include "engine/assets/native_asset_codec.h"
+#include "engine/platform/native_file_transaction.h"
 
 #include <functional>
 #include <optional>
 #include <span>
 #include <unordered_map>
+
+namespace tajs::scene {
+class NativeProject;
+}
 
 namespace tajs::assets {
 struct NativeAssetEntry {
@@ -21,24 +26,10 @@ struct NativeAssetWrite {
     std::filesystem::path path;
 };
 
-struct NativeDocumentWrite {
-    // Destination. Omit to remove a Level at previous_path.
-    std::filesystem::path path;
-    // Omit for create, otherwise compare the contents at the previous path (or path for in-place updates).
-    std::optional<std::string> expected_contents;
-    std::string                contents;
-    std::filesystem::path      previous_path{};
-    // A copy checks the source contents and publishes only the new destination.
-    bool copy_source = false;
-};
-
 struct NativeAssetDelete {
     AssetId       id;
     std::uint64_t expected_revision = 0;
 };
-
-std::optional<std::filesystem::path> path_after_folder_move(std::filesystem::path const& path, std::filesystem::path const& source,
-                                                            std::filesystem::path const& destination);
 
 // One project-scoped metadata snapshot. Mutations refresh it and serialize across editor and CLI processes.
 // Call rebuild after external changes. An instance and its returned views belong to one authoring thread.
@@ -58,20 +49,31 @@ public:
     [[nodiscard]] std::filesystem::path asset_folder(std::filesystem::path const& absolute_folder) const;
     [[nodiscard]] std::filesystem::path asset_folder_path(std::filesystem::path const& folder) const;
     [[nodiscard]] std::filesystem::path edited_path(AssetId id, std::string_view name, std::filesystem::path const& folder) const;
-    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
-                                 std::function<void()> const& validate_project);
-
-    // Check saved documents outside the batch under the same lock used to publish the batch.
-    void write(std::span<NativeAssetWrite const> assets, std::span<NativeDocumentWrite const> documents = {},
-               std::span<NativeAssetDelete const> deletions = {}, std::function<void(AssetId)> const& check_external_references = {},
-               std::function<void(AssetId, std::string_view)> const& check_external_slots = {});
-    void rename(AssetId id, std::uint64_t expected_revision, std::string name);
-    void move(AssetId id, std::uint64_t expected_revision, std::filesystem::path const& destination_folder);
-    AssetId duplicate(AssetId id, std::uint64_t expected_revision, std::string name);
-    // The caller can check level references while the project write lock is held.
-    void erase(AssetId id, std::uint64_t expected_revision, std::function<void(AssetId)> const& check_external_references = {});
 
 private:
+    friend class scene::NativeProject;
+
+    struct StagedDocumentReferences {
+        std::filesystem::path  path;
+        scene::GraphReferences references;
+    };
+
+    struct StagedAssets {
+        std::vector<AssetRecord>                     records;
+        std::vector<project::native_files::FileEdit> files;
+        std::vector<std::pair<AssetId, std::string>> removed_slots;
+    };
+
+    using AssetRelocations = std::vector<std::pair<NativeAssetEntry*, std::filesystem::path>>;
+
+    void refresh_for_write(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions);
+    [[nodiscard]] StagedAssets stage(std::span<NativeAssetWrite const> writes, std::span<NativeAssetDelete const> deletions,
+                                     std::span<StagedDocumentReferences const> documents) const;
+    void encode(StagedAssets& staged) const;
+    void accept(StagedAssets const& staged, std::span<NativeAssetDelete const> deletions);
+    [[nodiscard]] AssetRelocations stage_folder_move(std::filesystem::path const& source, std::filesystem::path const& destination);
+    void accept_folder_move(AssetRelocations& locations);
+
     void scan();
     [[nodiscard]] std::filesystem::path asset_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path folder_for(std::filesystem::path const& asset) const;
@@ -81,10 +83,6 @@ private:
     [[nodiscard]] std::string read_current_manifest(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord decode_entry(NativeAssetEntry const& entry) const;
     [[nodiscard]] AssetRecord defer_entry(NativeAssetEntry const& entry) const;
-    void write_locked(std::span<NativeAssetWrite const> assets, std::span<NativeDocumentWrite const> documents,
-                      std::span<NativeAssetDelete const> deletions = {}, std::function<void(AssetId)> const& check_external_references = {},
-                      std::function<void(AssetId, std::string_view)> const& check_external_slots = {});
-
     std::filesystem::path                                          root_;
     std::vector<std::filesystem::path>                             content_roots_;
     std::vector<NativeAssetEntry>                                  entries_;

@@ -102,7 +102,7 @@ void check_extended_bindings(graphics::Device& device, renderer::Renderer& viewe
     };
     const auto many = capture();
     require(has_sample(many, width / 2 - 1, width / 2 + 1, 231, 42, 25), "A visible texture above slot 255 must sample its own SRV.");
-    viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+    viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
     // Keep the highest binding resident while freeing earlier slots used by a submitted frame.
     document.sections.erase(document.sections.begin(), document.sections.end() - 1);
     require(test::publish(viewer, document, false).texture_uploads == 0,
@@ -260,14 +260,15 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
     auto imported = scene::open_level(test::lab_directory / "Sources" / "Textured.gltf");
-    auto document = scene::evaluate_world(imported.document, imported.assets);
+    auto document = scene::extract_render_world(imported.document, imported.assets);
     require(document.sections.size() == 2 && document.sections[0].mesh && document.sections[0].mesh == document.sections[1].mesh,
             "Two imported nodes should share one source mesh.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
 
-    graphics::Device   device(nullptr, warp, validate);
-    renderer::Renderer viewer(device, assets);
+    graphics::Device   device(warp, validate);
+    auto const         resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer viewer(device, assets, resources);
     viewer.resize(width, height);
     renderer::FrameOptions frame;
     frame.ambient_occlusion = false;
@@ -281,6 +282,17 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     };
 
     const auto base_color = capture(renderer::Output::BaseColor);
+    {
+        renderer::Renderer second(device, assets, resources);
+        second.resize(width, height);
+        auto const shared = test::publish(second, document, false);
+        require(shared.meshes_in_use == 1 && shared.mesh_uploads == 0 && shared.texture_uploads == 0,
+                "Independent views should reuse immutable geometry and texture uploads through the shared owner.");
+        second.draw(document.camera, frame);
+        require(second.capture() == base_color, "A second view should render the same inputs with its own descriptors and targets.");
+        second.resize(width / 2U, height / 2U);
+        require(viewer.capture() == base_color, "Resizing another view must preserve the first view's rendering products.");
+    }
     frame.gpu_frustum_culling = false;
     require(capture(renderer::Output::BaseColor) == base_color, "GPU indirect draws should preserve the raster material output.");
     frame.gpu_frustum_culling = true;
@@ -343,7 +355,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     require(unchanged.mesh_uploads == 0 && unchanged.texture_uploads == 0 && unchanged.instance_bytes == 0 && !unchanged.ray_tlas_rebuilt,
             "Unchanged material instances should reuse their GPU resources.");
 
-    const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::SceneObject::id);
+    const auto first_entity = std::ranges::find(imported.document.objects, document.sections.front().id, &scene::EntityRecord::id);
     require(first_entity != imported.document.objects.end() && first_entity->components.static_mesh,
             "The first evaluated surface must reference its authored placement.");
     const auto                    mesh = imported.assets.find(first_entity->components.static_mesh->mesh)->get<assets::StaticMeshAsset>();
@@ -351,12 +363,12 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     assets::MaterialInstanceAsset painted;
     painted.parent = slot.material;
     painted.overrides.surface.roughness = .25f;
-    painted.overridden.set(static_cast<unsigned>(scene::MaterialProperty::Roughness));
+    painted.overridden.set(static_cast<unsigned>(assets::MaterialProperty::Roughness));
     const auto painted_id = imported.assets.create("Rough panel", painted);
     scene::set_material_slot(imported.document, first_entity->id, slot.identifier(), painted_id);
     const auto saved = scene::encode_native_level({assets::new_asset_id(), "Textured", 1, imported.document});
     const auto reopened = scene::decode_native_level(saved);
-    auto       restored = scene::evaluate_world(reopened.document, imported.assets);
+    auto       restored = scene::extract_render_world(reopened.document, imported.assets);
     require(restored.sections.size() == 2 && restored.sections.front().id == document.sections.front().id &&
                 restored.sections[0].mesh == restored.sections[1].mesh && restored.sections.front().material.base_color_texture.image &&
                 restored.sections.front().material.roughness == 0.25f,

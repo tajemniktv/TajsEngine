@@ -4,8 +4,8 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
-#include "engine/scene/material_edit.h"
-#include "engine/scene/components.h"
+#include "engine/assets/material_edit.h"
+#include "engine/entity_graph/native_graph.h"
 
 #include <algorithm>
 #include <fstream>
@@ -32,9 +32,7 @@ std::string hash_text(std::string_view const text) {
     return hash_asset_bytes({reinterpret_cast<std::uint8_t const*>(text.data()), text.size()});
 }
 
-std::string graph_fingerprint(std::string_view const graph) {
-    return hash_text(scene::encode_native_graph(scene::decode_native_graph(graph)));
-}
+std::string graph_fingerprint(scene::EntityGraph const& graph) { return hash_text(scene::encode_native_graph(graph)); }
 
 bool same_path(fs::path const& left, fs::path const& right) { return _wcsicmp(left.c_str(), right.c_str()) == 0; }
 
@@ -154,14 +152,13 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         }
         MaterialAsset material{.surface = *identity.surface, .textures = {}};
         for (std::size_t slot = 0U; slot < material.textures.size(); ++slot) {
-            auto const property =
-                static_cast<scene::MaterialProperty>(static_cast<unsigned>(scene::MaterialProperty::BaseColorTexture) + slot);
-            if (auto const& binding = scene::material_texture(material.surface, property); binding.image) {
+            auto const property = static_cast<MaterialProperty>(static_cast<unsigned>(MaterialProperty::BaseColorTexture) + slot);
+            if (auto const& binding = material_texture(material.surface, property); binding.image) {
                 material.textures[slot] = {.texture = images.at(binding.image.get()),
                                            .texcoord = binding.texcoord,
                                            .address_u = binding.address_u,
                                            .address_v = binding.address_v};
-                scene::material_detail::set_texture_binding(material.surface, property, {});
+                material_detail::set_texture_binding(material.surface, property, {});
             }
         }
         return store(staged, run, key, identity.name, L"Materials", std::move(material), false);
@@ -227,8 +224,8 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
 }
 
 CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes) {
-    scene::LevelDocument definition;
-    scene::SceneObject   root;
+    scene::EntityGraph  definition;
+    scene::EntityRecord root;
     root.name = clean_import_name(utf8_stem(input));
     root.id = scene::allocate_entity_id(definition);
     auto const root_id = root.id;
@@ -241,7 +238,7 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
         if (node.mesh) {
             ids.push_back(scene::place_mesh(definition, meshes.at(*node.mesh), clean_import_name(node.name)));
         } else {
-            scene::SceneObject group;
+            scene::EntityRecord group;
             group.id = scene::allocate_entity_id(definition);
             group.name = clean_import_name(node.name);
             group.parent = parent;
@@ -256,7 +253,7 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
         entity.local_basis._42 = 0.0F;
         entity.local_basis._43 = 0.0F;
     }
-    return scene::capture_composition(definition, root_id);
+    return {.graph = scene::capture_subgraph(definition, root_id)};
 }
 } // namespace
 

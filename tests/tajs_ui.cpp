@@ -1,3 +1,5 @@
+#include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/popup_menu.h"
 #include "engine/ui/glyph_atlas.h"
 #include "engine/ui/tajs_ui.h"
 #include "engine/ui/text_edit.h"
@@ -362,6 +364,83 @@ void overlay_and_column() {
     expect(tree.find("front")->bounds == Rect{0, 0, 180, 70}, "overlay shares available space between layers");
 }
 
+void control_edit_and_measured_scroll() {
+    Tree         tree;
+    Controls     controls(tree, {}, [](bool) {});
+    std::wstring value = L"0.25";
+    float        scroll = 200.0F;
+    auto         build = [&](float content_height) {
+        auto root = node("root");
+        auto body = node("properties", {0.0F, 0.0F, 220.0F, 90.0F});
+        auto field = node("roughness", {0.0F, content_height - 26.0F, 180.0F, 26.0F});
+        controls.bind_text(field, value, [&](std::wstring next) { value = std::move(next); });
+        body.add(std::move(field));
+        controls.layout_scroll_content(body, scroll, content_height);
+        root.add(std::move(body));
+        controls.add_scrollbar(root, "properties.scroll", {220.0F, 0.0F, 10.0F, 90.0F}, scroll, content_height);
+        tree.replace(std::move(root));
+        tree.arrange({0.0F, 0.0F, 240.0F, 140.0F});
+    };
+    build(250.0F);
+    expect(scroll == 160.0F && tree.find("roughness")->bounds.bottom() == 90.0F, "measured scroll shows the final row at its limit");
+    expect(tree.focus("roughness"), "property can receive keyboard focus");
+    tree.dispatch({.type = InputType::KeyDown, .key = 'A', .control = true});
+    tree.dispatch({.type = InputType::Text, .text = L"0.65"});
+    expect(value == L"0.25" && controls.text_caret().has_value(), "typing stays in the pending editor until commit");
+    controls.flush_edit();
+    expect(value == L"0.65" && !tree.focused(), "explicit flush commits before the host command and releases focus");
+
+    build(76.0F);
+    expect(scroll == 0.0F && tree.find("roughness")->bounds.bottom() == 76.0F && !tree.find("properties.scroll"),
+           "collapsing content clamps scroll and removes its scrollbar");
+    expect(tree.focus("roughness"), "same field can start another edit");
+    tree.dispatch({.type = InputType::KeyDown, .key = 'A', .control = true});
+    tree.dispatch({.type = InputType::CompositionCommit, .text = L"0.75"});
+    controls.flush_edit();
+    expect(value == L"0.75", "the next edit still commits after reflow and explicit flush");
+}
+
+void popup_search_and_tab_overflow() {
+    Tree        tree;
+    Controls    controls(tree, {}, [](bool) {});
+    std::string pending_focus;
+    PopupMenu   menu(tree, controls, pending_focus, [] {});
+    int         chosen = 0;
+    auto        build = [&] {
+        auto root = node("root");
+        auto invoker = node("invoker", {10.0F, 6.0F, 86.0F, 22.0F});
+        bind_button(invoker, [] {});
+        root.add(std::move(invoker));
+        menu.build(root, {240.0F, 130.0F});
+        tree.replace(std::move(root));
+        tree.arrange({0.0F, 0.0F, 240.0F, 130.0F});
+        if (!pending_focus.empty()) {
+            tree.focus(std::exchange(pending_focus, {}));
+        }
+    };
+    build();
+    tree.focus("invoker");
+    menu.open("menu", {10.0F, 6.0F, 86.0F, 22.0F},
+              {{.id = "open", .label = L"Open"},
+               {.id = "delete", .label = L"Delete", .enabled = false},
+               {.id = "level",
+                .label = L"Level",
+                .children = {{.id = "duplicate", .label = L"Duplicate Level", .choose = [&] { chosen = 1; }, .keywords = L"clone copy"}}}},
+              true);
+    build();
+    expect(tree.perform("level", Action::Activate), "menu enters a submenu through the semantic tree");
+    build();
+    expect(tree.perform("menu.search", Action::SetValue, L"CLONE level"), "menu searches title and keywords");
+    build();
+    expect(tree.focus("menu.search") && menu.input({.type = InputType::KeyDown, .key = 0x0d}), "search Enter activates the visible item");
+    build();
+    expect(chosen == 1 && !menu.open() && tree.focused() && tree.focused()->id == "invoker", "selection restores the invoker focus");
+
+    auto const tabs = layout_tab_strip(8, 5, 270.0F, 96.0F, 140.0F, 24.0F);
+    expect(tabs.overflow && tabs.visible.begin == 5 && tabs.visible.end == 7 && tabs.width == 123.0F,
+           "overflow reserves its control width and keeps the selected tab visible");
+}
+
 } // namespace
 
 int main() {
@@ -375,6 +454,8 @@ int main() {
         splitter_and_grid();
         text_overflow_and_drag();
         overlay_and_column();
+        control_edit_and_measured_scroll();
+        popup_search_and_tab_overflow();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

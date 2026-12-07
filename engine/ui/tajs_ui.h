@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/core/input_event.h"
+
 #include <cstddef>
 #include <cstdint>
 #include <functional>
@@ -12,29 +14,13 @@
 #include <vector>
 
 namespace tajs::ui {
-struct Point {
-    float x = 0;
-    float y = 0;
-    bool operator==(Point const&) const = default;
-};
+using core::Point;
+using core::Rect;
 
 struct Size {
     float width = 0;
     float height = 0;
     bool operator==(Size const&) const = default;
-};
-
-struct Rect {
-    float x = 0;
-    float y = 0;
-    float width = 0;
-    float height = 0;
-
-    [[nodiscard]] float right() const { return x + width; }
-    [[nodiscard]] float bottom() const { return y + height; }
-    [[nodiscard]] bool empty() const { return width <= 0.0F || height <= 0.0F; }
-    [[nodiscard]] bool contains(Point point) const;
-    bool operator==(Rect const&) const = default;
 };
 
 Rect intersect(Rect first, Rect second);
@@ -171,42 +157,11 @@ struct Insets {
     static Insets all(float value) { return {.left = value, .top = value, .right = value, .bottom = value}; }
 };
 
-enum class InputType {
-    PointerMove,
-    PointerDown,
-    PointerUp,
-    PointerCancel,
-    Wheel,
-    KeyDown,
-    KeyUp,
-    Text,
-    FocusGained,
-    FocusLost,
-    PointerEnter,
-    PointerLeave,
-    CompositionUpdate,
-    CompositionCommit,
-    CompositionEnd
-};
-
-enum class PointerButton { None, Left, Right, Middle };
+using core::InputEvent;
+using core::InputType;
+using core::PointerButton;
 
 enum class InputReply { Ignored, Handled, Capture, Release };
-
-struct InputEvent {
-    InputType         type;
-    Point             position{};
-    PointerButton     button = PointerButton::None;
-    float             wheel = 0; // Positive toward the top, in wheel detents.
-    std::uint32_t     key = 0;
-    wchar_t           character = L'\0';
-    bool              shift = false;
-    bool              control = false;
-    bool              alt = false;
-    unsigned          clicks = 1;
-    std::wstring_view text{};
-    std::size_t       composition_caret = 0;
-};
 
 struct Widget {
     std::string         id; // Nonempty IDs must be unique within a tree.

@@ -1,0 +1,282 @@
+#include "engine/ui/controls/popup_menu.h"
+
+#include <cwctype>
+#include <format>
+#include <utility>
+
+namespace tajs::ui {
+namespace {
+constexpr auto  search_field = "menu.search";
+constexpr auto  back_entry = "menu.group.back";
+constexpr float row_height = 28.0F;
+constexpr float maximum_list_height = 360.0F;
+// InputEvent uses the platform virtual-key codes.
+constexpr std::uint32_t enter = 0x0d, escape = 0x1b, end_key = 0x23, home = 0x24, up = 0x26, down = 0x28;
+
+bool contains_word(std::wstring_view value, std::wstring_view word) {
+    return std::ranges::search(value, word, [](wchar_t first, wchar_t second) {
+               return std::towlower(first) == std::towlower(second);
+           }).begin() != value.end();
+}
+} // namespace
+
+PopupMenu::PopupMenu(Tree& tree, Controls& controls, std::string& pending_focus, std::function<void()> invalidate)
+    : tree_(tree), controls_(controls), pending_focus_(pending_focus), invalidate_(std::move(invalidate)) {}
+
+void PopupMenu::open(std::string id, Rect anchor, std::vector<MenuItem> entries, bool searchable, std::function<void()> on_close) {
+    if (!open()) {
+        auto const* invoker = tree_.focused();
+        invoker_ = invoker ? invoker->id : std::string{};
+    }
+    id_ = std::move(id);
+    anchor_ = anchor;
+    entries_ = std::move(entries);
+    searchable_ = searchable;
+    on_close_ = std::move(on_close);
+    ancestors_.clear();
+    reset_search();
+    if (searchable_) {
+        pending_focus_ = search_field;
+    } else {
+        focus_first();
+    }
+    invalidate_();
+}
+
+void PopupMenu::close() {
+    if (!open()) {
+        return;
+    }
+    if (controls_.editing(search_field)) {
+        controls_.finish_edit(true);
+    }
+    entries_.clear();
+    ancestors_.clear();
+    id_.clear();
+    pending_focus_ = std::exchange(invoker_, {});
+    if (auto closed = std::exchange(on_close_, {})) {
+        closed();
+    }
+    invalidate_();
+}
+
+void PopupMenu::reset_search() {
+    if (controls_.editing(search_field)) {
+        controls_.finish_edit(true);
+    }
+    search_.clear();
+    offset_ = 0.0F;
+}
+
+void PopupMenu::focus_first() {
+    auto const entry = std::ranges::find(entries_, true, &MenuItem::enabled);
+    pending_focus_ = entry != entries_.end() ? entry->id : std::string{};
+}
+
+void PopupMenu::back() {
+    if (ancestors_.empty()) {
+        close();
+        return;
+    }
+    entries_ = std::move(ancestors_.back());
+    ancestors_.pop_back();
+    reset_search();
+    focus_first();
+    invalidate_();
+}
+
+void PopupMenu::select(MenuItem item) {
+    if (item.id == back_entry) {
+        back();
+    } else if (!item.children.empty()) {
+        ancestors_.push_back(std::move(entries_));
+        entries_ = std::move(item.children);
+        auto const first = std::ranges::find(entries_, true, &MenuItem::enabled);
+        pending_focus_ = first != entries_.end() ? first->id : back_entry;
+        entries_.insert(entries_.begin(), {.id = back_entry, .label = L"Back to " + item.label + L" menu"});
+        reset_search();
+        invalidate_();
+    } else {
+        close();
+        if (item.choose) {
+            item.choose();
+        }
+    }
+}
+
+bool PopupMenu::matches(MenuItem const& item) const {
+    std::wstring_view search = search_;
+    while (!search.empty()) {
+        auto const start = search.find_first_not_of(L" \t");
+        if (start == std::wstring_view::npos) {
+            break;
+        }
+        search.remove_prefix(start);
+        auto const end = search.find_first_of(L" \t");
+        auto const word = search.substr(0, end);
+        if (!contains_word(item.label, word) && !contains_word(item.keywords, word) && !contains_word(item.tooltip, word)) {
+            return false;
+        }
+        if (end == std::wstring_view::npos) {
+            break;
+        }
+        search.remove_prefix(end);
+    }
+    return true;
+}
+
+void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_entry) {
+    if (!open()) {
+        return;
+    }
+    auto backdrop = control_widget("menu.backdrop", Role::None, {.width = viewport_size.width, .height = viewport_size.height});
+    backdrop.block_input = true;
+    backdrop.on_input = [this](Widget&, InputEvent const& event) {
+        if (event.type == InputType::PointerDown) {
+            close();
+        }
+        return InputReply::Handled;
+    };
+    root.add(std::move(backdrop));
+    std::vector<MenuItem const*> visible;
+    for (auto const& item : entries_) {
+        if (matches(item)) {
+            visible.push_back(&item);
+        }
+    }
+    auto const width = std::min(330.0F, viewport_size.width - 14.0F);
+    auto const filter_height = searchable_ ? 31.0F : 0.0F;
+    auto const content = std::max(row_height, static_cast<float>(visible.size()) * row_height);
+    auto const shown = std::min({maximum_list_height, content, std::max(row_height, viewport_size.height - filter_height - 24.0F)});
+    auto const height = shown + filter_height + 10.0F;
+    auto const x = std::clamp(anchor_.x, 7.0F, std::max(7.0F, viewport_size.width - width - 7.0F));
+    auto const y = std::clamp(anchor_.bottom(), 7.0F, std::max(7.0F, viewport_size.height - height - 7.0F));
+    auto&      popup = root.add(control_widget(id_, Role::Menu, {.x = x, .y = y, .width = width, .height = height}, L"Commands"));
+    popup.block_input = true;
+    auto const& theme = controls_.theme();
+    popup.on_paint = [fill = theme.panel, border = theme.border](Widget const& self, DrawList& out) {
+        out.rectangle(self.bounds, fill, 9.0F, border);
+    };
+    if (searchable_) {
+        auto search = control_widget(search_field, Role::TextField, {.x = 6.0F, .y = 5.0F, .width = width - 12.0F, .height = 26.0F},
+                                     L"Search commands");
+        controls_.bind_text(
+            search, search_,
+            [this](std::wstring value) {
+                search_ = std::move(value);
+                offset_ = 0.0F;
+                invalidate_();
+            },
+            true);
+        popup.add(std::move(search));
+    }
+    Rect const body{.x = 6.0F, .y = 5.0F + filter_height, .width = width - 12.0F, .height = shown};
+    auto&      list = popup.add(control_widget("menu.items", Role::Panel, body, L"Commands"));
+    controls_.bind_scroll_region(list, offset_, content);
+    if (visible.empty()) {
+        auto& label = list.add(
+            control_widget("menu.empty", Role::Label, {.x = 5.0F, .width = body.width - 10.0F, .height = row_height}, L"No matches"));
+        label.on_paint = [color = theme.muted](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 13.0F, color); };
+    }
+    auto const range = visible_items(visible.size(), row_height, offset_, shown);
+    for (auto i = range.begin; i < range.end; ++i) {
+        auto const& entry = *visible[i];
+        auto        title = entry.label;
+        if (!entry.children.empty()) {
+            title += L"  ›";
+        }
+        if (entry.shortcut) {
+            title += std::format(L"  [{}]", entry.shortcut);
+        }
+        auto row = control_widget(entry.id, Role::MenuItem,
+                                  {.y = static_cast<float>(i) * row_height - offset_, .width = body.width - 13.0F, .height = 26.0F},
+                                  std::move(title));
+        row.enabled = entry.enabled;
+        bind_button(row, [this, entry] { select(entry); });
+        if (style_entry) {
+            style_entry(row, entry.tooltip);
+        } else {
+            row.on_paint = [theme](Widget const& item, DrawList& out) {
+                if (item.focused || item.hovered) {
+                    out.rectangle(item.bounds, theme.selection, 6.0F, item.focused ? theme.accent : theme.border);
+                }
+                out.text(item.bounds, item.label, theme.font_size, item.enabled ? theme.text : theme.muted, false, Font::Interface,
+                         TextOverflow::Ellipsis);
+            };
+        }
+        list.add(std::move(row));
+    }
+    controls_.add_scrollbar(popup, "menu.scroll", {.x = width - 17.0F, .y = body.y, .width = 11.0F, .height = shown}, offset_, content);
+}
+
+bool PopupMenu::navigate(std::uint32_t key) {
+    struct Match {
+        MenuItem const* entry;
+        std::size_t     row;
+    };
+    std::vector<Match> enabled;
+    std::size_t        row = 0;
+    for (auto const& entry : entries_) {
+        if (matches(entry)) {
+            if (entry.enabled) {
+                enabled.push_back({&entry, row});
+            }
+            ++row;
+        }
+    }
+    if (enabled.empty()) {
+        return true;
+    }
+    auto const* focus = tree_.focused();
+    auto const  current = std::ranges::find_if(enabled, [focus](Match const& item) { return focus && item.entry->id == focus->id; });
+    auto        index = current == enabled.end() ? 0ULL : static_cast<std::size_t>(current - enabled.begin());
+    if (key == home) {
+        index = 0;
+    } else if (key == end_key) {
+        index = enabled.size() - 1;
+    } else if (key == down && current != enabled.end()) {
+        index = (index + 1) % enabled.size();
+    } else if (key == up) {
+        index = (index + enabled.size() - 1) % enabled.size();
+    }
+    auto const  chosen = enabled[index];
+    auto const  top = static_cast<float>(chosen.row) * row_height;
+    auto const* list = tree_.find("menu.items");
+    auto const  visible_height = list ? list->bounds.height : maximum_list_height;
+    offset_ = std::clamp(offset_, std::max(0.0F, top + row_height - visible_height), top);
+    pending_focus_ = chosen.entry->id;
+    invalidate_();
+    return true;
+}
+
+bool PopupMenu::input(InputEvent const& event) {
+    if (!open() || event.type != InputType::KeyDown) {
+        return false;
+    }
+    if (event.key == escape) {
+        back();
+        return true;
+    }
+    if (event.key == down || event.key == up || event.key == home || event.key == end_key) {
+        return navigate(event.key);
+    }
+    auto const* focus = tree_.focused();
+    if (event.key == enter && searchable_ && focus && focus->id == search_field) {
+        auto const entry = std::ranges::find_if(entries_, [this](MenuItem const& item) { return item.enabled && matches(item); });
+        if (entry != entries_.end()) {
+            select(*entry);
+        }
+        return true;
+    }
+    if (event.key >= '1' && event.key <= '9' && !event.control && !event.alt && !event.shift && search_.empty()) {
+        auto const shortcut = event.key - '0';
+        auto const entry =
+            std::ranges::find_if(entries_, [shortcut](MenuItem const& item) { return item.enabled && item.shortcut == shortcut; });
+        if (entry != entries_.end()) {
+            select(*entry);
+            return true;
+        }
+    }
+    return false;
+}
+} // namespace tajs::ui

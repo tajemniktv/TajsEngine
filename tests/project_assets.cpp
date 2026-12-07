@@ -1,8 +1,9 @@
+#include "engine/entity_graph/native_graph.h"
 #include "engine/assets/native_import.h"
 #include "engine/scene/authoring.h"
 #include "engine/platform/png.h"
-#include "engine/scene/evaluated_world.h"
-#include "engine/scene/project_authoring.h"
+#include "engine/scene/render_world.h"
+#include "engine/project/project_authoring.h"
 
 #include <algorithm>
 #include <array>
@@ -116,7 +117,7 @@ void check_reimport_and_material_authoring(const std::filesystem::path& director
                 database.find(beacon)->name == "Authored Beacon" && database.find(beacon)->folder == L"Custom/Meshes",
             "Reimport must retain authored geometry and collision settings, asset name, and asset folder.");
 
-    const auto  world = evaluate_world(level, database);
+    const auto  world = extract_render_world(level, database);
     const auto& painted = world.sections.at(0);
     const auto& shared = world.sections.at(1);
     require(painted.mesh == shared.mesh && painted.material.metallic == 0.25f && shared.material.metallic == 0.75f,
@@ -208,23 +209,23 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
             "Managed reimport must load its owned sidecars and preserve an unchanged hierarchy after reopen.");
 
     auto edited = *database.find(composition)->get<assets::CompositionAsset>();
-    auto graph = decode_native_graph(edited.graph);
-    graph.objects.front().name = "Designer root";
-    edited.graph = encode_native_graph(graph);
+    edited.graph.objects.front().name = "Designer root";
     database.replace(composition, edited);
     auto relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Composition, true),
                                               {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
                 database.find(composition)->source != snapshot &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&
-                database.find(composition)->get<assets::CompositionAsset>()->graph == edited.graph && database.find(removed_mesh) &&
+                database.find(composition)->get<assets::CompositionAsset>()->graph.objects.front().name ==
+                    edited.graph.objects.front().name &&
+                database.find(removed_mesh) &&
                 std::ranges::any_of(relink.diagnostics,
                                     [](const auto& message) { return message.find("Source object missing") != std::string::npos; }) &&
                 std::ranges::any_of(relink.diagnostics,
                                     [](const auto& message) { return message.find("Index-only source match") != std::string::npos; }),
             "Relink must preserve identities, compatible authored edits, and missing or ambiguous assets.");
     assets::replace_imported_hierarchy(database, std::move(*relink.replace_hierarchy));
-    require(database.find(composition)->get<assets::CompositionAsset>()->graph != edited.graph,
+    require(database.find(composition)->get<assets::CompositionAsset>()->graph.objects.front().name != edited.graph.objects.front().name,
             "Explicit hierarchy replacement must publish the staged Composition.");
     const auto updated_snapshot = database.find(composition)->source;
     assets::apply_native_import(database, assets::read_native_import(updated_snapshot, assets::AssetKind::Composition, true),

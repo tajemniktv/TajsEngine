@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/native_asset_store.h"
+#include "engine/project/native_document_write.h"
 #include "engine/scene/native_level.h"
 
 #include <span>
@@ -52,24 +53,28 @@ public:
     [[nodiscard]] std::filesystem::path checked_content_path(std::filesystem::path const& path) const;
     [[nodiscard]] std::filesystem::path checked_level_path(std::filesystem::path const& path) const;
     [[nodiscard]] assets::NativeAssetStore const& asset_store() const { return assets_; }
-    [[nodiscard]] assets::NativeAssetStore& asset_store() { return assets_; }
 
     [[nodiscard]] std::vector<NativeLevelEntry> levels() const;
     [[nodiscard]] std::filesystem::path startup_level() const;
     [[nodiscard]] RenderSettings effective_render_settings() const;
-    [[nodiscard]] assets::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
-    // Installs the prepared snapshot after the project transaction has committed.
-    void accept_settings_write(ProjectRenderSettings&& settings, std::string&& contents) noexcept;
-    [[nodiscard]] assets::NativeDocumentWrite startup_level_write(assets::AssetId replacement) const;
-    void accept_startup_level_write(assets::AssetId replacement, std::string&& contents) noexcept;
+    [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
     [[nodiscard]] NativeLevelSnapshot read_level(std::filesystem::path const& source) const;
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
                                  std::span<NativeLevelSnapshot const* const> opened_levels = {});
-    assets::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,
-                                            NativeLevelSnapshot const* expected = nullptr) const;
-    void check_level_references(assets::AssetId asset, std::filesystem::path const& ignored_level = {}) const;
+    project::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,
+                                             NativeLevelSnapshot const* expected = nullptr) const;
+    void write(std::span<assets::NativeAssetWrite const> assets, std::span<project::NativeDocumentWrite const> documents = {},
+               std::span<assets::NativeAssetDelete const> deletions = {});
+    void delete_level(NativeLevelSnapshot const& source, assets::AssetId replacement = {});
 
 private:
+    friend void create_native_project(std::filesystem::path const& destination, std::string name, ProjectContentLayout layout);
+    friend void create_native_project(std::filesystem::path const& destination, std::string name, NativeLevel level,
+                                      assets::AssetDatabase const& database);
+
+    friend OpenedLevel open_level(std::filesystem::path const& source);
+
+    struct DocumentBatch;
     struct OpenDescriptor {
         std::filesystem::path   path;
         NativeProjectDescriptor descriptor;
@@ -78,7 +83,13 @@ private:
 
     explicit NativeProject(OpenDescriptor opened);
     static OpenDescriptor open_descriptor(std::filesystem::path const& path);
+    static void create(std::filesystem::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
+                       ProjectContentLayout layout);
     [[nodiscard]] std::vector<std::filesystem::path> level_roots() const;
+    [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
+    [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;
+    void validate_saved_levels(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
+                               std::span<std::pair<assets::AssetId, std::string> const> removed_slots, assets::AssetId startup) const;
 
     std::filesystem::path    path_;
     assets::NativeAssetStore assets_;

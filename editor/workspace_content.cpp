@@ -1,4 +1,6 @@
 #include "editor/workspace_internal.h"
+
+#include "engine/platform/native_file_transaction.h"
 #include "editor/scene_tools.h"
 
 #include <algorithm>
@@ -51,7 +53,7 @@ void Workspace::set_project_content(std::vector<fs::path> mounts, std::vector<Co
 
 void Workspace::remap_content_paths(fs::path const& source, fs::path const& destination) {
     auto const remap = [&](fs::path& path) {
-        if (auto next = assets::path_after_folder_move(path, source, destination)) {
+        if (auto next = project::native_files::path_after_folder_move(path, source, destination)) {
             path = std::move(*next);
         }
     };

@@ -5,7 +5,7 @@
 #include <cstddef>
 #include <variant>
 
-namespace tajs::scene {
+namespace tajs::assets {
 enum class MaterialProperty {
     BaseColor,
     Roughness,
@@ -54,4 +54,4 @@ enum class MaterialProperty {
 using MaterialValue = std::variant<float, DirectX::XMFLOAT3, bool>;
 inline constexpr auto material_property_count = static_cast<std::size_t>(MaterialProperty::Count);
 inline constexpr auto material_texture_count = material_property_count - static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
-} // namespace tajs::scene
+} // namespace tajs::assets

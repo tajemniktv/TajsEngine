@@ -1,6 +1,6 @@
-#include "engine/scene/evaluated_world.h"
+#include "engine/scene/render_world.h"
 
-#include "engine/scene/material_edit.h"
+#include "engine/assets/material_edit.h"
 
 #include <algorithm>
 #include <cmath>
@@ -20,7 +20,7 @@ struct ResolvedPrimitive {
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
 
-std::vector<ResolvedPrimitive> resolve_scene_mesh(SceneObject const& entity, assets::AssetDatabase const& database,
+std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityRecord const& entity, assets::AssetDatabase const& database,
                                                   ResolvedMaterials& materials) {
     auto const& component = *entity.components.static_mesh;
     auto const* record = database.find(component.mesh);
@@ -49,13 +49,13 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(SceneObject const& entity, ass
         if (fresh && id) {
             material->second = database.resolve_material(id);
         }
-        validate_material_geometry(*primitive.mesh, material->second);
+        assets::validate_material_geometry(*primitive.mesh, material->second);
         result.push_back({.primitive = &primitive, .material = &material->second});
     }
     return result;
 }
 
-void add_section(EvaluatedWorld& world, EvaluatedStaticMeshSection section) {
+void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section) {
     if (!section.mesh || section.mesh->indices.empty()) {
         throw std::invalid_argument("A mesh placement needs triangle geometry.");
     }
@@ -68,7 +68,7 @@ void add_section(EvaluatedWorld& world, EvaluatedStaticMeshSection section) {
     world.sections.push_back(std::move(section));
 }
 
-void extract_geometry(EvaluatedWorld& world, SceneObject const& object, FXMMATRIX node_transform,
+void extract_geometry(RenderWorldSnapshot& world, EntityRecord const& object, FXMMATRIX node_transform,
                       std::vector<ResolvedPrimitive> const& primitives) {
     auto const& component = *object.components.static_mesh;
     if (!component.visible) {
@@ -91,7 +91,7 @@ void extract_geometry(EvaluatedWorld& world, SceneObject const& object, FXMMATRI
     }
 }
 
-void extract_light(EvaluatedWorld& world, SceneObject const& object, SceneTransforms const& transforms, std::size_t const index) {
+void extract_light(RenderWorldSnapshot& world, EntityRecord const& object, EntityTransforms const& transforms, std::size_t const index) {
     auto const& component = object.components.light;
     if (!component || component->kind == LightKind::Directional) {
         return;
@@ -111,25 +111,9 @@ void extract_light(EvaluatedWorld& world, SceneObject const& object, SceneTransf
 }
 } // namespace
 
-EvaluatedWorld evaluate_world(LevelDocument const& document, assets::AssetDatabase const& database) {
-    auto const     transforms = validate_scene_metadata(document);
-    EvaluatedWorld world;
-    world.camera = evaluate_scene_camera(document, transforms);
-    auto const& active_environment = scene_environment(document);
-    world.environment = {.strength = active_environment.strength,
-                         .yaw_degrees = active_environment.yaw_degrees,
-                         .texture = active_environment.texture,
-                         .encoded = {}};
-    if (active_environment.texture) {
-        auto const* record = database.find(active_environment.texture);
-        auto const* texture = record != nullptr ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
-        if (texture == nullptr) {
-            throw std::invalid_argument("An environment needs an Environment Texture asset.");
-        }
-        world.environment.encoded = {record->payload_data(), &texture->encoded};
-    }
-    world.sun = evaluate_scene_sun(document, transforms);
-    XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
+namespace {
+void extract_graph(RenderWorldSnapshot& world, EntityGraph const& document, EntityTransforms const& transforms,
+                   assets::AssetDatabase const& database, EntityId active_environment = 0) {
     world.sections.reserve(document.objects.size());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
@@ -147,7 +131,7 @@ EvaluatedWorld evaluate_world(LevelDocument const& document, assets::AssetDataba
             }
         }
         if (auto const& environment = object.components.environment;
-            environment && environment->texture && object.id != document.active_environment) {
+            environment && environment->texture && object.id != active_environment) {
             if (auto const* record = database.find(environment->texture);
                 record == nullptr || record->kind() != assets::AssetKind::EnvironmentTexture) {
                 throw std::invalid_argument("An environment needs an Environment Texture asset.");
@@ -160,10 +144,40 @@ EvaluatedWorld evaluate_world(LevelDocument const& document, assets::AssetDataba
         }
         extract_light(world, object, transforms, index);
     }
+}
+} // namespace
+
+RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database) {
+    auto const          transforms = validate_level(document);
+    RenderWorldSnapshot world;
+    world.camera = evaluate_scene_camera(document, transforms);
+    auto const& active_environment = scene_environment(document);
+    world.environment = {.strength = active_environment.strength,
+                         .yaw_degrees = active_environment.yaw_degrees,
+                         .texture = active_environment.texture,
+                         .encoded = {}};
+    if (active_environment.texture) {
+        auto const* record = database.find(active_environment.texture);
+        auto const* texture = record != nullptr ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
+        if (texture == nullptr) {
+            throw std::invalid_argument("An environment needs an Environment Texture asset.");
+        }
+        world.environment.encoded = {record->payload_data(), &texture->encoded};
+    }
+    world.sun = evaluate_scene_sun(document, transforms);
+    XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
+    extract_graph(world, document, transforms, database, document.active_environment);
     return world;
 }
 
-Bounds evaluated_bounds(EvaluatedWorld const& world, EntityId const entity, XMFLOAT3 position) {
+RenderWorldSnapshot extract_render_world(EntityGraph const& graph, assets::AssetDatabase const& database) {
+    auto const          transforms = validate_graph(graph);
+    RenderWorldSnapshot world;
+    extract_graph(world, graph, transforms, database);
+    return world;
+}
+
+Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId const entity, XMFLOAT3 position) {
     constexpr auto radius = local_light_marker_radius;
     Bounds         bounds{.min = {position.x - radius, position.y - radius, position.z - radius},
                           .max = {position.x + radius, position.y + radius, position.z + radius}};

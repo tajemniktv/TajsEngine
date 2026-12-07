@@ -44,7 +44,7 @@ class Device {
 public:
     static constexpr DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 
-    Device(HWND window, bool warp, bool validation);
+    Device(bool warp, bool validation);
     ~Device();
     Device(Device const&) = delete;
     Device& operator=(Device const&) = delete;
@@ -56,25 +56,18 @@ public:
     // Checks the direct queue slot fence without waiting. The host owns DXGI presentation pacing.
     ID3D12GraphicsCommandList* try_begin_frame();
     ID3D12GraphicsCommandList& recording_list() const { return commands_->recording_list(); }
-    void submit(bool present_frame = false, bool wait = true);
-    void submit(SwapChain& surface, bool wait);
+    void submit(bool wait = true);
+    void submit(SwapChain& surface, bool vsync, bool wait);
     std::uint64_t last_submission() const { return commands_->last_submission(); }
     bool submission_complete(std::uint64_t const submission) const { return commands_->submission_complete(submission); }
     void wait_idle();
     void enqueue_wait(ID3D12Fence& fence, std::uint64_t value);
     unsigned command_slot() const { return commands_->slot(); }
-    void resize_swap_chain(unsigned width, unsigned height);
-    bool try_resize_swap_chain(unsigned width, unsigned height);
-    SIZE back_buffer_size() const { return swap_chain_ ? swap_chain_->size() : SIZE{}; }
-    // Borrowed from the swap chain. Window hosts wait before starting each presented frame.
-    HANDLE frame_ready_event() const;
-    void set_vsync(bool const enabled) { vsync_ = enabled; }
+    bool try_resize_surface(SwapChain& surface, unsigned width, unsigned height);
     std::unique_ptr<SwapChain> create_presentation_surface(HWND window);
     // Bracket composition in the active list. The host binds and clears the returned RTV.
-    D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer();
     D3D12_CPU_DESCRIPTOR_HANDLE begin_back_buffer(SwapChain& surface);
     void end_back_buffer();
-    void copy_to_back_buffer(ID3D12Resource& image);
 
     Microsoft::WRL::ComPtr<ID3D12Resource> upload(std::span<std::byte const> bytes) const;
     // Reserve a single upload arena for the next submission. Reuse waits only for that slot.
@@ -90,7 +83,7 @@ public:
                            D3D12_RESOURCE_STATES after);
 
 private:
-    void submit_to(SwapChain const* surface, bool wait);
+    void submit_to(SwapChain* surface, bool vsync, bool wait);
     void validate(bool clear);
 
     Microsoft::WRL::ComPtr<ID3D12Device>                                         device_;
@@ -98,10 +91,8 @@ private:
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;
     UINT64                                                                       validation_cursor_ = 0;
-    bool                                                                         vsync_ = true;
     SwapChain*                                                                   back_buffer_recording_ = nullptr;
     std::optional<CommandQueue>                                                  commands_;
-    std::optional<SwapChain>                                                     swap_chain_;
     std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, CommandQueue::slot_count> staging_;
     UploadStagingStats                                                           staging_stats_;
 };

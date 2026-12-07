@@ -52,7 +52,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
             "Resource fixture must contain a second image for typed view replacement.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
-    graphics::Device device(nullptr, warp, validate);
+    graphics::Device device(warp, validate);
     bool             overflow_rejected = false;
     try {
         graphics::GpuTimestamps timestamps(device, std::numeric_limits<unsigned>::max());
@@ -61,7 +61,8 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     }
     require(overflow_rejected, "The timestamp interval count must leave room for the final timestamp.");
 
-    renderer::Renderer viewer(device, assets_dir);
+    auto const         resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer viewer(device, assets_dir, resources);
     viewer.resize(128, 96);
     renderer::FrameOptions frame;
     frame.output = renderer::Output::BaseColor;
@@ -113,7 +114,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
         object.material.base_color_texture.image = alternate;
     }
     run_with_gpu_held(device, [&] {
-        viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+        viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
         const auto upload = test::publish(viewer, recolored_document, false);
         require(upload.texture_uploads == 1, "A replacement SRGB view should stage once across both instances.");
         require(device.upload_staging_stats().deferred_resources > 0, "The old texture must survive the queued draw.");
@@ -126,7 +127,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     auto empty = recolored_document;
     empty.sections.clear();
     run_with_gpu_held(device, [&] {
-        viewer.draw(document.camera, frame, renderer::FrameDestination::Window);
+        viewer.draw(document.camera, frame, renderer::FrameExecution::Queued);
         test::publish(viewer, empty, false);
         require(device.upload_staging_stats().deferred_resources >= 2, "Submitted geometry buffers must survive removal.");
     });
@@ -155,7 +156,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     require(completed.deferred_resources == 0, "Completed scene resources must be reaped after the fence.");
 
     const auto level = scene::open_level(test::lab_level("Cornell.tlevel"));
-    const auto cornell = scene::evaluate_world(level.document, level.assets);
+    const auto cornell = scene::extract_render_world(level.document, level.assets);
     frame = renderer::frame_options(level.render_settings);
     frame.output = renderer::Output::PathReference;
     test::publish(viewer, cornell, true);
@@ -171,7 +172,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
         const auto preview = viewer.preview_texture();
         require(preview.resource && preview.width == 96 && preview.height == 64,
                 "The application must be able to use the recorded preview immediately in this list.");
-        device.submit(false, false);
+        device.submit(false);
         scene_submission = device.last_submission();
         require(!device.submission_complete(scene_submission), "An application must see that GPU scene work is still in flight.");
         const auto samples = viewer.path_samples();
@@ -187,12 +188,12 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
             .pResource = copied.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = 0};
         const D3D12_BOX region{0, 0, 0, 48, 40, 1};
         list->CopyTextureRegion(&destination, 0, 0, 0, &source, &region);
-        device.submit(false, false);
+        device.submit(false);
         require(viewer.path_samples() == samples && viewer.preview_texture().resource == preview.resource,
                 "Composition must preserve scene accumulation and the current preview resource.");
 
         require(device.try_begin_frame(), "The last free slot must remain available.");
-        device.submit(false, false);
+        device.submit(false);
         require(!device.try_begin_frame(), "A saturated command ring must report backpressure without waiting.");
         viewer.resize(80, 60);
         require(!viewer.preview_texture().resource, "Resize must invalidate the published preview view.");
@@ -217,12 +218,12 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
         const auto expected_preview = viewer.capture();
         device.begin();
         viewer.record_preview_overlay(nullptr);
-        device.submit(false, false);
+        device.submit(false);
         require(viewer.capture() == expected_preview, "Redrawing preview overlays must reuse the same depth or resolved temporal surface.");
     }
 
     const auto                   textured = scene::open_level(test::lab_level("NativeTextured.tlevel"));
-    const auto                   textured_world = scene::evaluate_world(textured.document, textured.assets);
+    const auto                   textured_world = scene::extract_render_world(textured.document, textured.assets);
     const renderer::FrameOptions preview_frame{.ambient_occlusion = false, .gpu_frustum_culling = false};
     viewer.resize(96, 64);
     const auto resident = viewer.set_world(textured_world, false);
@@ -230,11 +231,17 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     viewer.draw(textured_world.camera, preview_frame);
     const auto expected_asset_preview = viewer.capture();
 
-    renderer::Renderer asset_view(device, assets_dir);
+    renderer::Renderer asset_view(device, assets_dir, resources);
     asset_view.resize(96, 64);
-    const auto shared = asset_view.set_world(textured_world, false, &viewer);
+    const auto shared = asset_view.set_world(textured_world, false);
     require(shared.meshes_in_use == resident.meshes_in_use && shared.mesh_uploads == 0 && shared.texture_uploads == 0,
             "An independent view must reuse matching immutable mesh and texture resources on the same device.");
+    static_cast<void>(device.begin());
+    viewer.record(textured_world.camera, preview_frame);
+    asset_view.record(textured_world.camera, preview_frame);
+    device.submit();
+    require(asset_view.capture() == expected_asset_preview,
+            "Both views must bind their own descriptors when recording to the same direct command list.");
     static_cast<void>(viewer.set_world({}, false));
     asset_view.draw(textured_world.camera, preview_frame);
     require(asset_view.capture() == expected_asset_preview,

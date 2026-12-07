@@ -1,10 +1,8 @@
-#include "engine/scene/project_authoring.h"
+#include "engine/project/project_authoring.h"
 #include "engine/scene/components.h"
 
 #include <algorithm>
-#include <array>
 #include <cwchar>
-#include <format>
 #include <limits>
 #include <stdexcept>
 #include <tuple>
@@ -139,10 +137,10 @@ PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeL
         level.name = std::move(*name);
     }
     level.revision = next_revision(source.level.revision);
-    assets::NativeDocumentWrite write{.path = project.checked_level_path(destination),
-                                      .expected_contents = source.contents,
-                                      .contents = encode_native_level(level),
-                                      .previous_path = project.checked_level_path(source.path)};
+    project::NativeDocumentWrite write{.path = project.checked_level_path(destination),
+                                       .expected_contents = source.contents,
+                                       .contents = encode_native_level(level),
+                                       .previous_path = project.checked_level_path(source.path)};
     return {.level = std::move(level), .write = std::move(write)};
 }
 
@@ -158,31 +156,6 @@ PreparedLevelSave prepare_level_duplicate(NativeProject const& project, NativeLe
     write.expected_contents = source.contents;
     write.copy_source = true;
     return {.level = std::move(level), .write = std::move(write)};
-}
-
-void delete_project_level(NativeProject& project, NativeLevelSnapshot const& source, assets::AssetId const new_startup) {
-    auto&      store = project.asset_store();
-    auto const saved = inspect_native_level(source.contents);
-    if (saved.id != source.level.id || saved.revision != source.level.revision) {
-        throw std::invalid_argument("Use the saved Level snapshot when removing a document.");
-    }
-    store.with_read_lock([&] {
-        auto const deleting_startup = source.level.id == project.descriptor().startup_level;
-        if (deleting_startup && (!new_startup || new_startup == source.level.id)) {
-            throw std::invalid_argument("Choose a replacement before deleting the startup Level.");
-        }
-        if (!deleting_startup && new_startup) {
-            throw std::invalid_argument("A startup replacement applies only when deleting the startup Level.");
-        }
-        auto const startup = deleting_startup ? new_startup : project.descriptor().startup_level;
-        std::array writes{project.startup_level_write(startup),
-                          assets::NativeDocumentWrite{.path = {},
-                                                      .expected_contents = source.contents,
-                                                      .contents = {},
-                                                      .previous_path = project.checked_level_path(source.path)}};
-        store.write({}, writes);
-        project.accept_startup_level_write(startup, std::move(writes.front().contents));
-    });
 }
 
 PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
@@ -203,12 +176,12 @@ PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesyst
 NativeLevelSnapshot save_project_level(NativeProject& project, std::filesystem::path const& destination, LevelDocument document,
                                        NativeLevelSnapshot const* opened, assets::AssetDatabase const& before,
                                        assets::AssetDatabase const& draft, ProjectAssetRevisions& revisions,
-                                       std::span<assets::NativeDocumentWrite const> extra_documents) {
+                                       std::span<project::NativeDocumentWrite const> extra_documents) {
     auto prepared = prepare_level_save(project, destination, std::move(document), opened);
     if (extra_documents.empty()) {
         write_project_changes(project, before, draft, revisions, std::span(&prepared.write, 1U));
     } else {
-        std::vector<assets::NativeDocumentWrite> documents(extra_documents.begin(), extra_documents.end());
+        std::vector<project::NativeDocumentWrite> documents(extra_documents.begin(), extra_documents.end());
         documents.push_back(prepared.write);
         write_project_changes(project, before, draft, revisions, documents);
     }
@@ -216,7 +189,7 @@ NativeLevelSnapshot save_project_level(NativeProject& project, std::filesystem::
 }
 
 void write_project_changes(NativeProject& project, assets::AssetDatabase const& before, assets::AssetDatabase const& draft,
-                           ProjectAssetRevisions& revisions, std::span<assets::NativeDocumentWrite const> documents) {
+                           ProjectAssetRevisions& revisions, std::span<project::NativeDocumentWrite const> documents) {
     auto&                                  store = project.asset_store();
     std::vector<assets::NativeAssetWrite>  writes;
     std::vector<assets::NativeAssetDelete> deletions;
@@ -252,43 +225,7 @@ void write_project_changes(NativeProject& project, assets::AssetDatabase const& 
             static_cast<void>(published_revisions->insert_or_assign(write.record.id, write.record.revision));
         }
     }
-    std::optional<std::vector<NativeLevelEntry>> saved_levels;
-    auto const                                   levels_outside_batch = [&]() -> std::vector<NativeLevelEntry> const& {
-        if (!saved_levels.has_value()) {
-            std::vector<std::filesystem::path> staged_paths;
-            for (auto const& document : documents) {
-                if (!document.path.empty()) {
-                    staged_paths.push_back(std::filesystem::weakly_canonical(project.path().parent_path() / document.path));
-                }
-                if (!document.previous_path.empty() && !document.copy_source) {
-                    staged_paths.push_back(std::filesystem::weakly_canonical(project.path().parent_path() / document.previous_path));
-                }
-            }
-            saved_levels = project.levels();
-            static_cast<void>(std::erase_if(*saved_levels, [&](NativeLevelEntry const& entry) {
-                return std::ranges::any_of(staged_paths, [&](std::filesystem::path const& path) { return same_path(path, entry.path); });
-            }));
-        }
-        return *saved_levels;
-    };
-    auto const check_external_references = [&](assets::AssetId const id) {
-        for (auto const& entry : levels_outside_batch()) {
-            if (std::ranges::contains(entry.metadata.dependencies, id)) {
-                throw std::runtime_error("An authored level refers to this asset: " + path_text(entry.path));
-            }
-        }
-    };
-    auto const check_external_slots = [&](assets::AssetId const mesh, std::string_view slot) {
-        for (auto const& entry : levels_outside_batch()) {
-            for (auto const& reference : entry.metadata.mesh_slots) {
-                if (reference.mesh == mesh && reference.slot == slot) {
-                    throw std::invalid_argument(std::format("Material slot '{}' on mesh {} is missing for entity {} in {}.", slot,
-                                                            assets::asset_id_string(mesh), reference.entity, path_text(entry.path)));
-                }
-            }
-        }
-    };
-    store.write(writes, documents, deletions, check_external_references, check_external_slots);
+    project.write(writes, documents, deletions);
     if (published_revisions) {
         revisions.swap(*published_revisions);
     }

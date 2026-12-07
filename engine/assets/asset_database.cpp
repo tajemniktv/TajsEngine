@@ -1,13 +1,8 @@
 #include "engine/assets/asset_database.h"
 
-#include "engine/scene/authoring.h"
-#include "engine/scene/material_edit.h"
-
-#include <objbase.h>
+#include "engine/assets/material_edit.h"
 
 #include <algorithm>
-#include <bit>
-#include <charconv>
 #include <cmath>
 #include <concepts>
 #include <istream>
@@ -22,21 +17,7 @@
 
 namespace tajs::assets {
 namespace {
-using scene::MaterialProperty;
 constexpr auto first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
-
-AssetId generate_asset_id() {
-    GUID guid{};
-    if (FAILED(CoCreateGuid(&guid))) {
-        throw std::runtime_error("Could not create an asset ID.");
-    }
-    AssetId id{.high = (static_cast<std::uint64_t>(guid.Data1) << 32U) | (static_cast<std::uint64_t>(guid.Data2) << 16U) | guid.Data3,
-               .low = 0U};
-    for (auto const byte : guid.Data4) {
-        id.low = (id.low << 8) | byte;
-    }
-    return id;
-}
 
 std::filesystem::path normalized_folder(std::filesystem::path folder) {
     folder = folder.lexically_normal();
@@ -71,11 +52,11 @@ MaterialProperty find_property(std::string_view key) {
     if (constexpr std::string_view prefix = "material."; key.starts_with(prefix)) {
         key.remove_prefix(prefix.size());
     }
-    auto const metadata = std::ranges::find(scene::material_properties, key, &scene::MaterialPropertyMetadata::name);
-    if (metadata == scene::material_properties.end()) {
+    auto const metadata = std::ranges::find(material_properties, key, &MaterialPropertyMetadata::name);
+    if (metadata == material_properties.end()) {
         throw std::invalid_argument("Unknown material property.");
     }
-    return static_cast<MaterialProperty>(metadata - scene::material_properties.begin());
+    return static_cast<MaterialProperty>(metadata - material_properties.begin());
 }
 
 bool is_material(AssetKind const kind) { return kind == AssetKind::Material || kind == AssetKind::MaterialInstance; }
@@ -117,15 +98,15 @@ void check_mesh(MeshAsset const& mesh) {
     }
 }
 
-using MaterialMask = std::bitset<scene::material_property_count>;
+using MaterialMask = std::bitset<material_property_count>;
 constexpr MaterialMask all_parameters = ~MaterialMask{};
 
 void check_material(MaterialAsset const& material, MaterialMask const& active) {
     SurfaceMaterial validated;
-    for (std::size_t i = 0U; i < scene::material_property_count; ++i) {
+    for (std::size_t i = 0U; i < material_property_count; ++i) {
         auto const property = static_cast<MaterialProperty>(i);
         if (i >= first_texture) {
-            if (scene::material_texture(material.surface, property).image) {
+            if (material_texture(material.surface, property).image) {
                 throw std::invalid_argument("Native materials must reference texture assets instead of embedding images.");
             }
             if (auto const& binding = material.textures[i - first_texture];
@@ -134,8 +115,8 @@ void check_material(MaterialAsset const& material, MaterialMask const& active) {
                 throw std::invalid_argument("The material has an invalid texture binding.");
             }
         } else if (active.test(i)) {
-            auto const value = scene::material_property_value(material.surface, property);
-            static_cast<void>(scene::material_detail::set_value(validated, property, value));
+            auto const value = material_property_value(material.surface, property);
+            static_cast<void>(material_detail::set_value(validated, property, value));
         }
     }
 }
@@ -191,9 +172,7 @@ void check_payload(AssetPayload const& payload) {
                     throw std::invalid_argument("An environment texture needs HDR image data.");
                 }
             } else if constexpr (std::is_same_v<T, CompositionAsset>) {
-                if (asset.graph.empty()) {
-                    throw std::invalid_argument("A composition must contain a scene payload.");
-                }
+                static_cast<void>(scene::validate_graph(asset.graph));
             }
         },
         payload);
@@ -225,6 +204,32 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         for (auto const& slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
                 throw std::invalid_argument("A mesh slot must reference a material or material instance.");
+            }
+        }
+    }
+    if (auto const* composition = record.get<CompositionAsset>()) {
+        for (auto const& entity : composition->graph.objects) {
+            if (auto const& mesh = entity.components.static_mesh; mesh.has_value()) {
+                if (require_input(mesh->mesh) != AssetKind::StaticMesh) {
+                    throw std::invalid_argument("A Composition mesh component needs a Static Mesh asset.");
+                }
+                if (!mesh->materials.empty()) {
+                    auto const& slots = db.find(mesh->mesh)->get<StaticMeshAsset>()->slots;
+                    for (auto const& material : mesh->materials) {
+                        if (!is_material(require_input(material.material)) ||
+                            !std::ranges::contains(slots, material.slot, &MaterialSlot::identifier)) {
+                            throw std::invalid_argument("A Composition needs valid named material slots.");
+                        }
+                    }
+                }
+            }
+            if (auto const& collider = entity.components.collider;
+                collider && collider->mesh && require_input(collider->mesh) != AssetKind::StaticMesh) {
+                throw std::invalid_argument("A Composition mesh collider needs a Static Mesh asset.");
+            }
+            if (auto const& environment = entity.components.environment;
+                environment && environment->texture && require_input(environment->texture) != AssetKind::EnvironmentTexture) {
+                throw std::invalid_argument("A Composition environment needs an Environment Texture asset.");
             }
         }
     }
@@ -323,40 +328,6 @@ std::uint64_t next_revision(std::uint64_t const current) {
 }
 } // namespace
 
-std::size_t AssetIdHash::operator()(AssetId const id) const noexcept {
-    return std::hash<std::uint64_t>{}(id.high) ^ std::rotl(std::hash<std::uint64_t>{}(id.low), 1);
-}
-
-std::string asset_id_string(AssetId const id) {
-    return std::format("{:08x}-{:04x}-{:04x}-{:04x}-{:012x}", id.high >> 32, (id.high >> 16) & 0xffffU, id.high & 0xffffU, id.low >> 48,
-                       id.low & 0xffffffffffffULL);
-}
-
-AssetId parse_asset_id(std::string_view text) {
-    std::array<char, 32U> digits{};
-    if (text.size() == digits.size()) {
-        std::ranges::copy(text, digits.begin());
-    } else if (text.size() == 36U && text[8U] == '-' && text[13U] == '-' && text[18U] == '-' && text[23U] == '-') {
-        auto output = digits.begin();
-        for (std::size_t i = 0U; i < text.size(); ++i) {
-            if (i != 8U && i != 13U && i != 18U && i != 23U) {
-                *output++ = text[i];
-            }
-        }
-    } else {
-        throw std::invalid_argument("Expected a 128-bit asset ID.");
-    }
-    AssetId    id;
-    auto const parse = [](char const* first, char const* last, std::uint64_t& result) {
-        auto const report = std::from_chars(first, last, result, 16);
-        return report.ec == std::errc{} && report.ptr == last;
-    };
-    if (!parse(digits.data(), digits.data() + 16, id.high) || !parse(digits.data() + 16, digits.data() + 32, id.low)) {
-        throw std::invalid_argument("Expected a hexadecimal asset ID.");
-    }
-    return id;
-}
-
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset) {
     if (asset.collision == SharedCollision::None || asset.primitives.empty()) {
         return std::nullopt;
@@ -449,7 +420,7 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         ids.push_back(instance->parent);
         textures(instance->overrides, instance->overridden);
     } else if (auto const* composition = get<CompositionAsset>()) {
-        ids = composition->references;
+        ids = scene::graph_asset_references(composition->graph);
     }
     static_cast<void>(std::erase(ids, AssetId{}));
     std::ranges::sort(ids);
@@ -499,8 +470,6 @@ void AssetDatabase::check_edit(AssetRecord const& record) const {
     }
 }
 
-AssetId new_asset_id() { return generate_asset_id(); }
-
 AssetDatabase AssetDatabase::from_records(std::span<AssetRecord const> records) {
     AssetDatabase database;
     for (auto const& record : records) {
@@ -525,7 +494,7 @@ void AssetDatabase::insert(AssetRecord record) {
 
 AssetId AssetDatabase::create(std::string name, AssetPayload payload, std::filesystem::path folder, std::filesystem::path const& source,
                               std::string source_key, std::optional<ImportProvenance> import_provenance) {
-    auto const  id = generate_asset_id();
+    auto const  id = new_asset_id();
     AssetRecord record{.id = id,
                        .name = std::move(name),
                        .folder = normalized_folder(std::move(folder)),
@@ -588,7 +557,7 @@ void AssetDatabase::move(AssetId const id, std::filesystem::path folder) {
 
 AssetId AssetDatabase::duplicate(AssetId const id, std::string name) {
     auto copy = require(id);
-    copy.id = generate_asset_id();
+    copy.id = new_asset_id();
     copy.name = std::move(name);
     copy.source.clear();
     copy.source_key.clear();
@@ -632,17 +601,16 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
     auto const& record = require(id);
     if (auto const* material = record.get<MaterialAsset>()) {
         auto       replacement = *material;
-        auto const next =
-            value ? scene::parse_material_parameter(property, *value) : scene::material_property_value(SurfaceMaterial{}, property);
-        if (!scene::material_detail::set_value(replacement.surface, property, next)) {
+        auto const next = value ? parse_material_parameter(property, *value) : material_property_value(SurfaceMaterial{}, property);
+        if (!material_detail::set_value(replacement.surface, property, next)) {
             return false;
         }
         replace(id, std::move(replacement));
     } else if (auto const* instance = record.get<MaterialInstanceAsset>()) {
         auto replacement = *instance;
         if (value) {
-            auto const next = scene::parse_material_parameter(property, *value);
-            if (bool const changed = scene::material_detail::set_value(replacement.overrides.surface, property, next);
+            auto const next = parse_material_parameter(property, *value);
+            if (bool const changed = material_detail::set_value(replacement.overrides.surface, property, next);
                 !changed && replacement.overridden.test(slot)) {
                 return false;
             }
@@ -709,7 +677,7 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
     auto effective = *material;
     for (auto const layer : std::views::reverse(inheritance)) {
         auto const& instance = *layer;
-        for (auto const i : std::views::iota(std::size_t{0U}, scene::material_property_count)) {
+        for (auto const i : std::views::iota(std::size_t{0U}, material_property_count)) {
             if (!instance.overridden.test(i)) {
                 continue;
             }
@@ -717,8 +685,8 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
                 effective.textures[i - first_texture] = instance.overrides.textures[i - first_texture];
             } else {
                 auto const property = static_cast<MaterialProperty>(i);
-                auto const value = scene::material_property_value(instance.overrides.surface, property);
-                static_cast<void>(scene::material_detail::set_value(effective.surface, property, value));
+                auto const value = material_property_value(instance.overrides.surface, property);
+                static_cast<void>(material_detail::set_value(effective.surface, property, value));
             }
         }
     }
@@ -749,7 +717,7 @@ SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const {
         if (binding.compression == TextureCompression::BC5 && !normal_texture_slot(i)) {
             throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
         }
-        scene::material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i), binding);
+        material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i), binding);
     }
     return material.surface;
 }

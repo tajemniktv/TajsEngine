@@ -2,7 +2,7 @@
 
 #include "editor/workspace.h"
 #include "engine/graphics/presentation/swap_chain.h"
-#include "engine/platform/ui_automation.h"
+#include "engine/ui/windows_automation.h"
 #include "engine/platform/window.h"
 
 namespace tajs::graphics {
@@ -21,7 +21,7 @@ struct ToolWindow {
     HostId                               host = main_document_host;
     platform::Window                     window;
     Workspace                            workspace;
-    platform::UiAutomation               automation;
+    ui::UiAutomation                     automation;
     std::unique_ptr<graphics::SwapChain> surface;
     std::uint64_t                        submission = 0;
     bool                                 ready = false;

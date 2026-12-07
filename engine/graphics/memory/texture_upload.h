@@ -2,7 +2,7 @@
 
 #include "engine/assets/surface_material.h"
 #include "engine/assets/texture_product.h"
-#include "engine/platform/image.h"
+#include "engine/core/image_pixels.h"
 
 #include <d3d12.h>
 #include <wrl/client.h>
@@ -16,7 +16,7 @@ class Device;
 enum class TextureColorSpace { Linear, Srgb };
 
 struct SampledTextureUpload {
-    platform::RgbaImage const& image;
+    core::RgbaImage const&     image;
     TextureColorSpace          color_space = TextureColorSpace::Linear;
     wchar_t const*             name = nullptr;
     assets::TextureCompression compression = assets::TextureCompression::None;

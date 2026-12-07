@@ -449,8 +449,6 @@ bool reveal(Widget& widget, Rect target) {
 }
 } // namespace
 
-bool Rect::contains(Point point) const { return point.x >= x && point.x < right() && point.y >= y && point.y < bottom(); }
-
 Rect intersect(Rect first, Rect second) {
     float const x = std::max(first.x, second.x);
     float const y = std::max(first.y, second.y);

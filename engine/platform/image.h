@@ -1,15 +1,13 @@
 #pragma once
 
+#include "engine/core/image_pixels.h"
+
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace tajs::platform {
-struct RgbaImage {
-    unsigned                  width = 0;
-    unsigned                  height = 0;
-    std::vector<std::uint8_t> pixels;
-};
+using core::RgbaImage;
 
 struct ImageExtent {
     unsigned width = 0;

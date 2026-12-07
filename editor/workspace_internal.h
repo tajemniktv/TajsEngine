@@ -6,7 +6,8 @@
 #include "editor/workspace_layout.h"
 #include "engine/core/log.h"
 #include "engine/platform/window.h"
-#include "engine/ui/text_edit.h"
+#include "engine/ui/controls/containers.h"
+#include "engine/ui/controls/popup_menu.h"
 
 #include <array>
 #include <functional>
@@ -15,6 +16,36 @@
 #include <unordered_map>
 
 namespace tajs::editor {
+struct Workspace::SettingsView {
+    struct CachePreferencesForm {
+        assets::DerivedDataPreferences draft;
+        assets::DerivedDataPreferences saved;
+        std::wstring                   budget;
+        std::wstring                   status;
+        std::uint64_t                  used_bytes = 0;
+    };
+
+    struct ProjectSettingsForm {
+        scene::ProjectRenderSettings draft;
+        std::string                  layer{};
+        std::wstring                 profile_name{};
+        std::wstring                 search{};
+        float                        scroll_y = 0;
+        std::optional<std::size_t>   group{};
+    };
+
+    EditorPreferences                                 editor;
+    CachePreferencesForm                              cache;
+    std::optional<ProjectSettingsForm>                project;
+    std::function<void(EditorPreferences)>            apply_editor;
+    std::function<void(scene::ProjectRenderSettings)> apply_project;
+    std::wstring                                      error;
+    std::wstring                                      cache_diagnostic;
+    std::wstring                                      status;
+    float                                             editor_scroll = 0.0F;
+    bool                                              project_tab = false;
+};
+
 struct Workspace::State {
     using Box = ui::Rect;
     using Item = ui::Widget;
@@ -66,61 +97,7 @@ struct Workspace::State {
         Material = 0xe790
     };
 
-    struct MenuItem {
-        std::string           id;
-        std::wstring          label;
-        std::function<void()> choose{};
-        bool                  enabled = true;
-        std::wstring_view     keywords{};
-        std::wstring_view     tooltip{};
-        unsigned              shortcut = 0;
-        std::vector<MenuItem> children{};
-    };
-
-    struct Edit : ui::TextEdit {
-        Edit(std::string name, std::wstring value, std::function<void(std::wstring)> apply)
-            : ui::TextEdit(value), id(std::move(name)), original(std::move(value)), commit(std::move(apply)) {}
-
-        std::string                       id;
-        std::wstring                      original;
-        std::function<void(std::wstring)> commit;
-    };
-
-    struct SliderEdit {
-        std::string id;
-        float       pending = 0;
-    };
-
-    struct CachePreferencesForm {
-        assets::DerivedDataPreferences draft;
-        assets::DerivedDataPreferences saved;
-        std::wstring                   budget;
-        std::wstring                   status;
-        std::uint64_t                  used_bytes = 0;
-    };
-
-    struct ProjectSettingsForm {
-        scene::ProjectRenderSettings draft;
-        std::string                  layer{};
-        std::wstring                 profile_name{};
-        std::wstring                 search{};
-        float                        scroll_y = 0;
-        std::optional<std::size_t>   group{};
-    };
-
-    struct SettingsForm {
-        EditorPreferences                                 editor;
-        CachePreferencesForm                              cache;
-        std::optional<ProjectSettingsForm>                project;
-        std::function<void(EditorPreferences)>            apply_editor;
-        std::function<void(scene::ProjectRenderSettings)> apply_project;
-        std::wstring                                      error;
-        std::wstring                                      cache_diagnostic;
-        std::wstring                                      status;
-        float                                             editor_scroll = 0.0F;
-        bool                                              project_tab = false;
-        bool                                              detached = true;
-    };
+    using MenuItem = ui::MenuItem;
 
     struct Modal {
         Modal();
@@ -152,7 +129,7 @@ struct Workspace::State {
 
     enum LogLevel { All, Debug, Info, Warning, Error };
 
-    explicit State(platform::Window& window) : window(window) {}
+    explicit State(platform::Window& window);
     Profile profile;
 
     static constexpr Color canvas = ui::rgb(0x191a29U), header = ui::rgb(0x202132U), panel = ui::rgb(0x242637U), field = ui::rgb(0x2e3044U),
@@ -206,8 +183,6 @@ struct Workspace::State {
     void apply_layout(WorkspacePreferences value, bool persist = true);
     void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false, bool viewport_owner = false);
     void close_menu();
-    void select_menu_item(MenuItem item);
-    void back_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_settings(Item& root, Box bounds);
@@ -239,8 +214,8 @@ struct Workspace::State {
     void build_asset_inspector(Item& root, Box b, assets::AssetId asset, bool document);
     void build_asset_document(Item& root, Box b, DocumentTab const& tab);
     void build_reference_results(Item& root);
-    void build_add_component(Item& parent, Box area, scene::SceneObject const& selected_object);
-    void build_mesh_slots(Item& parent, Box area, scene::SceneObject const& selected_object);
+    void build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object);
+    float build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object);
     void inspect_asset(assets::AssetId id);
     void open_asset_actions(assets::AssetRecord const& record, Box at);
     void ask_asset_text(std::wstring title, std::wstring initial, std::function<void(std::wstring)> apply);
@@ -254,14 +229,12 @@ struct Workspace::State {
     void refresh_outliner();
     void refresh_log();
     void copy_log();
-    [[nodiscard]] bool write_clipboard(std::wstring_view contents) const;
-    [[nodiscard]] std::wstring read_clipboard() const;
     void commit_edit(bool discard);
     void flush_edit();
-    [[nodiscard]] bool menu_matches(MenuItem const& item) const;
 
     platform::Window&                                             window;
     ui::Tree                                                      tree;
+    ui::Controls                                                  controls;
     ui::DrawList                                                  draws;
     std::unordered_map<std::string, std::wstring>                 tooltips;
     std::string                                                   hovered_tooltip;
@@ -282,36 +255,37 @@ struct Workspace::State {
     std::optional<bool>                                           asset_grid;
     Panel                                                         page = Panel::Inspector;
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
-    void set_transform_fields(scene::SceneObject const& value);
-    std::optional<scene::SceneObject> object;
-    int                               selection = no_selection;
-    TransformTool                     transform_tool = TransformTool::Select;
-    bool                              dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
-    bool                              meters = false, assets_busy = false;
-    bool                              project_open = false;
-    std::wstring                      scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
-    platform::SystemLoad              system_load;
-    renderer::FrameOptions            frame;
-    renderer::PassTimings             timings;
-    std::wstring                      provider;
-    scene::EntityId                   active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
-    std::vector<DocumentTab>          document_tabs;
-    ViewId                            active_view = 0;
-    bool                              detached_document = false;
-    LevelDocumentViewState            empty_level_view;
-    assets::AssetDatabase             native_assets;
-    assets::AssetId                   active_asset{};
+    void set_transform_fields(scene::EntityRecord const& value);
+    std::optional<scene::EntityRecord> object;
+    int                                selection = no_selection;
+    TransformTool                      transform_tool = TransformTool::Select;
+    bool                               dirty = false, can_undo = false, can_redo = false, local = false, snap = false, gpu_timings = true;
+    bool                               meters = false, assets_busy = false;
+    bool                               project_open = false;
+    std::wstring                       scene_name, project_name, status, timing, gpu_timing, sample_progress, fallback;
+    platform::SystemLoad               system_load;
+    renderer::FrameOptions             frame;
+    renderer::PassTimings              timings;
+    std::wstring                       provider;
+    scene::EntityId                    active_camera_entity = 0, active_environment_entity = 0, active_sun_entity = 0;
+    std::vector<DocumentTab>           document_tabs;
+    ViewId                             active_view = 0;
+    bool                               detached_document = false;
+    LevelDocumentViewState             empty_level_view;
+    assets::AssetDatabase              native_assets;
+    assets::AssetId                    active_asset{};
     struct AssetInspectorView {
-        AssetDocumentViewState                    contextual;
-        std::weak_ptr<assets::ImageAsset const>   image_source;
-        std::wstring                              image_dimensions;
-        unsigned                                  image_width = 0, image_height = 0;
-        std::weak_ptr<assets::AssetPayload const> composition_source;
-        std::optional<scene::LevelDocument>       composition_graph;
+        AssetDocumentViewState                  contextual;
+        std::weak_ptr<assets::ImageAsset const> image_source;
+        std::wstring                            image_dimensions;
+        unsigned                                image_width = 0, image_height = 0;
     };
     std::unordered_map<assets::AssetId, AssetInspectorView, assets::AssetIdHash> asset_views;
     std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash>      asset_thumbnails;
     std::unordered_map<ui::TextureId, assets::AssetId>                           thumbnail_assets;
+    LiveAssetPreview                                                             live_asset_preview;
+    std::function<bool(ui::InputEvent const&)>                                   asset_document_input;
+    std::optional<ui::Point>                                                     asset_preview_drag;
     std::function<AssetPreviewStatus(assets::AssetId)>                           preview_lookup;
     ui::TextureId                                                                next_asset_thumbnail = 1ULL << 61;
     std::optional<std::vector<scene::ProjectReference>>                          project_references;
@@ -333,27 +307,20 @@ struct Workspace::State {
     std::filesystem::path                                                        content_drop;
     std::vector<AssetDropTarget>                                                 asset_drop_targets;
     std::vector<std::size_t>                                                     visible_objects, visible_logs;
-    float                                                                        assets_y = 0, log_y = 0, menu_y = 0;
-    std::wstring                                                                 asset_search, log_search, menu_search, log_subsystem;
+    float                                                                        assets_y = 0, log_y = 0;
+    std::wstring                                                                 asset_search, log_search, log_subsystem;
     std::vector<core::LogRecord>                                                 logs;
     std::uint64_t                                                                log_sequence = 0;
     std::uint64_t                                                                log_clear_through = 0;
     std::uint64_t                                                                log_selected = 0;
     LogLevel                                                                     severity = All;
-    std::optional<Edit>                                                          edit;
-    std::optional<SliderEdit>                                                    slide;
-    std::optional<scene::MaterialProperty>                                       reset_property;
-    std::string                                                                  menu_id;
-    std::vector<std::vector<MenuItem>>                                           menu_ancestors;
+    std::optional<assets::MaterialProperty>                                      reset_property;
     std::string                                                                  pending_focus;
-    std::string                                                                  menu_invoker;
-    bool                                                                         menu_viewport_owner = false;
+    ui::PopupMenu                                                                popup_menu;
     bool                                                                         pending_viewport_focus = false;
-    Box                                                                          menu_anchor{};
-    bool                                                                         search_menu = false;
-    std::vector<MenuItem>                                                        menu;
     std::optional<Modal>                                                         modal;
-    std::optional<SettingsForm>                                                  settings;
+    std::shared_ptr<SettingsView>                                                settings;
+    bool                                                                         settings_detached = false;
     std::optional<ui::Point>                                                     splitter_start;
     WorkspacePreferences                                                         before_split;
 };

@@ -1,12 +1,12 @@
 #pragma once
 
-#include "engine/scene/material_property_types.h"
+#include "engine/assets/material_property_types.h"
 
 #include <array>
 
 #include <string_view>
 
-namespace tajs::scene {
+namespace tajs::assets {
 enum class MaterialPropertyKind { Number, Color, Toggle, Texture };
 
 enum class MaterialPropertyUnit { None, Meters, Luminance };
@@ -95,4 +95,4 @@ static_assert(material_properties.size() == material_property_count);
 constexpr MaterialPropertyMetadata const& material_property_metadata(MaterialProperty property) {
     return material_properties.at(static_cast<std::size_t>(property));
 }
-} // namespace tajs::scene
+} // namespace tajs::assets

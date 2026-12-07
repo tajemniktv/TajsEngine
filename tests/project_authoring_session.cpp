@@ -1,5 +1,5 @@
 #include "engine/scene/authoring.h"
-#include "engine/scene/project_authoring_session.h"
+#include "engine/project/project_authoring_session.h"
 
 #include <algorithm>
 #include <cmath>

@@ -4,7 +4,7 @@
 #include "editor/editor_commands.h"
 #include "editor/render_preferences.h"
 #include "engine/assets/asset_database.h"
-#include "engine/scene/project_authoring.h"
+#include "engine/project/project_authoring.h"
 #include "engine/platform/system_utilization.h"
 #include "engine/renderer/frame/frame_plan.h"
 #include "engine/ui/tajs_ui.h"
@@ -27,6 +27,18 @@ enum class AssetPreviewState { Loading, Ready, Unavailable };
 struct AssetPreviewStatus {
     AssetPreviewState state;
     std::string       diagnostic;
+
+    bool operator==(AssetPreviewStatus const&) const = default;
+};
+
+struct LiveAssetPreview {
+    AssetPreviewStatus status{AssetPreviewState::Loading, {}};
+    ui::Size           image_extent{};
+    ui::Point          pan{};
+    float              zoom = 1.F;
+    bool               viewport = false;
+
+    bool operator==(LiveAssetPreview const&) const = default;
 };
 
 enum class Field : unsigned {
@@ -154,9 +166,10 @@ public:
     void commit_pending_input();
     void close_active_document();
     void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);
+    void set_graph(scene::EntityGraph const& graph, std::span<std::uint8_t const> hidden);
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
-    void set_inspector(scene::LevelDocument const& document, int selection);
-    void update_drag(scene::SceneObject const& object, bool dirty);
+    void set_inspector(scene::EntityGraph const& document, int selection);
+    void update_drag(scene::EntityRecord const& object, bool dirty);
     void set_transform_options(bool local, bool snap);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
@@ -194,17 +207,22 @@ public:
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
-    void show_settings(EditorPreferences value, std::optional<scene::ProjectRenderSettings> project,
-                       std::function<void(EditorPreferences)>            apply_editor,
-                       std::function<void(scene::ProjectRenderSettings)> apply_project);
+    struct SettingsView;
+    static std::shared_ptr<SettingsView> create_settings_view(EditorPreferences value, std::optional<scene::ProjectRenderSettings> project,
+                                                              std::function<void(EditorPreferences)>            apply_editor,
+                                                              std::function<void(scene::ProjectRenderSettings)> apply_project);
+    void bind_settings(std::shared_ptr<SettingsView> view, bool detached);
     void select_settings_tab(bool project);
-    void transfer_settings(Workspace& destination, bool detached);
     void close_settings();
     [[nodiscard]] bool settings_open() const;
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
-    void show_parent_menu(scene::LevelDocument const& document, int selection);
+    void show_parent_menu(scene::EntityGraph const& document, int selection);
 
     static constexpr ui::TextureId viewport_texture = 1;
+    static constexpr ui::TextureId asset_document_texture = 2;
+    void set_live_asset_preview(LiveAssetPreview preview);
+    void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
+    ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();
     bool viewport_interactive(ui::Point point);

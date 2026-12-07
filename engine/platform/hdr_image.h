@@ -1,16 +1,14 @@
 #pragma once
 
+#include "engine/core/image_pixels.h"
+
 #include <cstdint>
 #include <filesystem>
 #include <span>
 #include <vector>
 
 namespace tajs::platform {
-struct LinearImage {
-    unsigned           width = 0;
-    unsigned           height = 0;
-    std::vector<float> pixels;
-};
+using core::LinearImage;
 
 // Decode stored linear RGBE values to top-down RGBA, with alpha one. Color and exposure metadata are ignored.
 LinearImage decode_radiance_hdr(std::span<std::uint8_t const> encoded);

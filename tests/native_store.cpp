@@ -1,8 +1,8 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/scene/components.h"
-#include "engine/scene/evaluated_world.h"
-#include "engine/scene/native_project.h"
-#include "engine/scene/project_authoring.h"
+#include "engine/scene/render_world.h"
+#include "engine/project/native_project.h"
+#include "engine/project/project_authoring.h"
 
 #include <algorithm>
 #include <array>
@@ -150,17 +150,26 @@ void run(const fs::path& base) {
         assets::NativeAssetWrite{*draft.find(material), std::nullopt, {}},
         assets::NativeAssetWrite{*draft.find(mesh), std::nullopt, {}},
     };
-    store.write(assets_to_save, std::span(&level_write, 1));
+    project.write(assets_to_save, std::span(&level_write, 1));
 
-    const auto copy = store.duplicate(mesh, 1, "Triangle copy");
+    auto                           duplicate_catalog = store.load_catalog();
+    const auto                     copy = duplicate_catalog.duplicate(mesh, "Triangle copy");
+    const assets::NativeAssetWrite create_copy{.record = *duplicate_catalog.find(copy), .expected_revision = {}, .path = {}};
+    project.write(std::span(&create_copy, 1));
     require(copy != mesh && store.load(copy).dependencies() == std::vector{material},
             "Duplicate did not get its own identity with the same material reference.");
     const auto old_path = store.find(mesh)->path;
-    store.move(mesh, 1, L"Content/Moved");
+    auto       moved_mesh = store.load(mesh);
+    ++moved_mesh.revision;
+    const assets::NativeAssetWrite move_mesh{
+        .record = std::move(moved_mesh), .expected_revision = 1, .path = root / L"Content/Moved" / old_path.filename()};
+    project.write(std::span(&move_mesh, 1));
     require(!fs::exists(old_path) && fs::exists(store.find(mesh)->path), "Move only changed index metadata.");
-    expect_failure([&] { store.move(mesh, 1, L"Content/Invalid"); }, "revision");
-    expect_failure([&] { store.erase(material, 1); }, "refer");
-    expect_failure([&] { store.erase(mesh, 2, [&](auto id) { project.check_level_references(id); }); }, "level refers");
+    expect_failure([&] { project.write(std::span(&move_mesh, 1)); }, "revision");
+    const assets::NativeAssetDelete delete_material{.id = material, .expected_revision = 1};
+    expect_failure([&] { project.write({}, {}, std::span(&delete_material, 1)); }, "refer");
+    const assets::NativeAssetDelete delete_mesh{.id = mesh, .expected_revision = 2};
+    expect_failure([&] { project.write({}, {}, std::span(&delete_mesh, 1)); }, "level refers");
 
     const auto published = store.find(mesh)->path;
     const auto journal = root / L".tajs-native-transaction";
@@ -204,8 +213,8 @@ void run(const fs::path& base) {
     reopen();
     require(!fs::exists(journal), "Reopening did not finish cleaning up a committed transaction.");
     const auto opened = scene::open_level(descriptor);
-    const auto placement = std::ranges::find(opened.document.objects, "Placed triangle", &scene::SceneObject::name);
-    const auto evaluated = scene::evaluate_world(opened.document, opened.assets);
+    const auto placement = std::ranges::find(opened.document.objects, "Placed triangle", &scene::EntityRecord::name);
+    const auto evaluated = scene::extract_render_world(opened.document, opened.assets);
     require(placement != opened.document.objects.end() && evaluated.sections.size() == 1 &&
                 evaluated.sections.front().mesh->indices == std::vector<std::uint32_t>{0, 1, 2},
             "The closed level lost the geometry of an independently moved asset.");
@@ -222,10 +231,10 @@ void run(const fs::path& base) {
     scene::set_material_slot(revised_level.document, placement->id, "surface", material);
     const auto revised_write = reopened.level_write(authored.path, revised_level, &authored);
     const auto revised_mesh = assets::NativeAssetWrite{updated, 2, {}};
-    reopened_store.write(std::span(&revised_mesh, 1), std::span(&revised_write, 1));
+    reopened.write(std::span(&revised_mesh, 1), std::span(&revised_write, 1));
     const auto final = scene::open_level(descriptor);
-    const auto final_world = scene::evaluate_world(final.document, final.assets);
-    const auto entity = std::ranges::find(final.document.objects, placement->id, &scene::SceneObject::id);
+    const auto final_world = scene::extract_render_world(final.document, final.assets);
+    const auto entity = std::ranges::find(final.document.objects, placement->id, &scene::EntityRecord::id);
     require(entity != final.document.objects.end() && entity->components.static_mesh->materials.front().slot == "surface" &&
                 final_world.sections.size() == 1,
             "Renaming a material slot label invalidated its placement assignment.");
@@ -259,7 +268,7 @@ void run(const fs::path& base) {
     scene::write_project_changes(reopened, removed_assets, saved_assets, revisions, std::span(&restored_write, 1));
     const auto restored = scene::open_level(descriptor);
     require(reopened_store.load(mesh).revision == saved_assets.find(mesh)->revision + 1 &&
-                scene::evaluate_world(restored.document, restored.assets).sections.size() == 1,
+                scene::extract_render_world(restored.document, restored.assets).sections.size() == 1,
             "Restoring an authored revision should bring back its stable asset identity with a newer saved revision.");
 }
 
@@ -269,11 +278,10 @@ void check_configurable_roots(const fs::path& base) {
     scene::create_native_project(descriptor, "Custom layout", {{L"Game", L"Library"}, L"Game/Worlds"});
     scene::NativeProject project(descriptor);
     require(project.startup_level() == root / L"Game/Worlds/Main.tlevel", "Startup Level must resolve through the authored roots.");
-    auto&                          store = project.asset_store();
     assets::AssetDatabase          database;
     const auto                     material = database.create("Secondary material", assets::MaterialAsset{});
     const assets::NativeAssetWrite write{*database.find(material), std::nullopt, root / L"Library/Secondary.tasset"};
-    store.write(std::span(&write, 1));
+    project.write(std::span(&write, 1));
     scene::NativeProject reopened(descriptor);
     require(reopened.asset_store().find(material) && reopened.asset_store().find(material)->path == root / L"Library/Secondary.tasset",
             "Metadata discovery must include the secondary authored root.");
@@ -302,6 +310,15 @@ void check_level_file_operations(fs::path const& base) {
     auto const           original = project.read_level(project.startup_level());
     require(original.path == root / L"Maps/Main.tlevel", "The separate Levels mount was ignored.");
 
+    auto const duplicate_id_path = root / L"Maps/Repeated identity.tlevel";
+    auto const duplicate_id = project.level_write(duplicate_id_path, original.level);
+    expect_failure([&] { project.write({}, std::span(&duplicate_id, 1)); }, "duplicate a native Level identity");
+    const tajs::project::NativeDocumentWrite orphan_startup{
+        .path = {}, .expected_contents = original.contents, .contents = {}, .previous_path = original.path};
+    expect_failure([&] { project.write({}, std::span(&orphan_startup, 1)); }, "Choose a saved Level");
+    require(!fs::exists(duplicate_id_path) && project.startup_level() == original.path,
+            "A rejected project transaction must leave the descriptor and startup Level intact.");
+
     assets::AssetDatabase const catalog;
     auto                        revisions = scene::project_asset_revisions(project);
     auto const                  publish = [&](scene::PreparedLevelSave prepared) {
@@ -328,7 +345,7 @@ void check_level_file_operations(fs::path const& base) {
                    "changed since editing began");
     expect_failure([&] { static_cast<void>(publish(scene::prepare_level_relocation(project, original, stale_target))); },
                    "changed since editing began");
-    expect_failure([&] { scene::delete_project_level(project, original, copy.level.id); }, "changed since editing began");
+    expect_failure([&] { project.delete_level(original, copy.level.id); }, "changed since editing began");
     require(!fs::exists(stale_target) && project.startup_level() == move_path && fs::exists(copy_path),
             "A stale operation changed a Level or its project's startup selection.");
 
@@ -337,9 +354,9 @@ void check_level_file_operations(fs::path const& base) {
     require(renamed.level.id == original.level.id && project.startup_level().filename() == L"stage.tlevel" &&
                 project.read_level(rename_path).level.name == "Renamed Level",
             "A case-only file rename must keep the native ID and update the display name.");
-    expect_failure([&] { scene::delete_project_level(project, renamed); }, "Choose a replacement");
-    expect_failure([&] { scene::delete_project_level(project, renamed, assets::new_asset_id()); }, "Choose a saved Level");
-    scene::delete_project_level(project, renamed, copy.level.id);
+    expect_failure([&] { project.delete_level(renamed); }, "Choose a replacement");
+    expect_failure([&] { project.delete_level(renamed, assets::new_asset_id()); }, "Choose a saved Level");
+    project.delete_level(renamed, copy.level.id);
     scene::NativeProject reopened(descriptor);
     require(project.startup_level() == copy_path && reopened.startup_level() == copy_path && !fs::exists(rename_path) &&
                 reopened.levels().size() == 1U,
@@ -362,7 +379,7 @@ void check_content_folder_relocation(fs::path const& base) {
     prepared.write.contents = scene::encode_native_level(prepared.level);
     assets::NativeAssetWrite const publish_mesh{*catalog.find(mesh), std::nullopt, source / L"Sub/Mesh.tasset"};
     auto&                          store = project.asset_store();
-    store.write(std::span(&publish_mesh, 1), std::span(&prepared.write, 1));
+    project.write(std::span(&publish_mesh, 1), std::span(&prepared.write, 1));
     auto const opened = prepared.take_snapshot();
     std::array opened_levels{&opened};
     write_text(source / L"Sub/notes.txt", "ordinary file");
@@ -396,7 +413,7 @@ void check_content_folder_relocation(fs::path const& base) {
     project.relocate_content_folder(destination, case_only);
     auto const reopened = scene::open_level(descriptor);
     require(store.find(mesh)->path == case_only / L"Sub/Mesh.tasset" && project.startup_level() == case_only / L"Main.tlevel" &&
-                scene::evaluate_world(reopened.document, reopened.assets).sections.size() == 1,
+                scene::extract_render_world(reopened.document, reopened.assets).sections.size() == 1,
             "A case-only folder rename must still reopen using the same mesh and Level identity.");
 }
 

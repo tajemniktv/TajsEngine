@@ -25,11 +25,11 @@ struct SurfaceIdImage {
 
 class Renderer {
 public:
-    Renderer(graphics::Device& graphics, std::filesystem::path const& assets);
+    Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {});
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
-    SceneUploadStats set_world(scene::EvaluatedWorld world, bool ray_queries, Renderer const* shared_resources = nullptr);
+    SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
@@ -43,10 +43,7 @@ public:
     // Re-query after a resize, which returns an empty view until the new target has been recorded.
     // Recorded references on the direct queue outlive resize via fence retirement.
     PreviewTexture preview_texture() const;
-    // Borrowed until the next scene publication. The compositor retains bindings
-    // referenced by recorded commands for the lifetime of the submission.
-    graphics::SampledTexture const* sampled_image(assets::ImageAsset const& image) const { return scene_.sampled_image(image); }
-    void draw(scene::Camera const& camera, FrameOptions requested, FrameDestination destination = FrameDestination::Offscreen,
+    void draw(scene::Camera const& camera, FrameOptions requested, FrameExecution execution = FrameExecution::Wait,
               scene::Bounds const* selection = nullptr, std::span<OverlayTriangle const> overlay = {});
     void reset_surface_history();
     std::vector<std::uint8_t> capture();
@@ -58,6 +55,7 @@ public:
     FramePlan const& frame_plan() const { return last_plan_; }
 
 private:
+    void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants) const;
     void draw_surfaces(ID3D12GraphicsCommandList& list);
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& view_projection) const;
@@ -77,10 +75,11 @@ private:
     void draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& plan, PreviewInputs const& inputs, scene::Bounds const* selection,
                       std::span<OverlayTriangle const> overlay) const;
 
-    graphics::Device& graphics_;
-    PassTimings       timings_;
-    FramePlan         last_plan_;
-    PreviewInputs     last_preview_inputs_{};
+    graphics::Device&                graphics_;
+    std::shared_ptr<RenderResources> resources_;
+    PassTimings                      timings_;
+    FramePlan                        last_plan_;
+    PreviewInputs                    last_preview_inputs_{};
 
     struct FrameSlot {
         graphics::GpuTimestamps                               timestamps;

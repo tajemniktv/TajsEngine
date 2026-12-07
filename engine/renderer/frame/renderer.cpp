@@ -91,17 +91,25 @@ void draw_viewport_overlay(ID3D12GraphicsCommandList& list, ID3D12PipelineState*
         list.DrawInstanced(3U, 1U, 0U, 0U);
     }
 }
+
+std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<RenderResources> resources) {
+    if (resources && &resources->device() != &device) {
+        throw std::invalid_argument("Render resources belong to another graphics device.");
+    }
+    return resources ? resources : std::make_shared<RenderResources>(device);
+}
 } // namespace
 
-Renderer::Renderer(Device& graphics, std::filesystem::path const& assets)
-    : graphics_(graphics), material_capacity_(MaterialTextures::capacity_for(graphics)),
+Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources)
+    : graphics_(graphics), resources_(resources_for(graphics, std::move(resources))),
+      material_capacity_(MaterialTextures::capacity_for(graphics)),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, surface_id_rtv + 1U),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, 3U),
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, material_texture_srv + material_capacity_,
             D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE, nullptr, graphics::CommandQueue::slot_count),
       material_samplers_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_SAMPLER, material_sampler_count,
                          D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE),
-      scene_(graphics, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
+      scene_(*resources_, assets, srvs_, material_capacity_), shadows_(graphics, dsvs_, srvs_),
       pipelines_(graphics, assets, material_capacity_, material_samplers_), targets_{graphics, rtvs_, dsvs_, srvs_},
       probes_{graphics, rtvs_, srvs_}, history_(graphics, rtvs_, srvs_) {
     auto& device = graphics.native();
@@ -162,12 +170,8 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .probe_strength = settings.probe_strength};
 }
 
-SceneUploadStats Renderer::set_world(scene::EvaluatedWorld world, bool const ray_queries, Renderer const* shared_resources) {
-    if (shared_resources != nullptr && &shared_resources->graphics_ != &graphics_) {
-        throw std::invalid_argument("Render views can only share resources on the same graphics device.");
-    }
-    auto const [stats, radiance_changed, temporal_changed] =
-        scene_.publish(std::move(world), ray_queries, shadows_, shared_resources ? &shared_resources->scene_ : nullptr);
+SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
+    auto const [stats, radiance_changed, temporal_changed] = scene_.publish(std::move(world), ray_queries, shadows_);
     if (radiance_changed || temporal_changed) {
         history_.scene_changed(temporal_changed);
     }
@@ -185,23 +189,17 @@ void Renderer::resize(unsigned const width, unsigned const height) {
     }
 }
 
-void Renderer::draw(Camera const& camera, FrameOptions requested, FrameDestination const destination, Bounds const* selection,
+void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution const execution, Bounds const* selection,
                     std::span<OverlayTriangle const> const overlay) {
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before rendering.");
     }
-    bool const present = destination == FrameDestination::Window;
-    if (present) {
-        graphics_.resize_swap_chain(targets_.width_, targets_.height_);
-    }
     auto const slot = graphics_.command_slot();
     static_cast<void>(graphics_.begin());
-    record(camera, requested, selection, present ? overlay : std::span<OverlayTriangle const>{});
-    if (present) {
-        graphics_.copy_to_back_buffer(*targets_.preview_.Get());
-    }
-    graphics_.submit(present, !present);
-    if (!present) {
+    record(camera, requested, selection, overlay);
+    bool const wait = execution == FrameExecution::Wait;
+    graphics_.submit(wait);
+    if (wait) {
         frame_slots_[slot].read_timings(timings_);
     }
 }
@@ -277,14 +275,7 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
         scene_.cull(list, frame.view_projection);
     }
 
-    std::array const heaps{srvs_.native(), material_samplers_.native()};
-    list.SetDescriptorHeaps(graphics::d3d_uint<heaps.size()>(), heaps.data());
-    list.SetGraphicsRootSignature(pipelines_.root_.Get());
-    list.SetGraphicsRootConstantBufferView(0U, slot.constants->GetGPUVirtualAddress());
-    list.SetGraphicsRootDescriptorTable(6U, srvs_.gpu(material_texture_srv));
-    list.SetGraphicsRootDescriptorTable(7U, material_samplers_.gpu(0U));
-    list.SetGraphicsRootDescriptorTable(8U, srvs_.gpu(lights_srv));
-    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bind_view(list, slot.constants->GetGPUVirtualAddress());
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Shadow));
     if (plan.update_directional_shadow) {
         shadows_.record_directional(list, scene_, *pipelines_.shadow_pipeline_.Get());
@@ -372,12 +363,7 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
     auto& constants = *frame_slots_[slot].constants.Get();
     write_constants(constants, std::as_bytes(std::span(&last_preview_inputs_.view_projection, 1U)));
 
-    std::array const heaps{srvs_.native()};
-    list.SetDescriptorHeaps(graphics::d3d_uint<heaps.size()>(), heaps.data());
-    list.SetGraphicsRootSignature(pipelines_.root_.Get());
-    list.SetGraphicsRootConstantBufferView(0U, constants.GetGPUVirtualAddress());
-    list.SetGraphicsRootDescriptorTable(8U, srvs_.gpu(lights_srv));
-    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    bind_view(list, constants.GetGPUVirtualAddress());
     viewport(list, targets_.width_, targets_.height_);
     bool const depth = last_plan_.available() && last_plan_.effective.output == Output::Depth;
     if (depth) {
@@ -387,6 +373,20 @@ void Renderer::record_preview_overlay(Bounds const* selection, std::span<Overlay
     if (depth) {
         Device::transition(list, *targets_.view_depth_.Get(), sampled_depth, D3D12_RESOURCE_STATE_DEPTH_WRITE);
     }
+}
+
+void Renderer::bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS const constants) const {
+    std::array const heaps{srvs_.native(), material_samplers_.native()};
+    list.SetDescriptorHeaps(graphics::d3d_uint<heaps.size()>(), heaps.data());
+    list.SetGraphicsRootSignature(pipelines_.root_.Get());
+    list.SetGraphicsRootConstantBufferView(0U, constants);
+    // A list can record multiple views that have identical root signatures but different heaps.
+    for (auto const slot : {1U, 3U, 4U, 5U, 6U}) {
+        list.SetGraphicsRootDescriptorTable(slot, srvs_.gpu(material_texture_srv));
+    }
+    list.SetGraphicsRootDescriptorTable(7U, material_samplers_.gpu(0U));
+    list.SetGraphicsRootDescriptorTable(8U, srvs_.gpu(lights_srv));
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
 PreviewTexture Renderer::preview_texture() const {
