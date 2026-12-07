@@ -31,6 +31,12 @@ constexpr std::array workspace_bindings{
     WorkspaceShortcut{.action = Capture, .key = VK_F12, .modifiers = 0U, .label = L"F12"},
 };
 
+// Workspace scopes these keys to graph rows and viewports; they are not global accelerators.
+constexpr std::array graph_bindings{
+    WorkspaceShortcut{.action = DuplicateObject, .key = 'D', .modifiers = control, .label = L"Ctrl+D"},
+    WorkspaceShortcut{.action = RenameObject, .key = VK_F2, .modifiers = 0U, .label = L"F2"},
+};
+
 constexpr std::array viewport_bindings{
     ViewportShortcut{.action = SelectTool, .key = 'V', .label = L"V"},
     ViewportShortcut{.action = MoveTool, .key = 'G', .label = L"G"},
@@ -63,6 +69,9 @@ std::vector<ACCEL> editor_accelerators() {
 std::wstring_view shortcut_label(Action action) {
     if (auto const global = std::ranges::find(workspace_bindings, action, &WorkspaceShortcut::action); global != workspace_bindings.end()) {
         return global->label;
+    }
+    if (auto const graph = std::ranges::find(graph_bindings, action, &WorkspaceShortcut::action); graph != graph_bindings.end()) {
+        return graph->label;
     }
     auto const viewport = std::ranges::find(viewport_bindings, action, &ViewportShortcut::action);
     return viewport == viewport_bindings.end() ? std::wstring_view{} : viewport->label;

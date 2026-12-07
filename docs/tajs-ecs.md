@@ -293,6 +293,26 @@ storage changes but do not validate the entire hierarchy or asset catalog.
 children while preserving their affine world placement. Bare `erase` only removes
 that entity. Level operations additionally maintain active selections.
 
+### Authoring duplication
+
+`duplicate_entity(authored, root)` in `engine/scene/authoring.h` duplicates the
+authored subtree and returns its new root ID. It allocates fresh persistent IDs,
+remaps internal parents, and preserves local affine transforms, descendant names,
+shared asset references, and relative document order. The new root keeps its parent
+and receives an unused `Name Copy`, `Name Copy 2`, etc. Level active selections
+remain unchanged.
+
+Linked Composition copies retain their source and exact override paths; resolution
+derives new member identities from the copied instance ID. The operation rejects
+resolved projections and inherited members. Edit the source or detach first.
+
+Duplication stages a complete world and commits only after validation. Existing
+entities retain their persistent data and runtime extensions, but the world epoch
+changes on success, so reacquire runtime handles. Only the supported persistent
+components in `EntityRecord` are attached to the new entities. The editor commits
+the result as one session history entry; Undo/Redo preserves copied identities and
+new history branches retain the allocator's high-water mark.
+
 ### Transform evaluation
 
 `EntityTransforms` retains an immutable evaluated hierarchy snapshot indexed by

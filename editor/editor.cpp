@@ -1271,7 +1271,7 @@ private:
         }
     };
 
-    template <typename Mutate> void edit_graph(DocumentView const& view, Mutate mutate) {
+    template <typename Mutate> bool edit_graph(DocumentView const& view, Mutate mutate) {
         finish_open_gestures();
         auto const  catalog = project_.session().database();
         GraphAssets assets{*catalog};
@@ -1283,12 +1283,13 @@ private:
                 } else {
                     change(std::move(level), {*selection});
                 }
+                return true;
             }
-            return;
+            return false;
         }
         auto const* composition = composition_document(&view);
         if (!composition) {
-            return;
+            return false;
         }
         auto const& projection = graph_projection(view);
         auto        graph = projection.resolved.graph;
@@ -1300,7 +1301,9 @@ private:
                 project_.session().commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(*assets.staged))});
             view.level_state->selected_entity = *selection;
             publish_asset_changes(edited, {});
+            return true;
         }
+        return false;
     }
 
     scene::EntityWorld const* active_graph(DocumentView const& view) const {
@@ -1317,29 +1320,88 @@ private:
         }
     }
 
+    void duplicate_graph_entity(DocumentView const& view, scene::EntityId entity) {
+        finish_open_gestures();
+        auto const& projection = graph_projection(view);
+        if (!projection.source->contains(entity)) {
+            throw std::invalid_argument("Edit Source or Detach the Composition before duplicating an inherited entity.");
+        }
+        scene::EntityId      duplicated = 0;
+        scene::SessionChange changed;
+        if (view.document.kind == DocumentKind::Level) {
+            auto authored = *projection.level;
+            duplicated = scene::duplicate_entity(authored, entity);
+            changed = project_.session().commit({.level = view.document.id, .document = std::move(authored)});
+        } else {
+            auto authored = *projection.source;
+            duplicated = scene::duplicate_entity(authored, entity);
+            auto database = *project_.session().database();
+            scene::replace_composition_graph(database, view.document.id, std::move(authored));
+            changed = project_.session().commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
+        }
+        view.level_state->selected_entity = duplicated;
+        view.level_state->selected_component.clear();
+        publish_asset_changes(changed, {});
+        context_workspace().reveal_selection();
+        context_workspace().set_status(L"Entity duplicated.");
+    }
+
     void dispatch_graph_view(Event const& event) {
         auto const* view = views_.find(views_.active(context_host_));
         auto const* graph = view ? active_graph(*view) : nullptr;
         if (!graph) {
             return;
         }
-        auto&      state = *view->level_state;
-        auto const entity = event.entity ? event.entity : state.selected_entity;
-        auto const index = graph_entity_index(*graph, entity);
+        auto&       state = *view->level_state;
+        auto const  entity = event.entity ? event.entity : state.selected_entity;
+        auto const  index = graph_entity_index(*graph, entity);
+        auto const* authored = authored_graph(*view);
         switch (event.action) {
             case Action::SelectObject:
                 if (!event.entity || index != no_selection) {
                     state.selected_entity = event.entity;
                     state.selected_component = utf8(event.value);
                     sync_graph_selection(*view, *graph);
+                    context_workspace().reveal_selection();
+                }
+                break;
+            case Action::DuplicateObject:
+                if (index != no_selection) {
+                    duplicate_graph_entity(*view, entity);
+                }
+                break;
+            case Action::RenameObject:
+                if (index != no_selection) {
+                    state.selected_entity = entity;
+                    state.selected_component.clear();
+                    sync_graph_selection(*view, *graph);
+                    context_workspace().reveal_selection();
+                    context_workspace().rename_selection();
                 }
                 break;
             case Action::ChooseParent:
-                context_workspace().show_parent_menu(*graph, index);
+                if (index != no_selection) {
+                    if (!authored || !authored->contains(entity)) {
+                        throw std::invalid_argument("Edit Source or Detach the Composition before reparenting an inherited entity.");
+                    }
+                    context_workspace().show_parent_menu(*graph, index);
+                }
                 break;
             case Action::SetParent:
             case Action::DeleteObject:
                 if (index != no_selection) {
+                    if (event.action == Action::DeleteObject && !event.entity && !state.selected_component.empty()) {
+                        dispatch_graph_edit(
+                            {.action = AssetAction::RemoveComponent, .property = state.selected_component, .entity = entity});
+                        break;
+                    }
+                    if (!authored || !authored->contains(entity)) {
+                        throw std::invalid_argument(
+                            "Edit Source or Detach the Composition before deleting or reparenting an inherited entity.");
+                    }
+                    if (event.action == Action::SetParent && event.target_entity && !authored->contains(event.target_entity)) {
+                        throw std::invalid_argument("Edit Source or Detach the Composition before parenting beneath an inherited entity.");
+                    }
                     edit_graph(*view, [&](auto& draft, GraphAssets&) -> std::optional<scene::EntityId> {
                         if (event.action == Action::DeleteObject) {
                             scene::remove_entity(draft, entity);
@@ -1391,7 +1453,7 @@ private:
         auto const selection = view->level_state->selected_entity;
         auto const value = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
         using enum AssetAction;
-        edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
+        bool const changed = edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
             switch (event.action) {
                 case SetEntityProperty:
                     return scene::apply_property_edit(graph, {.entity = event.entity, .property = event.property, .value = value})
@@ -1459,6 +1521,13 @@ private:
                     throw std::logic_error("Unexpected graph authoring command.");
             }
         });
+        if (changed && (event.action == AddComponent || event.action == CreateEntity || event.action == Place)) {
+            auto& state = *view->level_state;
+            state.selected_component = event.action == AddComponent ? event.property : std::string{};
+            state.focus_component = event.action == AddComponent;
+            sync_graph_selection(*view, *active_graph(*view));
+            context_workspace().reveal_selection();
+        }
     }
 
     void edit_composition_instance(AssetEvent const& event) {
@@ -2085,6 +2154,7 @@ private:
         level_view().selected_component.clear();
         sync_inspector();
         level_runtime().viewport.invalidate_overlay();
+        context_workspace().reveal_selection();
     }
 
     void change(LevelDocument document, Selection selection) {
@@ -2112,6 +2182,7 @@ private:
         context_workspace().set_status({});
         invalidate_level_views(edited);
         sync_active_document();
+        context_workspace().reveal_selection();
     }
 
     void dispatch_intent(ProjectSettingsCommand const& command, HostId host) {
@@ -2386,6 +2457,8 @@ private:
             case Action::SetParent:
             case Action::DeleteObject:
             case Action::SelectObject:
+            case Action::DuplicateObject:
+            case Action::RenameObject:
                 dispatch_graph_view(event);
                 break;
             case Action::OpenFile:

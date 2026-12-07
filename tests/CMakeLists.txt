@@ -167,6 +167,13 @@ add_test(NAME scene.hierarchy
     COMMAND tajs_scene_hierarchy_test "${CMAKE_CURRENT_BINARY_DIR}/scene-hierarchy"
 )
 
+add_executable(tajs_entity_duplication_test entity_duplication.cpp)
+target_link_libraries(tajs_entity_duplication_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_entity_duplication_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME scene.entity_duplication COMMAND tajs_entity_duplication_test)
+
 # Managed source snapshots can exceed MAX_PATH under the CTest build directory.
 add_executable(tajs_project_assets_test project_assets.cpp "../editor/tajsengine.manifest")
 target_link_libraries(tajs_project_assets_test PRIVATE Tajs::Engine)
@@ -262,4 +269,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/hierarchy_creation.py" "$<TARGET_FILE:TajsEngine>"
     )
     set_tests_properties(editor.hierarchy_creation PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 LABELS "interactive")
+    add_test(NAME editor.entity_authoring
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/entity_authoring.py" "$<TARGET_FILE:TajsEngine>"
+    )
+    set_tests_properties(editor.entity_authoring PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 LABELS "interactive")
 endif()

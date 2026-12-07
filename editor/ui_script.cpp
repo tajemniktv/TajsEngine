@@ -31,6 +31,27 @@ std::optional<ui::Action> action_from_name(std::string_view const name) {
     return item == action_names.end() ? std::nullopt : std::optional{static_cast<ui::Action>(item - action_names.begin())};
 }
 
+std::optional<std::uint32_t> key_from_name(std::string_view const name) {
+    if (name.size() == 1 && ((name.front() >= 'A' && name.front() <= 'Z') || (name.front() >= '0' && name.front() <= '9'))) {
+        return static_cast<std::uint32_t>(name.front());
+    }
+    constexpr std::array named{std::pair{"Enter", VK_RETURN},   std::pair{"Escape", VK_ESCAPE}, std::pair{"Delete", VK_DELETE},
+                               std::pair{"Backspace", VK_BACK}, std::pair{"Tab", VK_TAB},       std::pair{"Space", VK_SPACE},
+                               std::pair{"Left", VK_LEFT},      std::pair{"Right", VK_RIGHT},   std::pair{"Up", VK_UP},
+                               std::pair{"Down", VK_DOWN},      std::pair{"Home", VK_HOME},     std::pair{"End", VK_END}};
+    if (auto const found = std::ranges::find(named, name, &decltype(named)::value_type::first); found != named.end()) {
+        return static_cast<std::uint32_t>(found->second);
+    }
+    if (name.starts_with('F')) {
+        unsigned number = 0;
+        auto const [end, error] = std::from_chars(name.data() + 1, name.data() + name.size(), number);
+        if (error == std::errc{} && end == name.data() + name.size() && number >= 1 && number <= 24) {
+            return static_cast<std::uint32_t>(VK_F1) + number - 1;
+        }
+    }
+    return std::nullopt;
+}
+
 std::wstring wide_text(std::string_view const utf8) {
     if (utf8.empty()) {
         return {};
@@ -195,6 +216,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
+        Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
@@ -364,6 +386,48 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             }
             static_cast<void>(tree.dispatch({.type = ui::InputType::PointerUp, .position = finish, .button = button}));
             report(drag ? "drag" : "click", command, state);
+            break;
+        }
+        case Operation::Key: {
+            auto const key = key_from_name(fields[1]);
+            if (!key) {
+                fail(command.line, "Expected A-Z, 0-9, F1-F24, or a named editing/navigation key.");
+            }
+            ui::InputEvent   event{.type = ui::InputType::KeyDown, .key = *key};
+            std::string_view modifiers = fields.size() >= 3 ? fields[2] : std::string_view{};
+            while (!modifiers.empty()) {
+                auto const separator = modifiers.find('+');
+                auto const modifier = modifiers.substr(0, separator);
+                bool*      flag = modifier == "ctrl"    ? &event.control
+                                  : modifier == "shift" ? &event.shift
+                                  : modifier == "alt"   ? &event.alt
+                                                        : nullptr;
+                if (flag == nullptr || *flag) {
+                    fail(command.line, "Modifiers must be distinct ctrl, shift, or alt names joined with +.");
+                }
+                *flag = true;
+                if (separator == std::string_view::npos) {
+                    break;
+                }
+                modifiers.remove_prefix(separator + 1);
+                if (modifiers.empty()) {
+                    fail(command.line, "A modifier name must follow +.");
+                }
+            }
+            if (fields.size() == 4 && fields[3] != "handled" && fields[3] != "unhandled") {
+                fail(command.line, "Key handling expectation must be handled or unhandled.");
+            }
+            bool const expected = fields.size() != 4 || fields[3] == "handled";
+            bool const handled = tree.dispatch(event);
+            if (handled != expected) {
+                fail(command.line,
+                     expected ? "The focused widget did not accept the key." : "The focused widget unexpectedly accepted the key.");
+            }
+            event.type = ui::InputType::KeyUp;
+            static_cast<void>(tree.dispatch(event));
+            report("key", command, state,
+                   std::format(R"(,"key":{},"modifiers":{},"handled":{})", json_quote(fields[1]),
+                               json_quote(fields.size() >= 3 ? fields[2] : ""), json_bool(handled)));
             break;
         }
         case Operation::Assert:

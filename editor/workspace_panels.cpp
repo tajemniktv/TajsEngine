@@ -183,8 +183,11 @@ void Workspace::set_graph(scene::EntityWorld const& document, std::span<std::uin
     auto& s = *state_;
     s.outliner.clear();
     s.outliner.reserve(document.size());
+    s.entity_parents.clear();
+    s.entity_parents.reserve(document.size());
     std::unordered_set<scene::EntityId> parents;
-    document.each<scene::ParentComponent>([&](scene::EntityId, scene::ParentComponent const& parent) {
+    document.each<scene::ParentComponent>([&](scene::EntityId id, scene::ParentComponent const& parent) {
+        s.entity_parents.emplace(id, parent.entity);
         if (parent.entity) {
             parents.insert(parent.entity);
         }
@@ -337,7 +340,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     auto const entity_count = std::ranges::count_if(outliner, [](auto const& row) { return row.component.empty(); });
     auto       count = std::format(L"{} entities", entity_count);
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
-    constexpr float row_height = 28.0F;
+    constexpr float row_height = outliner_row_height;
     Box const       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
     auto const      count_rows = level_view().expand_objects ? shown : 0ULL;
     float const     content = static_cast<float>(count_rows) * row_height;
@@ -363,6 +366,7 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         auto const  indent = static_cast<float>(std::min(row.depth, 9U)) * 12.0F;
         auto const  inset = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view.width - 115.0F));
         auto const  select = [this, index = row.object, id = row.entity, component = row.component](Action action) {
+            graph_input_focus = GraphInputFocus::Outliner;
             send({.action = action, .index = index, .value = wide(component), .entity = id});
         };
         bool const component = !row.component.empty();
@@ -376,7 +380,32 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                          : L"Visible in viewport");
         auto handler = widget.on_input;
         widget.on_input = [this, select, row, handler = std::move(handler)](Item& self, InputEvent const& event) {
+            if (!popup_menu.open() && !modal && event.type == InputType::KeyDown && !event.alt && !event.shift) {
+                if (event.control && event.key == 'D') {
+                    if (row.component.empty() && structure_editable(row.entity)) {
+                        select(Action::SelectObject);
+                        select(Action::DuplicateObject);
+                    }
+                    return InputReply::Handled;
+                }
+                if (!event.control && event.key == VK_F2) {
+                    select(Action::SelectObject);
+                    select(Action::RenameObject);
+                    return InputReply::Handled;
+                }
+                if (!event.control && event.key == VK_DELETE) {
+                    if (!row.component.empty()) {
+                        select(Action::SelectObject);
+                        send_asset({.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
+                    } else if (structure_editable(row.entity)) {
+                        select(Action::SelectObject);
+                        select(Action::DeleteObject);
+                    }
+                    return InputReply::Handled;
+                }
+            }
             if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
+                graph_input_focus = GraphInputFocus::Outliner;
                 std::vector<MenuItem> items;
                 auto const            linked = composition_context.find(row.entity);
                 if (linked != composition_context.end()) {
@@ -405,12 +434,30 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                     return InputReply::Handled;
                 }
                 if (row.object >= 0) {
-                    bool const local_parent = linked == composition_context.end() || linked->second.instance == row.entity;
+                    bool const local_parent = structure_editable(row.entity);
                     items.push_back({.id = "outliner.context.add_child",
                                      .label = L"Add child\u2026",
                                      .enabled = local_parent,
                                      .tooltip = local_parent ? L"" : L"Edit Source or Detach before adding children to inherited entities.",
                                      .children = entity_creation_items(row.entity)});
+                    items.push_back({.id = "outliner.context.add_component",
+                                     .label = L"Add component\u2026",
+                                     .children = component_creation_items(row.entity, key("outliner.entity", row.entity))});
+                    items.push_back({.id = "outliner.context.duplicate",
+                                     .label = command_menu_label(Action::DuplicateObject),
+                                     .choose =
+                                         [select] {
+                                             select(Action::SelectObject);
+                                             select(Action::DuplicateObject);
+                                         },
+                                     .enabled = local_parent,
+                                     .tooltip = local_parent ? L"Duplicate this entity and its children."
+                                                             : L"Edit Source or Detach before duplicating inherited entities."});
+                    items.push_back(
+                        {.id = "outliner.context.rename", .label = command_menu_label(Action::RenameObject), .choose = [select] {
+                             select(Action::SelectObject);
+                             select(Action::RenameObject);
+                         }});
                     items.push_back({.id = "outliner.context.frame", .label = L"Frame selection", .choose = [select] {
                                          select(Action::SelectObject);
                                          select(Action::FrameSelection);
@@ -423,14 +470,33 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                                      send({.action = Action::ShowAllObjects});
                                  }});
                 if (row.object >= 0) {
-                    items.push_back({.id = "outliner.context.parent", .label = L"Set parent\u2026", .choose = [select] {
-                                         select(Action::SelectObject);
-                                         select(Action::ChooseParent);
-                                     }});
-                    items.push_back({.id = "outliner.context.delete", .label = L"Delete object", .choose = [select] {
-                                         select(Action::SelectObject);
-                                         select(Action::DeleteObject);
-                                     }});
+                    bool const editable = structure_editable(row.entity);
+                    bool const instance = linked != composition_context.end() && linked->second.instance == row.entity;
+                    bool const children =
+                        std::ranges::any_of(entity_parents, [&](auto const& relation) { return relation.second == row.entity; });
+                    items.push_back({.id = "outliner.context.parent",
+                                     .label = L"Set parent\u2026",
+                                     .choose =
+                                         [select] {
+                                             select(Action::SelectObject);
+                                             select(Action::ChooseParent);
+                                         },
+                                     .enabled = editable,
+                                     .tooltip = editable ? L"Keep the entity in the same world position."
+                                                         : L"Edit Source or Detach before reparenting inherited entities."});
+                    items.push_back({.id = "outliner.context.delete",
+                                     .label = instance   ? L"Delete instance\tDelete"
+                                              : children ? L"Delete entity, keep children\tDelete"
+                                                         : L"Delete entity\tDelete",
+                                     .choose =
+                                         [select] {
+                                             select(Action::SelectObject);
+                                             select(Action::DeleteObject);
+                                         },
+                                     .enabled = editable,
+                                     .tooltip = !editable  ? L"Edit Source or Detach before deleting inherited entities."
+                                                : instance ? L"Linked members are removed; local children stay in place."
+                                                           : L"Children stay in place. Undo restores the entity."});
                 }
                 open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y, .width = 0.0F, .height = 0.0F}, std::move(items));
                 return InputReply::Handled;
@@ -483,28 +549,31 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 return scene::EntityId{};
             }
             for (auto const& candidate : outliner) {
-                if (candidate.entity == source || !candidate.component.empty()) {
+                if (!candidate.component.empty()) {
                     continue;
                 }
-                if (auto const* target = tree.find(key("outliner.entity", candidate.entity)); target && target->bounds.contains(point)) {
+                if (auto const* target = tree.find(key("outliner.entity", candidate.entity));
+                    target && target->bounds.contains(point) && parent_allowed(source, candidate.entity)) {
                     return candidate.entity;
                 }
             }
             return scene::EntityId{};
         };
-        bind_drag(
-            widget, hierarchy_drag,
-            [this, target_at](std::optional<Point> position) {
-                hierarchy_target = position ? target_at(*position) : 0ULL;
-                request(false);
-            },
-            [this, target_at, entity = row.entity](Point position) {
-                if (auto const target = target_at(position)) {
-                    send({.action = Action::SetParent, .entity = entity, .target_entity = target});
-                } else if (auto const* root = tree.find("outliner.root"); root && root->bounds.contains(position)) {
-                    send({.action = Action::SetParent, .entity = entity});
-                }
-            });
+        if (structure_editable(row.entity)) {
+            bind_drag(
+                widget, hierarchy_drag,
+                [this, target_at](std::optional<Point> position) {
+                    hierarchy_target = position ? target_at(*position) : 0ULL;
+                    request(false);
+                },
+                [this, target_at, entity = row.entity](Point position) {
+                    if (auto const target = target_at(position)) {
+                        send({.action = Action::SetParent, .entity = entity, .target_entity = target});
+                    } else if (auto const* root = tree.find("outliner.root"); root && root->bounds.contains(position)) {
+                        send({.action = Action::SetParent, .entity = entity});
+                    }
+                });
+        }
         auto& visibility = button(
             list, key("outliner.visibility", row.entity), {.x = view.width - 29.0F, .y = y, .width = 26.0F, .height = row_height - 2.0F},
             row.hidden ? L"Show " + row.name : L"Hide " + row.name, [select] { select(Action::ToggleObjectVisibility); }, true, false,
@@ -514,11 +583,87 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     }
     scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().outliner_y,
               content);
-    command(dock, {.x = 9.0F, .y = b.height - 34.0F, .width = 68.0F, .height = 25.0F}, L"Add", Action::AddMenu);
-    command(dock, {.x = b.width * .42F - 8.F, .y = b.height - 34.0F, .width = 52.F, .height = 25.0F}, L"Parent", Action::ChooseParent,
-            selection >= 0 && level_view().selected_component.empty());
-    command(dock, {.x = b.width - 60.0F, .y = b.height - 34.0F, .width = 51.0F, .height = 25.0F},
-            level_view().selected_component.empty() ? L"Delete" : L"Remove", Action::DeleteObject, selection >= 0);
+    constexpr float                        action_margin = 9.F;
+    constexpr float                        action_gap = 6.F;
+    constexpr float                        action_height = 25.F;
+    bool const                             component_selected = !level_view().selected_component.empty();
+    std::array<std::wstring, 3> const      action_names{L"Add", L"Parent", component_selected ? L"Remove" : L"Delete"};
+    constexpr std::array                   actions{Action::AddMenu, Action::ChooseParent, Action::DeleteObject};
+    constexpr std::array                   icons{Icon::Plus, Icon::Hierarchy, Icon::Delete};
+    std::array<bool, 3> const              enabled{true, selection >= 0 && !component_selected, selection >= 0};
+    std::array<std::wstring_view, 3> const hints{L"Add an entity", L"Set parent; keep the entity in place",
+                                                 component_selected ? L"Remove the selected component"
+                                                                    : L"Delete the entity; keep local children in place"};
+    std::array<float, 3>                   widths{};
+    for (std::size_t i = 0; i < widths.size(); ++i) {
+        widths[i] = std::max(40.F, TextLine(action_names[i], action_height).width() + 20.F);
+    }
+    auto const available = std::max(0.F, b.width - 2.F * action_margin - 2.F * action_gap);
+    auto const required = std::accumulate(widths.begin(), widths.end(), 0.F);
+    bool const compact = required > available;
+    float      x = action_margin;
+    for (std::size_t i = 0; i < actions.size(); ++i) {
+        auto const width = compact ? available / 3.F : widths[i] + (available - required) / 3.F;
+        auto&      action =
+            command(dock, {.x = x, .y = b.height - 34.F, .width = width, .height = action_height}, action_names[i], actions[i], enabled[i]);
+        if (compact) {
+            style_button(action, icons[i], false, true);
+        }
+        tooltips[action.id] = hints[i];
+        x += width + action_gap;
+    }
+}
+
+void Workspace::reveal_selection() {
+    auto& s = *state_;
+    if (!s.object) {
+        return;
+    }
+    auto&      view = s.level_view();
+    auto const row = std::ranges::find_if(
+        s.outliner, [&](auto const& item) { return item.entity == s.object->id && item.component == view.selected_component; });
+    if (row == s.outliner.end()) {
+        return;
+    }
+    auto const row_index = static_cast<std::size_t>(row - s.outliner.begin());
+    auto const target = row->component.empty() ? State::key("outliner.entity", row->entity)
+                                               : State::key("outliner.component", row->entity) + "." + row->component;
+    view.expand_objects = true;
+    auto cursor = row->component.empty() ? s.entity_parents.at(row->entity) : row->entity;
+    for (std::size_t remaining = s.entity_parents.size(); cursor && remaining != 0; --remaining) {
+        view.collapsed_entities.erase(cursor);
+        auto const parent = s.entity_parents.find(cursor);
+        cursor = parent == s.entity_parents.end() ? 0 : parent->second;
+    }
+    if (!State::matches(row->name, view.outliner_search)) {
+        view.outliner_search.clear();
+    }
+    if ((view.outliner_filter == OutlinerFilter::Visible && row->hidden) ||
+        (view.outliner_filter == OutlinerFilter::Hidden && !row->hidden)) {
+        view.outliner_filter = OutlinerFilter::All;
+    }
+    s.refresh_outliner();
+    auto const visible = std::ranges::find(s.visible_objects, row_index);
+    if (visible == s.visible_objects.end()) {
+        return;
+    }
+    auto const ordinal = static_cast<std::size_t>(visible - s.visible_objects.begin());
+    s.arrange_workspace();
+    auto const* list = s.tree.find("outliner.entities");
+    if (!list || list->bounds.height <= 0.F) {
+        return;
+    }
+    auto const top = static_cast<float>(ordinal) * State::outliner_row_height;
+    auto const bottom = top + State::outliner_row_height;
+    if (top < view.outliner_y) {
+        view.outliner_y = top;
+    } else if (bottom > view.outliner_y + list->bounds.height) {
+        view.outliner_y = bottom - list->bounds.height;
+    }
+    if (s.graph_input_focus == State::GraphInputFocus::Outliner) {
+        s.pending_focus = target;
+    }
+    s.request();
 }
 
 void Workspace::set_inspector(scene::EntityWorld const& document, int const selection) {
@@ -654,6 +799,8 @@ void Workspace::State::build_details(Item& root, Box b) {
         label(list, "details.component_selection", {1.F, y, w - 2.F, 25.F}, wide(object->name) + L" / " + wide(descriptor->label), muted);
     }
     y += identity;
+    build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
+    y += add_component_height + 4.F;
     if (auto const linked = composition_context.find(entity); linked != composition_context.end()) {
         auto const  context = linked->second;
         auto const* source = native_assets().find(context.source);
@@ -871,8 +1018,6 @@ void Workspace::State::build_details(Item& root, Box b) {
         y += row;
     }
     finish_section();
-    build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
-    y += add_component_height;
     controls.layout_scroll_content(list, level_view().details_y, y);
     scrollbar(dock, "details.scroll", {.x = b.width - 12.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().details_y,
               y);

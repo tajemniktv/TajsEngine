@@ -10,7 +10,10 @@
 
 #include <algorithm>
 #include <cmath>
+#include <format>
 #include <stdexcept>
+#include <unordered_map>
+#include <unordered_set>
 
 namespace tajs::scene {
 namespace {
@@ -213,6 +216,73 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
     }
     entity.id = allocate_entity_id(document);
     return document.insert(std::move(entity));
+}
+
+EntityId duplicate_entity(EntityWorld& document, EntityId const root) {
+    if (document.composition_projection || root >= first_composition_entity_id) {
+        throw std::invalid_argument("Duplicate an authored entity. Edit Source or Detach before duplicating an inherited entity.");
+    }
+    if (!document.contains(root)) {
+        throw std::invalid_argument("Select an entity to duplicate.");
+    }
+    static_cast<void>(validate_graph(document));
+
+    std::unordered_map<EntityId, std::vector<EntityId>> children;
+    document.each<ParentComponent>([&](EntityId id, ParentComponent const& parent) {
+        if (parent.entity) {
+            children[parent.entity].push_back(id);
+        }
+    });
+    std::vector<EntityId>                  subtree{root};
+    std::unordered_map<EntityId, EntityId> remapping{{root, 0}};
+    for (std::size_t index = 0; index < subtree.size(); ++index) {
+        if (auto const found = children.find(subtree[index]); found != children.end()) {
+            for (auto const child : found->second) {
+                remapping.emplace(child, 0);
+                subtree.push_back(child);
+            }
+        }
+    }
+
+    std::unordered_set<std::string_view> names;
+    document.each<NameComponent>([&](EntityId, NameComponent const& name) { names.insert(name.value); });
+    auto const& source_name = document.get<NameComponent>(root).value;
+    auto const  base_name = std::format("{} Copy", source_name.empty() ? std::string_view("Entity") : std::string_view(source_name));
+    auto        copy_name = base_name;
+    for (std::size_t suffix = 2; names.contains(copy_name); ++suffix) {
+        copy_name = std::format("{} {}", base_name, suffix);
+    }
+
+    auto staged = document;
+    staged.reserve(staged.size() + subtree.size());
+    // Allocate the complete mapping before inserting: document order need not place
+    // parents before children. Keep the copies in the source's document order.
+    for (auto const id : document.entities()) {
+        if (auto const found = remapping.find(id); found != remapping.end()) {
+            found->second = allocate_entity_id(staged);
+        }
+    }
+    for (auto const id : document.entities()) {
+        auto const found = remapping.find(id);
+        if (found == remapping.end()) {
+            continue;
+        }
+        auto copy = document.record(id);
+        copy.id = found->second;
+        if (auto const parent = remapping.find(copy.parent); parent != remapping.end()) {
+            copy.parent = parent->second;
+        }
+        if (id == root) {
+            copy.name = copy_name;
+        }
+        // Override paths identify source entities, so copy them unchanged. The new
+        // instance ID gives its resolved members independent identities.
+        staged.insert(std::move(copy));
+    }
+    static_cast<void>(validate_graph(staged));
+    auto const copied_root = remapping.at(root);
+    document = std::move(staged);
+    return copied_root;
 }
 
 EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {

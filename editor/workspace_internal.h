@@ -121,6 +121,8 @@ struct Workspace::State {
     };
 
     enum class Splitter { LeftDock, RightDock, Drawer };
+    enum class GraphInputFocus { None, Outliner, Viewport };
+    static constexpr float outliner_row_height = 28.F;
 
     enum LogLevel { All, Debug, Info, Warning, Error };
 
@@ -167,6 +169,8 @@ struct Workspace::State {
 
     void send(Event event);
     [[nodiscard]] bool command_available(Action action, bool explicit_entity = false) const;
+    [[nodiscard]] bool structure_editable(scene::EntityId entity) const;
+    [[nodiscard]] bool parent_allowed(scene::EntityId entity, scene::EntityId parent) const;
     void send_asset(AssetEvent event);
     void send_document(DocumentCommand command);
     void open_document(scene::DocumentKind kind, assets::AssetId id);
@@ -179,6 +183,7 @@ struct Workspace::State {
     void apply_layout(WorkspacePreferences value, bool persist = true);
     void open_menu(std::string id, Box anchor, std::vector<MenuItem> entries, bool searchable = false, bool viewport_owner = false);
     [[nodiscard]] std::vector<MenuItem> entity_creation_items(scene::EntityId parent = 0);
+    [[nodiscard]] std::vector<MenuItem> component_creation_items(scene::EntityId entity, std::string anchor);
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
@@ -250,6 +255,7 @@ struct Workspace::State {
     ui::DockTabDrag                                               docking_drag;
     ui::PointerDrag                                               hierarchy_drag;
     scene::EntityId                                               hierarchy_target = 0;
+    GraphInputFocus                                               graph_input_focus = GraphInputFocus::None;
     bool                                                          pin_log = true;
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
     void set_transform_fields(scene::EntityRecord const& value);
@@ -297,6 +303,7 @@ struct Workspace::State {
     assets::AssetId                                          reference_asset{};
     float                                                    reference_results_y = 0.F;
     std::vector<OutlinerRow>                                 outliner;
+    std::unordered_map<scene::EntityId, scene::EntityId>     entity_parents;
     std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
     ContentBrowser                                           content;
     ui::PointerDrag                                          content_drag;

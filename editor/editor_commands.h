@@ -52,6 +52,8 @@ enum class Action : unsigned {
     TogglePreferencesHost,
     ClosePreferences,
     ResetWorkspaceLayout,
+    DuplicateObject = 651,
+    RenameObject = 652,
 };
 
 struct EditorCommand {

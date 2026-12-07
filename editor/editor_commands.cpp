@@ -29,6 +29,8 @@ constexpr std::array commands{
     EditorCommand{.action = CombinedTool, .label = L"Combined transform"},
     EditorCommand{.action = ToggleTransformSnap, .label = L"Toggle transform snapping"},
     EditorCommand{.action = FrameSelection, .label = L"Frame selection"},
+    EditorCommand{.action = DuplicateObject, .label = L"Duplicate"},
+    EditorCommand{.action = RenameObject, .label = L"Rename"},
     EditorCommand{.action = DeleteObject, .label = L"Delete selection"},
     EditorCommand{.action = ToggleObjectVisibility, .label = L"Toggle object visibility"},
     EditorCommand{.action = ToggleTransformSpace, .label = L"Switch world or local axes"},

@@ -93,6 +93,8 @@ public:
     void clear_composition_context();
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
     void set_inspector(scene::EntityWorld const& document, int selection);
+    void reveal_selection();
+    void rename_selection();
     void update_drag(scene::EntityRecord const& object, bool dirty);
     void set_transform_options(bool local, bool snap);
     void set_view(std::wstring scene_name, std::wstring project_name, bool dirty, TransformTool tool, bool can_undo, bool can_redo,

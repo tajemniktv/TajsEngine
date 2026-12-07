@@ -18,6 +18,14 @@ Pointer hit testing starts at the frontmost eligible widget. Input bubbles towar
 
 Give interactive widgets stable IDs and explicit roles, labels, values, and supported actions. The tree exposes a snapshot with parent IDs, clipped bounds, enabled state, and focus state. `perform` dispatches supported actions to the same widget bindings used by pointer and keyboard interaction. Hosts can use this interface for inspection and automation. Queue structural tree replacements after event dispatch so the active input route remains valid. Replacing a tree preserves focus and capture where the same enabled ID survives.
 
+### Entity authoring
+
+The Outliner and viewport own entity shortcuts: **Ctrl+D** duplicates the selected authored subtree, **F2** focuses and selects the Name field in Details, and **Delete** removes an entity while preserving its children's world placement. When a component row is selected, Delete removes that component. Text fields retain their editing input. A duplicate is selected and keeps linked Composition references; its creation is one authoring history entry.
+
+**Add component** is available in Details and the entity context menu. The menu disables component families already attached; Static Mesh requires an available mesh asset. Attaching or removing a component commits pending property text first. A newly attached component becomes the selection, and Details scrolls to its section. Selection reveal expands collapsed ancestors and scrolls the Outliner, clearing a search or visibility filter only when it hides the selected row.
+
+Inherited Composition rows expose **Edit source**, **Revert overrides**, and **Detach**. Revert is enabled only when the targeted member has overrides. Parent, Delete, Duplicate, and Add child are disabled for inherited entities, and inherited entities cannot be parent destinations. The authored instance root remains editable. Deleting it removes linked members while preserving local children; detaching gives the inherited members local identities and permits structural edits.
+
 ## Invalidation
 
 Layout invalidation requests a new arrangement, paint, and presentation. Paint invalidation requests composition and presentation. Scene and View invalidation are explicit host decisions. UI interactions can reuse the published viewport texture, so opening or scrolling a panel leaves both scene data and temporal history alone. The host acknowledges paint and presentation after using the recorded work.
@@ -46,6 +54,7 @@ A scripted run opens its own editor session without taking foreground focus and 
 | `perform` | Widget ID, action, optional value |
 | `click` | Widget ID, optional `left` or `right` |
 | `drag` | Source widget ID, destination widget ID |
+| `key` | Key name, optional modifiers such as `ctrl` or `ctrl+shift`, optional `handled` or `unhandled` expectation |
 | `edit-activate` | Text field ID, replacement text, button ID, optional edit host, optional activation host |
 | `assert` | Widget ID, semantic field, expected text |
 | `assert-missing` | Widget ID |
@@ -56,6 +65,8 @@ A scripted run opens its own editor session without taking foreground focus and 
 Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported actions. Semantic assertions accept `role`, `label`, `value`, `enabled`, or `focused`. Actions use the names reported in the snapshot, such as `activate`, `focus`, `set-value`, and `scroll-into-view`. An action queues the same editor operation as the corresponding widget interaction.
 
 `click` and `drag` route pointer input through the retained tree using the centers of visible widget bounds. These operations exercise widget hit testing and drag handlers. Operating system capture and focus behavior still require native-window checks.
+
+`key` sends key-down and key-up through the focused widget's input route. By default the key-down must be handled; an explicit `unhandled` expectation checks that a shortcut is blocked. Use a widget's `focus` action first. Supported names are `A`–`Z`, `0`–`9`, `F1`–`F24`, `Enter`, `Escape`, `Delete`, `Backspace`, `Tab`, `Space`, the arrow names, `Home`, and `End`. Modifiers are distinct `ctrl`, `shift`, and `alt` names joined with `+`; use an empty modifiers field when supplying an expectation for an unmodified key. This exercises retained-tree shortcuts and text editing. It does not synthesize an operating-system accelerator or route through the workspace's popup-menu keyboard handler.
 
 Telemetry includes `presented`, `scene_frames`, `path_samples`, and `resident_render_views`, the number of Level viewports and asset previews holding their own render resources. Use `eq`, `ne`, `lt`, `le`, `gt`, or `ge` to compare the current value with a constant or a value saved by `remember`. This can verify that opening a menu presents a frame without changing the scene frame count. The harness emits one JSON object per line with the command, line number, and telemetry. A failed assertion or rejected action emits an error with its source line.
 

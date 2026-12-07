@@ -103,10 +103,26 @@ execute("source-and-hosting", [
     perform(first_component),
     "assert\tdetails.component_selection\tlabel\tBulb / Point Light",
     assert_value(intensity, "75"),
+    "assert\tdetails.composition.source\tlabel\tSource: Lamp",
+    "assert\tdetails.composition.open_source\tenabled\ttrue",
+    "assert\tdetails.composition.revert\tenabled\ttrue",
+    "assert\tdetails.composition.detach\tlabel\tDetach Lamp",
+    "assert\tdetails.composition.detach\tenabled\ttrue",
     perform(second_component),
     assert_value(intensity, "120"),
+    "assert\tdetails.composition.source\tlabel\tSource: Lamp",
+    "assert\tdetails.composition.revert\tenabled\tfalse",
+    "assert\tdetails.composition.detach\tenabled\ttrue",
     f"click\toutliner.entity.{first}\tright",
     "assert\toutliner.context.add_child\tenabled\tfalse",
+    "assert\toutliner.context.parent\tenabled\tfalse",
+    "assert\toutliner.context.delete\tenabled\tfalse",
+    "assert\toutliner.context.duplicate\tenabled\tfalse",
+    "assert\toutliner.context.source\tlabel\tEdit source",
+    "assert\toutliner.context.source\tenabled\ttrue",
+    "assert\toutliner.context.revert\tenabled\ttrue",
+    "assert\toutliner.context.detach\tlabel\tDetach Lamp",
+    "assert\toutliner.context.detach\tenabled\ttrue",
     perform("outliner.context.source"),
     perform(source_component),
     "assert\tdetails.component_selection\tlabel\tBulb / Point Light",
@@ -139,7 +155,7 @@ assert source["payload"]["graph"]["entities"][1]["components"]["light"]["intensi
 basis = source["payload"]["graph"]["entities"][1].get("basis", [[1, 0, 0], [0, 1, 0], [0, 0, 1]])
 assert all(basis[axis][axis] > 1.01 for axis in range(3)), "Pending Details edit cancelled the gizmo drag"
 assert level.read_bytes() == saved_level, "Saving the source rewrote its dependent Level"
-print("PASS source: dedicated editor, component selection, pending-edit gizmo drag, pending Save, detach/dock, and local override preservation.", flush=True)
+print("PASS source: inherited structural actions disabled, source-link actions enabled, dedicated editor, pending edits, rehosting, and overrides preserved.", flush=True)
 
 execute("revert-and-detach", [
     perform(first_component),
@@ -149,10 +165,14 @@ execute("revert-and-detach", [
     perform(f"outliner.entity.{first}"),
     perform("details.composition.revert"),
     assert_value(intensity, "240"),
+    "assert\tdetails.composition.revert\tenabled\tfalse",
+    "assert\tdetails.composition.open_source\tenabled\ttrue",
+    "assert\tdetails.composition.detach\tenabled\ttrue",
     *save_level,
     perform(f"outliner.entity.{instances[0]}"),
     perform("details.composition.detach"),
     "assert-missing\tdetails.composition.source",
+    f"assert-missing\toutliner.entity.{first}",
     *save_level,
     perform(f"outliner.entity.{second}"),
     perform("details.composition.open_source"),

@@ -13,6 +13,7 @@
 #include <exception>
 #include <format>
 #include <utility>
+#include <unordered_set>
 
 namespace tajs::editor {
 using namespace ui;
@@ -59,8 +60,9 @@ std::wstring preview_value(AssetPreviewStatus const& status) {
 } // namespace
 
 void Workspace::State::send_asset(AssetEvent event) {
-    if (event.action == AssetAction::RemoveComponent || event.action == AssetAction::RevertCompositionOverrides ||
-        event.action == AssetAction::DetachComposition) {
+    if (event.action == AssetAction::AddComponent || event.action == AssetAction::RemoveComponent ||
+        event.action == AssetAction::CreateEntity || event.action == AssetAction::Place ||
+        event.action == AssetAction::RevertCompositionOverrides || event.action == AssetAction::DetachComposition) {
         flush_edit();
     }
     event.view = active_view;
@@ -434,53 +436,62 @@ void Workspace::State::open_content_create(Box anchor) {
     open_menu("menu.content.asset_create", anchor, std::move(items));
 }
 
+std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_items(scene::EntityId const entity, std::string anchor) {
+    std::unordered_set<scene::ComponentFamily> present;
+    for (auto const& row : outliner) {
+        if (row.entity != entity || row.component.empty()) {
+            continue;
+        }
+        auto const descriptor = std::ranges::find(scene::component_descriptors, row.component, &scene::ComponentDescriptor::key);
+        if (descriptor != scene::component_descriptors.end()) {
+            present.insert(descriptor->family);
+        }
+    }
+    auto const            mesh_asset = [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; };
+    bool const            have_mesh = std::ranges::any_of(native_assets().records(), mesh_asset);
+    std::vector<MenuItem> items;
+    items.reserve(scene::component_descriptors.size());
+    for (auto const& descriptor : scene::component_descriptors) {
+        auto const family = descriptor.family;
+        bool const attached = present.contains(family);
+        bool const needs_mesh = family == scene::ComponentFamily::StaticMesh && !have_mesh;
+        auto const send = [this, entity, key = descriptor.key](AssetId reference = {}, std::optional<std::wstring> value = std::nullopt) {
+            send_asset({.action = AssetAction::AddComponent,
+                        .reference = reference,
+                        .property = std::string(key),
+                        .value = std::move(value),
+                        .entity = entity});
+        };
+        items.push_back({.id = "component.add." + std::string(descriptor.key),
+                         .label = wide(descriptor.label),
+                         .choose =
+                             [this, family, mesh_asset, send, anchor] {
+                                 if (family == scene::ComponentFamily::StaticMesh) {
+                                     open_asset_choices("menu.entity.mesh_asset", anchor, mesh_asset, [send](AssetId mesh) { send(mesh); });
+                                 } else if (family == scene::ComponentFamily::Script) {
+                                     ask_asset_text(L"Script source path", {}, [send](std::wstring value) { send({}, std::move(value)); });
+                                 } else {
+                                     send();
+                                 }
+                             },
+                         .enabled = !attached && !needs_mesh,
+                         .tooltip = attached     ? L"This entity already has this component family."
+                                    : needs_mesh ? L"Create or import a Static Mesh asset first."
+                                                 : L""});
+    }
+    return items;
+}
+
 void Workspace::State::build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object) {
-    auto&       card = region(parent, "details.components", Role::Group, area, L"Add component", header);
-    auto const  entity = selected_object.id;
-    auto const& components = selected_object.components;
-    label(card, "details.components.title", {.x = 7.0F, .y = 2.0F, .width = area.width - 43.0F, .height = 26.0F}, L"Add component", text,
-          true);
-    style_button(button(card, "details.components.add", {.x = area.width - 32.0F, .y = 2.0F, .width = 26.0F, .height = 26.0F},
-                        L"Add component",
-                        [this, entity, components] {
-                            auto const* anchor = tree.find("details.components.add");
-                            if (!anchor) {
-                                return;
-                            }
-                            auto const mesh_asset = [](AssetRecord const& record) { return record.kind() == AssetKind::StaticMesh; };
-                            bool const have_mesh = std::ranges::any_of(native_assets().records(), mesh_asset);
-                            std::vector<MenuItem> items;
-                            items.reserve(scene::component_descriptors.size());
-                            for (auto const& descriptor : scene::component_descriptors) {
-                                auto const family = descriptor.family;
-                                auto const send = [this, entity, key = descriptor.key](AssetId                     reference = {},
-                                                                                       std::optional<std::wstring> value = std::nullopt) {
-                                    send_asset({.action = AssetAction::AddComponent,
-                                                .reference = reference,
-                                                .property = std::string(key),
-                                                .value = std::move(value),
-                                                .entity = entity});
-                                };
-                                items.push_back({.id = "component.add." + std::string(descriptor.key),
-                                                 .label = wide(descriptor.label),
-                                                 .choose =
-                                                     [this, family, mesh_asset, send] {
-                                                         if (family == scene::ComponentFamily::StaticMesh) {
-                                                             open_asset_choices("menu.entity.mesh_asset", "details.components.add",
-                                                                                mesh_asset, [send](AssetId mesh) { send(mesh); });
-                                                         } else if (family == scene::ComponentFamily::Script) {
-                                                             ask_asset_text(L"Script source path", {},
-                                                                            [send](std::wstring value) { send({}, std::move(value)); });
-                                                         } else {
-                                                             send();
-                                                         }
-                                                     },
-                                                 .enabled = !scene::has_component(components, family) &&
-                                                            (family != scene::ComponentFamily::StaticMesh || have_mesh)});
-                            }
-                            open_menu("menu.entity.add_component", anchor->bounds, std::move(items));
-                        }),
-                 Icon::Plus, false, true, true);
+    auto& card = region(parent, "details.components", Role::Group, area, L"Components", header);
+    auto& add = button(card, "details.components.add", {.x = 1.F, .y = 2.F, .width = area.width - 2.F, .height = 28.F},
+                       L"Add component\u2026", [this, entity = selected_object.id] {
+                           auto const* anchor = tree.find("details.components.add");
+                           if (anchor) {
+                               open_menu("menu.entity.add_component", anchor->bounds, component_creation_items(entity, anchor->id));
+                           }
+                       });
+    style_button(add, Icon::Plus, false, false, true, true);
 }
 
 float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object) {

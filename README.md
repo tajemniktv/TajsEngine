@@ -37,6 +37,10 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | Level tabs and +                          | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it                          |
 | Outliner → Add / right-click blank space  | Create an entity, light, camera, or primitive directly in the Level                                                                            |
 | Right-click an entity → Add child        | Create a child at its parent's origin; Set parent reparents while preserving world placement                                                   |
+| Right-click an entity / Details → Add component | Attach a component and select its properties. Existing component families are disabled in the menu                                      |
+| Ctrl+D / right-click → Duplicate         | Duplicate the selected entity and its authored children in place. Linked Composition copies keep their source and overrides                    |
+| F2 / right-click → Rename                | Focus the entity's Name field in Details and select its text                                                                                   |
+| Delete                                   | Delete the selected entity while keeping its children in place, or remove the selected component                                               |
 | Content (bottom left) or Ctrl+Space       | Browse project folders, files, assets, and Levels. Open assets in dedicated document tabs                                                        |
 | Output Log or Ctrl+L                      | Open live engine messages. Filter by severity, subsystem, or text                                                                              |
 | Diagnostics                               | Inspect completed GPU pass timings and the effective rendering provider                                                                        |
@@ -59,6 +63,15 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 [TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` with **File →
 Open** or `--open` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Project
 rendering defaults and quality profiles are saved in `.tproject` files. Levels save authored entities, components and active component selections.
+
+Entity shortcuts work from the Outliner or viewport. Creating, duplicating, and selecting entities reveals the selected row: the Outliner
+expands its parents and scrolls to it, clearing a search or visibility filter if needed. Adding a component commits any pending Details
+edit first, then selects the new component and shows its properties. A duplication is one Undo step and leaves active camera and lighting
+selections unchanged.
+
+Linked Composition members can have local property overrides. Use **Edit source** to change the shared hierarchy, or **Detach** to make an
+instance independent before duplicating, deleting, or reparenting its inherited members. Those structural actions are disabled on inherited
+rows. Deleting an instance removes its linked members and keeps any local children in place.
 
 Panel sizes, dock positions, and editor preferences are saved in `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\settings.ini`. Existing
 preferences are migrated on first launch. Outliner visibility applies to the current editor preview and its PNG captures. Loading a scene

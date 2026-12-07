@@ -31,6 +31,41 @@ deferred command lifetimes, guarded copy-constructor reentrancy, scene identity,
 affine hierarchy edits, transform-cache behavior, persistence, deterministic
 renderer ordering, and retained render-resource lifetimes.
 
+## Authoring follow-up
+
+The subsequent authoring pass builds on the migrated world and adds recursive
+entity duplication, scoped Ctrl+D/F2/Delete, selection reveal, a shared component
+picker, and clearer linked-entity actions. The native development suite now passes
+**34/34 tests**, including `scene.entity_duplication`.
+
+Four isolated Windows editor workflows pass: `entity_authoring.py`,
+`composition_authoring.py`, `hierarchy_creation.py`, and `material_pending_save.py`.
+The new entity workflow verifies keyboard duplication as one Undo step, Redo with
+the same identities, F2 selecting the full name, a pending rename committed by Add
+component, selecting a newly attached component, reversible component removal, and
+save/reopen. It also verifies that deleting a parent promotes children while
+preserving world placement. No incidental assets are created.
+
+The fixture contains enough rows to force virtualized scrolling. Semantic bounds
+confirm that the duplicated row is visible, and creation reveals a row through an
+excluding search and collapsed root. A matching search survives ordinary property
+editing. An open-menu regression verifies that focused background rows cannot
+duplicate, rename, or delete. The native workspace also consumes otherwise
+unhandled popup input before it reaches the viewport's keyboard fallback.
+
+The Composition workflow additionally checks disabled inherited hierarchy
+actions, enabled Edit source/Detach, and Revert availability for overridden and
+unmodified members. The domain duplication suite covers affine transforms, shared
+resources, linked source propagation, independent overrides, failure rollback,
+and allocator high-water marks after history branching.
+
+Native window captures were visually reviewed for the default dock widths,
+component action placement, hierarchy menu, and footer labels. The follow-up's 14
+affected C++ files pass clang-format 22.1.3; its nine changed translation units
+complete Clang-Tidy without errors. Advisory diagnostics remain, as described
+above. The UI-script key operation exercises the retained widget input route;
+it does not synthesize operating-system key events.
+
 ## Rendering and project preservation
 
 The pre-migration capture hashes were recorded before changing the engine. All

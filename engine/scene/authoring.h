@@ -72,6 +72,11 @@ inline constexpr std::array entity_template_descriptors{
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
+// Duplicate an authored subtree in one transaction, retaining shared asset and Composition references.
+// The new root keeps its parent and affine placement. Only persistent EntityRecord components are
+// duplicated; transient extension components on existing entities survive the staged world replacement.
+// Resolved projections and inherited members must be edited at their source or detached first.
+EntityId duplicate_entity(EntityWorld& document, EntityId root);
 EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
 bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
 bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity,

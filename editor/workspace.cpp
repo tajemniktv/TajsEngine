@@ -258,11 +258,38 @@ void Workspace::State::splitter(Item& parent, Box b, Splitter kind) {
     parent.add(std::move(item));
 }
 
+bool Workspace::State::structure_editable(scene::EntityId const entity) const {
+    if (!entity_parents.contains(entity)) {
+        return false;
+    }
+    auto const linked = composition_context.find(entity);
+    return linked == composition_context.end() || linked->second.instance == entity;
+}
+
+bool Workspace::State::parent_allowed(scene::EntityId const entity, scene::EntityId const parent) const {
+    if (!structure_editable(entity) || (parent && !structure_editable(parent))) {
+        return false;
+    }
+    auto cursor = parent;
+    for (std::size_t remaining = entity_parents.size(); cursor && remaining != 0; --remaining) {
+        if (cursor == entity) {
+            return false;
+        }
+        auto const entry = entity_parents.find(cursor);
+        if (entry == entity_parents.end()) {
+            return false;
+        }
+        cursor = entry->second;
+    }
+    return cursor == 0;
+}
+
 bool Workspace::State::command_available(Action action, bool explicit_entity) const {
     auto const* tab = preferences_view ? nullptr : active_tab();
     bool const  level = tab && tab->document.kind == scene::DocumentKind::Level;
     bool const  graph = tab && tab->level_state;
     bool const  selected = graph && (explicit_entity || object.has_value());
+    bool const  structural = selected && (explicit_entity || structure_editable(object->id));
     switch (action) {
         case Action::Save:
             return tab != nullptr;
@@ -287,8 +314,11 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
             return graph && selected;
         case Action::ChooseParent:
         case Action::SetParent:
-            return selected && (explicit_entity || tab->level_state->selected_component.empty());
+        case Action::DuplicateObject:
+            return structural && (explicit_entity || tab->level_state->selected_component.empty());
         case Action::DeleteObject:
+            return selected && (structural || (!explicit_entity && !tab->level_state->selected_component.empty()));
+        case Action::RenameObject:
         case Action::ToggleObjectVisibility:
             return selected;
         case Action::SelectObject:
@@ -337,6 +367,8 @@ void Workspace::State::send(Event event) {
         case Action::Undo:
         case Action::Redo:
         case Action::SelectObject:
+        case Action::DuplicateObject:
+        case Action::RenameObject:
             flush_edit();
             break;
         default:
@@ -803,8 +835,36 @@ void Workspace::State::build_menu(Item& root) {
                         self.label, self.enabled ? text : muted);
             };
             tooltips[row.id] = row.label;
-        } else if (!entry.tooltip.empty()) {
-            tooltips[row.id] = entry.tooltip;
+        } else {
+            if (row.label.find(L'\t') != std::wstring::npos) {
+                row.on_paint = [](Item const& self, DrawList& out) {
+                    auto const bounds = self.bounds;
+                    if (self.hovered || self.focused) {
+                        out.rectangle(bounds, selected, 7.F, self.focused ? accent : Color{.a = 0.F});
+                    }
+                    auto const label = std::wstring_view(self.label);
+                    auto const separator = label.find(L'\t');
+                    auto const title = label.substr(0, separator);
+                    auto const hint = label.substr(separator + 1);
+                    Box const  content{
+                        .x = bounds.x + 10.F, .y = bounds.y, .width = std::max(0.F, bounds.width - 20.F), .height = bounds.height};
+                    auto const      foreground = self.enabled ? text : ui::rgb(0x777f9d);
+                    auto const      hint_width = std::ceil(TextLine(hint, content.height).width());
+                    auto const      minimum_title = std::min(72.F, TextLine(title, content.height).width());
+                    constexpr float gap = 16.F;
+                    if (hint.empty() || content.width < minimum_title + gap + hint_width) {
+                        caption(out, content, title, foreground);
+                        return;
+                    }
+                    caption(out, {.x = content.x, .y = content.y, .width = content.width - hint_width - gap, .height = content.height},
+                            title, foreground);
+                    caption(out, {.x = content.right() - hint_width, .y = content.y, .width = hint_width, .height = content.height}, hint,
+                            self.enabled ? muted : foreground);
+                };
+            }
+            if (!entry.tooltip.empty()) {
+                tooltips[row.id] = entry.tooltip;
+            }
         }
     });
 }
@@ -991,6 +1051,19 @@ bool Workspace::consume_present_dirty() {
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    if (event.type == InputType::PointerDown && !s.popup_menu.open() && !s.modal) {
+        s.graph_input_focus = State::GraphInputFocus::None;
+        auto const* tab = s.active_tab();
+        if (tab && tab->level_state) {
+            auto const* hierarchy = s.tree.find("outliner.entities");
+            auto const* preview = s.tree.find("asset_document.preview");
+            if (hierarchy && hierarchy->bounds.contains(event.position)) {
+                s.graph_input_focus = State::GraphInputFocus::Outliner;
+            } else if ((preview && preview->bounds.contains(event.position)) || viewport_interactive(event.position)) {
+                s.graph_input_focus = State::GraphInputFocus::Viewport;
+            }
+        }
+    }
     if (event.type == InputType::PointerDown && (event.button == PointerButton::Back || event.button == PointerButton::Forward)) {
         if (s.tree.captured() || !content_interactive(event.position)) {
             return false;
@@ -1008,7 +1081,26 @@ bool Workspace::input(InputEvent const& event) {
         return true;
     }
     auto const handled = s.tree.dispatch(event);
-    return handled || s.modal.has_value();
+    if (!handled && !s.popup_menu.open() && !s.modal && event.type == InputType::KeyDown && !event.alt && !event.shift) {
+        auto const* focused = s.tree.focused();
+        bool const  graph_focus =
+            (!focused && s.graph_input_focus != State::GraphInputFocus::None) || (focused && focused->id == "asset_document.preview");
+        if (graph_focus) {
+            if (event.control && event.key == 'D') {
+                s.send({.action = Action::DuplicateObject});
+                return true;
+            }
+            if (!event.control && event.key == VK_F2) {
+                s.send({.action = Action::RenameObject});
+                return true;
+            }
+            if (!event.control && event.key == VK_DELETE && s.graph_input_focus == State::GraphInputFocus::Outliner) {
+                s.send({.action = Action::DeleteObject});
+                return true;
+            }
+        }
+    }
+    return handled || s.modal.has_value() || s.popup_menu.open();
 }
 
 bool Workspace::input_captured() const { return state_->tree.captured() != nullptr; }
@@ -1217,6 +1309,24 @@ void Workspace::show_inspector() {
     s.apply_layout(next);
 }
 
+void Workspace::rename_selection() {
+    auto& s = *state_;
+    if (!s.object || !s.command_available(Action::RenameObject)) {
+        return;
+    }
+    auto& view = s.level_view();
+    view.selected_component.clear();
+    view.inspected_component.clear();
+    view.focus_component = false;
+    reveal_selection();
+    show_inspector();
+    s.pending_focus.clear();
+    s.arrange_workspace();
+    if (s.tree.focus("details.field.0")) {
+        static_cast<void>(s.tree.dispatch({.type = InputType::KeyDown, .key = 'A', .control = true}));
+    }
+}
+
 void Workspace::show_asset_browser(bool const visible) {
     auto& s = *state_;
     auto  next = s.layout;
@@ -1320,6 +1430,7 @@ std::vector<Workspace::State::MenuItem> Workspace::State::entity_creation_items(
                          .label = wide(descriptor.label),
                          .choose = [this, parent, key = descriptor.key] {
                              auto& view = level_view();
+                             graph_input_focus = GraphInputFocus::Outliner;
                              view.expand_objects = true;
                              view.collapsed_entities.erase(parent);
                              view.selected_component.clear();
@@ -1392,13 +1503,16 @@ void Workspace::show_parent_menu(scene::EntityWorld const& document, int const s
     if (selection < 0 || static_cast<std::size_t>(selection) >= document.size()) {
         return;
     }
+    auto const entity = document.entities()[static_cast<std::size_t>(selection)];
+    if (!s.structure_editable(entity)) {
+        return;
+    }
     auto const hierarchy = scene_outliner(document);
     auto const row = std::ranges::find(hierarchy, static_cast<std::size_t>(selection), &OutlinerEntry::object);
     if (row == hierarchy.end()) {
         return;
     }
     auto const subtree_end = std::find_if(row + 1, hierarchy.end(), [&](auto const& entry) { return entry.depth <= row->depth; });
-    auto const entity = document.entities()[static_cast<std::size_t>(selection)];
     std::vector<State::MenuItem> menu{{.id = "parent.root",
                                        .label = s.active_document(scene::DocumentKind::Level) ? L"Level root" : L"Composition root",
                                        .choose = [&s, entity] { s.send({.action = Action::SetParent, .entity = entity}); }}};
@@ -1406,7 +1520,10 @@ void Workspace::show_parent_menu(scene::EntityWorld const& document, int const s
         if (it >= row && it < subtree_end) {
             continue;
         }
-        auto const  id = document.entities()[it->object];
+        auto const id = document.entities()[it->object];
+        if (!s.parent_allowed(entity, id)) {
+            continue;
+        }
         auto const& name = document.get<scene::NameComponent>(id).value;
         auto        label = std::wstring(std::min(it->depth, 8U) * 2U, L' ') + wide(name);
         menu.push_back({.id = State::key("parent.entity", id), .label = std::move(label), .choose = [&s, entity, parent = id] {
