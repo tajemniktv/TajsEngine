@@ -3,25 +3,9 @@
   "kind": "project",
   "name": "TajsEngine Lab",
   "render_defaults": {
-    "ambient_occlusion": true,
-    "ao_intensity": 2.4000000953674316,
-    "ao_radius_m": 1.149999976158142,
-    "diffuse_probes": false,
-    "exposure_ev": 0.0,
-    "gpu_frustum_culling": true,
-    "hybrid_reflections": false,
-    "probe_radius_m": 12.0,
-    "probe_spacing_m": 1.25,
-    "probe_strength": 1.0,
-    "ray_ambient_occlusion": false,
-    "reference_bounces": 3,
-    "reference_samples": 32,
-    "reflection_range_m": 28.0,
-    "reflection_strength": 0.3499999940395355,
-    "screen_reflections": false,
-    "shadow_filter_scale": 1.0,
-    "shadow_technique": 0,
-    "temporal_antialiasing": false
+    "ambient_occlusion": false,
+    "reference_samples": 256,
+    "shadow_technique": 3
   },
   "schema_version": 1,
   "startup_level": "c6296998-8f79-4b65-a14a-8852b2eb4957"
