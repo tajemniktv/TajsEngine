@@ -437,6 +437,20 @@ void popup_search_and_tab_overflow() {
     build();
     expect(chosen == 1 && !menu.open() && tree.focused() && tree.focused()->id == "invoker", "selection restores the invoker focus");
 
+    auto const thumbnail = [](DrawList&, Rect) {};
+    menu.open("menu", {10.F, 6.F, 86.F, 22.F},
+              {{.id = "inspect", .label = L"Inspect assigned material"},
+               {.id = "stone", .label = L"Stone", .thumbnail = thumbnail},
+               {.id = "sand", .label = L"Sand", .thumbnail = thumbnail}},
+              true);
+    build();
+    expect(!tree.find("sand"), "preview rows below the viewport are culled");
+    expect(menu.input({.type = InputType::KeyDown, .key = 0x23}), "End navigates to the final preview");
+    build();
+    auto const* last = tree.focused();
+    expect(last && last->id == "sand" && last->bounds.bottom() <= tree.find("menu.items")->bounds.bottom(),
+           "keyboard navigation scrolls the entire final preview into view");
+
     auto const tabs = layout_tab_strip(8, 5, 270.0F, 96.0F, 140.0F, 24.0F);
     expect(tabs.overflow && tabs.visible.begin == 5 && tabs.visible.end == 7 && tabs.width == 123.0F,
            "overflow reserves its control width and keeps the selected tab visible");

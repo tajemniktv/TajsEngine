@@ -9,9 +9,12 @@ namespace {
 constexpr auto  search_field = "menu.search";
 constexpr auto  back_entry = "menu.group.back";
 constexpr float row_height = 28.0F;
+constexpr float preview_row_height = 52.0F;
 constexpr float maximum_list_height = 360.0F;
 // InputEvent uses the platform virtual-key codes.
 constexpr std::uint32_t enter = 0x0d, escape = 0x1b, end_key = 0x23, home = 0x24, up = 0x26, down = 0x28;
+
+float item_height(MenuItem const& item) { return item.thumbnail ? preview_row_height : row_height; }
 
 bool contains_word(std::wstring_view value, std::wstring_view word) {
     return std::ranges::search(value, word, [](wchar_t first, wchar_t second) {
@@ -139,14 +142,16 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
     };
     root.add(std::move(backdrop));
     std::vector<MenuItem const*> visible;
+    float                        content = 0.0F;
     for (auto const& item : entries_) {
         if (matches(item)) {
             visible.push_back(&item);
+            content += item_height(item);
         }
     }
     auto const width = std::min(330.0F, viewport_size.width - 14.0F);
     auto const filter_height = searchable_ ? 31.0F : 0.0F;
-    auto const content = std::max(row_height, static_cast<float>(visible.size()) * row_height);
+    content = std::max(row_height, content);
     auto const shown = std::min({maximum_list_height, content, std::max(row_height, viewport_size.height - filter_height - 24.0F)});
     auto const height = shown + filter_height + 10.0F;
     auto const x = std::clamp(anchor_.x, 7.0F, std::max(7.0F, viewport_size.width - width - 7.0F));
@@ -178,23 +183,31 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
             control_widget("menu.empty", Role::Label, {.x = 5.0F, .width = body.width - 10.0F, .height = row_height}, L"No matches"));
         label.on_paint = [color = theme.muted](Widget const& self, DrawList& out) { out.text(self.bounds, self.label, 13.0F, color); };
     }
-    auto const range = visible_items(visible.size(), row_height, offset_, shown);
-    for (auto i = range.begin; i < range.end; ++i) {
-        auto const& entry = *visible[i];
-        auto        title = entry.label;
+    float next_y = -offset_;
+    for (auto const* candidate : visible) {
+        auto const& entry = *candidate;
+        auto const  y = next_y;
+        auto const  height = item_height(entry);
+        next_y += height;
+        if (y >= shown) {
+            break;
+        }
+        if (next_y <= 0.0F) {
+            continue;
+        }
+        auto title = entry.label;
         if (!entry.children.empty()) {
             title += L"  ›";
         }
         if (entry.shortcut) {
             title += std::format(L"  [{}]", entry.shortcut);
         }
-        auto row = control_widget(entry.id, Role::MenuItem,
-                                  {.y = static_cast<float>(i) * row_height - offset_, .width = body.width - 13.0F, .height = 26.0F},
-                                  std::move(title));
+        auto row =
+            control_widget(entry.id, Role::MenuItem, {.y = y, .width = body.width - 13.0F, .height = height - 2.0F}, std::move(title));
         row.enabled = entry.enabled;
         bind_button(row, [this, entry] { select(entry); });
         if (style_entry) {
-            style_entry(row, entry.tooltip);
+            style_entry(row, entry);
         } else {
             row.on_paint = [theme](Widget const& item, DrawList& out) {
                 if (item.focused || item.hovered) {
@@ -212,16 +225,16 @@ void PopupMenu::build(Widget& root, Size viewport_size, StyleEntry const& style_
 bool PopupMenu::navigate(std::uint32_t key) {
     struct Match {
         MenuItem const* entry;
-        std::size_t     row;
+        float           top;
     };
     std::vector<Match> enabled;
-    std::size_t        row = 0;
+    float              top = 0.0F;
     for (auto const& entry : entries_) {
         if (matches(entry)) {
             if (entry.enabled) {
-                enabled.push_back({&entry, row});
+                enabled.push_back({&entry, top});
             }
-            ++row;
+            top += item_height(entry);
         }
     }
     if (enabled.empty()) {
@@ -240,10 +253,10 @@ bool PopupMenu::navigate(std::uint32_t key) {
         index = (index + enabled.size() - 1) % enabled.size();
     }
     auto const  chosen = enabled[index];
-    auto const  top = static_cast<float>(chosen.row) * row_height;
     auto const* list = tree_.find("menu.items");
     auto const  visible_height = list ? list->bounds.height : maximum_list_height;
-    offset_ = std::clamp(offset_, std::max(0.0F, top + row_height - visible_height), top);
+    auto const  first_visible = chosen.top + std::min(0.0F, item_height(*chosen.entry) - visible_height);
+    offset_ = std::clamp(offset_, std::max(0.0F, first_visible), chosen.top);
     pending_focus_ = chosen.entry->id;
     invalidate_();
     return true;

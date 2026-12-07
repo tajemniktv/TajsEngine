@@ -84,7 +84,8 @@ public:
         }
         main_window().workspace.restore_layout(preferences_.workspace);
         if (scene.empty() || scene::is_gltf(scene)) {
-            auto const id = project_.session().add_level(tajs::scene::create_default_level(), "Untitled", {}, {}, true);
+            auto       document = scene.empty() ? LevelDocument{} : tajs::scene::create_default_level();
+            auto const id = project_.session().add_level(std::move(document), "Untitled", {}, {}, true);
             open_document({DocumentKind::Level, id});
         }
         if (!scene.empty()) {
@@ -145,7 +146,9 @@ public:
                 // Apply scripted actions through the normal editor event loop before advancing.
                 continue;
             }
-            auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, main_window().dirty,
+            // A paced present can carry both pending UI and a ready scene frame.
+            bool const prioritize_ui = preferences_.frame_limit == 0U && main_window().dirty;
+            auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, prioritize_ui,
                                                             main_window().viewport_waits_for_ui);
             auto const frame_start = Clock::now();
             if (auto* commands = try_begin_main_frame(input, work, timer, tick, frame_start, script_delay)) {
@@ -493,7 +496,6 @@ private:
                                      });
         if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
-                host.next_frame = {};
                 host.last_present = {};
                 host.present_seconds = 0.0;
             }
@@ -507,17 +509,13 @@ private:
             return nullptr;
         }
         host.set_frame_limit(preferences_.frame_limit);
-        if (work.render && work.preview_ready && start < host.next_frame) {
-            if (!host.dirty && !work.refresh_overlay) {
-                auto deadline = input.moving_camera || background_work ? std::min(host.next_frame, start + 16ms) : host.next_frame;
-                if (script_delay > 0ms) {
-                    deadline = std::min(deadline, tick + script_delay);
-                }
-                timer.wait_until(deadline);
-                return nullptr;
+        if (start < host.next_frame) {
+            auto deadline = input.moving_camera || background_work ? std::min(host.next_frame, start + 16ms) : host.next_frame;
+            if (script_delay > 0ms) {
+                deadline = std::min(deadline, tick + script_delay);
             }
-            // Keep workspace composition responsive while the viewport is paced.
-            work.render = false;
+            timer.wait_until(deadline);
+            return nullptr;
         }
         if (auto const event = host.surface->frame_ready_event(); event && event != host.ready_event) {
             auto const result = platform::wait_for_messages_or_event(event, input.moving_camera || background_work ? 16U : INFINITE);
@@ -649,6 +647,10 @@ private:
             return;
         }
         auto const host = view->host;
+        if (host == main_document_host && preferences_host_ == main_document_host) {
+            main_window().workspace.commit_pending_input();
+            main_window().workspace.close_preferences();
+        }
         finish_move(false);
         views_.activate(id);
         if (auto* tool = windows_.secondary(host)) {
@@ -789,16 +791,14 @@ private:
             }
             auto* const preview = prepare_asset_document(host->workspace, host->host, dpi);
             host->dirty |= preview && preview->wants_frame();
-            auto& level = level_runtime().viewport;
-            auto  work = level.plan(graphics_, viewport, input.moving_camera, host->dirty, host->viewport_waits_for_ui);
+            auto&      level = level_runtime().viewport;
+            bool const prioritize_ui = preferences_.frame_limit == 0U && host->dirty;
+            auto       work = level.plan(graphics_, viewport, input.moving_camera, prioritize_ui, host->viewport_waits_for_ui);
             host->viewport_pending = viewport.cx > 0 && viewport.cy > 0 && level.available() && !level.failed();
             host->set_frame_limit(preferences_.frame_limit);
             auto const start = Clock::now();
-            if (work.render && work.preview_ready && start < host->next_frame) {
-                work.render = false;
-            }
-            if ((!host->dirty && !work.render && !work.refresh_overlay) || !graphics_.submission_complete(host->submission) ||
-                !resize_surface(*host, client)) {
+            if (start < host->next_frame || (!host->dirty && !work.render && !work.refresh_overlay) ||
+                !graphics_.submission_complete(host->submission) || !resize_surface(*host, client)) {
                 continue;
             }
             if (auto const event = host->surface->frame_ready_event(); event && event != host->ready_event) {
@@ -1709,7 +1709,7 @@ private:
     void sync_view() {
         sync_host(main_window().workspace, {}, false);
         for (auto& tool : windows_.secondary()) {
-            if (tool->role == WindowRole::Document && !tool->closing) {
+            if (!tool->closing) {
                 sync_host(tool->workspace, tool->host, true);
             }
         }
@@ -2036,7 +2036,7 @@ private:
 
     void new_level() {
         bool const standalone = native_project() == nullptr;
-        auto const id = project_.create_level(active_level_id());
+        auto const id = project_.create_level();
         if (standalone) {
             reset_project_views();
         } else {
@@ -2107,7 +2107,8 @@ private:
 
     std::unique_ptr<EditorWindow> create_preferences_window() {
         auto tool = create_window(WindowRole::Preferences);
-        tool->window.title(L"Editor Preferences");
+        tool->window.title(L"Settings");
+        sync_host(tool->workspace, tool->host, true);
         return tool;
     }
 
@@ -2116,23 +2117,22 @@ private:
             tool->window.show(activate_tool_windows_);
             return;
         }
-        if (preferences_view_) {
-            return;
-        }
-        auto tool = create_preferences_window();
-        preferences_view_ = Workspace::create_preferences_view(preferences_, [this](EditorPreferences preferences) {
-            enqueue_dialog_action([this, preferences] {
-                return [this, preferences]() mutable {
-                    preferences.workspace = preferences_.workspace;
-                    preferences_ = preferences;
-                    apply_editor_preferences();
-                };
+        if (!preferences_view_) {
+            preferences_view_ = Workspace::create_preferences_view(preferences_, [this](EditorPreferences preferences) {
+                enqueue_dialog_action([this, preferences] {
+                    return [this, preferences]() mutable {
+                        preferences.workspace = preferences_.workspace;
+                        preferences_ = preferences;
+                        apply_editor_preferences();
+                    };
+                });
             });
-        });
-        preferences_host_ = tool->host;
-        tool->workspace.bind_preferences(preferences_view_, true);
-        tool->window.show(activate_tool_windows_);
-        windows_.adopt(std::move(tool));
+        }
+        preferences_host_ = main_document_host;
+        main_window().workspace.bind_preferences(preferences_view_, false);
+        if (context_host_ != main_document_host) {
+            main_window().window.show(activate_tool_windows_);
+        }
     }
 
     void toggle_preferences_host() {
@@ -2293,9 +2293,14 @@ private:
                 break;
             case Action::ProjectSettings:
                 if (auto const settings = project_.session().settings_document()) {
-                    if (preferences_view_ && preferences_host_ == main_document_host) {
-                        toggle_preferences_host();
+                    if (auto* tool = preferences_window()) {
+                        tool->workspace.commit_pending_input();
+                        tool->workspace.close_preferences();
+                        windows_.retire(*tool);
+                        preferences_host_ = main_document_host;
                     }
+                    main_window().workspace.commit_pending_input();
+                    main_window().workspace.close_preferences();
                     open_document(*settings);
                 }
                 break;

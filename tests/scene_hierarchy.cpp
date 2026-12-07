@@ -264,6 +264,31 @@ void verify_depth() {
     const EntityTransforms transforms(document);
     near(transforms.position(0), {0, 0, static_cast<float>(depth)}, "Deep graphs must evaluate without recursion.");
 }
+
+void verify_authored_angles() {
+    LevelDocument document;
+    auto&         light = add(document, {});
+    light.components.light = LightComponent{.kind = LightKind::Directional};
+    // The old-format Fixture Level light at (65, 25, 1) degrees.
+    set_basis(light, XMMatrixSet(.90616953F, .01581727F, -.42261818F, 0.F, .37558818F, .42923865F, .82139379F, 0.F, .19439618F, -.90305263F,
+                                 .38302201F, 0.F, 0.F, 0.F, 0.F, 1.F));
+    auto const id = light.id;
+    auto const angles = [&] { return local_transform_values(light).rotation_degrees; };
+    require(apply_property_edit(document, {id, "transform.rotation.z", "0"}) && angles().z == 0.F,
+            "Clearing roll on an existing directional light must display exact zero.");
+    require(apply_property_edit(document, {id, "transform.rotation.y", "90"}) &&
+                apply_property_edit(document, {id, "transform.rotation.z", "23"}),
+            "Both rotation fields must remain editable at the Euler singularity.");
+    near(angles(), {65.F, 90.F, 23.F}, "Changing roll at the singularity must preserve the authored pitch and yaw.");
+    const auto saved = encode_native_level({tajs::assets::new_asset_id(), "Light", 1, document});
+    document = decode_native_level(saved).document;
+    require(apply_property_edit(document, {id, "transform.rotation.x", "50"}) &&
+                apply_property_edit(document, {id, "transform.rotation.y", "125"}),
+            "Authored rotation axes must remain independently editable after reopening.");
+    auto const result = local_transform_values(document.objects.front());
+    near(result.rotation_degrees, {50.F, 125.F, 23.F}, "Editing yaw past 90 degrees must preserve the other authored angles.");
+    near(result.scale, {1.F, 1.F, 1.F}, "Editing the directional light's rotation must preserve all three scale axes.");
+}
 } // namespace
 
 int main() {
@@ -273,6 +298,7 @@ int main() {
         verify_camera_pose();
         verify_level_io();
         verify_transform_authoring();
+        verify_authored_angles();
         verify_depth();
         return 0;
     } catch (const std::exception& error) {

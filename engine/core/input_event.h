@@ -44,7 +44,7 @@ enum class InputType {
     CompositionEnd
 };
 
-enum class PointerButton { None, Left, Right, Middle };
+enum class PointerButton { None, Left, Right, Middle, Back, Forward };
 
 struct InputEvent {
     InputType         type;

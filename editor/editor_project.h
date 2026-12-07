@@ -22,7 +22,7 @@ public:
 
     Opened open(std::filesystem::path const& source);
     assets::AssetId load_level(assets::AssetId id);
-    assets::AssetId create_level(assets::AssetId reference);
+    assets::AssetId create_level();
     assets::AssetId save_as_project(std::filesystem::path const& destination, assets::AssetId startup);
     void refresh_levels();
     scene::SessionChange refresh();

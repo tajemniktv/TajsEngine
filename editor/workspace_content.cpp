@@ -3,6 +3,7 @@
 #include "editor/scene_tools.h"
 
 #include <algorithm>
+#include <array>
 #include <filesystem>
 
 namespace tajs::editor {
@@ -64,82 +65,199 @@ void Workspace::State::navigate_content(fs::path path) {
     }
 }
 
-void Workspace::State::build_content_navigation(Item& dock, Box view, fs::path const& current_mount) {
-    auto const folder = content.folder();
-    auto const breadcrumb = "content.breadcrumb";
-    auto const tool = [&](std::string id, float x, float width, std::wstring title, Icon icon, std::function<void()> activate) {
-        auto& widget =
-            button(dock, std::move(id), {.x = x, .y = view.y, .width = width, .height = 25.0F}, std::move(title), std::move(activate));
-        style_button(widget, icon, false, width <= 28.0F, true, width > 28.0F);
+void Workspace::State::build_native_assets(Item& root, Box b) {
+    auto&       dock = region(root, "dock.content", Role::Panel, b, L"Content");
+    bool const  bottom = layout.content_dock == DockSide::Bottom;
+    bool const  grid = content.grid(bottom);
+    float const toolbar_y = bottom ? 7.F : 35.F;
+    if (!bottom) {
+        label(dock, "content.title", {.x = 9.F, .y = 3.F, .width = b.width - 20.F, .height = 28.F}, L"Project assets", text, true);
+    }
+
+    auto const* mount = content.mount_for(content.folder());
+    float       start = 8.F;
+    if (mount && b.width >= 235.F) {
+        float const sidebar_width = std::clamp(b.width * .26F, 94.F, 170.F);
+        build_content_folders(dock,
+                              {.x = start, .y = toolbar_y, .width = sidebar_width, .height = std::max(0.F, b.height - toolbar_y - 7.F)});
+        start += sidebar_width + 7.F;
+    }
+    constexpr float options_width = 26.F;
+    auto const      options_x = b.width - options_width - 8.F;
+    auto const      search_width = std::min(244.F, std::max(0.F, options_x - start - 5.F) * (mount ? .44F : 1.F));
+    auto const      search_x = options_x - search_width - 5.F;
+    if (mount) {
+        build_content_navigation(dock, {.x = start, .y = toolbar_y, .width = std::max(0.F, search_x - start - 5.F), .height = 25.F},
+                                 *mount);
+    }
+    edit_field(
+        dock, "content.asset_search", {.x = search_x, .y = toolbar_y, .width = search_width, .height = 25.F}, L"Search project assets",
+        content.search(),
+        [this](std::wstring value) {
+            content.set_search(std::move(value));
+            request();
+        },
+        true, true);
+    style_button(button(dock, "content.options", {.x = options_x, .y = toolbar_y, .width = options_width, .height = 25.F},
+                        L"Content options",
+                        [this, grid] {
+                            if (auto const* anchor = tree.find("content.options")) {
+                                open_content_options(anchor->bounds, grid);
+                            }
+                        }),
+                 Icon::More, false, true, true);
+
+    float const body_y = toolbar_y + 31.F;
+    build_content_entries(
+        dock, b,
+        {.x = start, .y = body_y, .width = std::max(0.F, b.width - start - 15.F), .height = std::max(0.F, b.height - body_y - 7.F)}, grid);
+}
+
+void Workspace::State::open_content_options(Box anchor, bool grid) {
+    auto const checked = [](bool active, std::wstring_view title) { return active ? L"✓ " + std::wstring(title) : std::wstring(title); };
+    constexpr std::array  categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels"};
+    std::vector<MenuItem> filters;
+    for (unsigned i = 0; i < categories.size(); ++i) {
+        auto const filter = static_cast<ContentFilter>(i);
+        filters.push_back(
+            {.id = key("content.asset_type", i), .label = checked(content.filter() == filter, categories[i]), .choose = [this, filter] {
+                 content.set_filter(filter);
+                 request();
+             }});
+    }
+    std::vector<MenuItem> thumbnails;
+    for (auto const [width, title] : {std::pair{104.F, L"Small"}, {132.F, L"Medium"}, {172.F, L"Large"}}) {
+        thumbnails.push_back({.id = "content.zoom." + std::to_string(static_cast<int>(width)),
+                              .label = checked(width == content.thumbnail_width(), title),
+                              .choose = [this, width] {
+                                  content.set_thumbnail_width(width);
+                                  request();
+                              }});
+    }
+    open_menu(
+        "menu.content.options", anchor,
+        {{.id = "content.filter", .label = L"Filter", .children = std::move(filters)},
+         {.id = "content.sort",
+          .label = content.descending() ? L"Sort A–Z" : L"Sort Z–A",
+          .choose =
+              [this] {
+                  content.reverse_sort();
+                  request();
+              }},
+         {.id = "content.view",
+          .label = L"View",
+          .children = {{.id = "content.asset_grid",
+                        .label = checked(grid, L"Grid"),
+                        .choose =
+                            [this] {
+                                content.set_grid(true);
+                                request();
+                            }},
+                       {.id = "content.asset_list",
+                        .label = checked(!grid, L"List"),
+                        .choose =
+                            [this] {
+                                content.set_grid(false);
+                                request();
+                            }}}},
+         {.id = "content.zoom", .label = L"Thumbnail size", .enabled = grid, .children = std::move(thumbnails)},
+         {.id = "content.refresh", .label = L"Refresh content", .choose = [this] { send_asset({.action = AssetAction::BrowseRefresh}); }}});
+}
+
+void Workspace::State::build_content_folders(Item& dock, Box view) {
+    struct FolderRow {
+        fs::path path;
+        unsigned depth;
     };
-    tool(breadcrumb, view.x, std::max(30.0F, view.width - 116.0F),
-         (current_mount.filename() / (folder == current_mount ? fs::path{} : folder.lexically_relative(current_mount))).generic_wstring(),
-         Icon::FolderOpen, [this, folder] {
-             std::vector<MenuItem> entries;
-             for (auto const& mount : content.mounts()) {
-                 entries.push_back({.id = "content.mount." + utf8(mount.generic_wstring()),
-                                    .label = mount.filename().wstring(),
-                                    .choose = [this, mount] { navigate_content(mount); }});
-                 if (content.mount_for(folder) != &mount) {
-                     continue;
-                 }
-                 entries.push_back({.id = "content.refresh", .label = L"Refresh content", .choose = [this] {
-                                        send_asset({.action = AssetAction::BrowseRefresh});
-                                    }});
-                 auto prefix = mount;
-                 for (auto const& part : folder.lexically_relative(mount)) {
-                     if (part == L".") {
-                         continue;
-                     }
-                     prefix /= part;
-                     entries.push_back({.id = "content.crumb." + utf8(prefix.generic_wstring()),
-                                        .label = (mount.filename() / prefix.lexically_relative(mount)).generic_wstring(),
-                                        .choose = [this, prefix] { navigate_content(prefix); }});
-                 }
-             }
-             if (auto const* anchor = tree.find("content.breadcrumb")) {
-                 open_menu("menu.content.folders", anchor->bounds, std::move(entries));
-             }
-         });
-    tool("content.up", view.right() - 111.0F, 25.0F, L"Parent folder", Icon::ChevronRight, [this, folder, mount = current_mount] {
-        if (folder != mount) {
-            navigate_content(folder.parent_path());
-        }
-    });
-    tool("content.new_folder", view.right() - 83.0F, 25.0F, L"New folder", Icon::Folder, [this, folder] {
-        ask_asset_text(L"New folder", L"New Folder", [this, folder](std::wstring value) {
-            send_asset({.action = AssetAction::BrowseCreateFolder, .value = std::move(value), .path = folder});
-        });
-    });
-    tool("content.sort", view.right() - 55.0F, 25.0F, content.descending() ? L"Sort names ascending" : L"Sort names descending", Icon::List,
-         [this] {
-             content.reverse_sort();
-             request();
-         });
-    tool("content.zoom", view.right() - 27.0F, 25.0F, L"Thumbnail size", Icon::Image, [this] {
-        if (auto const* anchor = tree.find("content.zoom")) {
-            std::vector<MenuItem> options;
-            for (auto const [width, name] : {std::pair{104.0F, L"Small"}, {132.0F, L"Medium"}, {172.0F, L"Large"}}) {
-                options.push_back({.id = "content.zoom." + std::to_string(static_cast<int>(width)), .label = name, .choose = [this, width] {
-                                       content.set_thumbnail_width(width);
-                                       request();
-                                   }});
+    std::vector<FolderRow> rows;
+    auto const             add = [&](auto&& visit, fs::path const& path, unsigned depth) -> void {
+        rows.push_back({path, depth});
+        if (content.expanded(path)) {
+            for (auto const& child : content.child_folders(path)) {
+                visit(visit, child, depth + 1U);
             }
-            open_menu("menu.content.zoom", anchor->bounds, std::move(options));
         }
-    });
+    };
+    for (auto const& mount : content.mounts()) {
+        add(add, mount, 0U);
+    }
+    constexpr float row_height = 23.F;
+    auto const      extent = static_cast<float>(rows.size()) * row_height;
+    auto&           offset = content.folder_scroll();
+    auto&           panel = region(dock, "content.folder_panel", Role::Panel, view, L"Folders", header);
+    auto&           list =
+        scroll(panel, "content.folders", {.x = 3.F, .y = 3.F, .width = view.width - 13.F, .height = std::max(0.F, view.height - 6.F)},
+               L"Folders", offset, extent);
+    list.role = Role::Tree;
+    auto const range = visible_items(rows.size(), row_height, offset, list.placement.height);
+    for (auto i = range.begin; i < range.end; ++i) {
+        auto const& [path, depth] = rows[i];
+        auto const id = "content.folder." + utf8(path.generic_wstring());
+        auto const y = static_cast<float>(i) * row_height - offset;
+        auto const indent = std::min(static_cast<float>(depth) * 12.F, list.placement.width * .3F);
+        bool const open = content.expanded(path);
+        bool const active = path == content.folder();
+        auto const x = indent + 17.F;
+        auto&      folder = button(
+            list, id, {.x = x, .y = y, .width = list.placement.width - x, .height = row_height - 1.F}, path.filename().wstring(),
+            [this, path] { navigate_content(path); }, true, active, Role::TreeItem);
+        style_button(folder, open ? Icon::FolderOpen : Icon::Folder, active, false, true);
+        if (!content.child_folders(path).empty()) {
+            auto const expand = [this, path](bool enabled) {
+                content.set_expanded(path, enabled);
+                request();
+            };
+            bind_disclosure(folder, expand);
+            style_button(button(list, id + ".expand", {.x = indent, .y = y, .width = 17.F, .height = row_height - 1.F},
+                                open ? L"Collapse folder" : L"Expand folder", [expand, open] { expand(!open); }),
+                         open ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
+        }
+    }
+    scrollbar(panel, "content.folders.scroll", {.x = view.width - 10.F, .y = 3.F, .width = 9.F, .height = list.placement.height}, offset,
+              extent);
+}
+
+void Workspace::State::build_content_navigation(Item& dock, Box view, fs::path const& current_mount) {
+    auto const            folder = content.folder();
+    std::vector<fs::path> paths{current_mount};
+    for (auto const& part : folder.lexically_relative(current_mount)) {
+        if (part != L".") {
+            paths.push_back(paths.back() / part);
+        }
+    }
+
+    float x = view.x;
+    float remaining = view.width;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        auto const& path = paths[i];
+        auto const  name = path.filename().wstring();
+        auto const  count = static_cast<float>(paths.size() - i);
+        auto const  maximum = std::max(remaining / count, remaining - (count - 1.F) * 48.F);
+        auto const  size = std::min(maximum, TextLine(name, 13.F).width() + 33.F);
+        auto&       crumb = button(
+            dock, "content.crumb." + utf8(path.generic_wstring()), {.x = x, .y = view.y, .width = size, .height = view.height}, name,
+            [this, path] { navigate_content(path); }, true, path == folder);
+        crumb.on_paint = [has_next = path != folder](Item const& self, DrawList& out) {
+            auto const area = self.bounds;
+            auto const trailing = has_next ? std::min(16.F, area.width * .25F) : 0.F;
+            if (self.hovered || self.focused) {
+                surface(out, area, selected, self.focused);
+            }
+            caption(out, {.x = area.x + 3.F, .y = area.y, .width = std::max(0.F, area.width - trailing - 6.F), .height = area.height},
+                    self.label, has_next ? muted : text);
+            if (trailing >= 8.F) {
+                draw_icon(out, {.x = area.right() - trailing, .y = area.y, .width = trailing, .height = area.height}, Icon::ChevronRight,
+                          muted, 10.F);
+            }
+        };
+        tooltips[crumb.id] = name;
+        x += size;
+        remaining -= size;
+    }
 }
 
 void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, bool grid) {
-    auto const* mount = content.mount_for(content.folder());
-    bool const  mounted = mount != nullptr;
-    if (mounted) {
-        build_content_navigation(dock, view, *mount);
-        constexpr float tools_height = 30.0F;
-        view.y += tools_height;
-        view.height = std::max(0.0F, view.height - tools_height);
-    }
-
+    bool const        mounted = content.mount_for(content.folder()) != nullptr;
     auto const        entries = content.entries(native_assets());
     bool const        search = !content.search().empty();
     auto const        thumbnail_width = content.thumbnail_width();
@@ -153,6 +271,13 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                                                                             : "content.native_assets";
     auto&             list = scroll(dock, list_id, view, L"Project content", assets_y, height);
     list.role = grid ? Role::Grid : Role::Tree;
+    list.on_input = [this, scroll_input = std::move(list.on_input)](Item& widget, InputEvent const& event) {
+        if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
+            open_content_create({.x = event.position.x, .y = event.position.y});
+            return InputReply::Handled;
+        }
+        return scroll_input(widget, event);
+    };
     if (entries.empty()) {
         label(list, "content.empty", {.x = 4.0F, .y = 3.0F, .width = view.width - 8.0F, .height = 24.0F},
               search    ? L"No matching entries"

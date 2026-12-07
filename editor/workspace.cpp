@@ -428,9 +428,13 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = controls, .y = 8.0F, .width = compact ? 46.F : 105.F, .height = 28.0F}, L"Focus view",
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
-    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F},
-                        L"Editor preferences", [this] { send({.action = Action::Preferences}); }),
-                 Icon::Settings, static_cast<bool>(preferences_view), true, true);
+    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
+                        [this] {
+                            send({.action = active_document(scene::DocumentKind::ProjectSettings) && !preferences_view
+                                                ? Action::ProjectSettings
+                                                : Action::Preferences});
+                        }),
+                 Icon::Settings, preferences_view || active_document(scene::DocumentKind::ProjectSettings), true, true);
     style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
                         [this] {
                             if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
@@ -778,10 +782,22 @@ void Workspace::State::open_menu(std::string id, Box anchor, std::vector<MenuIte
 void Workspace::State::close_menu() { popup_menu.close(); }
 
 void Workspace::State::build_menu(Item& root) {
-    popup_menu.build(root, {.width = width, .height = height}, [this](Item& row, std::wstring_view tooltip) {
+    popup_menu.build(root, {.width = width, .height = height}, [this](Item& row, MenuItem const& entry) {
         style_button(row, Icon::None, false, false, true);
-        if (!tooltip.empty()) {
-            tooltips[row.id] = tooltip;
+        if (entry.thumbnail) {
+            row.on_paint = [thumbnail = entry.thumbnail](Item const& self, DrawList& out) {
+                auto const bounds = self.bounds;
+                auto const side = bounds.height - 6.F;
+                if (self.focused || self.hovered) {
+                    surface(out, bounds, selected, self.focused);
+                }
+                thumbnail(out, {.x = bounds.x + 4.F, .y = bounds.y + 3.F, .width = side, .height = side});
+                caption(out, {.x = bounds.x + side + 13.F, .y = bounds.y, .width = bounds.width - side - 18.F, .height = bounds.height},
+                        self.label, self.enabled ? text : muted);
+            };
+            tooltips[row.id] = row.label;
+        } else if (!entry.tooltip.empty()) {
+            tooltips[row.id] = entry.tooltip;
         }
     });
 }
@@ -968,6 +984,15 @@ bool Workspace::consume_present_dirty() {
 bool Workspace::input(InputEvent const& event) {
     auto& s = *state_;
     s.arrange_workspace();
+    if (event.type == InputType::PointerDown && (event.button == PointerButton::Back || event.button == PointerButton::Forward)) {
+        if (s.tree.captured() || !content_interactive(event.position)) {
+            return false;
+        }
+        if (s.content.navigate_history(event.button == PointerButton::Forward)) {
+            s.request();
+        }
+        return true;
+    }
     if (s.popup_menu.input(event)) {
         return true;
     }

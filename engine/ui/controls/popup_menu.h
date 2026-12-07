@@ -4,21 +4,22 @@
 
 namespace tajs::ui {
 struct MenuItem {
-    std::string           id;
-    std::wstring          label;
-    std::function<void()> choose{};
-    bool                  enabled = true;
-    std::wstring_view     keywords{};
-    std::wstring_view     tooltip{};
-    unsigned              shortcut = 0;
-    std::vector<MenuItem> children{};
+    std::string                          id;
+    std::wstring                         label;
+    std::function<void()>                choose{};
+    bool                                 enabled = true;
+    std::wstring_view                    keywords{};
+    std::wstring_view                    tooltip{};
+    unsigned                             shortcut = 0;
+    std::vector<MenuItem>                children{};
+    std::function<void(DrawList&, Rect)> thumbnail{};
 };
 
 // One popup owns its submenu stack, search, scroll and invoker focus.
 // The host only assembles items and optionally styles the resulting rows.
 class PopupMenu {
 public:
-    using StyleEntry = std::function<void(Widget&, std::wstring_view tooltip)>;
+    using StyleEntry = std::function<void(Widget&, MenuItem const&)>;
 
     PopupMenu(Tree& tree, Controls& controls, std::string& pending_focus, std::function<void()> invalidate);
     PopupMenu(PopupMenu const&) = delete;

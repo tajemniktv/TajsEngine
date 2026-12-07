@@ -8,6 +8,8 @@
 #include <optional>
 #include <span>
 #include <string>
+#include <unordered_map>
+#include <unordered_set>
 #include <variant>
 #include <vector>
 
@@ -39,6 +41,8 @@ public:
     void remap(std::filesystem::path const& source, std::filesystem::path const& destination);
     void reset_selection();
     [[nodiscard]] bool navigate(std::filesystem::path path);
+    [[nodiscard]] bool navigate_history(bool forward);
+    void set_expanded(std::filesystem::path const& path, bool expanded);
     void select(ContentSelection const& entry, std::span<ContentSelection const> order, bool control, bool shift);
     void set_filter(ContentFilter filter);
     void set_search(std::wstring search);
@@ -56,6 +60,9 @@ public:
     [[nodiscard]] bool grid(bool default_grid) const { return grid_.value_or(default_grid); }
     [[nodiscard]] float thumbnail_width() const { return thumbnail_width_; }
     [[nodiscard]] bool descending() const { return descending_; }
+    [[nodiscard]] bool expanded(std::filesystem::path const& path) const { return expanded_.contains(path); }
+    [[nodiscard]] std::span<std::filesystem::path const> child_folders(std::filesystem::path const& path);
+    [[nodiscard]] float& folder_scroll() { return folder_scroll_; }
     [[nodiscard]] float& scroll() { return scroll_; }
     [[nodiscard]] bool selected(ContentSelection const& entry) const;
     [[nodiscard]] std::vector<ContentEntry> entries(assets::AssetDatabase const& database);
@@ -68,22 +75,27 @@ private:
     };
 
     void scan(bool recursive);
+    void enter_folder(std::filesystem::path path);
     [[nodiscard]] bool allows(assets::AssetKind kind) const;
 
-    std::vector<std::filesystem::path>   mounts_;
-    std::vector<ContentAssetPath>        asset_paths_;
-    std::vector<scene::NativeLevelEntry> levels_;
-    assets::AssetId                      startup_{};
-    std::filesystem::path                folder_;
-    std::filesystem::path                scanned_folder_;
-    std::vector<DiskEntry>               disk_entries_;
-    std::vector<ContentSelection>        selection_;
-    bool                                 scanned_recursively_ = false;
-    ContentFilter                        filter_ = ContentFilter::All;
-    std::wstring                         search_;
-    std::optional<bool>                  grid_;
-    float                                thumbnail_width_ = 132.F;
-    float                                scroll_ = 0.F;
-    bool                                 descending_ = false;
+    std::vector<std::filesystem::path>                                            mounts_;
+    std::vector<ContentAssetPath>                                                 asset_paths_;
+    std::vector<scene::NativeLevelEntry>                                          levels_;
+    assets::AssetId                                                               startup_{};
+    std::filesystem::path                                                         folder_;
+    std::vector<std::filesystem::path>                                            back_, forward_;
+    std::unordered_set<std::filesystem::path>                                     expanded_;
+    std::unordered_map<std::filesystem::path, std::vector<std::filesystem::path>> child_folders_;
+    float                                                                         folder_scroll_ = 0.F;
+    std::filesystem::path                                                         scanned_folder_;
+    std::vector<DiskEntry>                                                        disk_entries_;
+    std::vector<ContentSelection>                                                 selection_;
+    bool                                                                          scanned_recursively_ = false;
+    ContentFilter                                                                 filter_ = ContentFilter::All;
+    std::wstring                                                                  search_;
+    std::optional<bool>                                                           grid_;
+    float                                                                         thumbnail_width_ = 132.F;
+    float                                                                         scroll_ = 0.F;
+    bool                                                                          descending_ = false;
 };
 } // namespace tajs::editor

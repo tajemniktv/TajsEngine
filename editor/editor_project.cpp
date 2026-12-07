@@ -65,16 +65,7 @@ assets::AssetId EditorProject::load_level(assets::AssetId id) {
     return session_.open_level(std::move(snapshot));
 }
 
-assets::AssetId EditorProject::create_level(assets::AssetId reference) {
-    auto const* previous = session_.find_level(reference);
-    if (!previous && !session_.project()) {
-        auto const available = std::ranges::find_if(session_.levels(), [](auto const& entry) { return entry.second.document != nullptr; });
-        if (available != session_.levels().end()) {
-            previous = &available->second;
-        }
-    }
-    auto         document = previous && previous->document ? scene::create_default_level(scene::evaluate_scene_camera(*previous->document))
-                                                           : scene::create_default_level();
+assets::AssetId EditorProject::create_level() {
     std::wstring name = L"Untitled";
     fs::path     destination;
     if (auto const* project = session_.project()) {
@@ -85,10 +76,10 @@ assets::AssetId EditorProject::create_level(assets::AssetId reference) {
             name = std::format(L"Untitled {}", suffix);
             destination = directory / (name + L".tlevel");
         }
-        return session_.add_level(std::move(document), utf8(name), std::move(destination));
+        return session_.add_level({}, utf8(name), std::move(destination));
     }
     scene::ProjectAuthoringSession next;
-    auto const                     id = next.add_level(std::move(document), utf8(name));
+    auto const                     id = next.add_level({}, utf8(name));
     replace(std::move(next));
     return id;
 }
@@ -99,7 +90,7 @@ assets::AssetId EditorProject::save_as_project(fs::path const& destination, asse
         startup = available == session_.levels().end() ? assets::new_asset_id() : available->first;
     }
     auto const* level = session_.find_level(startup);
-    auto        document = level && level->document ? *level->document : scene::create_default_level();
+    auto        document = level && level->document ? *level->document : scene::LevelDocument{};
     scene::create_native_project(destination, utf8(destination.stem().wstring()),
                                  {.id = startup, .name = "Main", .document = std::move(document)}, *session_.database());
     return open(destination).level;

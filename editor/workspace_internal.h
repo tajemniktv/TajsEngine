@@ -173,6 +173,7 @@ struct Workspace::State {
     void build_menu(Item& root);
     void build_modal(Item& root);
     void build_preferences(Item& root, Box bounds);
+    void build_settings_tabs(Item& parent, bool project_selected);
     void build_editor_preferences(Item& dialog, float width, float height);
     void apply_preferences();
     void build_cache_preferences(Item& dialog, float width);
@@ -191,8 +192,11 @@ struct Workspace::State {
     void build_content(Item& root, Box b);
     void build_native_assets(Item& root, Box b);
     void navigate_content(std::filesystem::path path);
+    void build_content_folders(Item& dock, Box view);
     void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
     void build_content_entries(Item& dock, Box bounds, Box view, bool grid);
+    void open_content_options(Box anchor, bool grid);
+    void open_content_create(Box anchor);
     struct AssetDropTarget {
         std::string                            widget;
         std::function<bool(assets::AssetKind)> accepts;

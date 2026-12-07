@@ -1130,10 +1130,14 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
 }
 
 void Workspace::State::build_project_settings_document(Item& root, Box bounds, DocumentTab const& tab) {
-    if (!tab.project_settings || bounds.width <= 0.F || bounds.height <= 64.F) {
+    if (!tab.project_settings || bounds.width <= 0.F || bounds.height <= 104.F) {
         return;
     }
-    auto&      panel = region(root, "project.settings.document", Role::Panel, bounds, L"Project Settings");
+    auto& shell = region(root, "settings", Role::Panel, bounds, L"Settings");
+    build_settings_tabs(shell, true);
+    bounds.height -= 40.F;
+    auto&      panel = region(shell, "project.settings.document", Role::Panel,
+                              {.x = 0.F, .y = 40.F, .width = bounds.width, .height = bounds.height}, L"Project Settings");
     auto const command = [this, view = tab.view, document = tab.document](DocumentAction action) {
         send_document({.action = action, .view = view, .document = document});
     };
@@ -1375,9 +1379,29 @@ void Workspace::State::build_editor_preferences(Item& dialog, float w, float h) 
               preferences_view->editor_scroll, extent);
 }
 
+void Workspace::State::build_settings_tabs(Item& parent, bool project_selected) {
+    auto& tabs = region(parent, "settings.tabs", Role::TabList, {.x = 16.F, .y = 7.F, .width = 176.F, .height = 29.F}, L"Settings");
+    button(
+        tabs, "settings.tab.editor", {.width = 84.F, .height = 28.F}, L"Editor",
+        [this, project_selected] {
+            if (project_selected) {
+                send({.action = Action::Preferences});
+            }
+        },
+        true, !project_selected, Role::Tab);
+    button(
+        tabs, "settings.tab.project", {.x = 88.F, .width = 88.F, .height = 28.F}, L"Project",
+        [this, project_selected] {
+            if (!project_selected) {
+                send({.action = Action::ProjectSettings});
+            }
+        },
+        project_open, project_selected, Role::Tab);
+}
+
 void Workspace::State::build_preferences(Item& root, Box bounds) {
-    auto& panel = region(root, "settings", Role::Panel, bounds, L"Editor Preferences");
-    label(panel, "settings.heading", {.x = 16.F, .y = 7.F, .width = 192.F, .height = 29.F}, L"Editor Preferences", accent, true);
+    auto& panel = region(root, "settings", Role::Panel, bounds, L"Settings");
+    build_settings_tabs(panel, false);
     button(panel, "settings.host", {.x = bounds.width - 141.0F, .y = 8.0F, .width = 125.0F, .height = 27.0F},
            preferences_detached ? L"Dock in editor" : L"Detach window", [this] { send({.action = Action::TogglePreferencesHost}); });
     build_editor_preferences(panel, bounds.width, bounds.height);

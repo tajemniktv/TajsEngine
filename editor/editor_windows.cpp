@@ -125,9 +125,9 @@ void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compos
         present_seconds = present_seconds > 0.0 ? std::lerp(present_seconds, seconds, 0.15) : seconds;
     }
     last_present = now;
-    if (rendered_scene && frame_limit_ != 0U) {
+    if (frame_limit_ != 0U) {
         auto const period = std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / static_cast<double>(frame_limit_)));
-        next_frame = next_frame != Clock::time_point{} && start - next_frame < period ? next_frame + period : start + period;
+        next_frame = start + period;
     }
     viewport_waits_for_ui = !rendered_scene && extent.viewport.cx > 0 && extent.viewport.cy > 0;
     ready_event = nullptr;

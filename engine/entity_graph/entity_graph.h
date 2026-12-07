@@ -106,7 +106,9 @@ struct EntityRecord {
     EntityId            id = 0;     // Unassigned until the object is added to a document.
     EntityId            parent = 0; // Zero is the document root.
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
-    EntityComponents    components{};
+    // Retains the chosen Euler representation across axis edits and saves.
+    std::optional<DirectX::XMFLOAT3> authored_rotation_degrees{};
+    EntityComponents                 components{};
 };
 
 inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73F, 2.36F, 1.82F};

@@ -6,7 +6,6 @@
 
 namespace tajs::editor {
 struct ViewportWork {
-    bool preview_ready = false;
     bool render = false;
     bool refresh_overlay = false;
     bool waiting_for_submission = false;

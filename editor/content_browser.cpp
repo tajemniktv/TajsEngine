@@ -27,15 +27,20 @@ ContentSelection ContentEntry::selection() const {
 }
 
 void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<ContentAssetPath> assets, assets::AssetId startup) {
-    if (mounts_ != mounts || (!mounts.empty() && !mount_for(folder_))) {
-        folder_ = mounts.empty() ? fs::path{} : mounts.front();
-        reset_selection();
-    }
+    bool const changed = mounts_ != mounts;
     mounts_ = std::move(mounts);
+    if (changed || (!mounts_.empty() && !mount_for(folder_))) {
+        back_.clear();
+        forward_.clear();
+        expanded_.clear();
+        folder_scroll_ = 0.F;
+        enter_folder(mounts_.empty() ? fs::path{} : mounts_.front());
+    }
     asset_paths_ = std::move(assets);
     startup_ = startup;
     scanned_folder_.clear();
     disk_entries_.clear();
+    child_folders_.clear();
 }
 
 void ContentBrowser::set_levels(std::span<scene::NativeLevelEntry const> levels) { levels_.assign(levels.begin(), levels.end()); }
@@ -47,6 +52,18 @@ void ContentBrowser::remap(fs::path const& source, fs::path const& destination) 
         }
     };
     remap_path(folder_);
+    for (auto& path : back_) {
+        remap_path(path);
+    }
+    for (auto& path : forward_) {
+        remap_path(path);
+    }
+    auto previous_expanded = std::exchange(expanded_, {});
+    for (auto path : previous_expanded) {
+        remap_path(path);
+        expanded_.insert(std::move(path));
+    }
+    child_folders_.clear();
     for (auto& entry : selection_) {
         if (auto* path = std::get_if<fs::path>(&entry)) {
             remap_path(*path);
@@ -68,9 +85,74 @@ bool ContentBrowser::navigate(fs::path path) {
     if (!mount_for(path)) {
         return false;
     }
-    folder_ = std::move(path);
-    reset_selection();
+    if (path != folder_) {
+        back_.push_back(folder_);
+        forward_.clear();
+    }
+    enter_folder(std::move(path));
     return true;
+}
+
+bool ContentBrowser::navigate_history(bool forward) {
+    auto& source = forward ? forward_ : back_;
+    auto& destination = forward ? back_ : forward_;
+    while (!source.empty()) {
+        auto path = std::move(source.back());
+        source.pop_back();
+        std::error_code error;
+        if (path != folder_ && mount_for(path) && fs::is_directory(path, error)) {
+            destination.push_back(folder_);
+            enter_folder(std::move(path));
+            return true;
+        }
+    }
+    return false;
+}
+
+void ContentBrowser::enter_folder(fs::path path) {
+    folder_ = std::move(path);
+    if (auto const* mount = mount_for(folder_)) {
+        auto const relative = folder_.lexically_relative(*mount);
+        auto       parent = *mount;
+        for (auto const& part : relative) {
+            if (part != L".") {
+                expanded_.insert(parent);
+                parent /= part;
+            }
+        }
+        expanded_.insert(*mount);
+    }
+    reset_selection();
+}
+
+void ContentBrowser::set_expanded(fs::path const& path, bool expanded) {
+    if (expanded) {
+        expanded_.insert(path);
+    } else {
+        expanded_.erase(path);
+    }
+}
+
+std::span<fs::path const> ContentBrowser::child_folders(fs::path const& path) {
+    auto [children, inserted] = child_folders_.try_emplace(path);
+    auto& result = children->second;
+    if (inserted) {
+        std::error_code error;
+        for (fs::directory_iterator item(path, fs::directory_options::skip_permission_denied, error), end; !error && item != end;
+             item.increment(error)) {
+            auto const flags = GetFileAttributesW(item->path().c_str());
+            if (flags != INVALID_FILE_ATTRIBUTES &&
+                (flags & (FILE_ATTRIBUTE_DIRECTORY | FILE_ATTRIBUTE_REPARSE_POINT)) == FILE_ATTRIBUTE_DIRECTORY) {
+                result.push_back(item->path());
+            }
+        }
+        std::ranges::sort(result, [](fs::path const& a, fs::path const& b) {
+            auto const first = a.filename();
+            auto const second = b.filename();
+            return CompareStringOrdinal(first.c_str(), -1, second.c_str(), -1, TRUE) == CSTR_LESS_THAN;
+        });
+    }
+    return result;
 }
 
 void ContentBrowser::select(ContentSelection const& entry, std::span<ContentSelection const> order, bool control, bool shift) {

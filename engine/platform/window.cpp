@@ -743,6 +743,11 @@ std::optional<LRESULT> Window::input_message(UINT const message, WPARAM const wp
         case WM_MOUSEWHEEL:
             route(Wheel);
             return 0;
+        case WM_XBUTTONDOWN:
+            if (!looking_ && !dragging_ && route(PointerDown, GET_XBUTTON_WPARAM(wparam) == XBUTTON1 ? Back : Forward)) {
+                return TRUE;
+            }
+            return std::nullopt;
         case WM_MOUSELEAVE:
             track_mouse_ = false;
             route(PointerLeave);

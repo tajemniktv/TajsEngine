@@ -186,6 +186,9 @@ Json write_entity(EntityRecord const& entity) {
         value["parent"] = entity.parent;
     }
     write_basis(value, "basis", entity.local_basis);
+    if (entity.authored_rotation_degrees) {
+        value["rotation_degrees"] = write_point(*entity.authored_rotation_degrees);
+    }
     Json        components = Json::object();
     auto const& parts = entity.components;
     if (parts.static_mesh) {
@@ -214,13 +217,16 @@ Json write_entity(EntityRecord const& entity) {
 }
 
 EntityRecord read_entity(Json const& value) {
-    require_fields(value, {"id", "name", "parent", "position", "basis", "components"});
+    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "components"});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
     entity.name = value.value("name", "");
     read_field(value, "parent", entity.parent);
     read_point_field(value, "position", entity.position);
     read_basis(value, "basis", entity.local_basis);
+    if (auto const rotation = value.find("rotation_degrees"); rotation != value.end()) {
+        entity.authored_rotation_degrees = read_point(*rotation);
+    }
     if (auto const components = value.find("components"); components != value.end()) {
         require_object(*components);
         auto& parts = entity.components;

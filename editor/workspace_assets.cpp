@@ -258,9 +258,16 @@ void Workspace::State::open_asset_choices(std::string popup_id, std::string_view
         if (!filter(record)) {
             continue;
         }
-        extra.push_back({.id = "asset.choice." + assets::asset_id_string(record.id),
-                         .label = wide(record.name),
-                         .choose = [choose, id = record.id] { choose(id); }});
+        auto const id = record.id;
+        auto const kind = record.kind();
+        MenuItem   option{
+            .id = "asset.choice." + assets::asset_id_string(id), .label = wide(record.name), .choose = [choose, id] { choose(id); }};
+        if (kind == AssetKind::StaticMesh || material_kind(kind)) {
+            option.thumbnail = [this, id, icon = kind == AssetKind::StaticMesh ? Icon::Box : Icon::Material](DrawList& out, Box at) {
+                paint_asset_preview(out, at, id, icon, 22.F);
+            };
+        }
+        extra.push_back(std::move(option));
     }
     if (extra.empty()) {
         extra.push_back({.id = "asset.choice.empty", .label = L"No compatible assets", .choose = {}, .enabled = false});
@@ -351,156 +358,76 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     open_menu("menu.asset.actions", at, std::move(items));
 }
 
-void Workspace::State::build_native_assets(Item& root, Box b) {
-    auto&                dock = region(root, "dock.content", Role::Panel, b, L"Content");
-    bool const           docked_below = layout.content_dock == DockSide::Bottom;
-    bool const           grid = content.grid(docked_below);
-    float const          toolbar_y = docked_below ? 7.F : 35.F;
-    bool const           sidebar = b.width >= 560.0F && b.height - toolbar_y >= 155.0F;
-    float const          sidebar_width = sidebar ? 130.F : 0.0F;
-    float const          start = sidebar_width + 9.0F;
-    constexpr std::array categories{L"All files", L"Meshes", L"Materials", L"Textures", L"Compositions", L"Levels"};
-    constexpr std::array category_icons{Icon::Folder, Icon::Box, Icon::Material, Icon::Image, Icon::Hierarchy, Icon::Log};
-    auto const           select_category = [this](unsigned index) {
-        content.set_filter(static_cast<ContentFilter>(index));
-        request();
+void Workspace::State::open_content_create(Box anchor) {
+    auto const destination = content.folder();
+    auto const entity = object ? object->id : 0ULL;
+    auto const create = [this, entity](AssetKind kind, std::wstring name) {
+        ask_asset_text(L"Create " + std::wstring(kind_label(kind)), std::move(name), [this, kind, entity](std::wstring value) {
+            send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity});
+        });
     };
-    if (!docked_below) {
-        label(dock, "content.title", {.x = 9.0F, .y = 3.0F, .width = b.width - 20.0F, .height = 28.0F}, L"Project assets", text, true);
-    }
-
-    float      search_y = toolbar_y;
-    auto const current_filter = static_cast<unsigned>(content.filter());
-    if (sidebar) {
-        auto& groups = region(dock, "content.asset_categories", Role::TabList,
-                              {.x = 7.0F, .y = toolbar_y, .width = sidebar_width - 6.0F, .height = b.height - toolbar_y - 7.0F},
-                              L"Asset types", header);
-        for (unsigned i = 0U; i < categories.size(); ++i) {
-            auto& tab = button(
-                groups, key("content.asset_type", i),
-                {.x = 4.0F, .y = 3.0F + static_cast<float>(i * 21U), .width = sidebar_width - 14.0F, .height = 21.0F}, categories[i],
-                [select_category, i] { select_category(i); }, true, current_filter == i, Role::Tab);
-            style_button(tab, category_icons[i], current_filter == i, false, true);
-        }
-    } else {
-        style_button(
-            button(dock, "content.asset_types", {.x = start, .y = toolbar_y, .width = b.width - start - 10.0F, .height = 25.0F},
-                   categories[current_filter],
-                   [this, b, toolbar_y, select_category, categories] {
-                       std::vector<MenuItem> items;
-                       for (unsigned i = 0U; i < categories.size(); ++i) {
-                           items.push_back({.id = key("content.asset_type", i), .label = categories[i], .choose = [select_category, i] {
-                                                select_category(i);
-                                            }});
-                       }
-                       open_menu("menu.content.asset_types",
-                                 {.x = b.x + 9.0F, .y = b.y + toolbar_y, .width = b.width - 19.0F, .height = 25.0F}, std::move(items));
-                   }),
-            Icon::Folder, false, false, true, true);
-        search_y += 31.0F;
-    }
-    constexpr float control_width = 28.0F;
-    float const     controls_x = b.width - 10.0F - control_width * 4.0F;
-    edit_field(
-        dock, "content.asset_search", {.x = start, .y = search_y, .width = controls_x - start - 5.0F, .height = 25.0F},
-        L"Search project assets", content.search(),
-        [this](std::wstring value) {
-            content.set_search(std::move(value));
-            request();
-        },
-        true, true);
-    auto const tool = [&](std::string id, std::wstring name, unsigned const index, Icon icon, std::function<void()> act,
-                          bool const active = false) {
-        auto& widget = button(dock, std::move(id),
-                              {.x = controls_x + static_cast<float>(index) * control_width, .y = search_y, .width = 26.0F, .height = 25.0F},
-                              std::move(name), std::move(act), true, active);
-        style_button(widget, icon, active, true, true);
+    std::vector<MenuItem> items{
+        {.id = "content.asset_new.material", .label = L"New material", .choose = [create] { create(AssetKind::Material, L"Material"); }},
+        {.id = "content.asset_new.composition",
+         .label = L"Composition from selected hierarchy",
+         .choose = [create] { create(AssetKind::Composition, L"Composition"); },
+         .enabled = entity != 0ULL},
+        {.id = "content.import",
+         .label = L"Import asset",
+         .enabled = !assets_busy,
+         .children = {{.id = "content.asset_import.mesh",
+                       .label = L"glTF / GLB",
+                       .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); }},
+                      {.id = "content.asset_import.image",
+                       .label = L"Texture",
+                       .choose =
+                           [this, destination] {
+                               send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .destination = destination});
+                           }},
+                      {.id = "content.asset_import.hdr",
+                       .label = L"Environment map",
+                       .choose =
+                           [this, destination] {
+                               send_asset(
+                                   {.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .destination = destination});
+                           }}}},
+        {.id = "content.import_managed",
+         .label = L"Import with managed source",
+         .enabled = project_open && !assets_busy,
+         .children = {{.id = "content.asset_import.managed_mesh",
+                       .label = L"glTF / GLB",
+                       .choose =
+                           [this, destination] {
+                               send_asset({.action = AssetAction::Import, .managed_source = true, .destination = destination});
+                           }},
+                      {.id = "content.asset_import.managed_image",
+                       .label = L"Texture",
+                       .choose =
+                           [this, destination] {
+                               send_asset({.action = AssetAction::Import,
+                                           .kind = AssetKind::Texture2D,
+                                           .managed_source = true,
+                                           .destination = destination});
+                           }},
+                      {.id = "content.asset_import.managed_hdr",
+                       .label = L"Environment map",
+                       .choose =
+                           [this, destination] {
+                               send_asset({.action = AssetAction::Import,
+                                           .kind = AssetKind::EnvironmentTexture,
+                                           .managed_source = true,
+                                           .destination = destination});
+                           }}}},
     };
-    tool("content.asset_create", L"Create or import asset", 0U, Icon::Plus, [this, b, controls_x, search_y] {
-        auto const destination = content.folder();
-        auto const entity = object ? object->id : 0ULL;
-        auto const create = [this, entity](AssetKind kind, std::wstring name) {
-            ask_asset_text(L"Create " + std::wstring(kind_label(kind)), std::move(name), [this, kind, entity](std::wstring value) {
-                send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity});
-            });
-        };
-        std::vector<MenuItem> items{
-            {.id = "content.asset_new.material",
-             .label = L"New material",
-             .choose = [create] { create(AssetKind::Material, L"Material"); }},
-            {.id = "content.asset_new.composition",
-             .label = L"Composition from selected hierarchy",
-             .choose = [create] { create(AssetKind::Composition, L"Composition"); },
-             .enabled = entity != 0ULL},
-            {.id = "content.import",
-             .label = L"Import asset",
-             .enabled = !assets_busy,
-             .children = {{.id = "content.asset_import.mesh",
-                           .label = L"glTF / GLB",
-                           .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); }},
-                          {.id = "content.asset_import.image",
-                           .label = L"Texture",
-                           .choose =
-                               [this, destination] {
-                                   send_asset({.action = AssetAction::Import, .kind = AssetKind::Texture2D, .destination = destination});
-                               }},
-                          {.id = "content.asset_import.hdr",
-                           .label = L"Environment map",
-                           .choose =
-                               [this, destination] {
-                                   send_asset(
-                                       {.action = AssetAction::Import, .kind = AssetKind::EnvironmentTexture, .destination = destination});
-                               }}}},
-            {.id = "content.import_managed",
-             .label = L"Import with managed source",
-             .enabled = project_open && !assets_busy,
-             .children = {{.id = "content.asset_import.managed_mesh",
-                           .label = L"glTF / GLB",
-                           .choose =
-                               [this, destination] {
-                                   send_asset({.action = AssetAction::Import, .managed_source = true, .destination = destination});
-                               }},
-                          {.id = "content.asset_import.managed_image",
-                           .label = L"Texture",
-                           .choose =
-                               [this, destination] {
-                                   send_asset({.action = AssetAction::Import,
-                                               .kind = AssetKind::Texture2D,
-                                               .managed_source = true,
-                                               .destination = destination});
-                               }},
-                          {.id = "content.asset_import.managed_hdr",
-                           .label = L"Environment map",
-                           .choose =
-                               [this, destination] {
-                                   send_asset({.action = AssetAction::Import,
-                                               .kind = AssetKind::EnvironmentTexture,
-                                               .managed_source = true,
-                                               .destination = destination});
-                               }}}},
-        };
-        open_menu("menu.content.asset_create", {.x = b.x + controls_x, .y = b.y + search_y, .width = 26.0F, .height = 25.0F},
-                  std::move(items));
-    });
-    tool("content.asset_save", L"Save All", 1U, Icon::Save, [this] { send({.action = Action::SaveProject}); });
-    tool(
-        "content.asset_grid", L"Grid view", 2U, Icon::Grid,
-        [this] {
-            content.set_grid(true);
-            request();
-        },
-        grid);
-    tool(
-        "content.asset_list", L"List view", 3U, Icon::List,
-        [this] {
-            content.set_grid(false);
-            request();
-        },
-        !grid);
-
-    build_content_entries(
-        dock, b,
-        {.x = start, .y = search_y + 31.0F, .width = b.width - start - 15.0F, .height = std::max(0.0F, b.height - search_y - 38.0F)}, grid);
+    if (content.mount_for(destination)) {
+        items.insert(items.begin(),
+                     {.id = "content.new_folder", .label = L"New folder…", .choose = [this, destination] {
+                          ask_asset_text(L"New folder", L"New Folder", [this, destination](std::wstring value) {
+                              send_asset({.action = AssetAction::BrowseCreateFolder, .value = std::move(value), .path = destination});
+                          });
+                      }});
+    }
+    open_menu("menu.content.asset_create", anchor, std::move(items));
 }
 
 void Workspace::State::build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object) {

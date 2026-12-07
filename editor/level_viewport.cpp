@@ -110,8 +110,7 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const changed = dirty_;
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
-    return {.preview_ready = ready,
-            .render = can_record && (!ready || urgent || !ui_pending),
+    return {.render = can_record && (!ready || urgent || !ui_pending),
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
             .waiting_for_submission = !can_record};
 }

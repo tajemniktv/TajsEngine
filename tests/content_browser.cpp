@@ -52,17 +52,26 @@ void content_entries(fs::path const& root) {
     require(browser.navigate(nested) && !browser.navigate(root.parent_path()), "navigation stays inside the project content root");
     entries = browser.entries(database);
     require(entries.size() == 1 && entries.front().id == material, "folder navigation shows the typed asset");
+    require(browser.expanded(root) && std::ranges::contains(browser.child_folders(root), nested), "folder tree shows the current branch");
+    require(browser.navigate_history(false) && browser.folder() == root && browser.navigate_history(true) && browser.folder() == nested,
+            "history traverses visited folders in both directions");
 
     auto const identity = entries.front().selection();
     browser.select(identity, {}, false, false);
     browser.scroll() = 12.F;
     auto const moved = root / "Moved";
+    fs::rename(nested, moved);
     browser.remap(nested, moved);
     browser.set_project({root}, {{material, moved / material_path.filename()}}, level_id);
     entries = browser.entries(database);
     require(browser.folder() == moved && browser.selected(identity) && browser.scroll() == 12.F,
             "folder moves preserve current location and selection");
     require(entries.size() == 1 && entries.front().id == material, "moving keeps the persistent asset identity in the browser");
+    require(browser.navigate_history(false) && browser.navigate_history(true) && browser.folder() == moved,
+            "history follows renamed folders");
+    require(browser.navigate_history(false) && browser.navigate(moved) && !browser.navigate_history(true),
+            "a new visit after going back discards forward history");
+    fs::rename(moved, nested);
 }
 } // namespace
 

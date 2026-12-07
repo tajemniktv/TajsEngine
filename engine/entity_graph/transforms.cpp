@@ -52,6 +52,7 @@ void store_local_transform(EntityRecord& object, FXMMATRIX local) {
     basis.r[2] = XMVectorSetW(basis.r[2], 0.0F);
     basis.r[3] = XMVectorSet(0.0F, 0.0F, 0.0F, 1.0F);
     XMStoreFloat4x4(&object.local_basis, basis);
+    object.authored_rotation_degrees.reset();
 }
 
 std::size_t entity_index(EntityTransforms const& transforms, EntityId entity) {
@@ -96,15 +97,32 @@ XMFLOAT3 degrees_from_rotation(FXMMATRIX rotation) {
     XMStoreFloat4x4(&rows, rotation);
     auto const cos_y = std::hypot(rows._11, rows._12);
     auto const y = std::atan2(-rows._13, cos_y);
+    auto const degrees = [](float radians) {
+        auto const value = XMConvertToDegrees(radians);
+        return std::abs(value) < 0.00001F ? 0.0F : value;
+    };
     if (cos_y < 0.000001F) {
-        return {XMConvertToDegrees(std::atan2(-rows._32, rows._22)), XMConvertToDegrees(y), 0.0F};
+        return {degrees(std::atan2(-rows._32, rows._22)), degrees(y), 0.0F};
     }
-    return {XMConvertToDegrees(std::atan2(rows._23, rows._33)), XMConvertToDegrees(y), XMConvertToDegrees(std::atan2(rows._12, rows._11))};
+    return {degrees(std::atan2(rows._23, rows._33)), degrees(y), degrees(std::atan2(rows._12, rows._11))};
 }
 
 XMMATRIX rotation_from_degrees(XMFLOAT3 angles) {
     return XMMatrixRotationX(XMConvertToRadians(angles.x)) * XMMatrixRotationY(XMConvertToRadians(angles.y)) *
            XMMatrixRotationZ(XMConvertToRadians(angles.z));
+}
+
+XMFLOAT3 rotation_degrees(EntityRecord const& object, FXMMATRIX rotation) {
+    if (auto const& authored = object.authored_rotation_degrees;
+        authored && XMVector3InBounds(XMLoadFloat3(&*authored), XMVectorReplicate(180.F))) {
+        auto const reconstructed = rotation_from_degrees(*authored);
+        auto const tolerance = XMVectorReplicate(0.00001F);
+        if (XMVector3NearEqual(reconstructed.r[0], rotation.r[0], tolerance) &&
+            XMVector3NearEqual(reconstructed.r[1], rotation.r[1], tolerance)) {
+            return *authored;
+        }
+    }
+    return degrees_from_rotation(rotation);
 }
 
 XMMATRIX axis_rotation(unsigned const axis, float const degrees) {
@@ -119,7 +137,8 @@ void set_local_basis(EntityGraph& document, std::size_t const row, FXMMATRIX val
     if (!invertible(value)) {
         throw std::invalid_argument("The transform must be finite with nonzero scale.");
     }
-    auto&      basis = document.objects[row].local_basis;
+    auto&      object = document.objects[row];
+    auto&      basis = object.local_basis;
     auto const previous = basis;
     XMStoreFloat4x4(&basis, without_position(value));
     try {
@@ -128,6 +147,7 @@ void set_local_basis(EntityGraph& document, std::size_t const row, FXMMATRIX val
         basis = previous;
         throw;
     }
+    object.authored_rotation_degrees.reset();
 }
 
 } // namespace
@@ -262,11 +282,13 @@ void set_world_view(EntityGraph& document, EntityId const entity, Camera const& 
     next.r[3] = XMVectorSetW(XMLoadFloat3(&view.position), 1.0F);
     auto const local = next * XMMatrixInverse(nullptr, parent_world(transforms, object.parent));
     auto const previous = local_transform(object);
+    auto const previous_rotation = object.authored_rotation_degrees;
     store_local_transform(object, local);
     try {
         static_cast<void>(EntityTransforms(document));
     } catch (...) {
         store_local_transform(object, previous);
+        object.authored_rotation_degrees = previous_rotation;
         throw;
     }
 }
@@ -275,7 +297,7 @@ TransformValues local_transform_values(EntityRecord const& object) {
     auto const local = XMLoadFloat4x4(&object.local_basis);
     auto const rotation = orientation(local);
     auto const length = [&](unsigned const row) { return XMVectorGetX(XMVector3Dot(local.r[row], rotation.r[row])); };
-    return {.rotation_degrees = degrees_from_rotation(rotation), .scale = {length(0U), length(1U), length(2U)}};
+    return {.rotation_degrees = rotation_degrees(object, rotation), .scale = {length(0U), length(1U), length(2U)}};
 }
 
 bool set_local_rotation_axis(EntityGraph& document, EntityId const entity, unsigned const axis, float const degrees) {
@@ -284,17 +306,23 @@ bool set_local_rotation_axis(EntityGraph& document, EntityId const entity, unsig
     }
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto const             basis = XMLoadFloat4x4(&document.objects[row].local_basis);
+    auto&                  object = document.objects[row];
+    auto const             basis = XMLoadFloat4x4(&object.local_basis);
     auto const             rotation = orientation(basis);
-    auto [x, y, z] = degrees_from_rotation(rotation);
+    auto [x, y, z] = rotation_degrees(object, rotation);
     auto&      angle = axis == 0U ? x : axis == 1U ? y : z;
-    auto const delta = std::remainder(degrees - angle, 360.F);
-    if (std::abs(delta) < 0.00001F) {
+    auto const wrapped = std::remainder(degrees, 360.F);
+    if (std::remainder(wrapped - angle, 360.F) == 0.0F) {
         return false;
     }
-    angle += delta;
-    auto const stretch = basis * XMMatrixTranspose(rotation);
-    set_local_basis(document, row, stretch * rotation_from_degrees({x, y, z}));
+    angle = wrapped != 0.0F ? wrapped : 0.0F;
+    auto stretch = basis * XMMatrixTranspose(rotation);
+    // The decomposition is lower triangular. Discard roundoff in the upper triangle before recomposing.
+    stretch.r[0] = XMVectorSet(XMVectorGetX(stretch.r[0]), 0.0F, 0.0F, 0.0F);
+    stretch.r[1] = XMVectorSetZ(stretch.r[1], 0.0F);
+    XMFLOAT3 const authored{x, y, z};
+    set_local_basis(document, row, stretch * rotation_from_degrees(authored));
+    object.authored_rotation_degrees = authored;
     return true;
 }
 
@@ -304,13 +332,16 @@ bool set_local_scale_axis(EntityGraph& document, EntityId const entity, unsigned
     }
     EntityTransforms const transforms(document);
     auto const             row = entity_index(transforms, entity);
-    auto                   basis = XMLoadFloat4x4(&document.objects[row].local_basis);
+    auto&                  object = document.objects[row];
+    auto                   basis = XMLoadFloat4x4(&object.local_basis);
     auto const             previous = XMVectorGetX(XMVector3Dot(basis.r[axis], orientation(basis).r[axis]));
     if (scale == previous) {
         return false;
     }
     basis.r[axis] *= scale / previous;
+    auto const authored = object.authored_rotation_degrees;
     set_local_basis(document, row, basis);
+    object.authored_rotation_degrees = authored;
     return true;
 }
 
