@@ -118,5 +118,8 @@ struct AssetEditResult {
     bool            level_changed = false;
 };
 
+[[nodiscard]] bool asset_edit_requires_level(AssetEdit const& edit);
+// Catalog edits validate asset-to-asset dependencies. The project session checks Level references.
+AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit);
 AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase& database, AssetEdit const& edit);
 } // namespace tajs::scene

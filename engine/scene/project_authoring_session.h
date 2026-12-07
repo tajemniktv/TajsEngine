@@ -1,0 +1,119 @@
+#pragma once
+
+#include "engine/scene/document_key.h"
+#include "engine/scene/project_authoring.h"
+
+#include <deque>
+#include <memory>
+#include <utility>
+
+namespace tajs::scene {
+using AssetCatalog = std::shared_ptr<assets::AssetDatabase const>;
+enum class HistoryDirection { Undo, Redo };
+
+struct SessionLevel {
+    assets::AssetId                      id;
+    std::string                          name;
+    std::filesystem::path                path;
+    std::shared_ptr<LevelDocument const> document;
+    std::optional<NativeLevelSnapshot>   saved;
+
+private:
+    friend class ProjectAuthoringSession;
+    std::uint64_t version = 0;
+    std::uint64_t saved_version = 0;
+    EntityId      next_entity_id = 1;
+};
+
+struct SessionEdit {
+    assets::AssetId                                        level{};
+    std::optional<LevelDocument>                           document{};
+    AssetCatalog                                           database{};
+    std::optional<ProjectRenderSettings>                   settings{};
+    std::vector<std::pair<assets::AssetId, LevelDocument>> additional_levels{};
+};
+
+struct SessionChange {
+    std::vector<DocumentKey> documents;
+    bool                     settings = false;
+};
+
+// An authoring thread owns one session. Hosts select and present its documents independently.
+class ProjectAuthoringSession {
+public:
+    using Levels = std::unordered_map<assets::AssetId, SessionLevel, assets::AssetIdHash>;
+
+    void reset(std::unique_ptr<NativeProject> project = {}, AssetCatalog database = {});
+    [[nodiscard]] NativeProject* project() { return project_.get(); }
+    [[nodiscard]] NativeProject const* project() const { return project_.get(); }
+    [[nodiscard]] AssetCatalog const& database() const { return database_; }
+    [[nodiscard]] ProjectRenderSettings const& settings() const { return *settings_; }
+    [[nodiscard]] bool settings_dirty() const { return *settings_ != saved_settings_; }
+    [[nodiscard]] bool assets_dirty() const;
+    [[nodiscard]] bool dirty(DocumentKey key) const;
+    [[nodiscard]] bool dirty() const;
+
+    [[nodiscard]] Levels const& levels() const { return levels_; }
+    [[nodiscard]] SessionLevel const* find_level(assets::AssetId id) const;
+    assets::AssetId open_level(std::filesystem::path const& path);
+    assets::AssetId open_level(NativeLevelSnapshot snapshot);
+    assets::AssetId add_level(LevelDocument document, std::string name, std::filesystem::path path = {}, assets::AssetId id = {},
+                              bool pristine = false);
+
+    SessionChange commit(SessionEdit edit);
+    SessionChange restore(HistoryDirection direction);
+    SessionChange discard(DocumentKey key);
+    [[nodiscard]] bool can_undo() const { return !undo_.empty(); }
+    [[nodiscard]] bool can_redo() const { return !redo_.empty(); }
+
+    SessionChange save(DocumentKey key, std::filesystem::path const& destination = {});
+    SessionChange save_all();
+    assets::AssetId save_level_as(assets::AssetId id, std::filesystem::path const& destination);
+    assets::AssetId relocate_level(assets::AssetId id, std::filesystem::path const& destination, std::optional<std::string> name = {},
+                                   bool duplicate = false);
+    void delete_level(assets::AssetId id, assets::AssetId replacement = {});
+    void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination);
+
+private:
+    using SettingsVersion = std::shared_ptr<ProjectRenderSettings const>;
+    struct LevelVersion {
+        std::shared_ptr<LevelDocument const> document;
+        std::uint64_t                        version;
+    };
+    struct LevelChange {
+        assets::AssetId id;
+        LevelVersion    before, after;
+    };
+    struct AssetChange {
+        assets::AssetId                    id;
+        std::optional<assets::AssetRecord> before, after;
+    };
+    struct Transaction {
+        std::vector<LevelChange> levels;
+        std::vector<AssetChange> assets;
+        SettingsVersion          settings_before, settings_after;
+        bool                     discard = false;
+    };
+
+    [[nodiscard]] SessionLevel& require_level(assets::AssetId id);
+    [[nodiscard]] NativeProject& require_project();
+    [[nodiscard]] NativeLevelSnapshot saved_level(assets::AssetId id);
+    [[nodiscard]] std::vector<assets::AssetId> dirty_assets() const;
+    [[nodiscard]] std::uint64_t allocate_version();
+    void validate_edit(Transaction const& transaction, std::span<LevelVersion const> versions, assets::AssetDatabase const& database) const;
+    [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
+    SessionChange perform(Transaction transaction, AssetCatalog database);
+    SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
+    SessionChange save_documents(std::span<DocumentKey const> requested, bool save_settings, std::filesystem::path const& destination = {});
+
+    std::unique_ptr<NativeProject> project_;
+    AssetCatalog                   database_ = std::make_shared<assets::AssetDatabase const>();
+    AssetCatalog                   saved_database_ = database_;
+    SettingsVersion                settings_ = std::make_shared<ProjectRenderSettings const>();
+    ProjectRenderSettings          saved_settings_;
+    ProjectAssetRevisions          asset_revisions_;
+    Levels                         levels_;
+    std::deque<Transaction>        undo_, redo_;
+    std::uint64_t                  next_version_ = 1;
+};
+} // namespace tajs::scene

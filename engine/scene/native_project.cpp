@@ -385,7 +385,9 @@ void NativeProject::check_level_references(assets::AssetId const asset, fs::path
 static void create_project(fs::path const& destination, std::string name, NativeLevel level, assets::AssetDatabase const& database,
                            ProjectContentLayout layout) {
     normalize_layout(layout);
-    level.id = assets::new_asset_id();
+    if (!level.id) {
+        level.id = assets::new_asset_id();
+    }
     level.revision = 1U;
     std::vector<assets::NativeAssetWrite> writes;
     for (auto const& asset : database.records()) {

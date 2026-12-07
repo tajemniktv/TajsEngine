@@ -26,6 +26,8 @@ endif()
 execute_process(COMMAND "${ENGINE}" --project "${project}" --init-project "Property authoring"
     COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${level}" document)
+file(SHA256 "${level}" original_level_hash)
+string(JSON original_level_id GET "${document}" id)
 string(JSON camera GET "${document}" settings active_camera)
 
 execute_process(COMMAND "${ENGINE}" --open "${level}"
@@ -36,6 +38,11 @@ execute_process(COMMAND "${ENGINE}" --open "${level}"
     --set-property "${camera}" camera.fov "41"
     --save-level "${edited}" COMMAND_ERROR_IS_FATAL ANY)
 file(READ "${edited}" document)
+file(SHA256 "${level}" source_level_hash)
+string(JSON edited_level_id GET "${document}" id)
+if(NOT source_level_hash STREQUAL original_level_hash OR edited_level_id STREQUAL original_level_id)
+    message(FATAL_ERROR "Saving edits to a new path must fork the Level identity and leave the source intact.")
+endif()
 string(JSON entity_count LENGTH "${document}" graph entities)
 math(EXPR last_index "${entity_count} - 1")
 foreach(index RANGE ${last_index})

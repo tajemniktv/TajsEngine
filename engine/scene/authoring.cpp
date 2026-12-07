@@ -338,10 +338,79 @@ void set_level_environment(LevelDocument& document, assets::AssetDatabase const&
     }
 }
 
+bool asset_edit_requires_level(AssetEdit const& edit) {
+    using enum AssetOperation;
+    switch (edit.operation) {
+        case Create:
+            return edit.kind == assets::AssetKind::Composition;
+        case UpdateComposition:
+        case CreateSlotInstance:
+        case AssignMaterial:
+            return true;
+        default:
+            return false;
+    }
+}
+
 AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase& database, AssetEdit const& edit) {
     using enum AssetOperation;
+    switch (edit.operation) {
+        case Create:
+            if (edit.kind == assets::AssetKind::Composition) {
+                return {.selected = database.create(edit.value.value_or(""), capture_composition(document, edit.entity), L"Compositions")};
+            }
+            break;
+        case UpdateComposition: {
+            auto const* record = database.find(edit.asset);
+            if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
+                throw std::invalid_argument("Select a Composition.");
+            }
+            database.replace(edit.asset, capture_composition(document, edit.entity));
+            return {.selected = edit.asset};
+        }
+        case CreateSlotInstance:
+        case AssignMaterial: {
+            auto const* component = &find_entity(document, edit.entity).components.static_mesh;
+            auto const* mesh_record = *component ? database.find((*component)->mesh) : nullptr;
+            auto const* mesh = mesh_record != nullptr ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
+            if (mesh == nullptr) {
+                throw std::invalid_argument("Select an entity with a Static Mesh Component.");
+            }
+            auto const& slot = edit.property.empty() ? mesh->slots.at(edit.slot).identifier() : edit.property;
+            if (std::ranges::find(mesh->slots, slot, &assets::MaterialSlot::identifier) == mesh->slots.end()) {
+                throw std::invalid_argument("The material slot is missing.");
+            }
+            auto        material = edit.asset;
+            auto const* record = database.find(material);
+            if ((material || edit.operation == CreateSlotInstance) &&
+                (record == nullptr ||
+                 (record->kind() != assets::AssetKind::Material && record->kind() != assets::AssetKind::MaterialInstance))) {
+                throw std::invalid_argument("Select a Material or Material Instance for the slot.");
+            }
+            if (edit.operation == CreateSlotInstance) {
+                material = database.create(edit.value.value_or(""), assets::MaterialInstanceAsset{.parent = edit.asset}, L"Materials");
+            }
+            set_material_slot(document, edit.entity, slot, material);
+            return {.selected = material, .affects_world = true, .level_changed = true};
+        }
+        case Delete:
+            if (std::ranges::contains(scene_asset_references(document), edit.asset)) {
+                throw std::invalid_argument("Remove the asset's level references before deleting it.");
+            }
+            break;
+        default:
+            break;
+    }
+    return apply_asset_edit(database, edit);
+}
+
+AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit const& edit) {
+    using enum AssetOperation;
+    if (asset_edit_requires_level(edit)) {
+        throw std::invalid_argument("This asset edit requires a Level.");
+    }
     auto const* record = database.find(edit.asset);
-    if (record == nullptr && edit.operation != Create && edit.operation != AssignMaterial) {
+    if (record == nullptr && edit.operation != Create) {
         throw std::invalid_argument("Unknown asset ID.");
     }
     AssetEditResult result{.selected = edit.asset};
@@ -352,8 +421,6 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
                 result.selected = database.create(value, assets::MaterialAsset{}, L"Materials");
             } else if (edit.kind == assets::AssetKind::MaterialInstance) {
                 result.selected = database.create(value, assets::MaterialInstanceAsset{.parent = edit.reference}, L"Materials");
-            } else if (edit.kind == assets::AssetKind::Composition) {
-                result.selected = database.create(value, capture_composition(document, edit.entity), L"Compositions");
             } else {
                 throw std::invalid_argument("Import meshes and textures from source.");
             }
@@ -370,17 +437,8 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             break;
         }
         case Delete:
-            if (std::ranges::contains(scene_asset_references(document), edit.asset)) {
-                throw std::invalid_argument("Remove the asset's level references before deleting it.");
-            }
             database.erase(edit.asset);
             result.selected = {};
-            break;
-        case UpdateComposition:
-            if (record->kind() != assets::AssetKind::Composition) {
-                throw std::invalid_argument("Select a Composition.");
-            }
-            database.replace(edit.asset, capture_composition(document, edit.entity));
             break;
         case SetCompositionProperty: {
             auto const* composition = record->get<assets::CompositionAsset>();
@@ -393,32 +451,6 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             }
             database.replace(edit.asset,
                              assets::CompositionAsset{.graph = encode_native_graph(graph), .references = scene_asset_references(graph)});
-            break;
-        }
-        case CreateSlotInstance:
-        case AssignMaterial: {
-            auto const* component = &find_entity(document, edit.entity).components.static_mesh;
-            auto const* mesh_record = *component ? database.find((*component)->mesh) : nullptr;
-            auto const* mesh = mesh_record != nullptr ? mesh_record->get<assets::StaticMeshAsset>() : nullptr;
-            if (mesh == nullptr) {
-                throw std::invalid_argument("Select an entity with a Static Mesh Component.");
-            }
-            auto const& slot = edit.property.empty() ? mesh->slots.at(edit.slot).identifier() : edit.property;
-            if (std::ranges::find(mesh->slots, slot, &assets::MaterialSlot::identifier) == mesh->slots.end()) {
-                throw std::invalid_argument("The material slot is missing.");
-            }
-            auto material = edit.asset;
-            if (material && (record == nullptr ||
-                             (record->kind() != assets::AssetKind::Material && record->kind() != assets::AssetKind::MaterialInstance))) {
-                throw std::invalid_argument("Select a Material or Material Instance for the slot.");
-            }
-            if (edit.operation == CreateSlotInstance) {
-                material = database.create(value, assets::MaterialInstanceAsset{.parent = edit.asset}, L"Materials");
-                result.selected = material;
-            }
-            set_material_slot(document, edit.entity, slot, material);
-            result.level_changed = true;
-            result.affects_world = true;
             break;
         }
         case SetMaterialParent: {
@@ -551,6 +583,10 @@ AssetEditResult apply_asset_edit(LevelDocument& document, assets::AssetDatabase&
             result.affects_world = true;
             break;
         }
+        case UpdateComposition:
+        case CreateSlotInstance:
+        case AssignMaterial:
+            throw std::invalid_argument("This asset edit requires a Level.");
     }
     return result;
 }

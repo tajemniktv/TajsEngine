@@ -57,7 +57,6 @@ void Workspace::remap_content_paths(fs::path const& source, fs::path const& dest
     };
     remap(state_->content_folder);
     std::ranges::for_each(state_->content_selection, remap);
-    std::ranges::for_each(state_->closed_scene_tabs, remap);
 }
 
 bool Workspace::State::try_asset_drop(assets::AssetId id, Point point) {
@@ -305,9 +304,9 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
             if (entry.kind == EntryKind::Folder) {
                 navigate(entry.path);
             } else if (entry.kind == EntryKind::Level) {
-                send_asset({.action = AssetAction::OpenLevel, .asset = entry.id});
+                open_document(scene::DocumentKind::Level, entry.id);
             } else if (entry.kind == EntryKind::Asset) {
-                send_asset({.action = AssetAction::OpenAssetDocument, .asset = entry.id});
+                open_document(scene::DocumentKind::Asset, entry.id);
             } else {
                 send_asset({.action = AssetAction::BrowseOpen, .path = entry.path});
             }
@@ -442,7 +441,8 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                                         : entry.kind == EntryKind::Level ? AssetAction::RelocateLevel
                                                                          : AssetAction::BrowseMove;
                     send_asset({.action = action, .asset = entry.id, .path = entry.path, .destination = std::move(target)});
-                } else if (entry.kind == EntryKind::Asset && !active_asset_document && box(regions_.viewport).contains(point)) {
+                } else if (entry.kind == EntryKind::Asset && active_document(scene::DocumentKind::Level) &&
+                           box(regions_.viewport).contains(point)) {
                     auto const* record = native_assets.find(entry.id);
                     if (record && (record->kind() == assets::AssetKind::StaticMesh || record->kind() == assets::AssetKind::Composition)) {
                         send_asset({.action = AssetAction::Place, .asset = entry.id, .viewport_drop = point});
@@ -450,7 +450,7 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
                 } else if (entry.kind == EntryKind::Level) {
                     auto const* tabs = tree.find("workspace.scenes");
                     if (tabs && tabs->bounds.contains(point)) {
-                        send_asset({.action = AssetAction::OpenLevel, .asset = entry.id});
+                        open_document(scene::DocumentKind::Level, entry.id);
                     }
                 }
             });

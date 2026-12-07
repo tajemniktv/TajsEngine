@@ -58,11 +58,11 @@ std::wstring preview_value(AssetPreviewStatus const& status) {
 }
 } // namespace
 
-std::vector<AssetEvent> Workspace::take_asset_events() { return std::exchange(state_->asset_events, {}); }
-
 void Workspace::State::send_asset(AssetEvent event) {
-    event.scene_session = session;
-    asset_events.push_back(std::move(event));
+    event.view = active_view;
+    if (command_sink) {
+        command_sink(std::move(event));
+    }
 }
 
 void Workspace::set_project_levels(std::span<scene::NativeLevelEntry const> levels) {
@@ -87,7 +87,6 @@ void Workspace::set_project_references(AssetId target, std::optional<std::vector
 
 void Workspace::show_reference_entity() {
     auto& s = *state_;
-    s.active_asset_document = {};
     s.page = Panel::Inspector;
     s.focus_viewport = false;
     auto next = s.layout;
@@ -96,62 +95,6 @@ void Workspace::show_reference_entity() {
     s.apply_layout(next);
     s.request();
 }
-
-void Workspace::open_asset_document(AssetId asset) {
-    auto& s = *state_;
-    if (!s.native_assets.find(asset)) {
-        return;
-    }
-    if (!std::ranges::contains(s.asset_documents, asset)) {
-        s.asset_documents.push_back(asset);
-    }
-    s.active_asset_document = asset;
-    s.commit_edit(false);
-    s.tree.focus({});
-    s.request();
-}
-
-void Workspace::close_asset_document(AssetId asset) {
-    auto& s = *state_;
-    static_cast<void>(std::erase(s.asset_documents, asset));
-    if (s.active_asset_document == asset) {
-        s.active_asset_document = s.asset_documents.empty() ? AssetId{} : s.asset_documents.back();
-    }
-    s.request();
-}
-
-void Workspace::show_level_document() {
-    auto& s = *state_;
-    if (std::exchange(s.active_asset_document, {})) {
-        s.commit_edit(false);
-        s.tree.focus({});
-        s.request();
-    }
-}
-
-void Workspace::show_asset_tool(AssetId asset) {
-    auto& s = *state_;
-    s.asset_tool = asset;
-    s.request();
-}
-
-AssetDocumentViewState Workspace::asset_document_view(AssetId asset) const {
-    auto const& views = state_->asset_views;
-    if (auto const view = views.find(asset); view != views.end()) {
-        return {view->second.y, view->second.sections, view->second.selected_composition_entity};
-    }
-    return {};
-}
-
-void Workspace::restore_asset_document_view(AssetId asset, AssetDocumentViewState view) {
-    auto& host = state_->asset_views[asset];
-    host.y = view.y;
-    host.sections = view.sections;
-    host.selected_composition_entity = view.composition_entity;
-    state_->request();
-}
-
-bool Workspace::editing_asset_document() const { return state_->active_asset_document || state_->asset_tool; }
 
 void Workspace::State::build_reference_results(Item& root) {
     if (!reference_asset) {
@@ -216,8 +159,6 @@ void Workspace::set_native_assets(assets::AssetDatabase const& database, AssetId
         s.native_asset_filter = State::AssetFilter::All;
         s.active_asset = {};
         s.assets_y = 0.0F;
-        s.asset_documents.clear();
-        s.active_asset_document = {};
         s.tree.cancel();
         s.tree.focus({});
         s.asset_views.clear();
@@ -228,10 +169,6 @@ void Workspace::set_native_assets(assets::AssetDatabase const& database, AssetId
         }
     }
     s.native_assets = database;
-    static_cast<void>(std::erase_if(s.asset_documents, [&](AssetId id) { return !database.find(id); }));
-    if (!database.find(s.active_asset_document)) {
-        s.active_asset_document = {};
-    }
     std::erase_if(s.asset_thumbnails, [&](auto const& entry) {
         if (database.find(entry.first) != nullptr) {
             return false;
@@ -305,9 +242,9 @@ void Workspace::State::inspect_asset(AssetId id) {
     if (!native_assets.find(id)) {
         return;
     }
-    if (asset_tool) {
-        if (id != asset_tool) {
-            send_asset({.action = AssetAction::OpenAssetDocument, .asset = id});
+    if (detached_document) {
+        if (id != active_document(scene::DocumentKind::Asset)) {
+            open_document(scene::DocumentKind::Asset, id);
         }
         return;
     }
@@ -364,8 +301,8 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
     auto const            kind = record.kind();
     auto const            send_intent = [this, id](AssetAction action) { send_asset({.action = action, .asset = id}); };
     std::vector<MenuItem> items;
-    items.push_back({.id = "asset.open_document", .label = L"Open asset editor", .choose = [send_intent] {
-                         send_intent(AssetAction::OpenAssetDocument);
+    items.push_back({.id = "asset.open_document", .label = L"Open asset editor", .choose = [this, id] {
+                         open_document(scene::DocumentKind::Asset, id);
                      }});
     if (placeable_kind(kind)) {
         items.push_back({.id = "asset.place",
@@ -548,7 +485,7 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
         open_menu("menu.content.asset_create", {.x = b.x + controls_x, .y = b.y + search_y, .width = 26.0F, .height = 25.0F},
                   std::move(items));
     });
-    tool("content.asset_save", L"Save project assets", 1U, Icon::Save, [this] { send_asset({.action = AssetAction::Save}); });
+    tool("content.asset_save", L"Save All", 1U, Icon::Save, [this] { send({.action = Action::SaveProject}); });
     tool(
         "content.asset_grid", L"Grid view", 2U, Icon::Grid,
         [this] {
@@ -595,9 +532,9 @@ void Workspace::State::build_native_assets(Item& root, Box b) {
             auto&       open = button(
                 list, "content.level." + assets::asset_id_string(entry.metadata.id),
                 {.x = 0.0F, .y = static_cast<float>(i) * row - assets_y, .width = area.width - 5.0F, .height = row - 2.0F},
-                wide(entry.metadata.name), [this, id = entry.metadata.id] { send_asset({.action = AssetAction::OpenLevel, .asset = id}); },
-                true, entry.path == active_scene);
-            style_button(open, Icon::Log, entry.path == active_scene, false, true);
+                wide(entry.metadata.name), [this, id = entry.metadata.id] { open_document(scene::DocumentKind::Level, id); }, true,
+                entry.metadata.id == active_document(scene::DocumentKind::Level));
+            style_button(open, Icon::Log, entry.metadata.id == active_document(scene::DocumentKind::Level), false, true);
         }
         return;
     }
@@ -839,87 +776,28 @@ void Workspace::State::build_mesh_slots(Item& parent, Box area, scene::SceneObje
     }
 }
 
-void Workspace::State::build_asset_document_tabs(Item& root, Box b) {
-    auto& tabs = region(root, "asset_documents.tabs", Role::TabList, b, L"Asset documents", header);
-    style_button(button(
-                     tabs, "asset_documents.level", {.x = 4.F, .y = 3.F, .width = 76.F, .height = 26.F}, L"Level",
-                     [this] {
-                         active_asset_document = {};
-                         commit_edit(false);
-                         pending_viewport_focus = true;
-                         request();
-                     },
-                     true, !active_asset_document, Role::Tab),
-                 Icon::Hierarchy, !active_asset_document, false, true);
-    float      x = 86.F;
-    auto const cell_width = std::clamp((b.width - x - 34.F) / static_cast<float>(asset_documents.size()), 74.F, 170.F);
-    for (auto const id : asset_documents) {
-        if (x + cell_width > b.width - 31.F) {
-            break;
-        }
-        auto const name = asset_name(native_assets, id, L"Asset");
-        auto const key = "asset_document." + assets::asset_id_string(id);
-        bool const selected = active_asset_document == id;
-        style_button(button(
-                         tabs, key, {.x = x, .y = 3.F, .width = cell_width - 22.F, .height = 26.F}, name,
-                         [this, id] {
-                             commit_edit(false);
-                             active_asset_document = id;
-                             request();
-                         },
-                         true, selected, Role::Tab),
-                     Icon::None, selected, false, true);
-        style_button(button(tabs, key + ".close", {.x = x + cell_width - 21.F, .y = 3.F, .width = 20.F, .height = 26.F},
-                            L"Close " + name + L" tab",
-                            [this, id] {
-                                commit_edit(false);
-                                static_cast<void>(std::erase(asset_documents, id));
-                                if (active_asset_document == id) {
-                                    active_asset_document = asset_documents.empty() ? AssetId{} : asset_documents.back();
-                                }
-                                request();
-                            }),
-                     Icon::Close, false, true, true);
-        x += cell_width;
+void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const& tab) {
+    if (tab.document.kind != scene::DocumentKind::Asset) {
+        return;
     }
-    style_button(button(tabs, "asset_documents.choose", {.x = b.width - 29.F, .y = 3.F, .width = 25.F, .height = 26.F},
-                        L"Open asset documents",
-                        [this] {
-                            auto const* anchor = tree.find("asset_documents.choose");
-                            if (!anchor) {
-                                return;
-                            }
-                            std::vector<MenuItem> choices;
-                            for (auto const id : asset_documents) {
-                                choices.push_back({.id = "asset_documents.choose." + assets::asset_id_string(id),
-                                                   .label = asset_name(native_assets, id, L"Asset"),
-                                                   .choose = [this, id] {
-                                                       active_asset_document = id;
-                                                       request();
-                                                   }});
-                            }
-                            open_menu("menu.asset_documents", anchor->bounds, std::move(choices), true);
-                        }),
-                 Icon::More, false, true, true);
-}
-
-void Workspace::State::build_asset_document(Item& root, Box b, AssetId asset, bool const detached) {
+    auto const  asset = tab.document.id;
     auto const* record = native_assets.find(asset);
     if (!record || b.width <= 0.F || b.height <= 64.F) {
         return;
     }
     auto&      document = region(root, "asset_document", Role::Panel, b, L"Asset editor");
     auto const right_controls = b.width - 127.F;
+    auto const host_action = detached_document ? DocumentAction::Dock : DocumentAction::Detach;
     style_button(button(document, "asset_document.host", {.x = right_controls, .y = 5.F, .width = 120.F, .height = 26.F},
-                        detached ? L"Dock in workspace" : L"Detach to window",
-                        [this, asset, detached] {
-                            commit_edit(false);
-                            send_asset(
-                                {.action = detached ? AssetAction::DockAssetDocument : AssetAction::DetachAssetDocument, .asset = asset});
+                        detached_document ? L"Dock in workspace" : L"Detach to window",
+                        [this, host_action, view = tab.view, document = tab.document] {
+                            send_document({.action = host_action, .view = view, .document = document});
                         }),
                  Icon::Layout, false, false, true);
     style_button(button(document, "asset_document.save", {.x = 7.F, .y = 5.F, .width = 75.F, .height = 26.F}, L"Save",
-                        [this] { send_asset({.action = AssetAction::Save}); }),
+                        [this, view = tab.view, document = tab.document] {
+                            send_document({.action = DocumentAction::Save, .view = view, .document = document});
+                        }),
                  Icon::Save);
     style_button(button(
                      document, "asset_document.undo", {.x = 85.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Undo",
@@ -930,7 +808,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, AssetId asset, bo
                      [this] { send({.action = Action::Redo}); }, can_redo),
                  Icon::Redo, false, true, true);
     auto const body_top = 37.F;
-    auto const status_height = detached && !status.empty() ? 25.F : 0.F;
+    auto const status_height = detached_document && !status.empty() ? 25.F : 0.F;
     auto const body_height = b.height - body_top - 7.F - status_height;
     auto const preview_width = b.width >= 620.F ? std::clamp(b.width * .48F, 255.F, 560.F) : 0.F;
     if (preview_width > 0.F) {
@@ -976,7 +854,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                             }),
                      Icon::Hierarchy, false, true, true);
         style_button(button(dock, "asset_inspector.open", {.x = b.width - 122.0F, .y = 5.0F, .width = 80.0F, .height = 25.0F}, L"Open",
-                            [this, id] { send_asset({.action = AssetAction::OpenAssetDocument, .asset = id}); }),
+                            [this, id] { open_document(scene::DocumentKind::Asset, id); }),
                      Icon::List, false, false, true);
     }
     style_button(button(dock, "asset_inspector.actions", {.x = b.width - 38.0F, .y = 5.0F, .width = 27.0F, .height = 25.0F},
@@ -1015,7 +893,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
     auto const      kind_text = std::wstring(kind_label(record->kind()));
     Box const       area{.x = 9.0F, .y = 37.0F, .width = b.width - 22.0F, .height = std::max(0.f, b.height - 44.0F)};
     constexpr float row = 28.0F;
-    auto&           view = asset_views[id];
+    auto&           cache = asset_views[id];
+    auto const*     tab = document ? active_tab() : nullptr;
+    auto const      document_view = tab ? tab->asset_state : nullptr;
+    auto&           view = document_view ? *document_view : cache.contextual;
     using MaterialProperty = scene::MaterialProperty;
     constexpr auto       first_binding = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
     constexpr std::array binding_properties{MaterialProperty::BaseColor,
@@ -1074,11 +955,11 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
     }
     if (document && composition) {
         auto const& payload = record->payload_data();
-        if (!view.composition_graph || view.composition_source.lock() != payload) {
-            view.composition_graph = scene::decode_native_graph(composition->graph);
-            view.composition_source = payload;
+        if (!cache.composition_graph || cache.composition_source.lock() != payload) {
+            cache.composition_graph = scene::decode_native_graph(composition->graph);
+            cache.composition_source = payload;
         }
-        if (!view.composition_graph->objects.empty()) {
+        if (!cache.composition_graph->objects.empty()) {
             extent += row * 5.F;
         }
     }
@@ -1232,8 +1113,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
             bool const open = view.sections[group];
             auto&      section = button(
                 list, key("asset_inspector.section", group), {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, section_names[group],
-                [this, id, group] {
-                    auto& sections = asset_views.at(id).sections;
+                [this, id, group, document_view] {
+                    auto& sections = document_view ? document_view->sections : asset_views.at(id).contextual.sections;
                     sections[group] = !sections[group];
                     request();
                 },
@@ -1386,26 +1267,26 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
         }
     }
     if (image) {
-        if (view.image_source.lock() != image->image || view.image_dimensions.empty()) {
-            view.image_source = image->image;
-            view.image_dimensions = L"Unavailable";
-            view.image_width = view.image_height = 0;
+        if (cache.image_source.lock() != image->image || cache.image_dimensions.empty()) {
+            cache.image_source = image->image;
+            cache.image_dimensions = L"Unavailable";
+            cache.image_width = cache.image_height = 0;
             if (image->extent.width) {
-                view.image_width = image->extent.width;
-                view.image_height = image->extent.height;
-                view.image_dimensions = std::format(L"{} \u00d7 {}", view.image_width, view.image_height);
+                cache.image_width = image->extent.width;
+                cache.image_height = image->extent.height;
+                cache.image_dimensions = std::format(L"{} \u00d7 {}", cache.image_width, cache.image_height);
             } else if (image->image) {
                 try {
                     auto const dimensions = platform::texture_image_dimensions(image->image->encoded);
-                    view.image_width = dimensions.width;
-                    view.image_height = dimensions.height;
-                    view.image_dimensions = std::format(L"{} \u00d7 {}", dimensions.width, dimensions.height);
+                    cache.image_width = dimensions.width;
+                    cache.image_height = dimensions.height;
+                    cache.image_dimensions = std::format(L"{} \u00d7 {}", dimensions.width, dimensions.height);
                 } catch (std::exception const&) {
                     // Keep other import settings inspectable even if the preview cannot be decoded.
                 }
             }
         }
-        readout("asset_inspector.image_dimensions", L"Resolution", view.image_dimensions);
+        readout("asset_inspector.image_dimensions", L"Resolution", cache.image_dimensions);
         readout("asset_inspector.texture_size", L"Encoded size",
                 image->image ? std::to_wstring(image->image->encoded.size()) + L" bytes" : L"No image");
         auto const texture_setting = [&](std::string const& key, std::wstring label_text, auto names, auto values, unsigned setting,
@@ -1432,7 +1313,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                         AssetAction::SetTextureColorSpace);
         constexpr std::array compressions{L"None (RGBA8)", L"BC1", L"BC3", L"BC5", L"BC7"};
         auto const           supports_blocks =
-            view.image_width > 0U && view.image_height > 0U && view.image_width % 4U == 0U && view.image_height % 4U == 0U;
+            cache.image_width > 0U && cache.image_height > 0U && cache.image_width % 4U == 0U && cache.image_height % 4U == 0U;
         label(list, "asset_inspector.compression.label", {.x = 4.0F, .y = y, .width = w * .40f - 8.0F, .height = 25.0F}, L"Compression");
         style_button(button(list, "asset_inspector.compression", {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
                             compressions.at(static_cast<unsigned>(image->compression)),
@@ -1491,17 +1372,17 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
     }
     if (composition) {
         readout("asset_inspector.composition_refs", L"Asset references", std::to_wstring(composition->references.size()));
-        if (document && view.composition_graph && !view.composition_graph->objects.empty()) {
-            auto const& objects = view.composition_graph->objects;
-            auto        selected_entity = std::ranges::find(objects, view.selected_composition_entity, &scene::SceneObject::id);
+        if (document_view && cache.composition_graph && !cache.composition_graph->objects.empty()) {
+            auto const& objects = cache.composition_graph->objects;
+            auto        selected_entity = std::ranges::find(objects, view.composition_entity, &scene::SceneObject::id);
             if (selected_entity == objects.end()) {
                 selected_entity = objects.begin();
-                view.selected_composition_entity = selected_entity->id;
+                view.composition_entity = selected_entity->id;
             }
             constexpr std::string_view selector = "asset_inspector.composition_entity";
             style_button(button(list, std::string(selector), {.x = 0.F, .y = y, .width = w, .height = row - 2.F},
                                 L"Entity  " + wide(selected_entity->name),
-                                [this, id, selector] {
+                                [this, id, selector, document_view] {
                                     auto const* anchor = tree.find(selector);
                                     if (!anchor) {
                                         return;
@@ -1514,8 +1395,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
                                                                                          : wide(parent->name) + L" / " + wide(entity.name);
                                         entities.push_back({.id = key("asset_inspector.composition_entity", entity.id),
                                                             .label = std::move(title),
-                                                            .choose = [this, id, entity = entity.id] {
-                                                                asset_views.at(id).selected_composition_entity = entity;
+                                                            .choose = [this, document_view, entity = entity.id] {
+                                                                document_view->composition_entity = entity;
                                                                 request();
                                                             }});
                                     }

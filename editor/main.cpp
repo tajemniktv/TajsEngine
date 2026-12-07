@@ -9,10 +9,9 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
-#include "engine/scene/evaluated_world.h"
 #include "engine/scene/material_properties.h"
 #include "engine/scene/native_project.h"
-#include "engine/scene/project_authoring.h"
+#include "engine/scene/project_authoring_session.h"
 #include "tools/capture/capture.h"
 
 #include <charconv>
@@ -22,6 +21,7 @@
 #include <string_view>
 #include <cwchar>
 #include <cwctype>
+#include <memory>
 #include <optional>
 #include <algorithm>
 
@@ -386,32 +386,30 @@ void apply_edits(Options const& options) {
     if (!descriptor) {
         throw std::runtime_error("A native level edit needs its owning .tproject.");
     }
-    scene::NativeProject project(*descriptor);
-    auto const           opened = project.read_level(scene::is_native_project(input) ? project.startup_level() : input);
-    auto                 level = opened.level;
-    auto const           references = scene::scene_asset_references(level.document);
-    auto const           database = assets::AssetDatabase::from_records(project.asset_store().load_closure(references));
-    scene::apply_property_edits(level.document, options.edits);
-    static_cast<void>(scene::evaluate_world(level.document, database));
-    auto revisions = scene::project_asset_revisions(project);
-    scene::save_project_level(project, output, std::move(level.document), &opened, database, database, revisions);
+    auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
+    auto                           opened = project->read_level(scene::is_native_project(input) ? project->startup_level() : input);
+    auto const                     references = scene::scene_asset_references(opened.level.document);
+    auto                           database = assets::AssetDatabase::from_records(project->asset_store().load_closure(references));
+    scene::ProjectAuthoringSession session;
+    session.reset(std::move(project), std::make_shared<assets::AssetDatabase const>(std::move(database)));
+    auto const level = session.open_level(std::move(opened));
+    auto       document = *session.find_level(level)->document;
+    scene::apply_property_edits(document, options.edits);
+    static_cast<void>(session.commit({.level = level, .document = std::move(document)}));
+    static_cast<void>(session.save_level_as(level, output));
 }
 
 void apply_project_render_edits(Options const& options) {
     namespace scene = tajs::scene;
-    scene::NativeProject project(options.native_project);
-    auto                 settings = project.descriptor().render_settings;
+    scene::ProjectAuthoringSession session;
+    session.reset(std::make_unique<scene::NativeProject>(options.native_project), std::make_shared<assets::AssetDatabase const>());
+    auto settings = session.settings();
     for (auto const& edit : options.render_edits) {
         scene::edit_render_setting(settings.defaults, edit.property,
                                    edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
     }
-    if (settings == project.descriptor().render_settings) {
-        return;
-    }
-    auto const                  write = project.settings_write(settings);
-    assets::AssetDatabase const unchanged;
-    auto                        revisions = scene::project_asset_revisions(project);
-    scene::write_project_changes(project, unchanged, unchanged, revisions, std::span(&write, 1));
+    static_cast<void>(session.commit({.settings = std::move(settings)}));
+    static_cast<void>(session.save_all());
 }
 
 void write_asset_row(assets::AssetId id, std::string_view const kind, std::string_view const name, std::uint64_t const revision,
@@ -427,8 +425,8 @@ void write_asset_row(assets::AssetId id, std::string_view const kind, std::strin
 
 void author_native_assets(Options const& options) {
     namespace scene = tajs::scene;
-    scene::NativeProject         project(options.native_project);
-    auto&                        store = project.asset_store();
+    auto                         project = std::make_unique<scene::NativeProject>(options.native_project);
+    auto const&                  store = project->asset_store();
     bool const                   importing = !options.import_asset.empty() || options.import_target.has_value();
     std::vector<assets::AssetId> needed;
     for (auto const& edit : options.asset_edits) {
@@ -441,14 +439,15 @@ void author_native_assets(Options const& options) {
         }
         needed.push_back(*options.place_asset);
         if (!options.capture.input.empty()) {
-            opened = project.read_level(options.capture.input);
+            opened = project->read_level(options.capture.input);
             auto const references = scene::scene_asset_references(opened->level.document);
             needed.insert(needed.end(), references.begin(), references.end());
         }
     }
-    auto       database = importing ? store.load_catalog() : assets::AssetDatabase::from_records(store.load_closure(needed));
-    auto const before = database;
-    auto       revisions = scene::project_asset_revisions(project);
+    auto before = importing ? store.load_catalog() : assets::AssetDatabase::from_records(store.load_closure(needed));
+    scene::ProjectAuthoringSession session;
+    session.reset(std::move(project), std::make_shared<assets::AssetDatabase const>(std::move(before)));
+    auto                       database = *session.database();
     assets::NativeImportResult imported;
     if (importing) {
         auto const* target = options.import_target ? database.find(*options.import_target) : nullptr;
@@ -472,7 +471,7 @@ void author_native_assets(Options const& options) {
         imported = assets::apply_native_import(
             database, assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed),
             {
-                .project_root = project.path().parent_path(),
+                .project_root = session.project()->path().parent_path(),
                 .existing = options.import_target.value_or(assets::AssetId{}),
                 .mode = options.managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
                 .refresh = true,
@@ -489,15 +488,14 @@ void author_native_assets(Options const& options) {
         }
     }
     for (auto const& edit : options.asset_edits) {
-        scene::LevelDocument unused;
-        auto const           operation = edit.property == "geometry.weld_vertices" || edit.property == "collision.bounds_padding_m"
-                                             ? scene::AssetOperation::SetMeshBuildSetting
-                                             : scene::AssetOperation::SetMaterialParameter;
-        scene::apply_asset_edit(unused, database,
-                                {.operation = operation, .asset = edit.id, .property = edit.property, .value = edit.value});
+        auto const operation = edit.property == "geometry.weld_vertices" || edit.property == "collision.bounds_padding_m"
+                                   ? scene::AssetOperation::SetMeshBuildSetting
+                                   : scene::AssetOperation::SetMaterialParameter;
+        scene::apply_asset_edit(database, {.operation = operation, .asset = edit.id, .property = edit.property, .value = edit.value});
     }
     if (importing || !options.asset_edits.empty()) {
-        scene::write_project_changes(project, before, database, revisions);
+        static_cast<void>(session.commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database))}));
+        static_cast<void>(session.save_all());
     }
     for (auto const& note : imported.diagnostics) {
         std::cerr << note << '\n';
@@ -507,15 +505,23 @@ void author_native_assets(Options const& options) {
     }
 
     if (options.place_asset) {
-        auto level = opened ? opened->level.document : scene::create_default_level();
-        scene::place_asset(level, database, *options.place_asset);
-        static_cast<void>(scene::evaluate_world(level, database));
-        scene::save_project_level(project, options.save_level, std::move(level), opened ? &*opened : nullptr, database, database,
-                                  revisions);
+        if (opened) {
+            auto const level = session.open_level(std::move(*opened));
+            auto       document = *session.find_level(level)->document;
+            scene::place_asset(document, *session.database(), *options.place_asset);
+            static_cast<void>(session.commit({.level = level, .document = std::move(document)}));
+            static_cast<void>(session.save_level_as(level, options.save_level));
+        } else {
+            auto document = scene::create_default_level();
+            scene::place_asset(document, *session.database(), *options.place_asset);
+            auto const level =
+                session.add_level(std::move(document), tajs::editor::utf8(options.save_level.stem().wstring()), options.save_level);
+            static_cast<void>(session.save({scene::DocumentKind::Level, level}));
+        }
     }
     if (options.find_references) {
         std::cout << "kind\tid\tname\tpath\tentity_id\tentity\tproperty\n";
-        for (auto const& reference : scene::find_project_references(&project, *options.find_references)) {
+        for (auto const& reference : scene::find_project_references(session.project(), *options.find_references)) {
             auto const kind = reference.kind == scene::ProjectReferenceKind::Asset ? "asset" : "level";
             std::cout << kind << '\t' << assets::asset_id_string(reference.owner) << '\t' << reference.name << '\t'
                       << tajs::editor::utf8(reference.path.generic_wstring()) << '\t';
@@ -529,7 +535,7 @@ void author_native_assets(Options const& options) {
         return;
     }
     std::cout << "id\tkind\tname\trevision\tdependencies\n";
-    for (auto const& entry : store.entries()) {
+    for (auto const& entry : session.project()->asset_store().entries()) {
         auto const& metadata = entry.metadata;
         write_asset_row(metadata.id, assets::asset_kind_name(metadata.kind), metadata.name, metadata.revision, metadata.dependencies);
     }

@@ -199,6 +199,13 @@ void Workspace::State::commit_edit(bool const discard) {
     request();
 }
 
+void Workspace::State::flush_edit() {
+    if (edit) {
+        commit_edit(false);
+        tree.focus({});
+    }
+}
+
 bool Workspace::State::write_clipboard(std::wstring_view contents) const {
     if (contents.size() >= std::numeric_limits<SIZE_T>::max() / sizeof(wchar_t)) {
         return false;
@@ -659,14 +666,64 @@ void Workspace::State::splitter(Item& parent, Box b, Splitter kind) {
     parent.add(std::move(item));
 }
 
-void Workspace::State::send(Event event, bool const scoped) {
-    if (scoped) {
-        event.scene_session = session;
+void Workspace::State::send(Event event) {
+    if (event.action == Action::Save) {
+        if (auto const* tab = active_tab()) {
+            send_document({.action = DocumentAction::Save, .view = tab->view, .document = tab->document});
+        }
+        return;
     }
-    events.push_back(std::move(event));
+    switch (event.action) {
+        case Action::SaveAs:
+        case Action::SaveProject:
+        case Action::Close:
+        case Action::NewLevel:
+        case Action::OpenFile:
+        case Action::Undo:
+        case Action::Redo:
+            flush_edit();
+            break;
+        default:
+            break;
+    }
+    if (!event.view) {
+        event.view = active_view;
+    }
+    if (command_sink) {
+        command_sink(std::move(event));
+    }
 }
 
-void Workspace::State::update_title() const { window.title(scene_name + (dirty ? L" * - TajsEngine" : L" - TajsEngine")); }
+void Workspace::State::send_document(DocumentCommand command) {
+    flush_edit();
+    if (command_sink) {
+        command_sink(std::move(command));
+    }
+}
+
+void Workspace::State::open_document(scene::DocumentKind kind, assets::AssetId id) {
+    send_document({.action = DocumentAction::Open, .document = {.kind = kind, .id = id}});
+}
+
+DocumentTab const* Workspace::State::active_tab() const {
+    auto const found = std::ranges::find(document_tabs, active_view, &DocumentTab::view);
+    return found == document_tabs.end() ? nullptr : &*found;
+}
+
+assets::AssetId Workspace::State::active_document(scene::DocumentKind kind) const {
+    auto const* tab = active_tab();
+    return tab && tab->document.kind == kind ? tab->document.id : assets::AssetId{};
+}
+
+LevelDocumentViewState& Workspace::State::level_view() {
+    auto const* tab = active_tab();
+    return tab && tab->level_state ? *tab->level_state : empty_level_view;
+}
+
+void Workspace::State::update_title() const {
+    auto const* tab = active_tab();
+    window.title(tab ? tab->title + (tab->dirty ? L" * - TajsEngine" : L" - TajsEngine") : L"TajsEngine");
+}
 
 void Workspace::State::request(bool const needs_layout) {
     rebuild = rebuild || needs_layout;
@@ -700,15 +757,17 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, L"File", Action::Open), Icon::None, false, false,
                  false, true);
     if (width >= full_toolbar_width) {
-        style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
+        style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save, active_view != 0),
+                     Icon::Save);
         auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo, can_undo);
         style_button(undo, Icon::Undo, false, true, true);
         tooltips[undo.id] = L"Undo (Ctrl+Z)";
         auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo, can_redo);
         style_button(redo, Icon::Redo, false, true, true);
         tooltips[redo.id] = L"Redo (Ctrl+Y)";
-        style_button(button(title, "title.add", {.x = 410.0F, .y = 8.0F, .width = 88.0F, .height = 28.0F}, L"Add",
-                            [this] { send({.action = Action::AddMenu}); }),
+        style_button(button(
+                         title, "title.add", {.x = 410.0F, .y = 8.0F, .width = 88.0F, .height = 28.0F}, L"Add",
+                         [this] { send({.action = Action::AddMenu}); }, static_cast<bool>(active_document(scene::DocumentKind::Level))),
                      Icon::Plus, false, false, false, true);
     }
     float const controls = title_tools_start(width);
@@ -746,81 +805,74 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = width - 42.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Close window", Action::Close),
                  Icon::Close, false, true, true);
 
-    auto& tabs = region(root, "workspace.scenes", Role::TabList, {.x = 7.0F, .y = 48.0F, .width = width - 14.0F, .height = 31.0F},
-                        L"Level tabs", header);
+    build_document_tabs(root);
+}
+
+void Workspace::State::build_document_tabs(Item& root) {
+    auto& tabs = region(root, "workspace.documents", Role::TabList, {.x = 7.F, .y = 48.F, .width = width - 14.F, .height = 31.F},
+                        L"Documents", header);
     tabs.clip_children = true;
-    float      x = 4.0F;
-    auto const shown = [this](std::filesystem::path const& path) {
-        return std::ranges::find(closed_scene_tabs, path) == closed_scene_tabs.end();
-    };
-    auto const next = std::ranges::find_if(project_scenes, [&](auto const& path) { return path != active_scene && shown(path); });
-    int const  next_index = next == project_scenes.end() ? -1 : static_cast<int>(next - project_scenes.begin());
-    auto const close_scene = [this, &tabs, next_index](float const left, std::wstring_view const name) {
-        auto& close = button(tabs, "scene.close-active", {.x = left, .y = 4.0F, .width = 22.0F, .height = 23.0F},
-                             L"Close " + std::wstring(name) + L" tab",
-                             [this, next_index] { send({.action = Action::CloseProjectSceneTab, .index = next_index}, true); });
-        style_button(close, Icon::Close, false, true, true);
-        close.on_paint = [](Item const& self, DrawList& out) {
-            if (self.hovered || self.focused) {
-                out.rectangle(self.bounds, ui::rgb(0xe7c6fa), 5.0F, self.focused ? canvas : accent);
-            } else {
-                out.rectangle(self.bounds, accent);
-            }
-            draw_icon(out, self.bounds, Icon::Close, canvas, 12.0F);
-        };
-    };
-    bool active_found = false;
-    for (std::size_t i = 0ULL; i < project_scenes.size(); ++i) {
-        if (!shown(project_scenes[i])) {
-            continue;
-        }
-        auto       name = project_scenes[i].stem().wstring();
-        auto const current_level = project_scenes[i] == active_scene;
-        auto const active = current_level && !active_asset_document;
-        if (current_level ? dirty : std::ranges::contains(dirty_scenes, project_scenes[i])) {
-            name += L" *";
-        }
-        float const text_width = std::clamp(22.F + TextLine(name, 27.0F).width(), 72.F, 152.F);
-        float const tab_width = text_width + (active ? 24.F : 0.F);
-        float const reserved = active || active_found ? 0.F : 154.F;
-        if (x + tab_width > width - 93.0F - reserved) {
-            continue;
-        }
-        auto& tab = button(
-            tabs, "scene.tab." + utf8(project_scenes[i].generic_wstring()), {.x = x, .y = 2.0F, .width = tab_width, .height = 27.0F}, name,
-            [this, i, active] {
-                if (!active) {
-                    send({.action = Action::OpenProjectScene, .index = static_cast<int>(i)});
-                }
-            },
-            true, active, Role::Tab);
-        style_button(tab, Icon::None, active, false, true);
-        if (active) {
-            active_found = true;
-            close_scene(x + text_width, project_scenes[i].stem().wstring());
-        }
-        x += tab_width + 4.0F;
+    constexpr float       margin = 4.F, min_tab = 108.F, max_tab = 176.F, close_width = 24.F;
+    constexpr float       action_width = 32.F;
+    auto const            actions = project_levels.empty() ? action_width : 2.F * action_width;
+    auto const            available = std::max(0.F, width - 14.F - actions - 2.F * margin);
+    constexpr std::size_t one_tab = 1;
+    auto const            fit = std::max(one_tab, static_cast<std::size_t>(available / min_tab));
+    bool const            overflow = document_tabs.size() > fit;
+    auto const            count =
+        overflow ? std::max(one_tab, static_cast<std::size_t>(std::max(0.F, available - action_width) / min_tab)) : document_tabs.size();
+    auto const selected = std::ranges::find(document_tabs, active_view, &DocumentTab::view);
+    auto const first = overflow && selected != document_tabs.end()
+                           ? std::min(static_cast<std::size_t>(selected - document_tabs.begin()), document_tabs.size() - count)
+                           : 0ULL;
+    auto const tab_width = std::clamp((available - (overflow ? action_width : 0.F)) / static_cast<float>(std::max(one_tab, count)),
+                                      close_width + margin, max_tab);
+    float      x = margin;
+    for (std::size_t i = first; i < first + count; ++i) {
+        auto const& tab = document_tabs[i];
+        auto const  active = tab.view == active_view;
+        auto const  title = tab.title + (tab.dirty ? L" *" : L"");
+        style_button(button(
+                         tabs, key("document.tab", tab.view), {.x = x, .y = 2.F, .width = tab_width - close_width - margin, .height = 27.F},
+                         title,
+                         [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Activate, view, document}); },
+                         true, active, Role::Tab),
+                     Icon::None, active, false, true);
+        style_button(button(tabs, key("document.close", tab.view),
+                            {.x = x + tab_width - close_width - margin, .y = 2.F, .width = close_width, .height = 27.F},
+                            L"Close " + tab.title,
+                            [this, view = tab.view, document = tab.document] { send_document({DocumentAction::Close, view, document}); }),
+                     Icon::Close, active, true, true);
+        x += tab_width;
     }
-    if (!active_found && !active_asset_document && x + 148.0F < width - 85.0F && !scene_name.empty()) {
-        auto       name = scene_name + (dirty ? L" *" : L"");
-        bool const closable = !active_scene.empty() || dirty;
-        auto const active_width = closable ? 148.F : 124.F;
-        button(
-            tabs, "scene.current", {.x = x, .y = 2.0F, .width = active_width, .height = 27.0F}, std::move(name), [] {}, true, true,
-            Role::Tab);
-        if (closable) {
-            close_scene(x + active_width - 24.0F, scene_name);
-        }
-        x += active_width + 4.0F;
-    }
-    if (!project_scenes.empty()) {
-        style_button(button(tabs, "scene.browse", {.x = x, .y = 2.0F, .width = 33.0F, .height = 27.0F}, L"Browse project levels",
-                            [this] { send({.action = Action::ProjectScenes, .index = 1}); }),
+    if (overflow) {
+        style_button(button(tabs, "document.choose", {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"Open documents",
+                            [this] {
+                                auto const* anchor = tree.find("document.choose");
+                                if (!anchor) {
+                                    return;
+                                }
+                                std::vector<MenuItem> items;
+                                for (auto const& tab : document_tabs) {
+                                    items.push_back({.id = key("document.choose", tab.view),
+                                                     .label = tab.title + (tab.dirty ? L" *" : L""),
+                                                     .choose = [this, view = tab.view, document = tab.document] {
+                                                         send_document({DocumentAction::Activate, view, document});
+                                                     }});
+                                }
+                                open_menu("menu.documents", anchor->bounds, std::move(items), true);
+                            }),
                      Icon::More, false, true, true);
-        x += 36.0F;
+        x += action_width;
     }
-    style_button(command(tabs, {.x = x, .y = 2.0F, .width = 30.0F, .height = 27.0F}, L"New level", Action::NewScene), Icon::Plus, false,
-                 true, true);
+    if (!project_levels.empty()) {
+        style_button(button(tabs, "document.browse_levels", {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F},
+                            L"Browse project levels", [this] { send({.action = Action::ProjectLevels, .index = 1}); }),
+                     Icon::List, false, true, true);
+        x += action_width;
+    }
+    style_button(command(tabs, {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F}, L"New Level", Action::NewLevel),
+                 Icon::Plus, false, true, true);
 }
 
 void Workspace::State::build_viewport(Item& root) {
@@ -1268,28 +1320,33 @@ void Workspace::State::arrange_workspace() {
             build_header(root);
         }
         build_settings(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F});
-    } else if (asset_tool) {
-        build_asset_document(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F}, asset_tool, true);
+    } else if (detached_document) {
+        if (auto const* tab = active_tab()) {
+            build_asset_document(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F}, *tab);
+        }
     } else {
         build_header(root);
-        if (!asset_documents.empty()) {
-            auto const bounds = box(regions_.viewport_frame);
-            build_asset_document_tabs(root, {bounds.x, bounds.y, bounds.width, 32.F});
-            regions_.viewport_frame.top += 35;
-            regions_.viewport.top += 35;
-        }
-        if (active_asset_document) {
-            build_asset_document(root, box(regions_.viewport_frame), active_asset_document, false);
-        } else {
+        auto const* tab = active_tab();
+        if (tab && tab->document.kind == scene::DocumentKind::Level) {
             build_viewport(root);
-        }
-        if (auto const b = box(regions_.outliner); b.width > 0.0F) {
-            build_outliner(root, b);
-        }
-        if (auto const b = box(regions_.details); b.width > 0.0F && (page == Panel::Inspector || active_asset_document)) {
-            build_details(root, b);
-        } else if (b.width > 0.0F) {
-            build_asset_inspector(root, b);
+            if (auto const b = box(regions_.outliner); b.width > 0.F) {
+                build_outliner(root, b);
+            }
+            if (auto const b = box(regions_.details); b.width > 0.F) {
+                if (page == Panel::Inspector) {
+                    build_details(root, b);
+                } else {
+                    build_asset_inspector(root, b);
+                }
+            }
+        } else if (tab) {
+            build_asset_document(root, box(regions_.viewport_frame), *tab);
+        } else if (auto const area = box(regions_.viewport_frame); area.width > 20.F) {
+            label(root, "workspace.no_document", {.x = area.x + 12.F, .y = area.y + 12.F, .width = area.width - 24.F, .height = 30.F},
+                  document_tabs.empty() ? L"Open a Level or asset from Content." : L"Choose a document tab.", muted);
+            if (auto const b = box(regions_.details); b.width > 0.F && page == Panel::AssetInspector) {
+                build_asset_inspector(root, b);
+            }
         }
         if (auto const b = box(regions_.assets); b.width > 0.0F) {
             build_content(root, b);
@@ -1334,7 +1391,7 @@ void Workspace::resize(float const w, float const h) {
 
 Rect Workspace::viewport_rect() {
     state_->arrange_workspace();
-    return state_->settings || state_->active_asset_document || state_->asset_tool ? Rect{} : State::box(state_->regions_.viewport);
+    return !state_->settings && state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport) : Rect{};
 }
 
 bool Workspace::viewport_interactive(Point point) {
@@ -1522,20 +1579,39 @@ void Workspace::poll() {
     }
 }
 
-std::vector<Event> Workspace::take_events() {
-    poll();
-    return std::exchange(state_->events, {});
+void Workspace::set_command_sink(WorkspaceCommandSink sink) { state_->command_sink = std::move(sink); }
+
+void Workspace::command(Event event) {
+    if (!state_->modal) {
+        state_->send(std::move(event));
+    }
 }
 
-void Workspace::set_scene_session(std::uint64_t const session) {
-    if (state_->session == session) {
+void Workspace::commit_pending_input() { state_->flush_edit(); }
+
+void Workspace::close_active_document() {
+    auto& s = *state_;
+    if (auto const* tab = s.active_tab(); tab && !s.modal) {
+        s.send_document({.action = DocumentAction::Close, .view = tab->view, .document = tab->document});
+    }
+}
+
+void Workspace::set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached) {
+    auto& s = *state_;
+    if (s.document_tabs == tabs && s.active_view == active && s.detached_document == detached) {
         return;
     }
-    state_->commit_edit(true);
-    state_->tree.cancel();
-    state_->tree.focus({});
-    state_->session = session;
-    state_->close_menu();
+    if (s.active_view != active) {
+        s.commit_edit(false);
+        s.tree.cancel();
+        s.tree.focus({});
+        s.close_menu();
+    }
+    s.document_tabs = std::move(tabs);
+    s.active_view = active;
+    s.detached_document = detached;
+    s.update_title();
+    s.request();
 }
 
 void Workspace::set_view(std::wstring scene_name, std::wstring project_name, bool const dirty, TransformTool tool, bool const can_undo,
@@ -1665,7 +1741,7 @@ void Workspace::show_panel(Panel page) {
     auto  next = s.layout;
     show_dock(next, DockPanel::Details);
     s.focus_viewport = false;
-    s.details_y = 0.0F;
+    s.level_view().details_y = 0.0F;
     s.apply_layout(next);
     s.page = page;
 }
@@ -1746,10 +1822,12 @@ void Workspace::show_open_menu() {
                                .choose = [&s, action] { s.send({.action = action}); },
                                .enabled = enabled};
     };
+    auto const level_active = static_cast<bool>(s.active_document(scene::DocumentKind::Level));
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
-                {entry(Action::OpenFile), entry(Action::NewScene), entry(Action::Save), entry(Action::SaveAs), entry(Action::SaveProject),
-                 entry(Action::Undo, {}, s.can_undo), entry(Action::Redo, {}, s.can_redo), entry(Action::AddMenu, L"Add entity\u2026"),
-                 entry(Action::ProjectScenes, L"Project levels\u2026"), entry(Action::ProjectSettings, {}, s.project_open)});
+                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save, {}, s.active_view != 0),
+                 entry(Action::SaveAs, {}, level_active), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo),
+                 entry(Action::Redo, {}, s.can_redo), entry(Action::AddMenu, L"Add entity\u2026", level_active),
+                 entry(Action::ProjectLevels, L"Project levels\u2026"), entry(Action::ProjectSettings, {}, s.project_open)});
 }
 
 void Workspace::show_add_menu() {
@@ -1796,52 +1874,33 @@ void Workspace::show_view_picker() {
     s.tree.focus("menu.search");
 }
 
-void Workspace::set_project_scene_tabs(ProjectLevels const& project, std::filesystem::path const& path) {
-    auto& s = *state_;
-    if (s.project_scenes == project.scenes && s.active_scene == path && s.dirty_scenes == project.dirty_scenes) {
-        return;
-    }
-    s.project_scenes = project.scenes;
-    s.dirty_scenes = project.dirty_scenes;
-    s.active_scene = path;
-    std::erase_if(s.closed_scene_tabs,
-                  [&](auto const& closed) { return closed == path || std::ranges::find(project.scenes, closed) == project.scenes.end(); });
-    s.request();
-}
-
-void Workspace::hide_project_scene_tab(std::filesystem::path const& scene) {
-    auto& s = *state_;
-    if (std::ranges::find(s.project_scenes, scene) != s.project_scenes.end()) {
-        s.closed_scene_tabs.push_back(scene);
-        s.request();
-    }
-}
-
-void Workspace::show_project_scenes(ProjectLevels const& project, std::filesystem::path const& active, bool const from_tabs) {
+void Workspace::show_project_levels(bool const from_tabs) {
     auto&                        s = *state_;
     std::vector<State::MenuItem> items;
-    for (std::size_t i = 0ULL; i < project.scenes.size(); ++i) {
-        auto const& path = project.scenes[i];
-        auto        title = path.filename().wstring();
-        if (std::ranges::contains(project.dirty_scenes, path)) {
+    for (auto const& entry : s.project_levels) {
+        auto const id = entry.metadata.id;
+        auto const document = scene::DocumentKey{.kind = scene::DocumentKind::Level, .id = id};
+        auto const tab = std::ranges::find(s.document_tabs, document, &DocumentTab::document);
+        auto       title = wide(entry.metadata.name);
+        if (tab != s.document_tabs.end() && tab->dirty) {
             title += L" *";
         }
-        if (path == project.startup_scene) {
+        if (id == s.startup_level) {
             title += L" (startup)";
         }
-        if (path == active) {
+        if (tab != s.document_tabs.end() && tab->view == s.active_view) {
             title += L" \u2713";
         }
-        items.push_back({.id = State::key("menu.scene", i), .label = std::move(title), .choose = [&s, i] {
-                             s.send({.action = Action::OpenProjectScene, .index = static_cast<int>(i)});
+        items.push_back({.id = "menu.level." + assets::asset_id_string(id), .label = std::move(title), .choose = [&s, id] {
+                             s.open_document(scene::DocumentKind::Level, id);
                          }});
     }
     if (items.empty()) {
-        items.push_back({.id = "menu.scenes.empty", .label = L"No levels in this project", .choose = {}, .enabled = false});
+        items.push_back({.id = "menu.levels.empty", .label = L"No Levels in this project", .choose = {}, .enabled = false});
     }
-    auto const* browse = from_tabs ? s.tree.find("scene.browse") : nullptr;
-    s.open_menu("menu.scenes", browse ? browse->bounds : State::Box{.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
-                std::move(items));
+    auto const* browse = from_tabs ? s.tree.find("document.browse_levels") : nullptr;
+    s.open_menu("menu.levels", browse ? browse->bounds : State::Box{.x = 171.F, .y = 8.F, .width = 72.F, .height = 28.F}, std::move(items),
+                true);
 }
 
 void Workspace::show_parent_menu(scene::LevelDocument const& document, int const selection) {

@@ -8,10 +8,10 @@ using enum Action;
 
 constexpr std::array commands{
     EditorCommand{.action = OpenFile, .label = L"Open..."},
-    EditorCommand{.action = NewScene, .label = L"New level"},
-    EditorCommand{.action = Save, .label = L"Save level"},
-    EditorCommand{.action = SaveAs, .label = L"Save level as..."},
-    EditorCommand{.action = SaveProject, .label = L"Save project..."},
+    EditorCommand{.action = NewLevel, .label = L"New Level"},
+    EditorCommand{.action = Save, .label = L"Save Document"},
+    EditorCommand{.action = SaveAs, .label = L"Save Level As..."},
+    EditorCommand{.action = SaveProject, .label = L"Save All"},
     EditorCommand{.action = Undo, .label = L"Undo"},
     EditorCommand{.action = Redo, .label = L"Redo"},
     EditorCommand{.action = Settings, .label = L"Settings"},

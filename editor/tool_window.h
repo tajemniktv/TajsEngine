@@ -11,16 +11,18 @@ class Device;
 
 namespace tajs::editor {
 
+enum class ToolRole { Document, Settings };
+
 // The editor owns authoring and the graphics device. This window owns only its view and presentation resources.
 struct ToolWindow {
-    ToolWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id);
+    ToolWindow(HWND owner, graphics::Device& device, ToolRole role);
 
-    assets::AssetId                      asset;
+    ToolRole                             role;
+    HostId                               host = main_document_host;
     platform::Window                     window;
     Workspace                            workspace;
     platform::UiAutomation               automation;
     std::unique_ptr<graphics::SwapChain> surface;
-    std::vector<Event>                   shortcut_events;
     std::uint64_t                        submission = 0;
     bool                                 ready = false;
     bool                                 dirty = true;

@@ -4,12 +4,12 @@
 
 namespace tajs::editor {
 
-ToolWindow::ToolWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id)
-    : asset(asset_id), window(nullptr, owner), workspace(window), automation(window.handle()),
+ToolWindow::ToolWindow(HWND owner, graphics::Device& device, ToolRole tool_role)
+    : role(tool_role), window(nullptr, owner), workspace(window), automation(window.handle()),
       surface(device.create_presentation_surface(window.handle())) {
     constexpr auto modifier = static_cast<BYTE>(FVIRTKEY | FCONTROL);
-    std::array     shortcuts{ACCEL{modifier, 'S', static_cast<WORD>(Action::SaveProject)},
-                             ACCEL{modifier, 'Z', static_cast<WORD>(Action::Undo)}, ACCEL{modifier, 'Y', static_cast<WORD>(Action::Redo)}};
+    std::array     shortcuts{ACCEL{modifier, 'S', static_cast<WORD>(Action::Save)}, ACCEL{modifier, 'Z', static_cast<WORD>(Action::Undo)},
+                             ACCEL{modifier, 'Y', static_cast<WORD>(Action::Redo)}};
     window.set_shortcuts(shortcuts);
     window.set_handler([this](UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
         if (message == WM_GETOBJECT) {
@@ -20,8 +20,12 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, assets::AssetId ass
             return 0;
         }
         if (message == WM_CLOSE) {
-            workspace.cancel_input();
-            closing = true;
+            if (role == ToolRole::Document) {
+                workspace.close_active_document();
+            } else {
+                workspace.cancel_input();
+                closing = true;
+            }
             return 0;
         }
         if (message == WM_COMMAND && HIWORD(wparam) == 1) {
@@ -32,7 +36,7 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, assets::AssetId ass
                                  .key = static_cast<std::uint32_t>(action == Action::Undo ? L'Z' : L'Y'),
                                  .control = true});
             } else {
-                shortcut_events.push_back({.action = action});
+                workspace.command({.action = action});
             }
             return 0;
         }
@@ -45,9 +49,6 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, assets::AssetId ass
             return handled;
         },
         {}, [this] { return workspace.text_caret(); });
-    if (asset) {
-        workspace.show_asset_tool(asset);
-    }
 }
 
 } // namespace tajs::editor

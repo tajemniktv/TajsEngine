@@ -11,12 +11,12 @@
 #include <utility>
 
 namespace tajs::scene {
-namespace {
-bool same_asset(assets::AssetRecord const& left, assets::AssetRecord const& right) {
+bool same_authored_asset(assets::AssetRecord const& left, assets::AssetRecord const& right) {
     return left.name == right.name && left.folder == right.folder && left.source == right.source && left.source_key == right.source_key &&
            left.import_provenance == right.import_provenance && left.shares_payload(right);
 }
 
+namespace {
 bool same_path(std::filesystem::path const& left, std::filesystem::path const& right) { return _wcsicmp(left.c_str(), right.c_str()) == 0; }
 
 std::string path_text(std::filesystem::path const& path) {
@@ -186,11 +186,13 @@ void delete_project_level(NativeProject& project, NativeLevelSnapshot const& sou
 }
 
 PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
-                                     NativeLevelSnapshot const* opened) {
+                                     NativeLevelSnapshot const* opened, assets::AssetId const new_id) {
     auto const  path = project.checked_level_path(destination);
     auto const* expected = opened && same_path(opened->path, path) ? opened : nullptr;
     auto const  stem = path.stem().u8string();
-    NativeLevel level{.id = expected != nullptr ? expected->level.id : assets::new_asset_id(),
+    NativeLevel level{.id = expected != nullptr ? expected->level.id
+                            : new_id            ? new_id
+                                                : assets::new_asset_id(),
                       .name = expected != nullptr ? expected->level.name : std::string(stem.begin(), stem.end()),
                       .revision = expected != nullptr ? next_revision(expected->level.revision) : 1U,
                       .document = std::move(document)};
@@ -221,7 +223,7 @@ void write_project_changes(NativeProject& project, assets::AssetDatabase const& 
     if (&before != &draft) {
         for (auto const& asset : draft.records()) {
             auto const* saved = before.find(asset.id);
-            if (saved != nullptr && same_asset(asset, *saved)) {
+            if (saved != nullptr && same_authored_asset(asset, *saved)) {
                 continue;
             }
 

@@ -1,6 +1,6 @@
 # Asset and level authoring
 
-Select an asset in the Content Browser for quick access in Details. Double-click or press Enter to open its editor in an asset document tab. A tab can detach into a separate window and dock back into the workspace. Both hosts share project edits, save, and undo. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place an editable copy of a Composition to add its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
+Select an asset in the Content Browser for quick access in Details. Double-click or press Enter to open its editor in the document tab strip. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place an editable copy of a Composition to add its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
 
 Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` among the project's content roots preserves references. Native Levels open and render after an import source is removed.
 
@@ -40,13 +40,13 @@ Entities can carry static mesh, light, camera, environment, collider, and script
 
 The `.tproject` descriptor identifies the project and its startup Level by ID. By default, `Content/` holds `.tasset` documents and newly created Levels go in `Content/Levels/`. The descriptor can specify multiple project-relative `content_roots` and a `levels_root` for newly saved Levels. Levels can be moved or renamed anywhere within these roots without changing their IDs. A duplicate gets a new Level ID and retains the original asset references. Deleting the startup Level requires a saved replacement. These documents are versioned UTF-8 JSON. Large mesh and image payloads live in the project-owned `Bulk/` directory, addressed by content hash. Keep the descriptor, configured content and Level directories, and `Bulk/` together when copying a project. `Sources/` is a conventional location for optional original imports. Asset and Level metadata can be indexed with the bulk directory offline. The editor loads payloads for placed content, asset inspection, and visible thumbnails as needed. The file-based authoring tools and capture load the payload closure they need.
 
-Asset, entity, and project settings edits share undo and redo across Level switches in the open project. **Save project** writes all dirty Level drafts, assets, and project settings in one transaction. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** opens a results pane with dependent assets and the owning Level, entity, and field for Level references. Select a row to inspect the asset or open the Level and select the entity. Open drafts take precedence over their saved Levels. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
+Asset, entity, and project settings edits share project undo and redo. **Save Document** writes the focused document and the dependencies it needs for a valid saved state. **Save All** writes all dirty Level drafts, assets, and project settings in one transaction. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** opens a results pane with dependent assets and the owning Level, entity, and field for Level references. Select a row to inspect the asset or open the Level and select the entity. Open drafts take precedence over their saved Levels. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
 
 The **Derived Data Cache** section in **Settings → Editor** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
 
 ## Command line
 
-The CLI and the editor share the asset registry, property validation, and save operations. `--list-properties` lists entity and material properties with their units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data.
+The CLI and the editor share the project authoring session, asset registry, property validation, and save operations. `--list-properties` lists entity and material properties with their units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data.
 
 ```powershell
 TajsEngine --project Study/Study.tproject --init-project Study
@@ -65,7 +65,7 @@ For a native project from the earlier layout, move `Levels/` into `Content/` and
 
 ## Render settings
 
-Open **Settings → Project** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save project** to persist it. Project settings and pending Level or asset edits can be saved together.
+Open **Settings → Project** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save All** to persist it with pending Level and asset edits.
 
 Levels use the active quality profile, followed by project defaults and engine defaults. Project Settings shows the effective source for each value. **Override** pins the value in the layer you are editing. **Reset** removes it from that layer so it follows inheritance again. Camera optics, Environment properties, and light settings belong to their authored components. The Lab uses its project defaults and passes workload-specific sampling options to captures.
 

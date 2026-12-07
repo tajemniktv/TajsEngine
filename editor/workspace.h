@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/document_views.h"
 #include "editor/editor_commands.h"
 #include "editor/render_preferences.h"
 #include "engine/assets/asset_database.h"
@@ -12,6 +13,7 @@
 #include <memory>
 #include <functional>
 #include <span>
+#include <variant>
 
 namespace tajs::platform {
 class Window;
@@ -25,13 +27,6 @@ enum class AssetPreviewState { Loading, Ready, Unavailable };
 struct AssetPreviewStatus {
     AssetPreviewState state;
     std::string       diagnostic;
-};
-
-struct ProjectLevels {
-    std::string                        name;
-    std::filesystem::path              startup_scene;
-    std::vector<std::filesystem::path> scenes;
-    std::vector<std::filesystem::path> dirty_scenes;
 };
 
 enum class Field : unsigned {
@@ -60,8 +55,8 @@ struct Event {
     int             index = 0;
     std::wstring    value{};
     scene::EntityId entity = 0;
-    std::uint64_t   scene_session = 0;
     scene::EntityId target_entity = 0;
+    ViewId          view = 0;
 };
 
 enum class AssetAction {
@@ -72,7 +67,6 @@ enum class AssetAction {
     Move,
     Delete,
     Reimport,
-    Save,
     Place,
     AssignMaterial,
     SetMaterialParent,
@@ -82,7 +76,6 @@ enum class AssetAction {
     SetTextureColorSpace,
     SetTextureCompression,
     SetTextureMipmaps,
-    OpenLevel,
     SetEnvironment,
     AddComponent,
     CreateEntity,
@@ -98,9 +91,6 @@ enum class AssetAction {
     SetMeshCollision,
     FindReferences,
     NavigateReference,
-    OpenAssetDocument,
-    DetachAssetDocument,
-    DockAssetDocument,
     Relink,
     SetMeshBuildSetting,
     BrowseRefresh,
@@ -123,23 +113,28 @@ struct AssetEvent {
     std::optional<std::wstring>                value{};
     unsigned                                   slot = 0;
     scene::EntityId                            entity = 0;
-    std::uint64_t                              scene_session = 0;
     std::optional<assets::AssetTextureBinding> texture_binding{};
     bool                                       managed_source = false;
     std::filesystem::path                      path{}, destination{};
     std::optional<ui::Point>                   viewport_drop{};
     std::optional<scene::ProjectReference>     project_reference{};
+    ViewId                                     view = 0;
 };
+
+enum class DocumentAction { Open, Activate, Close, Save, Detach, Dock };
+
+struct DocumentCommand {
+    DocumentAction     action;
+    ViewId             view = 0;
+    scene::DocumentKey document{};
+};
+
+using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand>;
+using WorkspaceCommandSink = std::function<void(WorkspaceCommand)>;
 
 struct ContentAssetPath {
     assets::AssetId       id;
     std::filesystem::path path;
-};
-
-struct AssetDocumentViewState {
-    float               y = 0.F;
-    std::array<bool, 3> sections{true, false, true};
-    scene::EntityId     composition_entity = 0;
 };
 
 class Workspace {
@@ -154,9 +149,11 @@ public:
     Workspace(Workspace const&) = delete;
     Workspace& operator=(Workspace const&) = delete;
 
-    std::vector<Event> take_events();
-    std::vector<AssetEvent> take_asset_events();
-    void set_scene_session(std::uint64_t session);
+    void set_command_sink(WorkspaceCommandSink sink);
+    void command(Event event);
+    void commit_pending_input();
+    void close_active_document();
+    void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
     void set_inspector(scene::LevelDocument const& document, int selection);
     void update_drag(scene::SceneObject const& object, bool dirty);
@@ -171,9 +168,7 @@ public:
     enum class Panel { Inspector, AssetInspector };
 
     void show_panel(Panel page);
-    void show_project_scenes(ProjectLevels const& project, std::filesystem::path const& active_scene, bool from_tabs);
-    void set_project_scene_tabs(ProjectLevels const& project, std::filesystem::path const& path);
-    void hide_project_scene_tab(std::filesystem::path const& scene);
+    void show_project_levels(bool from_tabs);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();
     void toggle_output_log();
@@ -190,13 +185,6 @@ public:
     [[nodiscard]] assets::AssetId reference_target() const;
     void set_project_references(assets::AssetId target, std::optional<std::vector<scene::ProjectReference>> references, bool show);
     void show_reference_entity();
-    void open_asset_document(assets::AssetId asset);
-    void close_asset_document(assets::AssetId asset);
-    void show_level_document();
-    void show_asset_tool(assets::AssetId asset);
-    [[nodiscard]] AssetDocumentViewState asset_document_view(assets::AssetId asset) const;
-    void restore_asset_document_view(assets::AssetId asset, AssetDocumentViewState view);
-    [[nodiscard]] bool editing_asset_document() const;
     void set_native_assets(assets::AssetDatabase const& database, assets::AssetId selected = {}, bool reset_selection = false);
     [[nodiscard]] ui::TextureId native_asset_thumbnail(assets::AssetId id) const;
     [[nodiscard]] assets::AssetId native_asset_for_thumbnail(ui::TextureId token) const;

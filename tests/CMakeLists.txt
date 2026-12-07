@@ -182,6 +182,11 @@ add_test(NAME assets.native_database COMMAND tajs_native_asset_database_test "${
 add_executable(tajs_native_scene_test native_scene.cpp)
 target_link_libraries(tajs_native_scene_test PRIVATE Tajs::Engine)
 add_test(NAME scene.native_components COMMAND tajs_native_scene_test)
+add_executable(tajs_authoring_session_test project_authoring_session.cpp)
+target_link_libraries(tajs_authoring_session_test PRIVATE Tajs::Engine)
+add_test(NAME scene.project_authoring_session
+    COMMAND tajs_authoring_session_test "${CMAKE_CURRENT_BINARY_DIR}/authoring-session"
+)
 add_test(NAME assets.native_storage
     COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
             "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-storage"

@@ -108,13 +108,13 @@ void Workspace::State::refresh_outliner() {
     visible_objects.clear();
     for (std::size_t i = 0ULL; i < outliner.size(); ++i) {
         auto const& row = outliner[i];
-        if (outliner_filter == OutlinerFilter::Visible && row.hidden) {
+        if (level_view().outliner_filter == OutlinerFilter::Visible && row.hidden) {
             continue;
         }
-        if (outliner_filter == OutlinerFilter::Hidden && !row.hidden) {
+        if (level_view().outliner_filter == OutlinerFilter::Hidden && !row.hidden) {
             continue;
         }
-        if (matches(row.name, outliner_search)) {
+        if (matches(row.name, level_view().outliner_search)) {
             visible_objects.push_back(i);
         }
     }
@@ -178,11 +178,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     search_icon.on_paint = [](Item const& self, DrawList& out) { draw_icon(out, self.bounds, Icon::Search, muted, 14.0F); };
     dock.add(std::move(search_icon));
     edit_field(
-        dock, "outliner.search", {.x = 29.0F, .y = 39.0F, .width = b.width - 66.0F, .height = 26.0F}, L"Find objects", outliner_search,
+        dock, "outliner.search", {.x = 29.0F, .y = 39.0F, .width = b.width - 66.0F, .height = 26.0F}, L"Find objects",
+        level_view().outliner_search,
         [this](std::wstring value) {
-            outliner_search = std::move(value);
-            outliner_y = 0.0F;
-            expand_objects = true;
+            level_view().outliner_search = std::move(value);
+            level_view().outliner_y = 0.0F;
+            level_view().expand_objects = true;
             refresh_outliner();
         },
         true, true);
@@ -193,26 +194,26 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                               for (unsigned i = 0U; i < names.size(); ++i) {
                                   auto const choice = static_cast<OutlinerFilter>(i);
                                   items.push_back({.id = key("outliner.filter", i), .label = names[i], .choose = [this, choice] {
-                                                       outliner_filter = choice;
-                                                       outliner_y = 0.0F;
-                                                       expand_objects = true;
+                                                       level_view().outliner_filter = choice;
+                                                       level_view().outliner_y = 0.0F;
+                                                       level_view().expand_objects = true;
                                                        refresh_outliner();
                                                    }});
                               }
                               open_menu("menu.outliner.filter", {.x = b.right() - 35.0F, .y = b.y + 39.0F, .width = 26.0F, .height = 26.0F},
                                         std::move(items));
                           });
-    style_button(filter, Icon::Filter, outliner_filter != OutlinerFilter::All, true);
+    style_button(filter, Icon::Filter, level_view().outliner_filter != OutlinerFilter::All, true);
     tooltips[filter.id] = filter.label;
 
     auto& scene_root = button(
         dock, "outliner.root", {.x = 8.0F, .y = 72.0F, .width = b.width - 16.0F, .height = 27.0F}, L"Level",
         [this] {
-            expand_objects = !expand_objects;
-            outliner_y = 0.0F;
+            level_view().expand_objects = !level_view().expand_objects;
+            level_view().outliner_y = 0.0F;
             request();
         },
-        true, false, Role::Toggle, expand_objects ? L"Expanded" : L"Collapsed");
+        true, false, Role::Toggle, level_view().expand_objects ? L"Expanded" : L"Collapsed");
     scene_root.actions.push_back(ui::Action::Expand);
     scene_root.actions.push_back(ui::Action::Collapse);
     auto const activate_root = scene_root.on_action;
@@ -220,12 +221,12 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         if (action != ui::Action::Expand && action != ui::Action::Collapse) {
             return activate_root(self, action, value);
         }
-        expand_objects = action == ui::Action::Expand;
-        outliner_y = 0.0F;
+        level_view().expand_objects = action == ui::Action::Expand;
+        level_view().outliner_y = 0.0F;
         request();
         return true;
     };
-    scene_root.on_paint = [open = expand_objects](Item const& self, DrawList& out) {
+    scene_root.on_paint = [open = level_view().expand_objects](Item const& self, DrawList& out) {
         auto const b = self.bounds;
         if (self.hovered || self.focused) {
             surface(out, b, field, self.focused);
@@ -239,22 +240,22 @@ void Workspace::State::build_outliner(Item& root, Box b) {
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
     constexpr float row_height = 28.0F;
     Box const       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
-    auto const      count_rows = expand_objects ? shown : 0ULL;
+    auto const      count_rows = level_view().expand_objects ? shown : 0ULL;
     float const     content = static_cast<float>(count_rows) * row_height;
-    auto&           list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", outliner_y, content);
+    auto&           list = scroll(dock, "outliner.entities", view, L"Entity hierarchy", level_view().outliner_y, content);
     list.role = Role::Tree;
-    if (expand_objects && shown == 0ULL) {
+    if (level_view().expand_objects && shown == 0ULL) {
         label(list, "outliner.empty", {.x = 18.0F, .y = 0.0F, .width = view.width - 26.0F, .height = row_height}, L"No matching objects",
               muted);
     }
-    auto const range = visible_items(count_rows, row_height, outliner_y, view.height);
+    auto const range = visible_items(count_rows, row_height, level_view().outliner_y, view.height);
     for (std::size_t i = range.begin; i < range.end; ++i) {
         auto const& row = outliner[visible_objects[i]];
-        float const y = static_cast<float>(i) * row_height - outliner_y;
+        float const y = static_cast<float>(i) * row_height - level_view().outliner_y;
         auto const  indent = static_cast<float>(std::min(row.depth, 9U)) * 12.0F;
         auto const  inset = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view.width - 115.0F));
         auto const  select = [this, index = row.object, id = row.entity](Action action) {
-            send({.action = action, .index = index, .entity = id}, true);
+            send({.action = action, .index = index, .entity = id});
         };
         auto& widget = button(
             list, key("outliner.entity", row.entity), {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F},
@@ -329,9 +330,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             },
             [this, target_at, entity = row.entity](Point position) {
                 if (auto const target = target_at(position)) {
-                    send({.action = Action::SetParent, .entity = entity, .target_entity = target}, true);
+                    send({.action = Action::SetParent, .entity = entity, .target_entity = target});
                 } else if (auto const* root = tree.find("outliner.root"); root && root->bounds.contains(position)) {
-                    send({.action = Action::SetParent, .entity = entity}, true);
+                    send({.action = Action::SetParent, .entity = entity});
                 }
             });
         auto& visibility = button(
@@ -341,7 +342,8 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         style_button(visibility, row.hidden ? Icon::EyeOff : Icon::Eye, false, true, true);
         tooltips[visibility.id] = visibility.label;
     }
-    scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, outliner_y, content);
+    scrollbar(dock, "outliner.scroll", {.x = b.width - 11.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().outliner_y,
+              content);
     command(dock, {.x = 9.0F, .y = b.height - 34.0F, .width = 68.0F, .height = 25.0F}, L"Add", Action::AddMenu);
     command(dock, {.x = 83.0F, .y = b.height - 34.0F, .width = 61.0F, .height = 25.0F}, L"Parent", Action::ChooseParent, selection >= 0);
     command(dock, {.x = b.width - 60.0F, .y = b.height - 34.0F, .width = 51.0F, .height = 25.0F}, L"Delete", Action::DeleteObject,
@@ -353,11 +355,16 @@ void Workspace::set_inspector(scene::LevelDocument const& document, int const se
     bool const  valid = selection >= 0 && static_cast<std::size_t>(selection) < document.objects.size();
     auto const* object = valid ? &document.objects[static_cast<std::size_t>(selection)] : nullptr;
     auto const  selected = valid ? selection : no_selection;
+    auto const  entity = object ? object->id : scene::EntityId{};
+    auto&       view = s.level_view();
+    if (view.inspected_entity != entity) {
+        view.inspected_entity = entity;
+        view.details_y = 0.0F;
+    }
     if (s.selection != selected || (object && (!s.object || object->id != s.object->id))) {
         s.commit_edit(true);
         s.tree.focus({});
         s.tree.cancel();
-        s.details_y = 0.0F;
         if (s.page == Panel::AssetInspector) {
             s.page = Panel::Inspector;
         }
@@ -456,18 +463,18 @@ void Workspace::State::build_details(Item& root, Box b) {
                               parts.environment.has_value(),
                               parts.collider.has_value(),
                               parts.script.has_value()};
-    auto const       section_height = [&](unsigned section) { return disclosure + (sections[section] ? body[section] : 0.0F); };
-    constexpr float  add_component_height = 32.0F;
-    float            extent = identity + add_component_height;
+    auto const      section_height = [&](unsigned section) { return disclosure + (level_view().sections[section] ? body[section] : 0.0F); };
+    constexpr float add_component_height = 32.0F;
+    float           extent = identity + add_component_height;
     for (unsigned i = 0U; i < attached.size(); ++i) {
         if (attached[i]) {
             extent += section_height(i);
         }
     }
     Box const   view{.x = 10.0F, .y = 42.0F, .width = b.width - 22.0F, .height = std::max(0.0F, b.height - 48.0F)};
-    auto&       list = scroll(dock, "details.properties", view, L"Properties", details_y, extent);
+    auto&       list = scroll(dock, "details.properties", view, L"Properties", level_view().details_y, extent);
     float const w = view.width - 8.0F;
-    float       y = -details_y;
+    float       y = -level_view().details_y;
     auto const  property_field = [&](Field id, Box bounds, std::wstring title = {}) {
         auto const index = static_cast<unsigned>(id);
         if (title.empty()) {
@@ -490,11 +497,11 @@ void Workspace::State::build_details(Item& root, Box b) {
             list, key("details.disclosure", index),
             {.x = 2.0F, .y = y + 2.0F, .width = w - (component.empty() ? 4.0F : 32.0F), .height = 25.0F}, title,
             [this, index] {
-                sections[index] = !sections[index];
+                level_view().sections[index] = !level_view().sections[index];
                 request();
             },
-            true, false, Role::Toggle, sections[index] ? L"Expanded" : L"Collapsed");
-        widget.on_paint = [open = sections[index]](Item const& self, DrawList& out) {
+            true, false, Role::Toggle, level_view().sections[index] ? L"Expanded" : L"Collapsed");
+        widget.on_paint = [open = level_view().sections[index]](Item const& self, DrawList& out) {
             auto const b = self.bounds;
             surface(out, b, self.hovered || self.focused ? selected : field, self.focused);
             draw_icon(out, {.x = b.x + 2.0F, .y = b.y, .width = 22.0F, .height = b.height}, open ? Icon::ChevronDown : Icon::ChevronRight,
@@ -506,7 +513,7 @@ void Workspace::State::build_details(Item& root, Box b) {
         auto const normal = widget.on_action;
         widget.on_action = [this, index, normal](Item& self, ui::Action action, std::wstring_view const value) {
             if (action == ui::Action::Expand || action == ui::Action::Collapse) {
-                sections[index] = action == ui::Action::Expand;
+                level_view().sections[index] = action == ui::Action::Expand;
                 request();
                 return true;
             }
@@ -521,7 +528,7 @@ void Workspace::State::build_details(Item& root, Box b) {
             style_button(remove, Icon::Close, false, true, true);
         }
         y += disclosure;
-        return sections[index];
+        return level_view().sections[index];
     };
     auto const three_fields = [&](std::array<Field, 3> ids, std::wstring_view const prefix, bool const third = true) {
         auto const           third_width = (w - 12.0F) / 3.0F;
@@ -665,8 +672,8 @@ void Workspace::State::build_details(Item& root, Box b) {
         y += row;
     }
     build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
-    scrollbar(dock, "details.scroll", {.x = b.width - 12.0F, .y = view.y, .width = 10.0F, .height = view.height}, details_y,
-              std::max(extent, y + details_y));
+    scrollbar(dock, "details.scroll", {.x = b.width - 12.0F, .y = view.y, .width = 10.0F, .height = view.height}, level_view().details_y,
+              std::max(extent, y + level_view().details_y));
 }
 
 void Workspace::set_assets_busy(bool const busy) {

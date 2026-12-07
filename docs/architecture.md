@@ -4,21 +4,23 @@
 | --- | --- |
 | `engine/core/` | Engine-wide C++ utilities and types |
 | `engine/assets/` | Typed asset registry, native storage, importers, authored materials, and derived-data caching |
-| `engine/scene/` | Scene documents, stable entity IDs, and serialization |
+| `engine/scene/` | Level documents, stable entity IDs, native project persistence, and headless project authoring |
 | `engine/platform/` | Windowing, input, and native OS interfaces |
 | `engine/graphics/` | GPU resources, submission, and presentation |
 | `engine/renderer/` | Scene rendering, frame passes, and rendering techniques |
 | `engine/ui/` | Retained widgets, layout, input, semantics, and D3D12 composition |
-| `editor/` | The editing session, scene tools, and integrated native workspace |
+| `editor/` | Document views, window hosting, editor tools, and the integrated native workspace |
 | `tools/capture/` | Offscreen capture host and versioned capture reports |
 | `tests/` | Tests and their fixtures |
 | `docs/` | Architecture and other project documentation |
 
 TajsEngine targets Windows x64. The native editor and the offscreen capture mode use the same engine library (`Tajs::Engine`). CMake checks that engine sources have no editor includes. Ninja reads Slang depfiles so changes to an imported module rebuild its dependent shader entries and descriptor variants.
 
-The level document is the authoritative representation of authored entities, components, and world settings. Independently stored assets own reusable meshes, materials, textures, and composition graphs. Level components reference them by persistent ID. The project registry indexes metadata and dependencies, and required payloads resolve independently of source files. The editor owns selection by entity ID, undo history, interactive camera controls, and local editor preferences. The renderer publishes GPU data from evaluated scene inputs. Each host chooses window presentation or an offscreen render for capture.
+The Level document is the authoritative representation of authored entities, components, and world settings. Independently stored assets own reusable meshes, materials, textures, and composition graphs. Level components reference them by persistent ID. The project registry indexes metadata and dependencies, and required payloads resolve independently of source files.
 
-The editor and file-based CLI share scene authoring and validation by entity ID. The editor applies the resulting document through its publication and undo flow. File-based property batches validate all edits before saving an authored document. Undo history identifies the saved document state. The [editor UI contracts](editor-ui.md) cover components, commands, selection, editing, and panel docking.
+The editor and file-based CLI use `ProjectAuthoringSession` for drafts, validation, transaction history, and saving. Document keys contain a kind and a persistent ID. Each transaction records the Level, assets, or project settings it changes. Each document tracks its own saved baseline. Targeted saves include required dependencies and use the same revision-checked native project write as Save All.
+
+The editor owns document view identities, host assignment, entity selection, interactive cameras, and user preferences. Docking moves the view between hosts. The renderer consumes evaluated output from committed drafts and publishes GPU data for each host's presentation. File-based authoring uses the session without constructing a window or renderer. See the [editor UI contracts](editor-ui.md) for commands and view lifetimes.
 
 `Tajs::Capture` drives the offscreen renderer with saved scene data and returns the artifacts and final frame diagnostics to its caller. The CLI writes the capture report and the Lab benchmark reads it.
 

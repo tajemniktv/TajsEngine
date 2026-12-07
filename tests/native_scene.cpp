@@ -1,9 +1,9 @@
 #include "engine/scene/authoring.h"
-#include "engine/scene/authoring_history.h"
 #include "engine/scene/component_edit.h"
 #include "engine/scene/evaluated_world.h"
 #include "engine/scene/native_level.h"
 #include "engine/scene/components.h"
+#include "engine/scene/project_authoring_session.h"
 
 #include <algorithm>
 #include <cmath>
@@ -141,122 +141,66 @@ void native_scene() {
 
 void shared_authoring() {
     using namespace scene;
-    auto                     database = std::make_shared<assets::AssetDatabase>();
-    auto                     level = create_default_level();
-    const auto               camera = level.active_camera;
-    const auto               original_name = level.objects.front().name;
-    scene::AuthoringSnapshot current;
-    AuthoringHistory         history;
-    history.reset(current, {.document = std::move(level), .selection = {camera}, .database = database});
-    const auto saved_revision = current.revision;
+    ProjectAuthoringSession session;
+    auto                    level = create_default_level();
+    const auto              camera = level.active_camera;
+    const auto              original_name = level.objects.front().name;
+    const auto              id = session.add_level(std::move(level), "Test", {}, {}, true);
+    const DocumentKey       key{DocumentKind::Level, id};
+    const auto              document = [&]() -> LevelDocument const& { return *session.find_level(id)->document; };
 
     const std::array invalid{PropertyEdit{camera, "name", "Temporary"}, PropertyEdit{camera, "transform.position.x", "invalid"}};
     bool             rejected = false;
+    auto             staged = document();
     try {
-        apply_property_edits(current.document, invalid);
+        apply_property_edits(staged, invalid);
     } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    expect(rejected && current.document.objects.front().name == original_name && !history.can_undo(),
+    expect(rejected && staged.objects.front().name == original_name && !session.can_undo(),
            "A rejected property batch must not publish its first edit.");
 
-    auto       draft = current;
-    auto       changed_assets = std::make_shared<assets::AssetDatabase>(*database);
-    const auto mesh_entity = create_entity(draft.document, *changed_assets, EntityTemplate::Box, {});
-    draft.selection = {mesh_entity};
-    draft.database = changed_assets;
-    history.commit(current, std::move(draft), true);
-    const auto placed_revision = current.revision;
-    const auto next_entity = current.document.next_entity_id;
-    expect(evaluate_world(current.document, *current.database).sections.size() == 1 && placed_revision != saved_revision,
-           "Authoring must publish a placement and its asset as one edit.");
-
+    auto       assets = std::make_shared<assets::AssetDatabase>(*session.database());
+    const auto entity = create_entity(staged, *assets, EntityTemplate::Box, {});
+    const auto asset = staged.objects.back().components.static_mesh->mesh;
+    const auto next_entity = staged.next_entity_id;
     rejected = false;
     try {
-        history.restore(current, HistoryDirection::Undo, [](const auto&) { throw std::runtime_error("Cannot publish."); });
-    } catch (const std::runtime_error&) {
+        session.commit({.level = id, .document = staged});
+    } catch (const std::invalid_argument&) {
         rejected = true;
     }
-    expect(rejected && current.revision == placed_revision && history.can_undo() && !history.can_redo(),
-           "Failure to publish an undo must leave its history and authored state available for retry.");
-    expect(history.restore(current, HistoryDirection::Undo) && current.revision == saved_revision && current.database == database &&
-               current.selection.id == camera && current.document.next_entity_id == next_entity,
-           "Undo must restore both snapshots and the saved revision while preserving entity ID allocation.");
-    expect(history.restore(current, HistoryDirection::Redo) && current.revision == placed_revision && current.database == changed_assets &&
-               current.selection.id == mesh_entity,
-           "Redo must restore the exact asset and Level revision plus focus.");
+    expect(rejected && !session.can_undo() && !session.dirty(key) && session.database()->find(asset) == nullptr,
+           "An invalid dependency must leave the project drafts and history unchanged.");
+    auto result = session.commit({.level = id, .document = std::move(staged), .database = assets});
+    expect(std::ranges::contains(result.documents, key) &&
+               std::ranges::contains(result.documents, DocumentKey{DocumentKind::Asset, asset}) &&
+               evaluate_world(document(), *session.database()).sections.size() == 1 && session.dirty(key),
+           "Authoring must publish a placement and its asset as one edit.");
+    session.restore(HistoryDirection::Undo);
+    expect(!session.dirty(key) && session.database()->find(asset) == nullptr && document().next_entity_id == next_entity,
+           "Undo must restore the saved Level and catalog while preserving entity ID allocation.");
+    session.restore(HistoryDirection::Redo);
+    expect(session.dirty(key) && session.database()->find(asset) != nullptr && document().objects.back().id == entity,
+           "Redo must restore the asset and Level together.");
 
-    auto before_drag = current;
-    set_world_position(current.document, mesh_entity, {1, 0, 0});
-    set_world_position(current.document, mesh_entity, {2, 0, 0});
-    history.commit_preview(current, std::move(before_drag));
-    expect(history.restore(current, HistoryDirection::Undo) && current.revision == placed_revision &&
-               close(current.document.objects.back().position.x, 0),
-           "Many gesture previews must restore their starting placement in one undo.");
+    staged = document();
+    set_world_position(staged, entity, {2, 0, 0});
+    session.commit({.level = id, .document = std::move(staged)});
+    session.restore(HistoryDirection::Undo);
+    expect(close(document().objects.back().position.x, 0), "Undo must recover the placement before its move.");
 
-    auto replacement = current;
-    expect(apply_property_edits(replacement.document, std::array{PropertyEdit{mesh_entity, "name", "Fixture"}}),
+    staged = document();
+    expect(apply_property_edits(staged, std::array{PropertyEdit{entity, "name", "Fixture"}}),
            "Valid shared property values must update a draft.");
-    history.commit(current, std::move(replacement), true);
-    expect(!history.can_redo() && current.document.objects.back().name == "Fixture", "A new edit after undo must replace the redo branch.");
-}
-
-void project_history() {
-    using namespace scene;
-    auto              assets_before = std::make_shared<assets::AssetDatabase>();
-    AuthoringHistory  history;
-    AuthoringSnapshot active;
-    const auto        first = assets::new_asset_id();
-    const auto        second = assets::new_asset_id();
-    const auto        third = assets::new_asset_id();
-    history.reset(active, {.document = create_default_level(), .database = assets_before, .level = first});
-
-    auto       draft = active;
-    auto       assets_after = std::make_shared<assets::AssetDatabase>(*assets_before);
-    const auto box = create_entity(draft.document, *assets_after, EntityTemplate::Box, {});
-    draft.database = assets_after;
-    draft.selection = {box};
-    history.commit(active, std::move(draft), true);
-    const auto first_revision = active.revision;
-
-    history.visit(active, {.document = create_default_level(), .level = second});
-    expect(history.can_undo() && active.database == assets_after && history.parked_level(first)->revision == first_revision,
-           "Visiting another Level must retain its sibling draft and the shared project catalog.");
-    draft = active;
-    set_entity_name(draft.document, draft.document.active_camera, "Second Level camera");
-    history.commit(active, std::move(draft), true);
-
-    history.visit(active, {.document = create_default_level(), .level = third});
-    auto stale_active = active;
-    stale_active.level = first;
-    bool rejected = false;
-    try {
-        history.restore(stale_active, HistoryDirection::Undo);
-    } catch (const std::logic_error&) {
-        rejected = true;
-    }
-    const auto* parked = history.parked_level(first);
-    expect(rejected && parked && parked->revision == first_revision && history.can_undo() && !history.can_redo(),
-           "Undo must preserve a parked Level when the caller's active ID is stale.");
-    expect(history.restore(active, HistoryDirection::Undo) && active.level == second &&
-               active.document.objects.front().name != "Second Level camera",
-           "Project undo must navigate to the last edited Level.");
-    expect(history.restore(active, HistoryDirection::Undo) && active.level == first && active.database == assets_before &&
-               history.parked_level(third),
-           "Undo must restore the matching asset snapshot and retain unrelated Level drafts.");
-    expect(history.restore(active, HistoryDirection::Redo) && active.level == first && active.selection.id == box &&
-               active.database == assets_after,
-           "Redo must restore the placement and asset together.");
-    expect(history.restore(active, HistoryDirection::Redo) && active.level == second &&
-               active.document.objects.front().name == "Second Level camera",
-           "Redo must replay project edits across Levels in order.");
+    session.commit({.level = id, .document = std::move(staged)});
+    expect(!session.can_redo() && document().objects.back().name == "Fixture", "A new edit after undo replaces the redo branch.");
 }
 } // namespace
 
 int main() try {
     native_scene();
     shared_authoring();
-    project_history();
     return 0;
 } catch (const std::exception& error) {
     std::cerr << error.what() << '\n';

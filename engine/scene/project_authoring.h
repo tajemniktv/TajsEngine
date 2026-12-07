@@ -34,6 +34,8 @@ std::vector<ProjectReference> find_project_references(NativeProject const* proje
 
 using ProjectAssetRevisions = std::unordered_map<assets::AssetId, std::uint64_t, assets::AssetIdHash>;
 
+[[nodiscard]] bool same_authored_asset(assets::AssetRecord const& left, assets::AssetRecord const& right);
+
 // Capture revisions from the same project snapshot that supplied the saved draft.
 ProjectAssetRevisions project_asset_revisions(NativeProject const& project);
 
@@ -45,7 +47,7 @@ struct PreparedLevelSave {
 };
 
 PreparedLevelSave prepare_level_save(NativeProject const& project, std::filesystem::path const& destination, LevelDocument document,
-                                     NativeLevelSnapshot const* opened);
+                                     NativeLevelSnapshot const* opened, assets::AssetId new_id = {});
 
 // Relocation preserves the Level identity and advances its revision. A path-only move keeps the name.
 PreparedLevelSave prepare_level_relocation(NativeProject const& project, NativeLevelSnapshot const& source,
