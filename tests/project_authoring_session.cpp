@@ -251,6 +251,52 @@ void dependency_and_discard(fs::path const& root) {
            "Redo of Discard keeps the authored Material saved after Undo.");
 }
 
+void refresh_external_documents(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession local;
+    local.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const first = local.open_level(local.project()->startup_level());
+    auto const source = local.project()->levels_directory() / L"Sibling.tlevel";
+    auto const deleted = local.add_level(create_default_level(), "Sibling", source);
+    rename_camera(local, deleted, "Saved sibling camera");
+    local.save(level(deleted));
+    expect(local.can_undo(), "The fixture has history before refresh.");
+    expect(local.refresh().documents.empty() && local.can_undo(), "An unchanged refresh retains history.");
+
+    ProjectAuthoringSession external;
+    external.reset(std::make_unique<NativeProject>(fixture.project));
+    external.open_level(external.project()->startup_level());
+    external.open_level(source);
+    rename_camera(external, first, "Camera changed externally");
+    roughness(external, fixture.first_material, "0.41");
+    auto settings = external.settings();
+    edit_render_setting(settings.defaults, "exposure_ev", "2");
+    external.commit({.settings = settings});
+    external.save_all();
+    auto const moved = external.project()->levels_directory() / L"Renamed.tlevel";
+    external.relocate_level(first, moved, "Renamed");
+    external.delete_level(deleted, {});
+
+    rename_camera(local, first, "Local unsaved camera");
+    rejects([&] { local.refresh(); }, "An external refresh must never replace unsaved drafts.");
+    expect(local.dirty(level(first)) && local.can_undo() &&
+               local.find_level(first)->document->objects.front().name == "Local unsaved camera" && local.find_level(deleted)->document &&
+               local.settings() != settings,
+           "A rejected refresh preserves local state and history.");
+    local.discard(level(first));
+    auto const changed = local.refresh();
+    expect(changed.documents.size() == 4U && std::ranges::contains(changed.documents, level(first)) &&
+               std::ranges::contains(changed.documents, level(deleted)) &&
+               std::ranges::contains(changed.documents, asset(fixture.first_material)) &&
+               std::ranges::contains(changed.documents, *local.settings_document()),
+           "Refresh identifies the externally edited asset and settings and the moved and deleted Levels.");
+    expect(!local.dirty() && !local.can_undo() && !local.can_redo() && !local.find_level(deleted) &&
+               local.find_level(first)->path == moved && local.settings() == settings &&
+               local.find_level(first)->document->objects.front().name == "Camera changed externally" &&
+               std::abs(local.database()->find(fixture.first_material)->get<assets::MaterialAsset>()->surface.roughness - .41F) < .0001F,
+           "Refresh accepts the external snapshot by document identity and invalidates history based on the old disk state.");
+}
+
 void concurrent_save(fs::path const& root) {
     Fixture                 fixture(root);
     ProjectAuthoringSession current, other;
@@ -424,6 +470,7 @@ int main(int argc, char** argv) try {
     project_settings_lifecycle(argv[1]);
     specific_saves_and_identity(argv[1]);
     dependency_and_discard(argv[1]);
+    refresh_external_documents(argv[1]);
     concurrent_save(argv[1]);
     authoring_validation_is_independent_of_render_payloads();
     saved_levels_protect_material_compatibility(argv[1]);

@@ -116,6 +116,9 @@ std::optional<std::uint64_t> counter(UiScriptState const& state, std::string_vie
     if (name == "path_samples") {
         return state.path_samples;
     }
+    if (name == "resident_render_views") {
+        return state.resident_render_views;
+    }
     return std::nullopt;
 }
 
@@ -189,7 +192,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
     constexpr std::array syntax{
         Syntax{.name = "snapshot", .operation = Operation::Snapshot, .min_fields = 1ULL, .max_fields = 2ULL},
         Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
-        Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 5ULL},
+        Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
@@ -287,30 +290,36 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             break;
         }
         case Operation::EditActivate: {
-            auto* target = &tree;
-            if (fields.size() == 5ULL) {
-                auto const id = assets::parse_asset_id(fields[4ULL]);
-                target = id ? detached_asset(id) : nullptr;
-            }
-            if (!target) {
+            auto const host_tree = [&](std::string_view host) -> ui::Tree* {
+                if (host == "main") {
+                    return &tree;
+                }
+                auto const id = assets::parse_asset_id(host);
+                return id ? detached_asset(id) : nullptr;
+            };
+            auto const  edit_host = fields.size() >= 5ULL ? std::string_view{fields[4ULL]} : std::string_view{"main"};
+            auto const  activation_host = fields.size() == 6ULL ? std::string_view{fields[5ULL]} : edit_host;
+            auto* const source = host_tree(edit_host);
+            auto* const target = host_tree(activation_host);
+            if (!source || !target) {
                 fail(command.line, "The requested detached asset document is not open.");
             }
             auto const focused = [&] {
-                auto const* widget = target->focused();
+                auto const* widget = source->focused();
                 return widget && widget->id == fields[1ULL] && widget->role == ui::Role::TextField;
             };
             auto const value = wide_text(fields[2ULL]);
             // Use keyboard editing, not SetValue (which immediately commits).
             // Activating the button before the next frame exercises pending edits.
-            if (!target->perform(fields[1ULL], ui::Action::Focus, {}) || !focused() ||
-                !target->dispatch({.type = ui::InputType::KeyDown, .key = 'A', .control = true}) ||
-                !target->dispatch({.type = ui::InputType::Text, .text = value}) || !focused() ||
+            if (!source->perform(fields[1ULL], ui::Action::Focus, {}) || !focused() ||
+                !source->dispatch({.type = ui::InputType::KeyDown, .key = 'A', .control = true}) ||
+                !source->dispatch({.type = ui::InputType::Text, .text = value}) || !focused() ||
                 !target->perform(fields[3ULL], ui::Action::Activate, {})) {
                 fail(command.line, "Could not type into the focused field and activate the button in one step.");
             }
             report("edit-activate", command, state,
-                   std::format(R"(,"field":{},"value":{},"button":{},"host":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
-                               json_quote(fields[3ULL]), json_quote(fields.size() == 5ULL ? fields[4ULL] : "main")));
+                   std::format(R"(,"field":{},"value":{},"button":{},"host":{},"activation_host":{})", json_quote(fields[1ULL]),
+                               json_quote(fields[2ULL]), json_quote(fields[3ULL]), json_quote(edit_host), json_quote(activation_host)));
             break;
         }
         case Operation::Click:
@@ -419,11 +428,11 @@ void UiScript::report(std::string_view const operation, Command const& command, 
     auto const& composition = state.composition;
     output_
         << std::format(
-               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
-               json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, workspace.rebuilds,
-               workspace.rebuild_ms, workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs,
-               composition.atlas_pages, composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples,
-               composition.gpu_ms, extra)
+               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
+               json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, state.resident_render_views,
+               workspace.rebuilds, workspace.rebuild_ms, workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms,
+               composition.glyphs, composition.atlas_pages, composition.batches, composition.frames, composition.cpu_ms,
+               composition.gpu_samples, composition.gpu_ms, extra)
         << '\n'
         << std::flush;
 }

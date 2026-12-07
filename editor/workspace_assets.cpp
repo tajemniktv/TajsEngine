@@ -282,8 +282,11 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
                      }});
     if (placeable_kind(kind)) {
         items.push_back({.id = "asset.place",
-                         .label = kind == AssetKind::Composition ? L"Place editable copy" : L"Place in level",
-                         .choose = [send_intent] { send_intent(AssetAction::Place); }});
+                         .label = kind == AssetKind::Composition                ? L"Place editable copy"
+                                  : active_document(scene::DocumentKind::Level) ? L"Place in Level"
+                                                                                : L"Place in Composition",
+                         .choose = [send_intent] { send_intent(AssetAction::Place); },
+                         .enabled = command_available(Action::AddMenu) && id != active_document(scene::DocumentKind::Asset)});
     }
     if (kind == AssetKind::Composition) {
         auto const entity = object ? object->id : 0ULL;
@@ -291,12 +294,13 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
             {.id = "asset.update_composition",
              .label = L"Update from selected hierarchy",
              .choose = [this, id, entity] { send_asset({.action = AssetAction::UpdateComposition, .asset = id, .entity = entity}); },
-             .enabled = entity != 0ULL});
+             .enabled = entity != 0ULL && static_cast<bool>(active_document(scene::DocumentKind::Level))});
     }
     if (kind == AssetKind::EnvironmentTexture) {
-        items.push_back({.id = "asset.environment", .label = L"Use as level environment", .choose = [send_intent] {
-                             send_intent(AssetAction::SetEnvironment);
-                         }});
+        items.push_back({.id = "asset.environment",
+                         .label = L"Use as level environment",
+                         .choose = [send_intent] { send_intent(AssetAction::SetEnvironment); },
+                         .enabled = static_cast<bool>(active_document(scene::DocumentKind::Level))});
     }
     if (material_kind(kind)) {
         items.push_back(
@@ -573,13 +577,9 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
         auto const  material = inherited ? slot.material : current->material;
         float const y = 29.0F + static_cast<float>(i) * 28.0F;
         auto const  field_id = key("details.mesh_component.material", i);
-        auto const  assign = [this, i, entity, slot_id = slot.identifier()](AssetId reference) {
-            send_asset({.action = AssetAction::AssignMaterial,
-                        .asset = reference,
-                        .reference = reference,
-                        .property = slot_id,
-                        .slot = i,
-                        .entity = entity});
+        auto const  assign = [this, entity, slot_id = slot.identifier()](AssetId reference) {
+            send_asset(
+                {.action = AssetAction::AssignMaterial, .asset = reference, .reference = reference, .property = slot_id, .entity = entity});
         };
         asset_drop_targets.push_back({field_id, material_kind, assign});
         label(slots, field_id + ".label", {.x = 6.0F, .y = y, .width = area.width * .42F - 10.0F, .height = 24.0F}, wide(slot.name));
@@ -679,11 +679,11 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
                  Icon::Save);
     style_button(button(
                      document, "asset_document.undo", {.x = 85.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Undo",
-                     [this] { send({.action = Action::Undo}); }, can_undo),
+                     [this] { send({.action = Action::Undo}); }, command_available(Action::Undo)),
                  Icon::Undo, false, true, true);
     style_button(button(
                      document, "asset_document.redo", {.x = 115.F, .y = 5.F, .width = 29.F, .height = 26.F}, L"Redo",
-                     [this] { send({.action = Action::Redo}); }, can_redo),
+                     [this] { send({.action = Action::Redo}); }, command_available(Action::Redo)),
                  Icon::Redo, false, true, true);
     auto const  body_top = 37.F;
     auto const  status_height = detached_document && !status.empty() ? 25.F : 0.F;
@@ -856,7 +856,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     auto const*     instance = record->get<assets::MaterialInstanceAsset>();
     auto const*     image = record->get<assets::Texture2DAsset>();
     auto const*     environment_asset = record->get<assets::EnvironmentTextureAsset>();
-    auto const*     composition = record->get<assets::CompositionAsset>();
     auto const      record_name = wide(record->name);
     auto const      kind_text = std::wstring(kind_label(record->kind()));
     Box const       area{.x = 9.0F, .y = 37.0F, .width = b.width - 22.0F, .height = std::max(0.f, b.height - 44.0F)};
@@ -889,7 +888,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         return 1U;
     };
     auto const            dependencies = record->dependencies();
-    bool const            can_act = placeable_kind(kind) || environment_asset;
     std::vector<unsigned> material_order;
     if (material) {
         for (unsigned i = 0U; i < first_binding; ++i) {
@@ -938,16 +936,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         readout("asset_inspector.source", L"Import source", record->source.filename().wstring());
         tooltips["asset_inspector.source"] = record->source.wstring();
     }
-    if (can_act) {
-        auto const action = environment_asset ? AssetAction::SetEnvironment : AssetAction::Place;
-        style_button(button(list, "asset_inspector.primary", {.x = 0.0F, .y = y, .width = w, .height = 25.0F},
-                            environment_asset ? L"Use as level environment"
-                            : composition     ? L"Place editable copy"
-                                              : L"Place in level",
-                            [this, action, id] { send_asset({.action = action, .asset = id}); }),
-                     Icon::Plus);
-        y += row;
-    }
     style_button(button(list, "asset_inspector.references", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Find references",
                         [this, id] { send_asset({.action = AssetAction::FindReferences, .asset = id}); }),
                  Icon::Link, false, false, true);
@@ -975,7 +963,9 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                     choices.push_back({.id = key("asset.mesh.collision", mode),
                                                        .label = collision_modes[mode],
                                                        .choose = [this, id, mode] {
-                                                           send_asset({.action = AssetAction::SetMeshCollision, .asset = id, .slot = mode});
+                                                           send_asset({.action = AssetAction::SetMeshCollision,
+                                                                       .asset = id,
+                                                                       .collision = static_cast<assets::SharedCollision>(mode)});
                                                        }});
                                 }
                                 open_menu("menu.asset.mesh_collision", anchor->bounds, std::move(choices));
@@ -1013,9 +1003,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
             style_button(
                 button(list, widget_id, {.x = w * .40F, .y = y, .width = w * .60F, .height = 25.0F},
                        asset_name(native_assets(), slot.material, L"None"),
-                       [this, id, i, widget_id] {
-                           auto const choose = [this, id, i](AssetId reference) {
-                               send_asset({.action = AssetAction::SetMeshSlotMaterial, .asset = id, .reference = reference, .slot = i});
+                       [this, id, slot_id = slot.identifier(), widget_id] {
+                           auto const choose = [this, id, slot_id](AssetId reference) {
+                               send_asset(
+                                   {.action = AssetAction::SetMeshSlotMaterial, .asset = id, .reference = reference, .property = slot_id});
                            };
                            open_asset_choices("menu.asset.mesh_slot", widget_id,
                                               [](AssetRecord const& candidate) { return material_kind(candidate.kind()); }, choose,
@@ -1303,9 +1294,6 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     }
     if (environment_asset) {
         readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
-    }
-    if (composition) {
-        readout("asset_inspector.composition_refs", L"Asset references", std::to_wstring(dependencies.size()));
     }
     if (!dependencies.empty()) {
         label(list, "asset_inspector.dependencies", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Dependencies", text, true);

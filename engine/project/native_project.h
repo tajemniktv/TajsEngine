@@ -59,6 +59,8 @@ public:
     [[nodiscard]] RenderSettings effective_render_settings() const;
     [[nodiscard]] project::NativeDocumentWrite settings_write(ProjectRenderSettings const& settings) const;
     [[nodiscard]] NativeLevelSnapshot read_level(std::filesystem::path const& source) const;
+    [[nodiscard]] bool same_descriptor(NativeProject const& other) const { return descriptor_contents_ == other.descriptor_contents_; }
+    [[nodiscard]] std::vector<assets::AssetId> changed_assets(NativeProject const& other) const;
     void relocate_content_folder(std::filesystem::path const& source, std::filesystem::path const& destination,
                                  std::span<NativeLevelSnapshot const* const> opened_levels = {});
     project::NativeDocumentWrite level_write(std::filesystem::path const& path, NativeLevel const& level,

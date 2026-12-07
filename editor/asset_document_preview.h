@@ -12,6 +12,7 @@ class AssetDocumentPreview {
 public:
     AssetDocumentPreview(std::filesystem::path assets, std::shared_ptr<renderer::RenderResources> resources)
         : assets_(std::move(assets)), resources_(std::move(resources)) {}
+    ~AssetDocumentPreview();
 
     // Prepare uploads and target sizes before starting the host's command list.
     void prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width, unsigned height,
@@ -21,10 +22,13 @@ public:
     bool frame();
     [[nodiscard]] LiveAssetPreview state() const;
     void record(std::vector<ui::ImageBinding>& images);
+    void release_inactive_resources();
+    [[nodiscard]] bool has_render_resources() const { return renderer_ || image_.resource; }
     [[nodiscard]] bool wants_frame() const { return dirty_ || pending_.valid(); }
 
 private:
     void publish(AssetPreviewSource source);
+    void release_image() noexcept;
     void orbit(float dx, float dy);
     [[nodiscard]] scene::Camera camera() const;
 

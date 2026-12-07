@@ -21,6 +21,7 @@ struct UiScriptState {
     std::uint64_t        presented = 0;
     std::uint64_t        scene_frames = 0;
     unsigned             path_samples = 0;
+    std::uint64_t        resident_render_views = 0;
     Workspace::Profile   workspace;
     ui::TextLayoutStats  text;
     ui::CompositionStats composition;

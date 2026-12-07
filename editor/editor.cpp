@@ -135,6 +135,7 @@ public:
             if (closed_ || (script && script->done())) {
                 break;
             }
+            reclaim_inactive_render_views(tick);
             record_secondary_frames(elapsed);
             auto const  input = update_frame_input(elapsed);
             auto* const preview = prepare_asset_document(main_window().workspace, {}, input.extent.dpi);
@@ -197,6 +198,27 @@ private:
         return found == level_runtimes_.end() ? empty_level_runtime_ : found->second;
     }
 
+    void reclaim_inactive_render_views(Clock::time_point now) {
+        constexpr auto grace = std::chrono::seconds(5);
+        for (auto const& view : views_.ordered()) {
+            if (views_.active(view.host) == view.id) {
+                inactive_views_.erase(view.id);
+                continue;
+            }
+            auto const inactive = inactive_views_.try_emplace(view.id, now).first;
+            if (now - inactive->second < grace) {
+                continue;
+            }
+            if (auto level = level_runtimes_.find(view.id); level != level_runtimes_.end() && level->second.viewport.available()) {
+                level->second = LevelRuntime{};
+            }
+            if (auto preview = document_previews_.find(view.id);
+                preview != document_previews_.end() && (preview->second->has_render_resources() || preview->second->wants_frame())) {
+                preview->second->release_inactive_resources();
+            }
+        }
+    }
+
     Workspace& context_workspace() { return host_workspace(context_host_); }
     platform::Window& context_window() { return host_window(context_host_).window; }
 
@@ -231,13 +253,17 @@ private:
             return found == document_previews_.end() ? std::nullopt : found->second->pick(point);
         });
         workspace.set_command_sink([this, host](WorkspaceCommand command) {
-            if (auto const* event = std::get_if<Event>(&command);
-                event && (event->action == Action::SaveProject || event->action == Action::Close || event->action == Action::OpenFile)) {
-                if (host) {
+            auto const* event = std::get_if<Event>(&command);
+            auto const* asset = std::get_if<AssetEvent>(&command);
+            bool const  refresh = asset && asset->action == AssetAction::BrowseRefresh;
+            if (refresh ||
+                (event && (event->action == Action::SaveProject || event->action == Action::Close || event->action == Action::OpenFile ||
+                           event->action == Action::Undo || event->action == Action::Redo))) {
+                if (host || refresh) {
                     main_window().workspace.commit_pending_input();
                 }
                 for (auto& tool : windows_.secondary()) {
-                    if (tool->host != host && tool->role == WindowRole::Document && !tool->closing) {
+                    if ((tool->host != host || refresh) && tool->role == WindowRole::Document && !tool->closing) {
                         tool->workspace.commit_pending_input();
                     }
                 }
@@ -429,6 +455,10 @@ private:
 
     bool step_script(UiScript& script, UiScriptState& state, Clock::time_point tick, std::chrono::milliseconds& delay) {
         state.path_samples = level_runtime().viewport.path_samples();
+        state.resident_render_views = static_cast<std::uint64_t>(
+            std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
+        state.resident_render_views += static_cast<std::uint64_t>(
+            std::ranges::count_if(document_previews_, [](auto const& entry) { return entry.second->has_render_resources(); }));
         state.workspace = main_window().workspace.profile();
         state.text = ui::text_layout_stats();
         state.composition = compositor_.stats();
@@ -677,6 +707,7 @@ private:
         views_.close(id);
         document_previews_.erase(id);
         level_runtimes_.erase(id);
+        inactive_views_.erase(id);
         if (auto* tool = windows_.secondary(host); tool && !views_.active(host)) {
             windows_.retire(*tool);
         }
@@ -896,6 +927,7 @@ private:
         views_.clear();
         document_previews_.clear();
         level_runtimes_.clear();
+        inactive_views_.clear();
         content_imports_.clear();
         thumbnails_.clear();
         list_native_levels();
@@ -1329,7 +1361,6 @@ private:
                                                  .reference = event.reference,
                                                  .property = event.property,
                                                  .value = value,
-                                                 .slot = event.slot,
                                                  .entity = event.entity});
                     return result.changed ? std::optional(selection) : std::nullopt;
                 }
@@ -1475,7 +1506,15 @@ private:
         using scene::ContentFileAction;
         using enum scene::ContentFileOutcome;
         if (event.action == AssetAction::BrowseRefresh) {
-            refresh_content_paths();
+            finish_open_gestures();
+            auto const changed = native_project() ? project_.refresh() : scene::SessionChange{};
+            list_native_levels();
+            reconcile_views(changed, false);
+            invalidate_level_views(changed);
+            set_asset_catalog();
+            sync_active_document();
+            context_workspace().set_status(changed.documents.empty() ? L"Content refreshed."
+                                                                     : L"Project refreshed from disk. Undo history was reset.");
             return;
         }
         auto const action = [&] {
@@ -1611,7 +1650,7 @@ private:
                                           .kind = event.kind,
                                           .property = event.property,
                                           .value = std::move(value),
-                                          .slot = event.slot,
+                                          .collision = event.collision,
                                           .entity = event.entity,
                                           .texture = event.texture_binding};
         std::optional<LevelDocument> document;
@@ -2141,7 +2180,7 @@ private:
     }
 
     void dispatch(Event const& event) {
-        if (actions_.transition()) {
+        if (actions_.transition() || !context_workspace().command_available(event.action, event.entity != 0)) {
             return;
         }
         finish_move(false);
@@ -2166,6 +2205,9 @@ private:
                 save_preferences();
                 break;
             case Action::FrameSelection:
+                if (event.entity && selection_index({event.entity}) != no_selection) {
+                    select({event.entity});
+                }
                 frame_selection();
                 break;
             case Action::ToggleObjectVisibility:
@@ -2445,6 +2487,7 @@ private:
     EditorActionQueue                                                 actions_;
     EditorProject                                                     project_;
     std::unordered_map<ViewId, std::unique_ptr<AssetDocumentPreview>> document_previews_;
+    std::unordered_map<ViewId, Clock::time_point>                     inactive_views_;
     std::shared_ptr<Workspace::PreferencesView>                       preferences_view_;
     HostId                                                            preferences_host_ = main_document_host;
     HostId                                                            context_host_ = main_document_host;

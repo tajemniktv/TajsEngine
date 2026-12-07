@@ -164,7 +164,9 @@ Workspace::State::Item& Workspace::State::button(Item& parent, std::string id, B
 
 Workspace::State::Item& Workspace::State::command(Item& parent, Box b, std::wstring title, Action action, bool const enabled,
                                                   bool const active) {
-    return button(parent, action_id(action), b, std::move(title), [this, action] { send({.action = action}); }, enabled, active);
+    return button(
+        parent, action_id(action), b, std::move(title), [this, action] { send({.action = action}); }, enabled && command_available(action),
+        active);
 }
 
 Workspace::State::State(platform::Window& target)
@@ -256,7 +258,64 @@ void Workspace::State::splitter(Item& parent, Box b, Splitter kind) {
     parent.add(std::move(item));
 }
 
+bool Workspace::State::command_available(Action action, bool explicit_entity) const {
+    auto const* tab = preferences_view ? nullptr : active_tab();
+    bool const  level = tab && tab->document.kind == scene::DocumentKind::Level;
+    bool const  graph = tab && tab->level_state;
+    bool const  selected = graph && (explicit_entity || object.has_value());
+    switch (action) {
+        case Action::Save:
+            return tab != nullptr;
+        case Action::SaveAs:
+        case Action::ViewModeMenu:
+        case Action::SetOutput:
+        case Action::Capture:
+        case Action::Bookmark:
+        case Action::RestoreCamera:
+        case Action::ResetCamera:
+        case Action::SelectTool:
+        case Action::MoveTool:
+        case Action::RotateTool:
+        case Action::ScaleTool:
+        case Action::CombinedTool:
+            return level;
+        case Action::ToggleTransformSpace:
+        case Action::ToggleTransformSnap:
+            return level && transform_tool != TransformTool::Select;
+        case Action::FrameSelection:
+            return level && selected;
+        case Action::DeleteObject:
+        case Action::ChooseParent:
+        case Action::SetParent:
+        case Action::ToggleObjectVisibility:
+            return selected;
+        case Action::SelectObject:
+        case Action::AddMenu:
+        case Action::Inspector:
+        case Action::SearchOutliner:
+        case Action::ShowOutliner:
+        case Action::ShowAllObjects:
+            return graph;
+        case Action::ProjectSettings:
+        case Action::ProjectLevels:
+            return project_open;
+        case Action::SaveProject:
+            return project_open || !document_tabs.empty() || !native_assets().records().empty();
+        case Action::Undo:
+            return can_undo;
+        case Action::Redo:
+            return can_redo;
+        default:
+            return true;
+    }
+}
+
 void Workspace::State::send(Event event) {
+    // Pending text may become the next history entry when the command is queued.
+    bool const history = event.action == Action::Undo || event.action == Action::Redo;
+    if (!history && !command_available(event.action, event.entity != 0)) {
+        return;
+    }
     if (event.action == Action::Save) {
         if (auto const* tab = active_tab()) {
             send_document({.action = DocumentAction::Save, .view = tab->view, .document = tab->document});
@@ -347,17 +406,16 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F}, L"File", Action::Open), Icon::None, false, false,
                  false, true);
     if (width >= full_toolbar_width) {
-        style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save, active_view != 0),
-                     Icon::Save);
-        auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo, can_undo);
+        style_button(command(title, {.x = 251.0F, .y = 8.0F, .width = 76.0F, .height = 28.0F}, L"Save", Action::Save), Icon::Save);
+        auto& undo = command(title, {.x = 333.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Undo", Action::Undo);
         style_button(undo, Icon::Undo, false, true, true);
         tooltips[undo.id] = L"Undo (Ctrl+Z)";
-        auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo, can_redo);
+        auto& redo = command(title, {.x = 368.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Redo", Action::Redo);
         style_button(redo, Icon::Redo, false, true, true);
         tooltips[redo.id] = L"Redo (Ctrl+Y)";
         style_button(button(
                          title, "title.add", {.x = 410.0F, .y = 8.0F, .width = 88.0F, .height = 28.0F}, L"Add",
-                         [this] { send({.action = Action::AddMenu}); }, active_tab() && active_tab()->level_state),
+                         [this] { send({.action = Action::AddMenu}); }, command_available(Action::AddMenu)),
                      Icon::Plus, false, false, false, true);
     }
     float const controls = title_tools_start(width);
@@ -967,6 +1025,8 @@ void Workspace::command(Event event) {
     }
 }
 
+bool Workspace::command_available(Action action, bool explicit_entity) const { return state_->command_available(action, explicit_entity); }
+
 void Workspace::commit_pending_input() { state_->flush_edit(); }
 
 void Workspace::close_active_document() {
@@ -1192,22 +1252,19 @@ WorkspacePreferences const& Workspace::layout_preferences() const { return state
 
 void Workspace::show_open_menu() {
     auto&      s = *state_;
-    auto const entry = [&s](Action action, std::wstring name = {}, bool const enabled = true) {
+    auto const entry = [&s](Action action, std::wstring name = {}) {
         if (name.empty()) {
             name = command_menu_label(action);
         }
         return State::MenuItem{.id = action_id(action) + ".menu",
                                .label = std::move(name),
                                .choose = [&s, action] { s.send({.action = action}); },
-                               .enabled = enabled};
+                               .enabled = s.command_available(action)};
     };
-    auto const level_active = static_cast<bool>(s.active_document(scene::DocumentKind::Level));
     s.open_menu("menu.file", {.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F},
-                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save, {}, s.active_view != 0),
-                 entry(Action::SaveAs, {}, level_active), entry(Action::SaveProject), entry(Action::Undo, {}, s.can_undo),
-                 entry(Action::Redo, {}, s.can_redo),
-                 entry(Action::AddMenu, L"Add entity\u2026", s.active_tab() && s.active_tab()->level_state),
-                 entry(Action::ProjectLevels, L"Project levels\u2026"), entry(Action::ProjectSettings, {}, s.project_open)});
+                {entry(Action::OpenFile), entry(Action::NewLevel), entry(Action::Save), entry(Action::SaveAs), entry(Action::SaveProject),
+                 entry(Action::Undo), entry(Action::Redo), entry(Action::AddMenu, L"Add entity\u2026"),
+                 entry(Action::ProjectLevels, L"Project levels\u2026"), entry(Action::ProjectSettings)});
 }
 
 void Workspace::show_add_menu() {

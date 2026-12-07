@@ -213,6 +213,24 @@ NativeProject::NativeProject(OpenDescriptor opened)
     : path_(std::move(opened.path)), assets_(path_.parent_path(), opened.descriptor.layout.content_roots),
       descriptor_(std::move(opened.descriptor)), descriptor_contents_(std::move(opened.contents)) {}
 
+std::vector<assets::AssetId> NativeProject::changed_assets(NativeProject const& other) const {
+    auto const&                  before = assets_.opened_fingerprints_;
+    auto const&                  after = other.assets_.opened_fingerprints_;
+    std::vector<assets::AssetId> changed;
+    for (auto const& [id, fingerprint] : before) {
+        if (auto const found = after.find(id); found == after.end() || found->second != fingerprint) {
+            changed.push_back(id);
+        }
+    }
+    for (auto const& [id, fingerprint] : after) {
+        if (!before.contains(id)) {
+            changed.push_back(id);
+        }
+    }
+    std::ranges::sort(changed);
+    return changed;
+}
+
 fs::path NativeProject::levels_directory() const { return path_.parent_path() / descriptor_.layout.levels_root; }
 
 std::vector<fs::path> NativeProject::level_roots() const {

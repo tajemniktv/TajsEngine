@@ -106,7 +106,7 @@ struct AssetEdit {
     assets::AssetKind                          kind = assets::AssetKind::StaticMesh;
     std::string                                property{};
     std::optional<std::string>                 value{};
-    unsigned                                   slot = 0;
+    assets::SharedCollision                    collision = assets::SharedCollision::None;
     EntityId                                   entity = 0;
     std::optional<assets::AssetTextureBinding> texture{};
 };

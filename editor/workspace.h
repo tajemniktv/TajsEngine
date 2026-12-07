@@ -80,6 +80,7 @@ public:
     void set_asset_drag_router(std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)> route);
     AssetDropResult asset_drop(assets::AssetId asset, ui::Point point, AssetDragPhase phase);
     void command(Event event);
+    [[nodiscard]] bool command_available(Action action, bool explicit_entity = false) const;
     void commit_pending_input();
     void close_active_document();
     void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);

@@ -53,12 +53,46 @@ void write_mesh(const std::filesystem::path& path, Fixture fixture) {
     require(static_cast<bool>(target), "Could not write the glTF asset fixture.");
 }
 
+void check_slot_commands(assets::AssetDatabase database, assets::AssetId mesh_id) {
+    auto       mesh = *database.find(mesh_id)->get<assets::StaticMeshAsset>();
+    auto const slot = mesh.slots.front().identifier();
+    auto const original_material = mesh.slots.front().material;
+    auto const new_material = database.create("Replacement finish", assets::MaterialAsset{});
+    mesh.slots.insert(mesh.slots.begin(), {.name = "Other slot", .material = original_material, .id = "other-slot", .source_key = {}});
+    for (auto& primitive : mesh.primitives) {
+        ++primitive.slot;
+    }
+    database.replace(mesh_id, std::move(mesh));
+
+    AssetEdit change{.operation = AssetOperation::SetMeshSlotMaterial, .asset = mesh_id, .reference = new_material, .property = slot};
+    require(apply_asset_edit(database, change).changed && !apply_asset_edit(database, change).changed,
+            "The same mesh slot command must change the referenced slot exactly once after reordering.");
+    auto const& changed = *database.find(mesh_id)->get<assets::StaticMeshAsset>();
+    require(changed.slots.front().material == original_material && changed.slots.back().material == new_material,
+            "Changing a mesh slot by ID leaves its reordered sibling alone.");
+    LevelDocument level;
+    auto const    entity = place_asset(level, database, mesh_id);
+    auto assign = AssetEdit{.operation = AssetOperation::AssignMaterial, .asset = original_material, .property = slot, .entity = entity};
+    apply_asset_edit(level, database, assign);
+    auto const& overrides = level.objects.front().components.static_mesh.value().materials;
+    require(overrides.size() == 1 && overrides.front().slot == slot && overrides.front().material == original_material,
+            "The entity override targets the same slot ID after reordering.");
+    assign.property.clear();
+    try {
+        apply_asset_edit(level, database, assign);
+    } catch (std::invalid_argument const&) {
+        return;
+    }
+    throw std::runtime_error("An entity slot command without an ID must be rejected.");
+}
+
 void check_reimport_and_material_authoring(const std::filesystem::path& directory, const std::filesystem::path& source) {
     assets::AssetDatabase database;
     const auto            first = assets::import_gltf_assets(database, source, assets::load_gltf(source));
     require(first.size() == 2 && first[0] && first[1] && first[0] != first[1],
             "Named source meshes must import as independent native assets.");
     const auto beacon = first[0];
+    check_slot_commands(database, beacon);
     const auto original = *database.find(beacon)->get<assets::StaticMeshAsset>();
     const auto slot = original.slots.front().identifier();
     const auto parent = original.slots.front().material;
@@ -102,7 +136,7 @@ void check_reimport_and_material_authoring(const std::filesystem::path& director
     const auto    override_placement = place_asset(level, database, beacon);
     static_cast<void>(place_asset(level, database, beacon));
     apply_asset_edit(level, database,
-                     {.operation = AssetOperation::AssignMaterial, .asset = instance, .slot = 0, .entity = override_placement});
+                     {.operation = AssetOperation::AssignMaterial, .asset = instance, .property = slot, .entity = override_placement});
     database.set_material_parameter(parent, "metallic", "0.75");
     write_mesh(source, Fixture::Reordered);
     const auto second = assets::import_gltf_assets(database, source, assets::load_gltf(source), true);

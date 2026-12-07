@@ -330,7 +330,7 @@ AssetEditResult apply_asset_edit(EntityGraph& document, assets::AssetDatabase& d
             if (mesh == nullptr) {
                 throw std::invalid_argument("Select an entity with a Static Mesh Component.");
             }
-            auto const& slot = edit.property.empty() ? mesh->slots.at(edit.slot).identifier() : edit.property;
+            auto const& slot = edit.property;
             if (std::ranges::find(mesh->slots, slot, &assets::MaterialSlot::identifier) == mesh->slots.end()) {
                 throw std::invalid_argument("The material slot is missing.");
             }
@@ -423,23 +423,29 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             if (asset == nullptr) {
                 throw std::runtime_error("Select a static mesh.");
             }
-            auto mesh = *asset;
-            mesh.slots.at(edit.slot).material = edit.reference;
+            auto       mesh = *asset;
+            auto const slot = std::ranges::find(mesh.slots, edit.property, &assets::MaterialSlot::identifier);
+            if (slot == mesh.slots.end()) {
+                throw std::invalid_argument("The material slot is no longer on this mesh.");
+            }
+            if (slot->material == edit.reference) {
+                return {.selected = edit.asset, .changed = false};
+            }
+            slot->material = edit.reference;
             database.replace(edit.asset, std::move(mesh));
             result.affects_world = true;
             break;
         }
         case SetMeshCollision: {
             auto const* asset = record->get<assets::StaticMeshAsset>();
-            if (asset == nullptr || edit.slot > static_cast<unsigned>(assets::SharedCollision::MeshTriangles)) {
+            if (asset == nullptr) {
                 throw std::runtime_error("Select a mesh and a collision mode.");
             }
-            auto const mode = static_cast<assets::SharedCollision>(edit.slot);
-            if (asset->collision == mode) {
+            if (asset->collision == edit.collision) {
                 return {.selected = edit.asset, .changed = false};
             }
             auto mesh = *asset;
-            mesh.collision = mode;
+            mesh.collision = edit.collision;
             database.replace(edit.asset, std::move(mesh));
             break;
         }

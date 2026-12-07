@@ -69,7 +69,7 @@ struct AssetEvent {
     assets::AssetKind                          kind = assets::AssetKind::StaticMesh;
     std::string                                property{};
     std::optional<std::wstring>                value{};
-    unsigned                                   slot = 0;
+    assets::SharedCollision                    collision = assets::SharedCollision::None;
     scene::EntityId                            entity = 0;
     std::optional<assets::AssetTextureBinding> texture_binding{};
     bool                                       managed_source = false;

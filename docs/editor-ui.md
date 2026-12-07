@@ -75,13 +75,15 @@ Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Con
 
 Content starts at the project's first content root. Use the breadcrumb menu to visit ancestor folders or switch roots. Search within the current folder and its descendants, and use the asset-type filter to narrow the results. Files, folders, assets and Levels appear in both grid and list views. Double-click or press Enter to open an entry. The context menu offers file operations and appropriate native asset actions. Native Level moves and renames preserve identity, while duplicates get a new Level ID. Deleting the startup Level requires selecting a replacement.
 
+Choose **Refresh content** in the breadcrumb menu to pick up changes written by another editor or the command line. A changed saved snapshot reloads open documents by ID, closes views for deleted documents, and resets project undo history. If the project has unsaved drafts, Refresh reports a conflict and keeps the drafts and history.
+
 Save drafts before renaming or moving a folder that contains native documents. Open Levels and native asset references follow the move. Use the individual asset and Level commands to duplicate or delete native documents. A source file moved with its folder may need **Relink source** before reimport.
 
 Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
 
 Use Details to edit the selected entity and its material overrides. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Existing editable placements keep their own entity data.
 
-Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. The Content Browser uses the bounded thumbnail cache.
+Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. Level and asset tabs release their view-specific render resources after five seconds in the background and rebuild them on activation using the saved view state. The Content Browser uses the bounded thumbnail cache.
 
 ### Opening assets
 

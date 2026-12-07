@@ -275,6 +275,59 @@ AssetId ProjectAuthoringSession::open_level(fs::path const& path) {
     return open_level(project.read_level(checked));
 }
 
+SessionChange ProjectAuthoringSession::refresh() {
+    auto&                   project = require_project();
+    ProjectAuthoringSession next;
+    SessionChange           change;
+    // Hold the project lock through discovery, reads, and validation. Swap the
+    // session after releasing it so that the lock owner is still alive.
+    project.asset_store().with_read_lock([&] {
+        auto current = std::make_unique<NativeProject>(project.path());
+        if (current->descriptor().id != project.descriptor().id) {
+            throw std::runtime_error("The project identity changed on disk. Reopen the project.");
+        }
+        for (auto const id : project.changed_assets(*current)) {
+            change.documents.push_back({DocumentKind::Asset, id});
+        }
+        if (!project.same_descriptor(*current)) {
+            change.documents.push_back(*settings_document());
+        }
+        auto const                       entries = current->levels();
+        std::vector<NativeLevelSnapshot> snapshots;
+        for (auto const& [id, level] : levels_) {
+            if (!level.saved) {
+                continue;
+            }
+            auto const entry = std::ranges::find(entries, id, [](auto const& item) { return item.metadata.id; });
+            if (entry == entries.end()) {
+                change.documents.push_back({DocumentKind::Level, id});
+                continue;
+            }
+            auto snapshot = current->read_level(entry->path);
+            if (snapshot.path != level.saved->path || snapshot.contents != level.saved->contents) {
+                change.documents.push_back({DocumentKind::Level, id});
+            }
+            snapshots.push_back(std::move(snapshot));
+        }
+        if (change.documents.empty()) {
+            return;
+        }
+        if (dirty()) {
+            throw std::runtime_error("The project changed on disk. Save or discard your drafts before refreshing.");
+        }
+        static_cast<void>(current->startup_level());
+        next.reset(std::move(current));
+        for (auto& snapshot : snapshots) {
+            next.open_level(std::move(snapshot));
+        }
+    });
+    if (!change.documents.empty()) {
+        change.render_inputs = change.documents;
+        *this = std::move(next);
+    }
+    return change;
+}
+
 AssetId ProjectAuthoringSession::open_level(NativeLevelSnapshot snapshot) {
     auto const id = snapshot.level.id;
     if (auto const* existing = find_level(id); existing && existing->document) {

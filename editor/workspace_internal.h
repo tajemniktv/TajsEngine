@@ -157,6 +157,7 @@ struct Workspace::State {
     [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
 
     void send(Event event);
+    [[nodiscard]] bool command_available(Action action, bool explicit_entity = false) const;
     void send_asset(AssetEvent event);
     void send_document(DocumentCommand command);
     void open_document(scene::DocumentKind kind, assets::AssetId id);

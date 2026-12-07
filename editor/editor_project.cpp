@@ -115,4 +115,12 @@ void EditorProject::refresh_levels() {
     std::ranges::sort(next, {}, &scene::NativeLevelEntry::path);
     levels_ = std::move(next);
 }
+
+scene::SessionChange EditorProject::refresh() {
+    auto edited = session_.refresh();
+    if (!edited.documents.empty()) {
+        ++generation_;
+    }
+    return edited;
+}
 } // namespace tajs::editor

@@ -67,6 +67,9 @@ public:
     SessionChange commit(SessionEdit edit);
     SessionChange restore(HistoryDirection direction);
     SessionChange discard(DocumentKey key);
+    // Reload changed saved documents as a single snapshot. A dirty session
+    // keeps its drafts and reports a conflict instead of overwriting them.
+    SessionChange refresh();
     [[nodiscard]] bool can_undo() const { return !undo_.empty(); }
     [[nodiscard]] bool can_redo() const { return !redo_.empty(); }
 

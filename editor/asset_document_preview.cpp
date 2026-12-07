@@ -25,6 +25,42 @@ bool preview_input_changed(assets::AssetRecord const* before, assets::AssetRecor
 }
 }
 
+AssetDocumentPreview::~AssetDocumentPreview() { release_image(); }
+
+void AssetDocumentPreview::release_image() noexcept {
+    if (auto* texture = image_.resource.Get()) {
+        auto& device = resources_->device();
+        try {
+            device.defer_release(std::span(&texture, 1U));
+        } catch (...) {
+            try {
+                device.wait_idle();
+            } catch (...) {
+                // Device removal can fail the final wait.
+            }
+        }
+    }
+    image_ = {};
+}
+
+void AssetDocumentPreview::release_inactive_resources() {
+    if (pending_.valid()) {
+        if (pending_.wait_for(std::chrono::seconds(0)) != std::future_status::ready) {
+            return;
+        }
+        pending_ = {};
+    }
+    release_image();
+    renderer_.reset();
+    world_ = {};
+    database_.reset();
+    dependencies_.clear();
+    asset_ = {};
+    image_extent_ = {};
+    has_frame_ = interactive_ = dirty_ = false;
+    diagnostic_.clear();
+}
+
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
                                    unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected) {
     if (selected_ != selected) {

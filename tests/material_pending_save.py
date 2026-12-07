@@ -36,6 +36,7 @@ def execute(case, project, phase, steps):
     if result.returncode:
         print(output.read_text(encoding="utf-8", errors="replace")[-4500:])
         result.check_returncode()
+    assert any(line.startswith('{"op":"complete"') for line in output.read_text(encoding="utf-8").splitlines()), output
 
 for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     case = run / variant
@@ -103,3 +104,81 @@ for variant, expected in (("docked", "0.27"), ("detached", "0.43")):
     assert math.isclose(closed["payload"]["parameters"]["roughness"], 0.68, abs_tol=1e-6), closed
     assert all(path.read_bytes() == original for path, original in unchanged.items()), "Close touched another document"
     print(f"PASS {variant}: Cancel keeps the Material draft, Discard doesn't publish, Save closes it.", flush=True)
+
+case = run / "cross-window"
+lab = case / "Lab"
+shutil.copytree(ROOT / "projects/Lab", lab)
+level_path = lab / "Content/Levels/Cornell.tlevel"
+material_path = lab / "Content/Materials/Courtyard ground Surface.tasset"
+material_bytes = material_path.read_bytes()
+material = read(material_path)
+entity = read(level_path)["graph"]["entities"][0]["id"]
+tile = "content.asset." + material["id"]
+browse = [perform("command.126"), perform("content.asset_search", "set-value", material["name"])]
+name = "Cross-window Undo leaves this edit intact"
+def edit_other_host(value, button):
+    return "\t".join(["edit-activate", FIELD, value, button, material["id"], "main"])
+
+execute(case, lab / "Lab.tproject", "undo-and-save", [
+    perform(f"outliner.entity.{entity}"),
+    perform("details.field.0", "set-value", name),
+    *browse,
+    perform(tile),
+    perform("command.100"),
+    "assert\tcommand.101.menu\tenabled\ttrue",
+    "assert\tcommand.102.menu\tenabled\tfalse",
+    "assert\tcommand.600.menu\tenabled\tfalse",
+    perform("asset_document.host"),
+    perform("command.100"),
+    "assert\tcommand.102.menu\tenabled\ttrue",
+    "assert\tcommand.600.menu\tenabled\ttrue",
+    edit_other_host("0.51", "command.109.menu"),
+    f"assert\tdetails.field.0\tvalue\t{name}",
+    perform("command.100"),
+    perform("command.316.menu"),
+])
+assert material_path.read_bytes() == material_bytes, "Undo did not consume the pending Material edit before Save All"
+assert read(level_path)["graph"]["entities"][0]["name"] == name, "Undo changed the unrelated Level edit"
+saved_level = level_path.read_bytes()
+execute(case, lab / "Lab.tproject", "cancel-close", [
+    *browse,
+    perform(tile),
+    perform("asset_document.host"),
+    edit_other_host("0.52", "command.107"),
+    "assert\tmodal.title\tlabel\tUnsaved changes",
+    perform("modal.cancel"),
+    "snapshot\tClose cancelled",
+])
+assert material_path.read_bytes() == material_bytes, "Cancel Close published the Material draft"
+execute(case, lab / "Lab.tproject", "save-all", [
+    *browse,
+    perform(tile),
+    perform("asset_document.host"),
+    perform("command.100"),
+    edit_other_host("0.57", "command.316.menu"),
+])
+after = read(material_path)
+assert after["id"] == material["id"] and after["revision"] == material["revision"] + 1, after
+assert math.isclose(after["payload"]["parameters"]["roughness"], 0.57, abs_tol=1e-6), after
+assert level_path.read_bytes() == saved_level, "Save All unexpectedly republished the unchanged Level"
+print("PASS cross-window: command availability follows the active document, Undo consumes the detached pending edit first,"
+      " Close detects detached pending text, and Save All publishes it in the same cycle.", flush=True)
+
+execute(case, lab / "Lab.tproject", "render-residency", [
+    "assert-state\tresident_render_views\teq\t1",
+    *browse,
+    perform(tile),
+    "wait\t1800",
+    "assert-state\tresident_render_views\teq\t2",
+    "wait\t4500",
+    "assert-state\tresident_render_views\teq\t1",
+    perform("document.tab.1"),
+    "assert-state\tresident_render_views\teq\t2",
+    "wait\t5600",
+    "assert-state\tresident_render_views\teq\t1",
+    perform("document.tab.2"),
+    "wait\t1800",
+    "assert-state\tresident_render_views\teq\t2",
+    f"assert\t{FIELD}\tvalue\t0.57",
+])
+print("PASS render residency: inactive Level and Material renderers release resources and recreate them on activation.", flush=True)
