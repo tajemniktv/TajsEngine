@@ -1,10 +1,10 @@
-#include "editor/asset_document_window.h"
+#include "editor/tool_window.h"
 
 #include "engine/graphics/d3d12/device.h"
 
 namespace tajs::editor {
 
-AssetDocumentWindow::AssetDocumentWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id)
+ToolWindow::ToolWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id)
     : asset(asset_id), window(nullptr, owner), workspace(window), automation(window.handle()),
       surface(device.create_presentation_surface(window.handle())) {
     constexpr auto modifier = static_cast<BYTE>(FVIRTKEY | FCONTROL);
@@ -45,7 +45,9 @@ AssetDocumentWindow::AssetDocumentWindow(HWND owner, graphics::Device& device, a
             return handled;
         },
         {}, [this] { return workspace.text_caret(); });
-    workspace.show_asset_tool(asset);
+    if (asset) {
+        workspace.show_asset_tool(asset);
+    }
 }
 
 } // namespace tajs::editor

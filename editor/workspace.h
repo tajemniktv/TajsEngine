@@ -165,7 +165,8 @@ public:
                   renderer::FrameOptions frame, EditorPreferences const& preferences, bool project_open);
     void set_status(std::wstring value);
     void set_system_load(platform::SystemLoad value);
-    void set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned path_samples, float fps);
+    void set_presentation_rate(double fps);
+    void set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned path_samples);
 
     enum class Panel { Inspector, AssetInspector };
 
@@ -205,9 +206,13 @@ public:
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
-    void show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply);
-    void show_engine_preferences();
-    void show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings&&)> apply);
+    void show_settings(EditorPreferences value, std::optional<scene::ProjectRenderSettings> project,
+                       std::function<void(EditorPreferences)>            apply_editor,
+                       std::function<void(scene::ProjectRenderSettings)> apply_project);
+    void select_settings_tab(bool project);
+    void transfer_settings(Workspace& destination, bool detached);
+    void close_settings();
+    [[nodiscard]] bool settings_open() const;
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(scene::LevelDocument const& document, int selection);
 

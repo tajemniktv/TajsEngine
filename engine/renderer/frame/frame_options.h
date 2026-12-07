@@ -62,6 +62,7 @@ struct FrameOptions {
     float     shadow_filter_scale = 1;
     bool      gpu_frustum_culling = true;
     unsigned  reference_samples = 32;
+    bool      continuous_reference = false;
     unsigned  reference_bounces = 3;
     bool      diffuse_probes = false;
     float     probe_spacing = 1.25F;

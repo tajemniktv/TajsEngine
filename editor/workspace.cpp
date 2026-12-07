@@ -721,28 +721,9 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = controls, .y = 8.0F, .width = compact ? 46.F : 105.F, .height = 28.0F}, L"Focus view",
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
-    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Preferences",
-                        [this] {
-                            if (auto const* anchor = tree.find("title.preferences")) {
-                                open_menu("menu.preferences", anchor->bounds,
-                                          {{.id = "preferences.editor",
-                                            .label = L"Editor preferences",
-                                            .choose = [this] { send({.action = Action::EditorSettings}); }},
-                                           {.id = "preferences.engine",
-                                            .label = L"Engine preferences",
-                                            .choose = [this] { send({.action = Action::EngineSettings}); }},
-                                           {.id = "preferences.project",
-                                            .label = L"Project settings",
-                                            .choose = [this] { send({.action = Action::ProjectSettings}); },
-                                            .enabled = project_open},
-                                           {.id = "preferences.reset_layout", .label = L"Restore default panel layout", .choose = [this] {
-                                                focus_viewport = false;
-                                                diagnostics_visible = false;
-                                                apply_layout({});
-                                            }}});
-                            }
-                        }),
-                 Icon::Settings, false, true, true);
+    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
+                        [this] { send({.action = Action::Settings}); }),
+                 Icon::Settings, settings.has_value(), true, true);
     style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
                         [this] {
                             if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
@@ -948,23 +929,11 @@ void Workspace::State::build_viewport(Item& root) {
         }
     };
     auto& performance = root.add(std::move(badge));
-    auto& cadence = label(performance, "viewport.timing", {.x = 10.0F, .y = 0.0F, .width = performance_width - 18.0F, .height = 24.0F},
-                          timing, live, true);
-    cadence.on_paint = [this](Item const& self, DrawList& out) {
-        if (!gpu_timing.empty()) {
-            caption(out, self.bounds, self.label, live, true);
-        } else {
-            caption(out, {.x = self.bounds.x, .y = self.bounds.y + 9.0F, .width = self.bounds.width, .height = self.bounds.height},
-                    self.label, live, true);
-        }
-    };
-    auto& gpu = label(performance, "viewport.gpu_timing", {.x = 10.0F, .y = 22.0F, .width = performance_width - 18.0F, .height = 18.0F},
-                      gpu_timing, text);
-    gpu.on_paint = [this](Item const& self, DrawList& out) {
-        auto const b = self.bounds;
-        caption(out, {.x = b.x, .y = timing.empty() ? b.y - 9.0F : b.y, .width = b.width, .height = b.height}, self.label,
-                timing.empty() ? live : text);
-    };
+    label(performance, "viewport.timing", {.x = 10.0F, .y = 0.0F, .width = performance_width - 18.0F, .height = 24.0F}, timing, live, true);
+    if (gpu_timings) {
+        label(performance, "viewport.gpu_timing", {.x = 10.0F, .y = 22.0F, .width = performance_width - 18.0F, .height = 18.0F},
+              gpu_timing.empty() ? L"GPU —" : gpu_timing);
+    }
 
     bool const  stack_fallback = !performance_on_top && available < performance_width + gap + 154.0F;
     float const fallback_top = stack_fallback ? performance_top + 43.0F + gap : tools_top + band + gap;
@@ -1293,7 +1262,13 @@ void Workspace::State::arrange_workspace() {
     regions_ = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
-    if (asset_tool) {
+    if (settings) {
+        float const top = settings->detached ? 3.F : 86.F;
+        if (!settings->detached) {
+            build_header(root);
+        }
+        build_settings(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F});
+    } else if (asset_tool) {
         build_asset_document(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F}, asset_tool, true);
     } else {
         build_header(root);
@@ -1359,7 +1334,7 @@ void Workspace::resize(float const w, float const h) {
 
 Rect Workspace::viewport_rect() {
     state_->arrange_workspace();
-    return state_->active_asset_document || state_->asset_tool ? Rect{} : State::box(state_->regions_.viewport);
+    return state_->settings || state_->active_asset_document || state_->asset_tool ? Rect{} : State::box(state_->regions_.viewport);
 }
 
 bool Workspace::viewport_interactive(Point point) {
@@ -1371,7 +1346,7 @@ bool Workspace::viewport_interactive(Point point) {
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
     s.arrange_workspace();
-    return !s.modal && s.menu_id.empty() && State::box(s.regions_.assets).contains(point);
+    return !s.settings && !s.modal && s.menu_id.empty() && State::box(s.regions_.assets).contains(point);
 }
 
 bool Workspace::caption_interactive(Point p) const {
@@ -1568,7 +1543,6 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     auto&      s = *state_;
     bool const update_title = s.scene_name != scene_name || s.dirty != dirty;
     if (frame.output != s.frame.output) {
-        s.timing.clear();
         s.gpu_timing.clear();
         s.sample_progress.clear();
         s.fallback.clear();
@@ -1584,7 +1558,6 @@ void Workspace::set_view(std::wstring scene_name, std::wstring project_name, boo
     s.meters = preferences.always_meters;
     s.project_open = project_open;
     if (!s.gpu_timings) {
-        s.timing.clear();
         s.gpu_timing.clear();
     }
     if (update_title) {
@@ -1623,7 +1596,19 @@ void Workspace::set_system_load(platform::SystemLoad value) {
     s.request(false);
 }
 
-void Workspace::set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned samples, float fps) {
+void Workspace::set_presentation_rate(double fps) {
+    auto& s = *state_;
+    auto  rate = fps > 0.0 ? std::format(L"Editor {:.0f} FPS", fps) : L"Editor FPS —";
+    if (rate != s.timing) {
+        s.timing = std::move(rate);
+        if (auto* readout = s.tree.find("viewport.timing")) {
+            readout->label = s.timing;
+        }
+        s.request(false);
+    }
+}
+
+void Workspace::set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned samples) {
     auto&      s = *state_;
     auto const provider = renderer::provider_label(plan.output_producer.effective);
     bool const diagnostics_layout = s.diagnostics_visible && s.timings.available != timings.available;
@@ -1631,15 +1616,10 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
         s.diagnostics_visible && (diagnostics_layout || s.timings.milliseconds != timings.milliseconds || s.provider != provider);
     s.timings = timings;
     s.provider = provider;
-    std::wstring timing;
-    std::wstring gpu_timing;
+    std::wstring gpu_timing = L"GPU —";
     std::wstring sample_progress;
     if (plan.available() && plan.requested.output == renderer::Output::PathReference) {
-        sample_progress = samples < plan.requested.reference_samples ? std::format(L"{}/{} spp", samples, plan.requested.reference_samples)
-                                                                     : std::format(L"{} spp · Complete", samples);
-    }
-    if (fps > 0.0F) {
-        timing = std::format(L"Editor {:.0f} FPS", fps);
+        sample_progress = std::format(L"{} spp", samples);
     }
     if (plan.available() && s.gpu_timings) {
         if (auto const ms = std::accumulate(timings.milliseconds.begin(), timings.milliseconds.end(), 0.0); ms > 0.0) {
@@ -1653,15 +1633,10 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
             break;
         }
     }
-    if (timing != s.timing || gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback ||
-        diagnostics_changed) {
-        s.timing = std::move(timing);
+    if (gpu_timing != s.gpu_timing || sample_progress != s.sample_progress || fallback != s.fallback || diagnostics_changed) {
         s.gpu_timing = std::move(gpu_timing);
         s.sample_progress = std::move(sample_progress);
         s.fallback = std::move(fallback);
-        if (auto* readout = s.tree.find("viewport.timing")) {
-            readout->label = s.timing;
-        }
         if (auto* readout = s.tree.find("viewport.gpu_timing")) {
             readout->label = s.gpu_timing;
         }
@@ -1753,7 +1728,11 @@ void Workspace::search_outliner() {
     s.tree.focus("outliner.search");
 }
 
-void Workspace::restore_layout(WorkspacePreferences preferences) { state_->apply_layout(preferences, false); }
+void Workspace::restore_layout(WorkspacePreferences preferences) {
+    state_->focus_viewport = false;
+    state_->diagnostics_visible = false;
+    state_->apply_layout(preferences, false);
+}
 WorkspacePreferences const& Workspace::layout_preferences() const { return state_->layout; }
 
 void Workspace::show_open_menu() {

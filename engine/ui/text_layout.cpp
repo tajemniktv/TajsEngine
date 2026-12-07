@@ -98,7 +98,7 @@ ComPtr<IDWriteTextLayout> text_layout(std::wstring_view const text, Size size, f
         check(layout->SetWordWrapping(DWRITE_WORD_WRAPPING_WRAP), "Wrap UI text");
         check(layout->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_NEAR), "Align wrapped UI text");
     } else if (overflow == TextOverflow::Ellipsis) {
-        DWRITE_TRIMMING const       trimming{.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER};
+        DWRITE_TRIMMING const       trimming{.granularity = DWRITE_TRIMMING_GRANULARITY_CHARACTER, .delimiter = 0U, .delimiterCount = 0U};
         ComPtr<IDWriteInlineObject> sign;
         check(data.factory->CreateEllipsisTrimmingSign(format->second.Get(), sign.GetAddressOf()), "Create UI ellipsis");
         check(layout->SetTrimming(&trimming, sign.Get()), "Trim UI text");

@@ -946,50 +946,112 @@ void Workspace::show_prompt(std::wstring title, std::wstring message, std::funct
     s.request();
 }
 
-void Workspace::show_preferences(EditorPreferences value, std::function<void(EditorPreferences)> apply) {
-    auto& s = *state_;
-    s.commit_edit(false);
-    s.tree.cancel();
-    s.tree.focus({});
-    s.close_menu();
-    auto& modal = s.modal.emplace();
-    modal.title = L"Editor preferences";
-    modal.draft = value;
-    modal.apply = std::move(apply);
-    s.request();
-}
-
-void Workspace::show_engine_preferences() {
-    auto& s = *state_;
-    s.commit_edit(false);
-    s.tree.cancel();
-    s.tree.focus({});
-    s.close_menu();
-    auto& modal = s.modal.emplace();
-    modal.title = L"Engine preferences";
+void Workspace::show_settings(EditorPreferences value, std::optional<scene::ProjectRenderSettings> project,
+                              std::function<void(EditorPreferences)>            apply_editor,
+                              std::function<void(scene::ProjectRenderSettings)> apply_project) {
     auto const loaded = assets::load_derived_data_preferences();
-    auto&      form = modal.cache_preferences.emplace();
-    form.draft = loaded.preferences;
-    form.budget = budget_value(form.draft.budget_bytes);
-    form.used_bytes = assets::derived_data_usage(assets::derived_data_options());
-    if (!loaded.diagnostic.empty()) {
-        modal.message = wide("Using default settings. " + loaded.diagnostic);
-    }
-    s.request();
-}
-
-void Workspace::show_project_settings(scene::ProjectRenderSettings value, std::function<void(scene::ProjectRenderSettings&&)> apply) {
-    State::Modal prepared;
-    prepared.title = L"Project settings";
-    prepared.project_settings = std::make_unique<State::ProjectSettingsForm>(std::move(value), std::move(apply));
-    auto& s = *state_;
+    auto&      s = *state_;
     s.commit_edit(false);
     s.tree.cancel();
     s.tree.focus({});
     s.close_menu();
-    s.modal.emplace(std::move(prepared));
-    s.pending_focus = "project.settings.search";
+    s.settings = State::SettingsForm{};
+    auto& form = *s.settings;
+    form.editor = std::move(value);
+    form.cache.draft = loaded.preferences;
+    form.cache.saved = loaded.preferences;
+    form.cache.budget = budget_value(form.cache.draft.budget_bytes);
+    form.cache.used_bytes = assets::derived_data_usage(assets::derived_data_options());
+    if (project) {
+        form.project = State::ProjectSettingsForm{.draft = std::move(*project)};
+    }
+    form.apply_editor = std::move(apply_editor);
+    form.apply_project = std::move(apply_project);
+    form.cache_diagnostic = wide(loaded.diagnostic);
     s.request();
+}
+
+bool Workspace::settings_open() const { return state_->settings.has_value(); }
+
+void Workspace::select_settings_tab(bool project) { state_->select_settings_tab(project); }
+
+void Workspace::State::select_settings_tab(bool project) {
+    if (settings && (!project || settings->project)) {
+        commit_edit(false);
+        close_menu();
+        settings->project_tab = project;
+        settings->error.clear();
+        settings->status.clear();
+        if (project) {
+            pending_focus = "project.settings.search";
+        }
+        request();
+    }
+}
+
+void Workspace::transfer_settings(Workspace& destination, bool detached) {
+    auto& from = *state_;
+    auto& to = *destination.state_;
+    from.commit_edit(false);
+    from.close_menu();
+    from.tree.cancel();
+    from.tree.focus({});
+    to.commit_edit(false);
+    to.close_menu();
+    to.tree.cancel();
+    to.tree.focus({});
+    to.settings = std::exchange(from.settings, std::nullopt);
+    to.settings->detached = detached;
+    from.request();
+    to.request();
+}
+
+void Workspace::close_settings() {
+    auto& s = *state_;
+    if (s.settings) {
+        s.commit_edit(true);
+        s.close_menu();
+        s.tree.cancel();
+        s.tree.focus({});
+        s.settings.reset();
+        s.request();
+    }
+}
+
+void Workspace::State::apply_settings() {
+    settings->error.clear();
+    commit_edit(false);
+    if (!settings->error.empty()) {
+        return;
+    }
+    try {
+        if (settings->project_tab) {
+            auto const& draft = settings->project->draft;
+            scene::validate_project_render_settings(draft);
+            settings->apply_project(draft);
+        } else {
+            auto&       cache = settings->cache;
+            auto const& budget = assets::derived_data_setting_schema().back();
+            assets::set_derived_data_setting(cache.draft, budget, read_budget(cache.budget, cache.draft.budget_bytes));
+            if (cache.draft != cache.saved) {
+                auto const effective = assets::effective_derived_data_options(cache.draft);
+                if (!cache.draft.directory.empty() && !assets::derived_data_directory_override() &&
+                    !assets::derived_data_directory_usable(effective)) {
+                    throw std::invalid_argument("Choose an available directory for the cache.");
+                }
+                assets::save_derived_data_preferences(cache.draft);
+                assets::set_derived_data_options(effective);
+                cache.saved = cache.draft;
+                cache.used_bytes = assets::derived_data_usage(effective);
+                settings->cache_diagnostic.clear();
+            }
+            settings->apply_editor(settings->editor);
+        }
+        settings->status = settings->project_tab ? L"Applied to project draft" : L"Settings applied";
+    } catch (std::exception const& error) {
+        settings->error = wide(error.what());
+    }
+    request();
 }
 
 void Workspace::show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply) {
@@ -1010,24 +1072,7 @@ void Workspace::State::finish_modal(unsigned const choice) {
         return;
     }
     commit_edit(choice != 0U);
-    if (choice == 0U && modal->cache_preferences) {
-        try {
-            auto&       form = *modal->cache_preferences;
-            auto const& budget = assets::derived_data_setting_schema().back();
-            assets::set_derived_data_setting(form.draft, budget, read_budget(form.budget, form.draft.budget_bytes));
-            auto effective = assets::effective_derived_data_options(form.draft);
-            if (!form.draft.directory.empty() && !assets::derived_data_directory_override() &&
-                !assets::derived_data_directory_usable(effective)) {
-                throw std::invalid_argument("Choose an available directory for the cache.");
-            }
-            assets::save_derived_data_preferences(form.draft);
-            assets::set_derived_data_options(effective);
-        } catch (std::exception const& error) {
-            modal->error = wide(error.what());
-            request();
-            return;
-        }
-    } else if (choice == 0U && !modal->error.empty()) {
+    if (choice == 0U && !modal->error.empty()) {
         return;
     }
     tree.focus({});
@@ -1037,20 +1082,15 @@ void Workspace::State::finish_modal(unsigned const choice) {
     request();
     if (finished->respond) {
         finished->respond(choice);
-    } else if (choice == 0U && finished->apply) {
-        finished->apply(finished->draft);
     } else if (choice == 0U && finished->apply_color) {
         finished->apply_color(finished->color);
     } else if (choice == 0U && finished->apply_text) {
         finished->apply_text(std::move(finished->entry));
-    } else if (choice == 0U && finished->project_settings) {
-        auto& form = *finished->project_settings;
-        form.apply(std::move(form.draft));
     }
 }
 
 void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
-    auto const& form = *modal->cache_preferences;
+    auto const& form = settings->cache;
     auto const& [enabled, directory, budget] = assets::derived_data_setting_schema();
     auto const effective = assets::derived_data_options();
     bool const usable = assets::derived_data_directory_usable(effective);
@@ -1059,7 +1099,7 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
     button(
         dialog, "ddc.enabled", {.x = 16.0F, .y = 76.0F, .width = w - 32.0F, .height = 27.0F}, wide(enabled.label),
         [this, setting = &enabled] {
-            auto& draft = modal->cache_preferences->draft;
+            auto& draft = settings->cache.draft;
             assets::set_derived_data_setting(draft, *setting, !draft.enabled);
             request();
         },
@@ -1070,8 +1110,8 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
     tooltips["ddc.budget.label"] = wide(budget.description);
     edit_field(dialog, "ddc.budget", {.x = w - 120.0F, .y = 111.0F, .width = 104.0F, .height = 27.0F}, L"Disk budget in GiB", form.budget,
                [this](std::wstring value) {
-                   modal->cache_preferences->budget = std::move(value);
-                   modal->error.clear();
+                   settings->cache.budget = std::move(value);
+                   settings->error.clear();
                    request();
                });
     label(dialog, "ddc.directory.label", {.x = 17.0F, .y = 145.0F, .width = w - 34.0F, .height = 20.0F},
@@ -1084,8 +1124,8 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
     } else {
         edit_field(dialog, "ddc.directory", {.x = 16.0F, .y = 167.0F, .width = w - 32.0F, .height = 27.0F}, L"Cache location",
                    form.draft.directory.wstring(), [this](std::wstring value) {
-                       modal->cache_preferences->draft.directory = std::filesystem::path(std::move(value));
-                       modal->error.clear();
+                       settings->cache.draft.directory = std::filesystem::path(std::move(value));
+                       settings->error.clear();
                        request();
                    });
     }
@@ -1105,7 +1145,7 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
     button(
         dialog, "ddc.clear", {.x = 16.0F, .y = 279.0F, .width = 110.0F, .height = 27.0F}, L"Clear cache",
         [this] {
-            auto&      form = *modal->cache_preferences;
+            auto&      form = settings->cache;
             auto const current = assets::derived_data_options();
             auto const removed = assets::clear_derived_data(current);
             form.used_bytes = assets::derived_data_usage(current);
@@ -1118,29 +1158,29 @@ void Workspace::State::build_cache_preferences(Item& dialog, float const w) {
     button(
         dialog, "ddc.refresh", {.x = 133.0F, .y = 279.0F, .width = 115.0F, .height = 27.0F}, L"Refresh usage",
         [this] {
-            modal->cache_preferences->used_bytes = assets::derived_data_usage(assets::derived_data_options());
-            modal->cache_preferences->status.clear();
+            settings->cache.used_bytes = assets::derived_data_usage(assets::derived_data_options());
+            settings->cache.status.clear();
             request();
         },
         usable);
     button(dialog, "ddc.reset", {.x = 255.0F, .y = 279.0F, .width = 136.0F, .height = 27.0F}, L"Reset to defaults", [this] {
         commit_edit(true);
-        auto& form = *modal->cache_preferences;
+        auto& form = settings->cache;
         for (auto const& setting : assets::derived_data_setting_schema()) {
             assets::set_derived_data_setting(form.draft, setting, std::nullopt);
         }
         form.budget = budget_value(form.draft.budget_bytes);
-        modal->error.clear();
+        settings->error.clear();
         request();
     });
-    auto const& cache_message = form.status.empty() ? modal->message : form.status;
+    auto const& cache_message = form.status.empty() ? settings->cache_diagnostic : form.status;
     label(dialog, "ddc.status", {.x = 17.0F, .y = 309.0F, .width = w - 34.0F, .height = 23.0F}, cache_message,
           form.status.empty() ? warning : muted);
     tooltips["ddc.status"] = cache_message;
 }
 
 void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
-    auto&      form = *modal->project_settings;
+    auto&      form = *settings->project;
     bool const quality = !form.layer.empty();
     bool const active = form.layer == form.draft.selected_profile;
     auto const active_label =
@@ -1155,16 +1195,16 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
                        return;
                    }
                    auto const select = [this](std::string layer) {
-                       auto& form = *modal->project_settings;
+                       auto& form = *settings->project;
                        form.layer = std::move(layer);
                        form.profile_name = wide(form.layer);
                        form.scroll_y = 0.0F;
-                       modal->error.clear();
+                       settings->error.clear();
                        request();
                    };
                    std::vector<MenuItem> layers{
                        {.id = "project.settings.layer.default", .label = L"Project defaults", .choose = [select] { select({}); }}};
-                   for (auto const& [name, values] : modal->project_settings->draft.profiles) {
+                   for (auto const& [name, values] : settings->project->draft.profiles) {
                        static_cast<void>(values);
                        layers.push_back({.id = key("project.settings.layer.profile", layers.size()),
                                          .label = wide(name),
@@ -1179,7 +1219,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
         : quality ? L"Use profile"
                   : L"Use defaults",
         [this] {
-            auto& form = *modal->project_settings;
+            auto& form = *settings->project;
             form.draft.selected_profile = form.layer;
             request();
         },
@@ -1187,12 +1227,12 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
 
     edit_field(dialog, "project.settings.profile_name", {.x = 16.0F, .y = 108.0F, .width = w - 259.0F, .height = 27.0F},
                L"Quality profile name", form.profile_name, [this](std::wstring name) {
-                   modal->project_settings->profile_name = std::move(name);
-                   modal->error.clear();
+                   settings->project->profile_name = std::move(name);
+                   settings->error.clear();
                    request();
                });
     auto const save_profile = [this](bool const rename) {
-        auto&      form = *modal->project_settings;
+        auto&      form = *settings->project;
         auto const name = utf8(form.profile_name);
         try {
             auto       candidate = form.draft;
@@ -1214,9 +1254,9 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
             form.draft = std::move(candidate);
             form.layer = name;
             form.scroll_y = 0.0F;
-            modal->error.clear();
+            settings->error.clear();
         } catch (std::exception const& error) {
-            modal->error = wide(error.what());
+            settings->error = wide(error.what());
         }
         request();
     };
@@ -1228,14 +1268,14 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
     button(
         dialog, "project.settings.remove_profile", {.x = w - 86.0F, .y = 108.0F, .width = 70.0F, .height = 27.0F}, L"Remove",
         [this] {
-            auto& form = *modal->project_settings;
+            auto& form = *settings->project;
             if (form.draft.selected_profile == form.layer) {
                 form.draft.selected_profile.clear();
             }
             form.draft.profiles.erase(form.layer);
             form.layer.clear();
             form.profile_name.clear();
-            modal->error.clear();
+            settings->error.clear();
             form.scroll_y = 0.0F;
             request();
         },
@@ -1244,7 +1284,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
     edit_field(
         dialog, "project.settings.search", {.x = 16.0F, .y = 149.0F, .width = w - 32.0F, .height = 27.0F}, L"Search settings", form.search,
         [this](std::wstring query) {
-            auto& current = *modal->project_settings;
+            auto& current = *settings->project;
             current.search = std::move(query);
             current.group.reset();
             current.scroll_y = 0.0F;
@@ -1256,7 +1296,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
     constexpr float category_width = 147.0F;
     constexpr float category_height = 29.0F;
     auto const      select_group = [this](std::optional<std::size_t> group) {
-        auto& current = *modal->project_settings;
+        auto& current = *settings->project;
         current.group = group;
         current.scroll_y = 0.0F;
         request();
@@ -1316,15 +1356,15 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
             auto const setting = schema[index].key;
             render_setting_row(list, "project.render." + std::string(setting), y, bounds.width, index, resolved, layer.fields.test(index),
                                [this, setting](std::optional<std::wstring> value) {
-                                   auto& form = *modal->project_settings;
+                                   auto& form = *settings->project;
                                    auto& layer = form.layer.empty() ? form.draft.defaults : form.draft.profiles.at(form.layer);
                                    try {
                                        auto const parsed = value ? std::optional(utf8(*value)) : std::nullopt;
                                        scene::edit_render_setting(layer, setting,
                                                                   parsed ? std::optional<std::string_view>(*parsed) : std::nullopt);
-                                       modal->error.clear();
+                                       settings->error.clear();
                                    } catch (std::exception const& error) {
-                                       modal->error = wide(error.what());
+                                       settings->error = wide(error.what());
                                    }
                                    request();
                                });
@@ -1333,6 +1373,93 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h) {
     }
     scrollbar(dialog, "project.settings.scroll", {.x = w - 24.0F, .y = bounds.y, .width = 9.0F, .height = bounds.height}, form.scroll_y,
               extent);
+}
+
+void Workspace::State::build_editor_settings(Item& dialog, float w, float h) {
+    auto const entries =
+        std::ranges::count_if(editor_setting_schema(), [](auto const& setting) { return !setting.presentation_key.empty(); });
+    float const cache_y = static_cast<float>(entries) * 33.0F + 45.0F;
+    float const extent = cache_y + 296.0F;
+    Box const   viewport{.x = 0.0F, .y = 43.0F, .width = w - 14.0F, .height = std::max(0.0F, h - 102.0F)};
+    auto&       content = scroll(dialog, "settings.editor.content", viewport, L"Editor settings", settings->editor_scroll, extent);
+    float       y = -settings->editor_scroll;
+    w = viewport.width;
+    for (auto const& setting : editor_setting_schema()) {
+        if (setting.presentation_key.empty()) {
+            continue;
+        }
+        auto const id = std::string(setting.presentation_key);
+        auto const title = wide(setting.label) + (setting.unit.empty() ? L"" : L" (" + wide(setting.unit) + L")");
+        auto const value = setting.get(settings->editor);
+        tooltips[id] = wide(setting.description);
+        if (auto const* enabled = std::get_if<bool>(&value)) {
+            button(
+                content, id, {.x = 16.0F, .y = y, .width = w - 32.0F, .height = 27.0F}, title,
+                [this, definition = &setting, enabled = *enabled] {
+                    edit_editor_setting(settings->editor, *definition, enabled ? "false" : "true");
+                    request();
+                },
+                true, false, Role::Toggle, *enabled ? L"On" : L"Off");
+        } else {
+            label(content, id + ".label", {.x = 17.0F, .y = y, .width = w - 145.0F, .height = 27.0F},
+                  setting.key == "frame_limit" ? title + L" · 0 is unlimited" : title);
+            edit_field(content, id, {.x = w - 120.0F, .y = y, .width = 104.0F, .height = 27.0F}, title,
+                       wide(core::format_setting_value(value)), [this, definition = &setting](std::wstring const& input) {
+                           try {
+                               edit_editor_setting(settings->editor, *definition, utf8(input));
+                               settings->error.clear();
+                           } catch (std::exception const& error) {
+                               settings->error = wide(error.what());
+                           }
+                           request();
+                       });
+        }
+        y += 33.0F;
+    }
+    button(content, "prefs.reset", {.x = 17.0F, .y = y + 1.0F, .width = 144.0F, .height = 27.0F}, L"Reset to defaults", [this] {
+        commit_edit(true);
+        for (auto const& setting : editor_setting_schema()) {
+            if (!setting.presentation_key.empty()) {
+                edit_editor_setting(settings->editor, setting, std::nullopt);
+            }
+        }
+        settings->error.clear();
+        request();
+    });
+    button(content, "prefs.reset_layout", {.x = 172.0F, .y = y + 1.0F, .width = 190.0F, .height = 27.0F}, L"Restore default panel layout",
+           [this] { send({.action = Action::ResetWorkspaceLayout}); });
+    auto& cache =
+        content.add(node("settings.editor.cache", Role::Group,
+                         {.x = 0.0F, .y = cache_y - 45.0F - settings->editor_scroll, .width = w, .height = 341.0F}, L"Derived Data Cache"));
+    build_cache_preferences(cache, w);
+    scrollbar(dialog, "settings.editor.scroll", {.x = w, .y = viewport.y, .width = 10.0F, .height = viewport.height},
+              settings->editor_scroll, extent);
+}
+
+void Workspace::State::build_settings(Item& root, Box bounds) {
+    auto& panel = region(root, "settings", Role::Panel, bounds, L"Settings");
+    auto& tabs = region(panel, "settings.tabs", Role::TabList, {.x = 12.0F, .y = 7.0F, .width = 192.0F, .height = 29.0F}, L"Settings tabs");
+    button(
+        tabs, "settings.tab.editor", {.x = 3.0F, .y = 2.0F, .width = 84.0F, .height = 25.0F}, L"Editor",
+        [this] { select_settings_tab(false); }, true, !settings->project_tab, Role::Tab);
+    button(
+        tabs, "settings.tab.project", {.x = 91.0F, .y = 2.0F, .width = 94.0F, .height = 25.0F}, L"Project",
+        [this] { select_settings_tab(true); }, settings->project.has_value(), settings->project_tab, Role::Tab);
+    button(panel, "settings.host", {.x = bounds.width - 141.0F, .y = 8.0F, .width = 125.0F, .height = 27.0F},
+           settings->detached ? L"Dock in editor" : L"Detach window", [this] { send({.action = Action::ToggleSettingsHost}); });
+    if (settings->project_tab) {
+        build_project_settings(panel, bounds.width, bounds.height);
+    } else {
+        build_editor_settings(panel, bounds.width, bounds.height);
+    }
+    bool const error = !settings->error.empty();
+    label(panel, "settings.status", {.x = 16.0F, .y = bounds.height - 47.0F, .width = bounds.width - 187.0F, .height = 26.0F},
+          error ? settings->error : settings->status, error ? warning : muted);
+    button(
+        panel, "settings.apply", {.x = bounds.width - 166.0F, .y = bounds.height - 42.0F, .width = 72.0F, .height = 27.0F}, L"Apply",
+        [this] { apply_settings(); }, true, true);
+    button(panel, "settings.close", {.x = bounds.width - 86.0F, .y = bounds.height - 42.0F, .width = 70.0F, .height = 27.0F}, L"Close",
+           [this] { send({.action = Action::CloseSettings}); });
 }
 
 void Workspace::State::build_modal(Item& root) {
@@ -1357,73 +1484,19 @@ void Workspace::State::build_modal(Item& root) {
     backdrop.on_paint = [](Item const& self, DrawList& out) { surface(out, self.bounds, ui::rgb(0x101019, .72F)); };
     backdrop.on_input = [](Item&, InputEvent const&) { return InputReply::Handled; };
     root.add(std::move(backdrop));
-    bool const options = static_cast<bool>(modal->apply);
-    bool const cache_preferences = modal->cache_preferences.has_value();
-    bool const project_settings = modal->project_settings != nullptr;
     bool const pick = static_cast<bool>(modal->apply_color);
     bool const text_prompt = static_cast<bool>(modal->apply_text);
     bool const confirm = !modal->confirm_button.empty();
-    auto const w = std::min(project_settings ? 720.F : 490.F, width - 24.0F);
+    auto const w = std::min(490.F, width - 24.0F);
     auto const message_height = std::ceil(ui::measure_text(modal->message, w - 34.0F, 13.0F).height);
     auto const prompt_height = std::max(170.0F, std::min(height - 24.0F, message_height + 114.0F));
-    auto const h = project_settings    ? std::min(600.F, height - 24.0F)
-                   : cache_preferences ? 400.F
-                   : options           ? 358.F
-                   : pick              ? 208.F
-                                       : prompt_height;
+    auto const h = pick ? 208.F : prompt_height;
     auto&      dialog =
         region(root, "modal", Role::Dialog, {.x = (width - w) * .5F, .y = (height - h) * .5F, .width = w, .height = h}, modal->title);
     dialog.block_input = true;
     label(dialog, "modal.title", {.x = 16.0F, .y = 10.0F, .width = w - 32.0F, .height = 28.0F}, modal->title, accent, true);
     float y = 48.0F;
-    if (project_settings) {
-        build_project_settings(dialog, w, h);
-    } else if (cache_preferences) {
-        build_cache_preferences(dialog, w);
-    } else if (options) {
-        for (auto const& setting : editor_setting_schema()) {
-            if (setting.presentation_key.empty()) {
-                continue;
-            }
-            auto const id = std::string(setting.presentation_key);
-            auto const title = wide(setting.label) + (setting.unit.empty() ? L"" : L" (" + wide(setting.unit) + L")");
-            auto const value = setting.get(modal->draft);
-            tooltips[id] = wide(setting.description);
-            if (auto const* enabled = std::get_if<bool>(&value)) {
-                button(
-                    dialog, id, {.x = 16.0F, .y = y, .width = w - 32.0F, .height = 27.0F}, title,
-                    [this, definition = &setting, enabled = *enabled] {
-                        edit_editor_setting(modal->draft, *definition, enabled ? "false" : "true");
-                        request();
-                    },
-                    true, false, Role::Toggle, *enabled ? L"On" : L"Off");
-            } else {
-                label(dialog, id + ".label", {.x = 17.0F, .y = y, .width = w - 145.0F, .height = 27.0F},
-                      setting.key == "frame_limit" ? title + L" · 0 is unlimited" : title);
-                edit_field(dialog, id, {.x = w - 120.0F, .y = y, .width = 104.0F, .height = 27.0F}, title,
-                           wide(core::format_setting_value(value)), [this, definition = &setting](std::wstring const& input) {
-                               try {
-                                   edit_editor_setting(modal->draft, *definition, utf8(input));
-                                   modal->error.clear();
-                               } catch (std::exception const& error) {
-                                   modal->error = wide(error.what());
-                               }
-                               request();
-                           });
-            }
-            y += 33.0F;
-        }
-        button(dialog, "prefs.reset", {.x = 17.0F, .y = y + 1.0F, .width = 144.0F, .height = 27.0F}, L"Reset to defaults", [this] {
-            commit_edit(true);
-            for (auto const& setting : editor_setting_schema()) {
-                if (!setting.presentation_key.empty()) {
-                    edit_editor_setting(modal->draft, setting, std::nullopt);
-                }
-            }
-            modal->error.clear();
-            request();
-        });
-    } else if (pick) {
+    if (pick) {
         float const             column = (w - 32.0F) / 3.0F;
         std::array const        channels{&DirectX::XMFLOAT3::x, &DirectX::XMFLOAT3::y, &DirectX::XMFLOAT3::z};
         std::array const        names{L"Red", L"Green", L"Blue"};
@@ -1466,7 +1539,7 @@ void Workspace::State::build_modal(Item& root) {
         button(
             dialog, "modal.confirm", {.x = w - 169.0F, .y = button_y, .width = 74.0F, .height = 27.0F}, modal->confirm_button,
             [this] { finish_modal(0U); }, true, true);
-    } else if (!options && !cache_preferences && !project_settings && !pick && !text_prompt) {
+    } else if (!pick && !text_prompt) {
         button(
             dialog, "modal.save", {.x = w - 247.0F, .y = button_y, .width = 70.0F, .height = 27.0F}, modal->accept_button,
             [this] { finish_modal(0U); }, true, true);

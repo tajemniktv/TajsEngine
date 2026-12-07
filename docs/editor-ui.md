@@ -59,6 +59,10 @@ Drag Outliner and Details tabs onto either side of the viewport or onto a side d
 
 The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes. The viewport displays editor presentation FPS, completed renderer GPU time and Path Reference sample progress separately. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
+**Settings** opens a detachable window. The **Project** tab applies rendering defaults and quality profiles to the shared project draft.
+The **Editor** tab applies personal preferences and local cache settings. **Dock in editor** and **Detach window** preserve the current tab
+and its draft. Save project persists applied Project changes.
+
 Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. Workspace layout is saved with editor preferences independently of Level save and undo.
 
 ## Content and asset documents

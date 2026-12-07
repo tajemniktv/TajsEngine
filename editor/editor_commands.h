@@ -26,7 +26,7 @@ enum class Action : unsigned {
     RestoreCamera,
     ResetCamera,
     Inspector,
-    EditorSettings = 123,
+    Settings = 123,
     ProjectScenes,
     ShowOutliner,
     ShowAssets,
@@ -46,12 +46,14 @@ enum class Action : unsigned {
     ToggleOutputLog,
     ToggleTransformSpace = 630,
     ToggleDiagnostics,
-    EngineSettings = 634,
     RotateTool = 640,
     ScaleTool,
     ToggleTransformSnap,
     ProjectSettings = 646,
     CombinedTool,
+    ToggleSettingsHost,
+    CloseSettings,
+    ResetWorkspaceLayout,
 };
 
 struct EditorCommand {

@@ -101,8 +101,6 @@ std::array const schema{
                                                     "Shows GPU pass timing in the viewport and diagnostics.", "prefs.timings"),
     editor_setting<&EditorPreferences::always_meters>("always_meters", "Always display distances in meters",
                                                       "Keeps the same unit for small and large distances.", "prefs.meters"),
-    editor_setting<&EditorPreferences::realtime_viewport>("realtime_viewport", "Real-time viewport",
-                                                          "Continues to render the viewport while idle.", "prefs.realtime"),
     editor_setting<&EditorPreferences::vsync>("vsync", "V-Sync", "Synchronizes viewport presentation with the display.", "prefs.vsync"),
     editor_setting<&EditorPreferences::frame_limit>("frame_limit", "Viewport frame limit", "Limits viewport refresh. Zero is unlimited.",
                                                     "prefs.cap", "fps",

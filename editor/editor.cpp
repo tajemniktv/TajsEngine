@@ -1,6 +1,6 @@
 #include "editor/editor.h"
 
-#include "editor/asset_document_window.h"
+#include "editor/tool_window.h"
 #include "editor/asset_thumbnails.h"
 #include "editor/editor_commands.h"
 #include "editor/editor_shortcuts.h"
@@ -188,7 +188,7 @@ public:
     }
 
     ~Editor() {
-        if (!asset_tool_windows_.empty()) {
+        if (!tool_windows_.empty()) {
             try {
                 graphics_.wait_idle();
             } catch (std::exception const&) {
@@ -204,7 +204,7 @@ public:
             compositor_.enable_profiling();
         }
         UiScriptState script_state;
-        activate_asset_windows_ = !script;
+        activate_tool_windows_ = !script;
         window_.show(!script);
         FrameTiming       timing;
         auto              previous_tick = Clock::now();
@@ -214,7 +214,7 @@ public:
             workspace_.poll();
             if (thumbnails_.prepare(graphics_, renderer_)) {
                 workspace_.refresh_asset_previews();
-                for (auto& tool : asset_tool_windows_) {
+                for (auto& tool : tool_windows_) {
                     tool->workspace.refresh_asset_previews();
                 }
                 present_dirty_ = true;
@@ -229,7 +229,7 @@ public:
             if (closed_ || (script && script->done())) {
                 break;
             }
-            record_asset_tool_frames();
+            record_tool_frames();
             auto const                input = update_frame_input(elapsed);
             std::chrono::milliseconds script_delay{};
             if (script && step_script(*script, script_state, tick, script_delay)) {
@@ -285,7 +285,7 @@ private:
             auto events = std::exchange(window_events_, {});
             auto widgets = workspace_.take_events();
             std::ranges::move(widgets, std::back_inserter(events));
-            for (auto& tool : asset_tool_windows_) {
+            for (auto& tool : tool_windows_) {
                 auto tool_events = tool->workspace.take_events();
                 std::ranges::move(tool_events, std::back_inserter(events));
                 std::ranges::move(std::exchange(tool->shortcut_events, {}), std::back_inserter(events));
@@ -319,7 +319,7 @@ private:
                 }
             };
             apply(workspace_);
-            for (auto& tool : asset_tool_windows_) {
+            for (auto& tool : tool_windows_) {
                 apply(tool->workspace);
             }
         }
@@ -415,29 +415,22 @@ private:
         }
 
         bool const visible = size.cx > 0 && size.cy > 0;
-        bool const reference_pending = frame_.output == Output::PathReference && renderer_.path_samples() < frame_.reference_samples &&
-                                       renderer_.frame_plan().available();
-        bool const temporal_pending = frame_.output == Output::Lighting && frame_.temporal_antialiasing && renderer_.temporal_pending();
         bool const preview_ready = renderer_.preview_texture().resource != nullptr;
         bool const changed = scene_dirty_ != ui::Dirty::None;
-        bool const live = frame_.output != Output::PathReference && preferences_.realtime_viewport;
         bool const can_record = graphics_.submission_complete(scene_submission_);
-        bool const requested = changed || reference_pending || temporal_pending || live;
-        bool const urgent = changed && (input.moving_camera || scene_waits_for_ui_);
+        bool const urgent = (changed && input.moving_camera) || scene_waits_for_ui_;
         return {.preview_ready = preview_ready,
-                .changed = changed,
-                .render = visible && can_record && (!preview_ready || urgent || (!present_dirty_ && requested)),
-                .refresh_overlay = overlay_dirty_ && preview_ready && !changed,
-                .waiting_for_submission = visible && !can_record && requested};
+                .render = visible && can_record && (!preview_ready || urgent || !present_dirty_),
+                .refresh_overlay = visible && overlay_dirty_ && preview_ready && !changed,
+                .waiting_for_submission = visible && !can_record};
     }
 
     ID3D12GraphicsCommandList* try_begin_editor_frame(FrameInput const& input, SceneWork& work, FrameTiming& timing, Clock::time_point tick,
                                                       std::chrono::milliseconds script_delay) {
         using namespace std::chrono_literals;
-        bool const background_work =
-            import_pending() || thumbnails_.pending() || std::ranges::any_of(asset_tool_windows_, [](auto const& tool) {
-                return tool->closing || (tool->dirty && IsIconic(tool->window.handle()) == FALSE);
-            });
+        bool const background_work = import_pending() || thumbnails_.pending() || std::ranges::any_of(tool_windows_, [](auto const& tool) {
+                                         return tool->closing || (tool->dirty && IsIconic(tool->window.handle()) == FALSE);
+                                     });
         if (input.client.cx <= 0 || input.client.cy <= 0 || (!present_dirty_ && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
                 timing.next_frame = {};
@@ -504,6 +497,7 @@ private:
 
     void record_editor_frame(ID3D12GraphicsCommandList& commands, FrameInput const& input, SceneWork const& work, FrameTiming& timing,
                              UiScriptState& script_state) {
+        workspace_.set_presentation_rate(timing.present_seconds > 0.0 ? 1.0 / timing.present_seconds : 0.0);
         if (work.render) {
             update_render_timing(timing);
         }
@@ -523,8 +517,7 @@ private:
                 renderer_.record(camera_, frame_, selection, overlay_);
                 scene_extent_ = size;
                 scene_dirty_ = ui::Dirty::None;
-                float const displayed_fps = timing.present_seconds > 0.0 ? static_cast<float>(1.0 / timing.present_seconds) : 0.0F;
-                workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), renderer_.path_samples(), displayed_fps);
+                workspace_.set_timings(renderer_.timings(), renderer_.frame_plan(), renderer_.path_samples());
             } else {
                 renderer_.record_preview_overlay(selection, overlay_);
             }
@@ -542,16 +535,16 @@ private:
         graphics_.end_back_buffer();
         graphics_.submit(true, false);
         auto const present = Clock::now();
-        auto const elapsed = std::chrono::duration<double>(present - timing.last_present).count();
-        timing.present_seconds = elapsed > 0.0 && elapsed < 0.5
-                                     ? std::lerp(timing.present_seconds > 0.0 ? timing.present_seconds : elapsed, elapsed, 0.15)
-                                     : 0.0;
+        if (timing.last_present != Clock::time_point{}) {
+            auto const elapsed = std::chrono::duration<double>(present - timing.last_present).count();
+            timing.present_seconds = timing.present_seconds > 0.0 ? std::lerp(timing.present_seconds, elapsed, 0.15) : elapsed;
+        }
         timing.last_present = present;
         if (work.render) {
             scene_submission_ = graphics_.last_submission();
             ++script_state.scene_frames;
         }
-        scene_waits_for_ui_ = !work.render && work.changed;
+        scene_waits_for_ui_ = !work.render && input.viewport.cx > 0 && input.viewport.cy > 0;
         ++script_state.presented;
         timing.ready_frame_event = nullptr;
         workspace_.consume_present_dirty();
@@ -563,13 +556,13 @@ private:
         Camera bookmark;
     };
 
-    void sync_asset_tool_view(AssetDocumentWindow& tool) {
+    void sync_asset_tool_view(ToolWindow& tool) {
         auto const* record = current_.database->find(tool.asset);
         tool.workspace.set_view(record ? wide(record->name) : L"Asset", project_name(), assets_dirty(), TransformTool::Select,
                                 history_.can_undo(), history_.can_redo(), frame_, preferences_, static_cast<bool>(native_project_));
     }
 
-    void sync_asset_tool(AssetDocumentWindow& tool) {
+    void sync_asset_tool(ToolWindow& tool) {
         tool.workspace.set_native_assets(*current_.database);
         sync_asset_tool_view(tool);
     }
@@ -578,12 +571,11 @@ private:
         if (!current_.database->find(asset)) {
             throw std::invalid_argument("The asset is no longer in the project.");
         }
-        auto const detached =
-            std::ranges::find_if(asset_tool_windows_, [&](auto const& tool) { return tool->asset == asset && !tool->closing; });
-        if (detached == asset_tool_windows_.end()) {
+        auto const detached = std::ranges::find_if(tool_windows_, [&](auto const& tool) { return tool->asset == asset && !tool->closing; });
+        if (detached == tool_windows_.end()) {
             workspace_.open_asset_document(asset);
         } else {
-            (*detached)->window.show(activate_asset_windows_);
+            (*detached)->window.show(activate_tool_windows_);
         }
     }
 
@@ -591,25 +583,24 @@ private:
         if (!current_.database->find(asset)) {
             throw std::invalid_argument("The asset is no longer in the project.");
         }
-        auto const detached =
-            std::ranges::find_if(asset_tool_windows_, [&](auto const& tool) { return tool->asset == asset && !tool->closing; });
-        if (detached != asset_tool_windows_.end()) {
-            (*detached)->window.show(activate_asset_windows_);
+        auto const detached = std::ranges::find_if(tool_windows_, [&](auto const& tool) { return tool->asset == asset && !tool->closing; });
+        if (detached != tool_windows_.end()) {
+            (*detached)->window.show(activate_tool_windows_);
             return;
         }
-        auto tool = std::make_unique<AssetDocumentWindow>(window_.handle(), graphics_, asset);
+        auto tool = std::make_unique<ToolWindow>(window_.handle(), graphics_, asset);
         tool->workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
         tool->workspace.restore_asset_document_view(asset, workspace_.asset_document_view(asset));
         sync_asset_tool(*tool);
-        tool->window.show(activate_asset_windows_);
-        asset_tool_windows_.push_back(std::move(tool));
+        tool->window.show(activate_tool_windows_);
+        tool_windows_.push_back(std::move(tool));
         workspace_.close_asset_document(asset);
     }
 
-    void record_asset_tool_frames() {
+    void record_tool_frames() {
         static_cast<void>(std::erase_if(
-            asset_tool_windows_, [&](auto const& tool) { return tool->closing && graphics_.submission_complete(tool->submission); }));
-        for (auto& tool : asset_tool_windows_) {
+            tool_windows_, [&](auto const& tool) { return tool->closing && graphics_.submission_complete(tool->submission); }));
+        for (auto& tool : tool_windows_) {
             if (tool->closing || IsIconic(tool->window.handle()) != FALSE) {
                 continue;
             }
@@ -672,7 +663,14 @@ private:
     void set_asset_catalog(assets::AssetId selected = {}, bool const reset_selection = false) {
         thumbnails_.set_database(current_.database);
         workspace_.set_native_assets(*current_.database, selected, reset_selection);
-        for (auto& tool : asset_tool_windows_) {
+        if (reset_selection) {
+            workspace_.close_settings();
+        }
+        for (auto& tool : tool_windows_) {
+            if (!tool->asset) {
+                tool->closing |= reset_selection;
+                continue;
+            }
             if (reset_selection || !current_.database->find(tool->asset)) {
                 tool->closing = true;
             } else if (!tool->closing) {
@@ -1280,7 +1278,7 @@ private:
                 detach_asset_document(event.asset);
                 break;
             case DockAssetDocument:
-                for (auto& tool : asset_tool_windows_) {
+                for (auto& tool : tool_windows_) {
                     if (tool->asset == event.asset) {
                         workspace_.restore_asset_document_view(event.asset, tool->workspace.asset_document_view(event.asset));
                         tool->closing = true;
@@ -1753,8 +1751,8 @@ private:
     void sync_view() {
         workspace_.set_view(name_, project_name(), dirty() || project_settings_dirty(), transform_tool_, history_.can_undo(),
                             history_.can_redo(), frame_, preferences_, static_cast<bool>(native_project_));
-        for (auto& tool : asset_tool_windows_) {
-            if (!tool->closing) {
+        for (auto& tool : tool_windows_) {
+            if (tool->asset && !tool->closing) {
                 sync_asset_tool_view(*tool);
             }
         }
@@ -1771,6 +1769,7 @@ private:
     FrameOptions effective_frame(scene::ProjectRenderSettings const* settings) const {
         auto frame = frame_options(settings ? scene::resolve_render_settings(*settings).values : scene::RenderSettings{});
         frame.output = frame_.output;
+        frame.continuous_reference = true;
         frame.ambient_occlusion = frame.ambient_occlusion && !no_ao_override_;
         return frame;
     }
@@ -2167,29 +2166,80 @@ private:
         window_.focus_scene();
     }
 
-    void show_editor_preferences() {
-        workspace_.show_preferences(preferences_, [this](EditorPreferences preferences) {
-            enqueue_dialog_action([&] {
-                return [this, preferences]() mutable {
+    ToolWindow* settings_window() const {
+        auto const it = std::ranges::find_if(tool_windows_, [](auto const& tool) { return !tool->asset && !tool->closing; });
+        return it == tool_windows_.end() ? nullptr : it->get();
+    }
+
+    std::unique_ptr<ToolWindow> create_settings_window() {
+        auto tool = std::make_unique<ToolWindow>(window_.handle(), graphics_, assets::AssetId{});
+        tool->window.title(L"Settings");
+        return tool;
+    }
+
+    void open_settings(bool project_tab) {
+        if (auto* tool = settings_window()) {
+            if (project_tab) {
+                tool->workspace.select_settings_tab(true);
+            }
+            tool->window.show(activate_tool_windows_);
+            return;
+        }
+        if (workspace_.settings_open()) {
+            if (project_tab) {
+                workspace_.select_settings_tab(true);
+            }
+            return;
+        }
+        auto tool = create_settings_window();
+        auto expected = std::make_shared<std::optional<scene::ProjectRenderSettings>>();
+        if (native_project_) {
+            *expected = project_render_settings();
+        }
+        tool->workspace.show_settings(
+            preferences_, *expected,
+            [this](EditorPreferences preferences) {
+                ui_callbacks_.emplace_back([this, preferences]() mutable {
                     preferences.workspace = preferences_.workspace;
                     preferences_ = preferences;
                     apply_editor_preferences();
-                };
+                });
+            },
+            [this, session = project_session_, expected](scene::ProjectRenderSettings settings) {
+                if (session != project_session_ || !native_project_ || project_render_settings() != **expected) {
+                    throw std::runtime_error("Project settings changed. Reopen Settings to edit the current values.");
+                }
+                ui_callbacks_.emplace_back([this, session, expected, settings = std::move(settings)]() mutable {
+                    if (session == project_session_ && project_render_settings() == **expected) {
+                        change_project_settings(std::move(settings));
+                        *expected = project_render_settings();
+                    }
+                });
             });
-        });
+        tool->workspace.select_settings_tab(project_tab);
+        tool->window.show(activate_tool_windows_);
+        tool_windows_.push_back(std::move(tool));
     }
 
-    void show_project_settings() {
-        if (!native_project_) {
-            workspace_.set_status(L"Save a project before editing its settings.");
-            return;
+    void toggle_settings_host() {
+        if (auto* tool = settings_window()) {
+            tool->workspace.transfer_settings(workspace_, false);
+            tool->closing = true;
+        } else if (workspace_.settings_open()) {
+            auto detached = create_settings_window();
+            workspace_.transfer_settings(detached->workspace, true);
+            detached->window.show(activate_tool_windows_);
+            tool_windows_.push_back(std::move(detached));
         }
-        workspace_.show_project_settings(project_render_settings(), [this](scene::ProjectRenderSettings&& settings) {
-            enqueue_dialog_action([&] {
-                auto staged = std::make_shared<scene::ProjectRenderSettings>(std::move(settings));
-                return [this, staged = std::move(staged)] { change_project_settings(std::move(*staged)); };
-            });
-        });
+    }
+
+    void close_settings() {
+        if (auto* tool = settings_window()) {
+            tool->workspace.close_settings();
+            tool->closing = true;
+        } else {
+            workspace_.close_settings();
+        }
     }
 
     void set_view_output(int index) {
@@ -2344,14 +2394,20 @@ private:
             case Action::Inspector:
                 workspace_.show_panel(Workspace::Panel::Inspector);
                 break;
-            case Action::EditorSettings:
-                show_editor_preferences();
-                break;
-            case Action::EngineSettings:
-                workspace_.show_engine_preferences();
-                break;
+            case Action::Settings:
             case Action::ProjectSettings:
-                show_project_settings();
+                open_settings(event.action == Action::ProjectSettings);
+                break;
+            case Action::ToggleSettingsHost:
+                toggle_settings_host();
+                break;
+            case Action::CloseSettings:
+                close_settings();
+                break;
+            case Action::ResetWorkspaceLayout:
+                workspace_.restore_layout({});
+                preferences_.workspace = workspace_.layout_preferences();
+                save_preferences();
                 break;
             case Action::SetOutput:
                 set_view_output(event.index);
@@ -2607,8 +2663,8 @@ private:
     Renderer                                                                  renderer_;
     ui::D3D12Compositor                                                       compositor_;
     AssetThumbnails                                                           thumbnails_;
-    std::vector<std::unique_ptr<AssetDocumentWindow>>                         asset_tool_windows_;
-    bool                                                                      activate_asset_windows_ = true;
+    std::vector<std::unique_ptr<ToolWindow>>                                  tool_windows_;
+    bool                                                                      activate_tool_windows_ = true;
     std::vector<Event>                                                        window_events_;
     std::vector<std::function<void()>>                                        ui_callbacks_;
     Edit                                                                      current_;

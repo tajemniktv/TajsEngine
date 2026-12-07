@@ -30,12 +30,11 @@ template <class F> void expect_invalid(F&& action, const char* message) {
 void check_editor(const std::filesystem::path& root) {
     const auto path = root / "editor.ini";
     std::ofstream(path, std::ios::binary | std::ios::trunc)
-        << "\xEF\xBB\xBFgpu_timings=0\nrealtime_viewport=1\nvsync=false\nframe_limit=120\n"
+        << "\xEF\xBB\xBFgpu_timings=0\nrealtime_viewport=0\nvsync=false\nframe_limit=120\n"
         << "camera_speed_mps=3.4\noutliner_width=271\ndetails_width=403\nswap_sides=1\n"
         << "right_dock_width=318\ncontent_dock=bottom\nleft_dock_tab=content\n";
     auto preferences = editor::load_editor_preferences(path);
-    expect(!preferences.gpu_timings && preferences.realtime_viewport && !preferences.vsync && preferences.frame_limit == 120 &&
-               preferences.camera_speed_mps == 3.4f,
+    expect(!preferences.gpu_timings && !preferences.vsync && preferences.frame_limit == 120 && preferences.camera_speed_mps == 3.4f,
            "Editor schema must read existing boolean and numeric INI values.");
     expect(preferences.workspace.left_dock_width == 403 && preferences.workspace.right_dock_width == 318 &&
                preferences.workspace.outliner_dock == editor::DockSide::Right &&
@@ -43,6 +42,7 @@ void check_editor(const std::filesystem::path& root) {
                preferences.workspace.left_dock_tab == editor::DockPanel::Content,
            "Legacy layout migration must retain explicit overrides and side swapping.");
     const auto schema = editor::editor_setting_schema();
+    expect(!std::ranges::contains(schema, "realtime_viewport", &editor::EditorSetting::key), "Viewport rendering is always live.");
     const auto limit = std::ranges::find(schema, "frame_limit", &editor::EditorSetting::key);
     expect(limit != schema.end(), "Frame limit must be discoverable.");
     expect_invalid([&] { editor::edit_editor_setting(preferences, *limit, "1001"); },

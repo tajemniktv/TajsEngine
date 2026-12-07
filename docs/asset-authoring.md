@@ -42,7 +42,7 @@ The `.tproject` descriptor identifies the project and its startup Level by ID. B
 
 Asset, entity, and project settings edits share undo and redo across Level switches in the open project. **Save project** writes all dirty Level drafts, assets, and project settings in one transaction. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** opens a results pane with dependent assets and the owning Level, entity, and field for Level references. Select a row to inspect the asset or open the Level and select the entity. Open drafts take precedence over their saved Levels. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
 
-**Preferences → Engine Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
+The **Derived Data Cache** section in **Settings → Editor** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
 
 ## Command line
 
@@ -65,7 +65,7 @@ For a native project from the earlier layout, move `Levels/` into `Content/` and
 
 ## Render settings
 
-Open **Preferences → Project settings** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save project** to persist it. Project settings and pending Level or asset edits can be saved together.
+Open **Settings → Project** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save project** to persist it. Project settings and pending Level or asset edits can be saved together.
 
 Levels use the active quality profile, followed by project defaults and engine defaults. Project Settings shows the effective source for each value. **Override** pins the value in the layer you are editing. **Reset** removes it from that layer so it follows inheritance again. Camera optics, Environment properties, and light settings belong to their authored components. The Lab uses its project defaults and passes workload-specific sampling options to captures.
 

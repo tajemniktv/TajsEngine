@@ -50,7 +50,7 @@ std::array<RenderSettingDefinition, render_setting_count> const schema{{
           &Settings::shadow_filter_scale, {}, Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale),
     field("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum on the GPU.", Group::Geometry,
           &Settings::gpu_frustum_culling, true),
-    field("reference_samples", "Sample limit", "Maximum samples per pixel in Path Reference.", Group::Reference,
+    field("reference_samples", "Capture sample limit", "Maximum samples per pixel for a Path Reference capture.", Group::Reference,
           &Settings::reference_samples, {}, 1.0L, static_cast<long double>(Settings::max_reference_samples), true),
     field("reference_bounces", "Maximum bounces", "Maximum scattering bounces in Path Reference.", Group::Reference,
           &Settings::reference_bounces, {}, 1.0L, static_cast<long double>(Settings::max_reference_bounces), true),

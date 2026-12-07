@@ -8,6 +8,7 @@
 #include <algorithm>
 #include <bit>
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 #include <utility>
 
@@ -248,7 +249,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     frame.environment_controls = {std::cos(yaw), std::sin(yaw), scene_.environment().strength, scene_.has_environment() ? 1.0F : 0.0F};
     if (plan.pass(Stage::Reference).required) {
         history_.begin_path(frame.view_projection, camera, options.reference_bounces);
-        plan.set_reference_saturated(history_.path_samples() >= std::max(1U, options.reference_samples));
+        auto const limit = options.continuous_reference ? std::numeric_limits<unsigned>::max() : std::max(1U, options.reference_samples);
+        plan.set_reference_saturated(history_.path_samples() >= limit);
     }
     frame.path_options = {history_.path_samples(), options.reference_bounces, scene_.has_ray_geometry() ? 1U : 0U, 0U};
     frame.ambient_controls = {options.ao_radius, options.ao_intensity, 0.0F, 0.0F};

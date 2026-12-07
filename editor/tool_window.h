@@ -12,8 +12,8 @@ class Device;
 namespace tajs::editor {
 
 // The editor owns authoring and the graphics device. This window owns only its view and presentation resources.
-struct AssetDocumentWindow {
-    AssetDocumentWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id);
+struct ToolWindow {
+    ToolWindow(HWND owner, graphics::Device& device, assets::AssetId asset_id);
 
     assets::AssetId                      asset;
     platform::Window                     window;

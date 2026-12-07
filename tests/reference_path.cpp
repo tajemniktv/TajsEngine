@@ -426,6 +426,12 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
     check_shape(accumulated);
     check_pixel(accumulated, width / 2, height / 2, {2.5f, 0.5f, 0.125f});
 
+    frame.continuous_reference = true;
+    draw();
+    draw();
+    require(viewer.path_samples() == 6, "Live Path Reference must keep accumulating past the capture limit.");
+    frame.continuous_reference = false;
+
     auto& emission = document.sections.front().material.emission;
     emission = {0.25f, 1.25f, 3.0f};
     test::publish(viewer, document, true);

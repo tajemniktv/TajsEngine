@@ -46,8 +46,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | Right mouse drag, WASD, Q/E               | Look, fly, and descend or ascend. Hold Shift to move faster                                                                                    |
 | Camera component                          | Look through or align the selected Camera. Set the active Level camera for offscreen captures                                                  |
 | F5, Home, End                             | Bookmark the current editor view, return to the bookmark, or reset to a view framed around the Level                                           |
-| Project settings                          | Edit shared rendering defaults and quality profiles                                                                                           |
-| Editor or Ctrl+,                          | Open editor preferences for viewport pacing, fly speed, GPU timings, and distance units                                                        |
+| Settings or Ctrl+,                       | Open the settings window. Use Project for render defaults and quality profiles or Editor for preferences and cache controls   |
 | View mode or F7                           | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views         |
 | 1–9                                       | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting                                                     |
 | Save PNG or F12                           | Save the selected output as a PNG                                                                                                              |
@@ -63,12 +62,11 @@ restores its authored visibility. Hiding a parent hides its subtree.
 The workspace and detached asset editors share a D3D12 device. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and
 the [TajsUI reference](docs/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
 
-The viewport renders continuously by default with VSync enabled. Turn off **Render viewport in real time** to draw on demand, or enter a
-frame limit to cap scene rendering. Menus and other UI can present using the current viewport image. A limit of 0 leaves pacing to the
-graphics device and VSync setting. The renderer still finishes active temporal and path-reference accumulation in on-demand mode.
+The visible Level viewport always renders in real time. VSync is enabled by default. Use the Editor tab in Settings to cap scene
+rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. Menus and other UI can present using the current viewport image.
 
-The view picker explains each output. The viewport shows timings for the last completed frame and reports an effective fallback when one is
-needed. In Path Reference, the viewport reports progress in samples per pixel.
+The viewport shows editor presentation FPS, the last completed renderer GPU time, and any effective renderer fallback separately.
+Path Reference keeps accumulating samples while the Level viewport is visible. The project sample limit applies to offscreen captures.
 
 Editor and capture sessions write a UTF-8 log under `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\logs`. Logs include application, asset,
 scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entries.
@@ -118,7 +116,7 @@ in EV changes the display mapping. Linear PFM capture records computed luminance
 ### Rendering and capture
 
 Lab’s Cornell scene combines point and spotlights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate
-scene-linear radiance. Project Settings controls the shared sample and bounce limits. The Environment component controls its Radiance HDR texture. The reference covers the
+scene-linear radiance. The Project tab in Settings controls the capture sample limit and the shared bounce limit. The Environment component controls its Radiance HDR texture. The reference covers the
 current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the
 same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many
 samples. The bounce limit truncates transport, and ray texture sampling uses mip level zero.

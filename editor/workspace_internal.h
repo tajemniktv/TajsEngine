@@ -92,21 +92,34 @@ struct Workspace::State {
     };
 
     struct CachePreferencesForm {
-        CachePreferencesForm();
         assets::DerivedDataPreferences draft;
+        assets::DerivedDataPreferences saved;
         std::wstring                   budget;
         std::wstring                   status;
         std::uint64_t                  used_bytes = 0;
     };
 
     struct ProjectSettingsForm {
-        scene::ProjectRenderSettings                        draft;
-        std::function<void(scene::ProjectRenderSettings&&)> apply;
-        std::string                                         layer{};
-        std::wstring                                        profile_name{};
-        std::wstring                                        search{};
-        float                                               scroll_y = 0;
-        std::optional<std::size_t>                          group{};
+        scene::ProjectRenderSettings draft;
+        std::string                  layer{};
+        std::wstring                 profile_name{};
+        std::wstring                 search{};
+        float                        scroll_y = 0;
+        std::optional<std::size_t>   group{};
+    };
+
+    struct SettingsForm {
+        EditorPreferences                                 editor;
+        CachePreferencesForm                              cache;
+        std::optional<ProjectSettingsForm>                project;
+        std::function<void(EditorPreferences)>            apply_editor;
+        std::function<void(scene::ProjectRenderSettings)> apply_project;
+        std::wstring                                      error;
+        std::wstring                                      cache_diagnostic;
+        std::wstring                                      status;
+        float                                             editor_scroll = 0.0F;
+        bool                                              project_tab = false;
+        bool                                              detached = true;
     };
 
     struct Modal {
@@ -115,16 +128,12 @@ struct Workspace::State {
         std::wstring                           message;
         std::wstring                           error;
         std::function<void(unsigned)>          respond;
-        std::function<void(EditorPreferences)> apply;
         std::function<void(DirectX::XMFLOAT3)> apply_color;
         std::function<void(std::wstring)>      apply_text;
         std::wstring                           entry;
         std::wstring                           confirm_button;
         std::wstring                           accept_button = L"Save";
         std::wstring                           alternate_button = L"Discard";
-        EditorPreferences                      draft;
-        std::optional<CachePreferencesForm>    cache_preferences;
-        std::unique_ptr<ProjectSettingsForm>   project_settings;
         DirectX::XMFLOAT3                      color{};
     };
 
@@ -198,6 +207,10 @@ struct Workspace::State {
     void back_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
+    void build_settings(Item& root, Box bounds);
+    void build_editor_settings(Item& dialog, float width, float height);
+    void apply_settings();
+    void select_settings_tab(bool project);
     void build_cache_preferences(Item& dialog, float width);
     void build_project_settings(Item& dialog, float width, float height);
     void render_setting_row(Item& list, std::string const& id, float y, float width, std::size_t index,
@@ -345,11 +358,11 @@ struct Workspace::State {
     bool                                   search_menu = false;
     std::vector<MenuItem>                  menu;
     std::optional<Modal>                   modal;
+    std::optional<SettingsForm>            settings;
     std::optional<ui::Point>               splitter_start;
     WorkspacePreferences                   before_split;
 };
 
 // Define these after State is complete so clang-cl can check optional::emplace constraints.
-inline Workspace::State::CachePreferencesForm::CachePreferencesForm() = default;
 inline Workspace::State::Modal::Modal() = default;
 } // namespace tajs::editor
