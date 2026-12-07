@@ -3,14 +3,13 @@
   "schema_version": 1,
   "id": "c6296998-8f79-4b65-a14a-8852b2eb4957",
   "name": "cornell",
-  "revision": 7,
+  "revision": 8,
   "settings": {
-    "active_camera": 10,
-    "active_sun": 11
+    "active_camera": 10
   },
   "graph": {
-    "schema_version": 2,
-    "next_entity_id": 16,
+    "schema_version": 3,
+    "next_entity_id": 18,
     "entities": [
       {
         "id": 1,
@@ -266,8 +265,8 @@
               0.8299999833106995,
               0.6299999952316284
             ],
-            "intensity": 38.0,
-            "range_m": 6.0,
+            "intensity": 50.0,
+            "range_m": 10.0,
             "inner_degrees": 18.0,
             "outer_degrees": 32.0,
             "shadows": true
@@ -307,7 +306,7 @@
               0.6499999761581421,
               1.0
             ],
-            "intensity": 24.0,
+            "intensity": 50.0,
             "range_m": 5.0,
             "inner_degrees": 11.0,
             "outer_degrees": 32.0,
@@ -326,49 +325,8 @@
         "components": {
           "camera": {
             "near_m": 0.05000000074505806,
-            "far_m": 250.0,
-            "vertical_fov_degrees": 90.0
-          }
-        }
-      },
-      {
-        "id": 11,
-        "name": "Directional Light",
-        "position": [
-          0.0,
-          0.0,
-          0.0
-        ],
-        "basis": [
-          [
-            0.9063076972961426,
-            0.0,
-            -0.42261824011802673
-          ],
-          [
-            0.3830222189426422,
-            0.4226183295249939,
-            0.8213937282562256
-          ],
-          [
-            0.17860621213912964,
-            -0.9063078761100769,
-            0.3830223083496094
-          ]
-        ],
-        "components": {
-          "light": {
-            "kind": "directional",
-            "color": [
-              1.0,
-              1.0,
-              1.0
-            ],
-            "intensity": 5.0,
-            "range_m": 12.0,
-            "inner_degrees": 18.0,
-            "outer_degrees": 32.0,
-            "shadows": true
+            "far_m": 15.0,
+            "vertical_fov_degrees": 45.0
           }
         }
       }

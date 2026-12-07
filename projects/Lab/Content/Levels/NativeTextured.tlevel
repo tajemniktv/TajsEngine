@@ -3,84 +3,50 @@
   "schema_version": 1,
   "id": "f3129143-84dc-45e7-a764-c10562ac785b",
   "name": "native-textured",
-  "revision": 4,
+  "revision": 6,
   "settings": {
     "active_camera": 4,
     "active_sun": 5
   },
   "graph": {
-    "schema_version": 2,
-    "next_entity_id": 6,
+    "schema_version": 3,
+    "next_entity_id": 8,
     "entities": [
-      {
-        "id": 1,
-        "name": "textured",
-        "position": [
-          0.0,
-          0.0,
-          0.0
-        ]
-      },
-      {
-        "id": 2,
-        "name": "Left panel",
-        "position": [
-          -1.3200000524520874,
-          0.0,
-          0.0
-        ],
-        "parent": 1,
-        "components": {
-          "static_mesh": {
-            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
-          }
-        }
-      },
-      {
-        "id": 3,
-        "name": "Right panel",
-        "position": [
-          1.3200000524520874,
-          0.0,
-          0.0
-        ],
-        "parent": 1,
-        "components": {
-          "static_mesh": {
-            "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
-          }
-        }
-      },
       {
         "id": 4,
         "name": "Camera",
         "position": [
-          -1.7395036220550537,
-          1.1182522773742676,
-          -6.212512493133545
+          0.0,
+          0.0,
+          -5.0
         ],
         "basis": [
           [
-            0.9629641175270081,
+            1.0,
             0.0,
-            -0.26962974667549133
+            0.0
           ],
           [
-            0.046049218624830246,
-            0.9853081107139587,
-            0.16446161270141602
+            0.0,
+            1.0000001192092896,
+            0.0
           ],
           [
-            0.2656683623790741,
-            -0.17078685760498047,
-            0.9488162994384766
+            0.0,
+            0.0,
+            1.0000001192092896
           ]
+        ],
+        "rotation_degrees": [
+          0.0,
+          0.0,
+          0.0
         ],
         "components": {
           "camera": {
             "near_m": 0.05000000074505806,
             "far_m": 250.0,
-            "vertical_fov_degrees": 56.25
+            "vertical_fov_degrees": 90.0
           }
         }
       },
@@ -123,6 +89,18 @@
             "outer_degrees": 32.0,
             "shadows": true
           }
+        }
+      },
+      {
+        "id": 6,
+        "name": "textured",
+        "position": [
+          0.0,
+          0.0,
+          0.0
+        ],
+        "composition": {
+          "source": "6de28360-57d3-4cbc-93da-1adcf9b2b67e"
         }
       }
     ]

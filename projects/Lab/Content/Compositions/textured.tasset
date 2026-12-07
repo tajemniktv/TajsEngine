@@ -4,8 +4,6 @@
   "name": "textured",
   "payload": {
     "graph": {
-      "schema_version": 2,
-      "next_entity_id": 4,
       "entities": [
         {
           "id": 1,
@@ -17,40 +15,64 @@
           ]
         },
         {
+          "components": {
+            "static_mesh": {
+              "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
+            }
+          },
           "id": 2,
           "name": "Left panel",
+          "parent": 1,
           "position": [
-            -1.3200000524520874,
+            -2.0,
             0.0,
             0.0
-          ],
-          "parent": 1,
-          "components": {
-            "static_mesh": {
-              "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
-            }
-          }
+          ]
         },
         {
-          "id": 3,
-          "name": "Right panel",
-          "position": [
-            1.3200000524520874,
-            0.0,
-            0.0
+          "basis": [
+            [
+              0.9999999403953552,
+              0.0,
+              0.0
+            ],
+            [
+              -5.438600680918171e-09,
+              1.0,
+              0.0
+            ],
+            [
+              0.0,
+              0.0,
+              1.0
+            ]
           ],
-          "parent": 1,
           "components": {
             "static_mesh": {
               "mesh": "7e4922a6-cb77-4d5b-9129-d3be6f7dc9da"
             }
-          }
+          },
+          "id": 3,
+          "name": "Right panel",
+          "parent": 1,
+          "position": [
+            2.0,
+            0.0,
+            0.0
+          ],
+          "rotation_degrees": [
+            0.0,
+            0.0,
+            0.0
+          ]
         }
-      ]
+      ],
+      "next_entity_id": 4,
+      "schema_version": 3
     }
   },
-  "revision": 1,
-  "schema_version": 1,
+  "revision": 9,
+  "schema_version": 2,
   "source": {
     "object": "prefab",
     "path": "Sources/Textured.gltf"
