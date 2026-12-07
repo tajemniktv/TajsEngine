@@ -3,10 +3,14 @@
 #include "engine/assets/mesh_asset.h"
 #include "engine/graphics/memory/texture_upload.h"
 
+#include <span>
 #include <unordered_map>
+#include <vector>
 
 namespace tajs::renderer {
+class PackedRayGeometry;
 class RayBlas;
+struct RayInstanceInput;
 
 struct RenderMesh {
     std::shared_ptr<assets::MeshAsset const> source;
@@ -39,6 +43,16 @@ struct RenderEnvironment {
     graphics::SampledTexture                         texture;
 };
 
+struct RenderRayGeometry {
+    std::shared_ptr<PackedRayGeometry const> atlas;
+    Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
+};
+
+struct RayGeometryBinding {
+    std::shared_ptr<RenderRayGeometry const> buffers;
+    bool                                     uploaded = false;
+};
+
 // One render thread shares immutable uploads across views of the same device. Published views
 // hold strong references, and the device's command queue retains in-flight GPU resources.
 class RenderResources {
@@ -53,6 +67,7 @@ public:
     [[nodiscard]] std::shared_ptr<RenderTexture const> find_texture(RenderTextureKey key) const;
     [[nodiscard]] std::shared_ptr<RenderTexture const> remember_texture(RenderTexture texture);
     [[nodiscard]] std::shared_ptr<RenderEnvironment const> environment(std::shared_ptr<std::vector<std::uint8_t> const> source);
+    [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements);
     void prune();
 
 private:
@@ -60,5 +75,6 @@ private:
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<RenderTexture const>, RenderTextureKeyHash> textures_;
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;
+    std::vector<std::weak_ptr<RenderRayGeometry const>>                                            ray_geometry_;
 };
 } // namespace tajs::renderer

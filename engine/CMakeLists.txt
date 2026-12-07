@@ -56,10 +56,12 @@ add_library(tajs_engine STATIC
         scene/component_edit.cpp
         scene/components.cpp
         scene/document.cpp
+        scene/document_validation.cpp
         scene/render_world.cpp
         scene/primitive_authoring.cpp
         scene/native_level.cpp
         project/native_project.cpp
+        project/content_files.cpp
         project/project_authoring.cpp
         project/project_authoring_session.cpp
         scene/render_settings.cpp

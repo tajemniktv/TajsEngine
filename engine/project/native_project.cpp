@@ -4,6 +4,7 @@
 
 #include "engine/scene/components.h"
 #include "engine/assets/native_import.h"
+#include "engine/scene/document_validation.h"
 #include "engine/scene/render_world.h"
 
 #include <nlohmann/json.hpp>
@@ -426,9 +427,22 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
 }
 
 void NativeProject::validate_saved_levels(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                                          std::span<std::pair<assets::AssetId, std::string> const> removed_slots,
-                                          assets::AssetId                                          startup) const {
-    if (!batch.changes_level_set && deletions.empty() && removed_slots.empty()) {
+                                          assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const {
+    std::vector<assets::AssetId> pending;
+    for (auto const& record : staged.records) {
+        if (auto const* original = assets_.find(record.id);
+            original != nullptr && asset_edit_affects_level_validation(assets_.defer_entry(*original), record)) {
+            pending.push_back(record.id);
+        }
+    }
+    std::unordered_set<assets::AssetId, assets::AssetIdHash> affected;
+    for (std::size_t index = 0; index < pending.size(); ++index) {
+        if (auto const id = pending[index]; affected.insert(id).second) {
+            auto const referrers = assets_.references_to(id);
+            pending.insert(pending.end(), referrers.begin(), referrers.end());
+        }
+    }
+    if (!batch.changes_level_set && deletions.empty() && affected.empty()) {
         return;
     }
 
@@ -446,10 +460,31 @@ void NativeProject::validate_saved_levels(DocumentBatch const& batch, std::span<
             }
         }
         for (auto const& reference : entry.metadata.mesh_slots) {
-            if (std::ranges::contains(removed_slots, std::pair{reference.mesh, reference.slot})) {
+            if (std::ranges::contains(staged.removed_slots, std::pair{reference.mesh, reference.slot})) {
                 throw std::invalid_argument(std::format("Material slot '{}' on mesh {} is missing for entity {} in {}.", reference.slot,
                                                         assets::asset_id_string(reference.mesh), reference.entity,
                                                         path_string(entry.path)));
+            }
+        }
+        if (std::ranges::any_of(entry.metadata.dependencies, [&](auto id) { return affected.contains(id); })) {
+            auto                                                     dependencies = entry.metadata.dependencies;
+            std::vector<assets::AssetRecord>                         records;
+            std::unordered_set<assets::AssetId, assets::AssetIdHash> loaded;
+            for (std::size_t index = 0; index < dependencies.size(); ++index) {
+                auto const id = dependencies[index];
+                if (!loaded.insert(id).second) {
+                    continue;
+                }
+                auto const edit = std::ranges::find(staged.records, id, &assets::AssetRecord::id);
+                records.push_back(edit == staged.records.end() ? assets_.defer_entry(assets_.require(id)) : *edit);
+                auto const references = records.back().dependencies();
+                dependencies.insert(dependencies.end(), references.begin(), references.end());
+            }
+            try {
+                auto const level = decode_native_level(read_document(entry.path));
+                validate_authored_level(level.document, assets::AssetDatabase::from_records(records));
+            } catch (std::exception const& error) {
+                throw std::invalid_argument(std::format("Saved Level '{}' would become invalid. {}", entry.metadata.name, error.what()));
             }
         }
     }
@@ -490,8 +525,7 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
             references.push_back({entry.path, {std::move(entry.metadata.dependencies), std::move(entry.metadata.mesh_slots)}});
         }
         auto staged = assets_.stage(writes, deletions, references);
-        validate_saved_levels(batch, deletions, staged.removed_slots,
-                              batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
+        validate_saved_levels(batch, deletions, staged, batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
         std::ranges::move(batch.files, std::back_inserter(staged.files));
         check_edits(staged.files);
         assets_.encode(staged);

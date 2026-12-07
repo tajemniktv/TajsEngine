@@ -89,7 +89,7 @@ private:
     [[nodiscard]] std::vector<NativeLevelEntry> levels_locked() const;
     [[nodiscard]] DocumentBatch stage_documents(std::span<project::NativeDocumentWrite const> writes) const;
     void validate_saved_levels(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                               std::span<std::pair<assets::AssetId, std::string> const> removed_slots, assets::AssetId startup) const;
+                               assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const;
 
     std::filesystem::path    path_;
     assets::NativeAssetStore assets_;

@@ -165,6 +165,15 @@ void run() {
             "GPU triangle payload lost a UV set");
     check_geometry(acceleration, worlds);
 
+    const std::array mesh_order{second_blas, first_blas};
+    const auto       shared = std::make_shared<PackedRayGeometry const>(mesh_order);
+    const auto       remapped = acceleration.set_instances(inputs, shared);
+    require(remapped.blas_changed && remapped.instances_changed && !remapped.tlas_rebuilt && !remapped.tlas_refitted &&
+                acceleration.instances().front().blas_root == second_blas->nodes().size() &&
+                acceleration.blas_nodes().data() == shared->nodes().data(),
+            "Binding a different packed mesh layout should remap placements without rebuilding the TLAS or packing the geometry again");
+    check_geometry(acceleration, worlds);
+
     const auto* const             blas_address = acceleration.blas_nodes().data();
     const auto* const             triangles_address = acceleration.triangles().data();
     const std::vector<RayBvhNode> previous_tlas(acceleration.tlas_nodes().begin(), acceleration.tlas_nodes().end());

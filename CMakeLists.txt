@@ -41,10 +41,13 @@ add_executable(TajsEngine
     editor/main.cpp
     editor/tool_window.cpp
     editor/asset_document_preview.cpp
+    editor/asset_import.cpp
     editor/asset_preview_source.cpp
     editor/asset_thumbnails.cpp
     editor/editor.cpp
     editor/editor_commands.cpp
+    editor/level_transform.cpp
+    editor/level_viewport.cpp
     editor/editor_shortcuts.cpp
     editor/render_preferences.cpp
     editor/scene_tools.cpp

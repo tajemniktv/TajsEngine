@@ -16,7 +16,7 @@
 #include <unordered_map>
 
 namespace tajs::editor {
-struct Workspace::SettingsView {
+struct Workspace::PreferencesView {
     struct CachePreferencesForm {
         assets::DerivedDataPreferences draft;
         assets::DerivedDataPreferences saved;
@@ -25,25 +25,13 @@ struct Workspace::SettingsView {
         std::uint64_t                  used_bytes = 0;
     };
 
-    struct ProjectSettingsForm {
-        scene::ProjectRenderSettings draft;
-        std::string                  layer{};
-        std::wstring                 profile_name{};
-        std::wstring                 search{};
-        float                        scroll_y = 0;
-        std::optional<std::size_t>   group{};
-    };
-
-    EditorPreferences                                 editor;
-    CachePreferencesForm                              cache;
-    std::optional<ProjectSettingsForm>                project;
-    std::function<void(EditorPreferences)>            apply_editor;
-    std::function<void(scene::ProjectRenderSettings)> apply_project;
-    std::wstring                                      error;
-    std::wstring                                      cache_diagnostic;
-    std::wstring                                      status;
-    float                                             editor_scroll = 0.0F;
-    bool                                              project_tab = false;
+    EditorPreferences                      editor;
+    CachePreferencesForm                   cache;
+    std::function<void(EditorPreferences)> apply_editor;
+    std::wstring                           error;
+    std::wstring                           cache_diagnostic;
+    std::wstring                           status;
+    float                                  editor_scroll = 0.0F;
 };
 
 struct Workspace::State {
@@ -185,12 +173,12 @@ struct Workspace::State {
     void close_menu();
     void build_menu(Item& root);
     void build_modal(Item& root);
-    void build_settings(Item& root, Box bounds);
-    void build_editor_settings(Item& dialog, float width, float height);
-    void apply_settings();
-    void select_settings_tab(bool project);
+    void build_preferences(Item& root, Box bounds);
+    void build_editor_preferences(Item& dialog, float width, float height);
+    void apply_preferences();
     void build_cache_preferences(Item& dialog, float width);
-    void build_project_settings(Item& dialog, float width, float height);
+    void build_project_settings_document(Item& root, Box bounds, DocumentTab const& tab);
+    void build_project_settings(Item& dialog, float width, float height, DocumentTab const& tab);
     void render_setting_row(Item& list, std::string const& id, float y, float width, std::size_t index,
                             scene::EffectiveRenderSettings const& settings, bool overridden,
                             std::function<void(std::optional<std::wstring>)> commit);
@@ -319,8 +307,8 @@ struct Workspace::State {
     ui::PopupMenu                                                                popup_menu;
     bool                                                                         pending_viewport_focus = false;
     std::optional<Modal>                                                         modal;
-    std::shared_ptr<SettingsView>                                                settings;
-    bool                                                                         settings_detached = false;
+    std::shared_ptr<PreferencesView>                                             preferences_view;
+    bool                                                                         preferences_detached = false;
     std::optional<ui::Point>                                                     splitter_start;
     WorkspacePreferences                                                         before_split;
 };

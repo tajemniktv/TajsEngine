@@ -8,11 +8,16 @@
 #include <array>
 #include <cstdint>
 #include <memory>
+#include <optional>
 #include <span>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
 #include <vector>
+
+namespace tajs::scene {
+struct ProjectRenderSettings;
+}
 
 namespace tajs::editor {
 using ViewId = std::uint64_t;
@@ -23,6 +28,13 @@ inline constexpr HostId main_document_host = 0;
 struct AssetDocumentViewState {
     float               y = 0.F;
     std::array<bool, 3> sections{true, false, true};
+};
+
+struct ProjectSettingsViewState {
+    std::string                layer;
+    std::wstring               profile_name, search;
+    float                      scroll_y = 0.F;
+    std::optional<std::size_t> group;
 };
 
 enum class OutlinerFilter { All, Visible, Hidden };
@@ -42,20 +54,23 @@ struct LevelDocumentViewState {
 };
 
 struct DocumentView {
-    ViewId                                  id;
-    scene::DocumentKey                      document;
-    HostId                                  host;
-    std::shared_ptr<AssetDocumentViewState> asset_state;
-    std::shared_ptr<LevelDocumentViewState> level_state;
+    ViewId                                    id;
+    scene::DocumentKey                        document;
+    HostId                                    host;
+    std::shared_ptr<AssetDocumentViewState>   asset_state;
+    std::shared_ptr<LevelDocumentViewState>   level_state;
+    std::shared_ptr<ProjectSettingsViewState> project_settings_state;
 };
 
 struct DocumentTab {
-    ViewId                                  view;
-    scene::DocumentKey                      document;
-    std::wstring                            title;
-    bool                                    dirty;
-    std::shared_ptr<AssetDocumentViewState> asset_state{};
-    std::shared_ptr<LevelDocumentViewState> level_state{};
+    ViewId                                              view;
+    scene::DocumentKey                                  document;
+    std::wstring                                        title;
+    bool                                                dirty;
+    std::shared_ptr<AssetDocumentViewState>             asset_state{};
+    std::shared_ptr<LevelDocumentViewState>             level_state{};
+    std::shared_ptr<ProjectSettingsViewState>           project_settings_state{};
+    std::shared_ptr<scene::ProjectRenderSettings const> project_settings{};
 
     bool operator==(DocumentTab const&) const = default;
 };
@@ -82,11 +97,14 @@ public:
         }
         auto const view = next_view_++;
         bool const asset = document.kind == scene::DocumentKind::Asset;
+        bool const level_view = document.kind == scene::DocumentKind::Level || graph_asset;
+        bool const project_settings = document.kind == scene::DocumentKind::ProjectSettings;
         views_.push_back({.id = view,
                           .document = document,
                           .host = main_document_host,
                           .asset_state = asset ? std::make_shared<AssetDocumentViewState>() : nullptr,
-                          .level_state = !asset || graph_asset ? std::make_shared<LevelDocumentViewState>() : nullptr});
+                          .level_state = level_view ? std::make_shared<LevelDocumentViewState>() : nullptr,
+                          .project_settings_state = project_settings ? std::make_shared<ProjectSettingsViewState>() : nullptr});
         if (activate_view) {
             activate(view);
         }

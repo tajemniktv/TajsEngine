@@ -239,11 +239,11 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
             if (!active.test(first_texture + i) || !target) {
                 continue;
             }
-            auto const* texture = db.find(target)->get<Texture2DAsset>();
-            if (texture == nullptr) {
+            auto const* texture = db.find(target);
+            if (texture->kind() != AssetKind::Texture2D) {
                 throw std::invalid_argument("A material binding must reference a 2D texture.");
             }
-            if (texture->compression == TextureCompression::BC5 && !normal_texture_slot(i)) {
+            if (texture->texture_compression() == TextureCompression::BC5 && !normal_texture_slot(i)) {
                 throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
             }
         }
@@ -354,8 +354,9 @@ std::string_view asset_kind_name(AssetKind kind) {
     return names.at(static_cast<std::size_t>(kind));
 }
 
-DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies, Loader loader)
-    : kind(asset_kind), dependencies(std::move(asset_dependencies)), loader_(std::move(loader)) {}
+DeferredAssetPayload::DeferredAssetPayload(AssetKind const asset_kind, std::vector<AssetId> asset_dependencies, Loader loader,
+                                           std::optional<TextureCompression> compression)
+    : kind(asset_kind), dependencies(std::move(asset_dependencies)), texture_compression(compression), loader_(std::move(loader)) {}
 
 std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
     std::call_once(load_once_, [this] {
@@ -367,7 +368,7 @@ std::shared_ptr<AssetPayload const> const& DeferredAssetPayload::data() const {
             check_payload(*value);
             AssetRecord decoded;
             decoded.payload = value;
-            if (decoded.dependencies() != dependencies) {
+            if (decoded.dependencies() != dependencies || (texture_compression && decoded.texture_compression() != *texture_compression)) {
                 throw std::runtime_error("Asset payload does not match its indexed metadata.");
             }
             data_ = std::move(value);
@@ -390,6 +391,17 @@ AssetKind AssetRecord::kind() const {
         throw std::logic_error("The asset has no payload.");
     }
     return static_cast<AssetKind>(payload->index());
+}
+
+TextureCompression AssetRecord::texture_compression() const {
+    if (is_deferred() && deferred_payload->texture_compression) {
+        return *deferred_payload->texture_compression;
+    }
+    auto const* texture = get<Texture2DAsset>();
+    if (texture == nullptr) {
+        throw std::invalid_argument("Material texture is not a 2D texture asset.");
+    }
+    return texture->compression;
 }
 
 std::shared_ptr<AssetPayload const> const& AssetRecord::payload_data() const { return is_deferred() ? deferred_payload->data() : payload; }
@@ -720,6 +732,20 @@ SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const {
         material_detail::set_texture_binding(material.surface, static_cast<MaterialProperty>(first_texture + i), binding);
     }
     return material.surface;
+}
+
+void AssetDatabase::validate_authored_material_geometry(MeshAsset const& mesh, MaterialAsset const& material) const {
+    for (std::size_t i = 0; i < material.textures.size(); ++i) {
+        auto const& binding = material.textures[i];
+        if (!binding.texture) {
+            continue;
+        }
+        if (require(binding.texture).texture_compression() == TextureCompression::BC5 && !normal_texture_slot(i)) {
+            throw std::invalid_argument("BC5 assets can only be assigned to normal-map bindings.");
+        }
+        validate_texture_mapping(mesh, static_cast<MaterialProperty>(first_texture + i), binding.texcoord, binding.address_u,
+                                 binding.address_v);
+    }
 }
 
 void AssetDatabase::validate() const {

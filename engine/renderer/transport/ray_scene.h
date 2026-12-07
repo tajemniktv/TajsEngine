@@ -10,14 +10,18 @@ class DescriptorHeap;
 }
 
 namespace tajs::renderer {
+class RenderResources;
+struct RenderRayGeometry;
+
 class RayScene {
 public:
     struct Publication {
-        std::array<std::optional<unsigned>, 5> counts;
-        std::vector<std::byte>                 materials;
+        std::array<std::optional<unsigned>, 3>   counts;
+        std::vector<std::byte>                   materials;
+        std::shared_ptr<RenderRayGeometry const> geometry;
     };
 
-    RayScene(graphics::Device& graphics, graphics::DescriptorHeap const& srvs);
+    RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs);
     Publication prepare(std::span<RayInstanceInput const> placements, std::span<InstanceData const> instances,
                         std::vector<graphics::StaticBufferUpload>& uploads, SceneUploadStats& stats);
     void retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const;
@@ -28,11 +32,15 @@ public:
     [[nodiscard]] bool has_geometry() const { return ready_ && resources_.front() != nullptr; }
 
 private:
+    void bind_geometry();
+
+    RenderResources&                                      render_resources_;
     graphics::Device&                                     graphics_;
     graphics::DescriptorHeap const&                       srvs_;
     RayAcceleration                                       acceleration_;
     std::vector<std::byte>                                material_bytes_;
-    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 5> resources_;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, 3> resources_;
+    std::shared_ptr<RenderRayGeometry const>              geometry_;
     bool                                                  ready_ = false;
     bool                                                  rebuild_buffers_ = true;
 };

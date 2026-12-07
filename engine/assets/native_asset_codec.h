@@ -16,6 +16,7 @@ struct NativeAssetMetadata {
     std::vector<scene::MeshSlotReference> slot_references;
     std::optional<ImportProvenance>       import_provenance;
     TextureExtent                         texture_extent;
+    std::optional<TextureCompression>     texture_compression;
 };
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes);

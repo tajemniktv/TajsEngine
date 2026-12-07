@@ -2,8 +2,13 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/memory/hdr_texture.h"
+#include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
+#include "engine/renderer/transport/ray_acceleration.h"
 
+#include <algorithm>
+#include <stdexcept>
+#include <unordered_set>
 #include <utility>
 
 namespace tajs::renderer {
@@ -60,10 +65,55 @@ std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::share
     return resident;
 }
 
+RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements) {
+    if (placements.empty()) {
+        return {};
+    }
+    if (std::ranges::any_of(placements, [](auto const& input) { return !input.blas; })) {
+        throw std::invalid_argument("A ray instance requires a mesh BLAS.");
+    }
+    for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
+        if (auto resident = candidate->lock();
+            resident && std::ranges::all_of(placements, [&](auto const& input) { return resident->atlas->contains(*input.blas); })) {
+            return {.buffers = std::move(resident)};
+        }
+    }
+
+    std::unordered_set<RayBlas const*>          included;
+    std::vector<std::shared_ptr<RayBlas const>> meshes;
+    auto const                                  include = [&](std::shared_ptr<RayBlas const> const& blas) {
+        if (blas && included.insert(blas.get()).second) {
+            meshes.push_back(blas);
+        }
+    };
+    for (auto const& input : placements) {
+        include(input.blas);
+    }
+    // Fold in other live render meshes so a new atlas generation serves overlapping views.
+    // Meshes held only by an older atlas are excluded from this generation.
+    for (auto const& entry : meshes_) {
+        if (auto const mesh = entry.second.lock()) {
+            include(mesh->blas);
+        }
+    }
+
+    auto                               atlas = std::make_shared<PackedRayGeometry const>(meshes);
+    constexpr auto                     sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    graphics::StaticBufferUpload const uploads[] = {
+        {.bytes = std::as_bytes(atlas->triangles()), .final_state = sampled, .name = L"Shared ray geometry"},
+        {.bytes = std::as_bytes(atlas->nodes()), .final_state = sampled, .name = L"Shared ray mesh BLAS nodes"}};
+    auto buffers = graphics::upload_static_buffers(device_, uploads);
+    auto resident = std::make_shared<RenderRayGeometry const>(
+        RenderRayGeometry{.atlas = std::move(atlas), .triangles = std::move(buffers[0]), .nodes = std::move(buffers[1])});
+    ray_geometry_.push_back(resident);
+    return {.buffers = std::move(resident), .uploaded = true};
+}
+
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
     std::erase_if(meshes_, expired);
     std::erase_if(textures_, expired);
     std::erase_if(environments_, expired);
+    std::erase_if(ray_geometry_, [](auto const& geometry) { return geometry.expired(); });
 }
 } // namespace tajs::renderer

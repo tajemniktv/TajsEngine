@@ -141,7 +141,17 @@ struct DocumentCommand {
     scene::DocumentKey document{};
 };
 
-using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand>;
+enum class ProjectSettingsOperation { SetValue, ActivateLayer, AddProfile, RenameProfile, RemoveProfile };
+
+struct ProjectSettingsCommand {
+    ProjectSettingsOperation    operation;
+    ViewId                      view = 0;
+    scene::DocumentKey          document{};
+    std::string                 layer{}, property{};
+    std::optional<std::wstring> value{};
+};
+
+using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand, ProjectSettingsCommand>;
 using WorkspaceCommandSink = std::function<void(WorkspaceCommand)>;
 
 struct ContentAssetPath {
@@ -207,14 +217,10 @@ public:
     void show_open_menu();
     void show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept = L"Save",
                      std::wstring alternate = L"Discard");
-    struct SettingsView;
-    static std::shared_ptr<SettingsView> create_settings_view(EditorPreferences value, std::optional<scene::ProjectRenderSettings> project,
-                                                              std::function<void(EditorPreferences)>            apply_editor,
-                                                              std::function<void(scene::ProjectRenderSettings)> apply_project);
-    void bind_settings(std::shared_ptr<SettingsView> view, bool detached);
-    void select_settings_tab(bool project);
-    void close_settings();
-    [[nodiscard]] bool settings_open() const;
+    struct PreferencesView;
+    static std::shared_ptr<PreferencesView> create_preferences_view(EditorPreferences value, std::function<void(EditorPreferences)> apply);
+    void bind_preferences(std::shared_ptr<PreferencesView> view, bool detached);
+    void close_preferences();
     void show_color_picker(DirectX::XMFLOAT3 value, std::function<void(DirectX::XMFLOAT3)> apply);
     void show_parent_menu(scene::EntityGraph const& document, int selection);
 

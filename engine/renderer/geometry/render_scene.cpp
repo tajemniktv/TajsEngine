@@ -163,7 +163,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
                          unsigned material_capacity)
     : resources_(resources), graphics_(resources.device()), srvs_(srvs),
       material_textures_(resources, srvs, material_texture_srv, material_capacity),
-      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(graphics_, srvs) {
+      culling_(graphics_, assets, graphics::d3d_uint<sizeof(InstanceData)>()), rays_(resources_, srvs) {
     auto&                                     device = graphics_.native();
     constexpr D3D12_SHADER_RESOURCE_VIEW_DESC null_environment{
         .Format = scene_color_format,

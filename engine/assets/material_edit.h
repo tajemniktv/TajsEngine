@@ -22,5 +22,7 @@ void set_texture_binding(assets::SurfaceMaterial& material, MaterialProperty pro
 } // namespace tajs::assets::material_detail
 
 namespace tajs::assets {
+void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty property, unsigned texcoord, TextureAddress address_u,
+                              TextureAddress address_v);
 void validate_material_geometry(assets::MeshAsset const& mesh, assets::SurfaceMaterial const& material);
 } // namespace tajs::assets

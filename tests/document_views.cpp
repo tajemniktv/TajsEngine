@@ -1,0 +1,64 @@
+#include "editor/document_views.h"
+
+#include <iostream>
+#include <stdexcept>
+
+namespace {
+void require(bool condition, char const* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+}
+
+int main() {
+    using namespace tajs;
+    using editor::HostId;
+    using scene::DocumentKey;
+    using scene::DocumentKind;
+    try {
+        editor::DocumentViews registry;
+        DocumentKey const     level{DocumentKind::Level, assets::new_asset_id()};
+        DocumentKey const     material{DocumentKind::Asset, assets::new_asset_id()};
+        DocumentKey const     settings{DocumentKind::ProjectSettings, assets::new_asset_id()};
+        auto const            level_view = registry.open(level);
+        auto const            material_view = registry.open(material);
+        auto const            level_state = registry.find(level)->level_state;
+        auto const            material_state = registry.find(material)->asset_state;
+        level_state->selected_entity = 72;
+        material_state->y = 125.F;
+
+        require(registry.open(material) == material_view && registry.ordered().size() == 2,
+                "Opening an existing document must focus the original view.");
+        constexpr HostId floating = 9;
+        require(registry.move(material_view, floating), "The active document must be attachable to another host.");
+        require(registry.active() == level_view && registry.active(floating) == material_view,
+                "Rehosting must update both hosts and preserve their independent selection.");
+        require(registry.open(material) == material_view && registry.find(material)->host == floating,
+                "Opening a floating document must focus it in its current host.");
+        require(registry.move(material_view, editor::main_document_host), "A floating document must dock.");
+        require(registry.find(material)->asset_state == material_state && registry.find(material)->asset_state->y == 125.F,
+                "Docking must preserve the view state itself.");
+        require(registry.find(level)->level_state == level_state && level_state->selected_entity == 72,
+                "Moving another view must preserve the Level's selection.");
+
+        auto const settings_view = registry.open(settings);
+        auto const settings_state = registry.find(settings)->project_settings_state;
+        settings_state->layer = "Custom";
+        require(registry.move(settings_view, floating) && registry.active() == material_view &&
+                    registry.active(floating) == settings_view && registry.find(settings)->project_settings_state == settings_state &&
+                    settings_state->layer == "Custom",
+                "Project Settings must share document hosting and preserve its view state.");
+        require(registry.close(settings_view) && registry.active(floating) == 0, "Closing Project Settings must clear its floating host.");
+        require(registry.close(material_view) && registry.close(level_view) && registry.active() == 0 && registry.ordered().empty(),
+                "Closing the final view must leave the workspace empty.");
+        auto const reopened = registry.open(level, false);
+        require(reopened != level_view && registry.active() == 0 && registry.find(reopened)->document == level,
+                "Opening a restored draft in the background must not activate it or reuse a closed view ID.");
+        registry.clear();
+        require(registry.open(material) != material_view, "Changing projects must invalidate stale view commands.");
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

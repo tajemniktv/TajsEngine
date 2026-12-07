@@ -109,19 +109,6 @@ void validate(XMFLOAT3 color, MaterialProperty const property) {
 
 void validate(bool, MaterialProperty) {}
 
-void validate_texture(assets::MeshAsset const& mesh, MaterialProperty const property, TextureBinding const& binding) {
-    if (!binding.image) {
-        return;
-    }
-    auto const texcoords = mesh.texcoord_mask;
-    if (auto const tangent_uv = mesh.tangent_texcoord; binding.texcoord > 1U || (texcoords & (1U << binding.texcoord)) == 0U ||
-                                                       (property == MaterialProperty::NormalTexture && binding.texcoord != tangent_uv)) {
-        throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");
-    }
-    if (binding.address_u > TextureAddress::Mirror || binding.address_v > TextureAddress::Mirror) {
-        throw std::runtime_error("A texture address mode must be repeat, clamp, or mirror.");
-    }
-}
 float material_number(MaterialPropertyMetadata const& metadata, std::string_view const value) {
     return metadata.unit == MaterialPropertyUnit::Meters ? scene::parse_distance_meters(value) : scene::parse_finite_number(value);
 }
@@ -192,10 +179,24 @@ void material_detail::set_texture_binding(SurfaceMaterial& material, MaterialPro
     material.*texture_member(property) = std::move(binding);
 }
 
+void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const property, unsigned const texcoord,
+                              TextureAddress const address_u, TextureAddress const address_v) {
+    if (texcoord > 1U || (mesh.texcoord_mask & (1U << texcoord)) == 0U ||
+        (property == MaterialProperty::NormalTexture && texcoord != mesh.tangent_texcoord)) {
+        throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");
+    }
+    if (address_u > TextureAddress::Mirror || address_v > TextureAddress::Mirror) {
+        throw std::runtime_error("A texture address mode must be repeat, clamp, or mirror.");
+    }
+}
+
 void validate_material_geometry(assets::MeshAsset const& mesh, SurfaceMaterial const& material) {
     for (std::size_t slot = first_texture; slot < members.size(); ++slot) {
-        auto const property = static_cast<MaterialProperty>(slot);
-        validate_texture(mesh, property, material.*texture_member(property));
+        auto const  property = static_cast<MaterialProperty>(slot);
+        auto const& binding = material.*texture_member(property);
+        if (binding.image) {
+            validate_texture_mapping(mesh, property, binding.texcoord, binding.address_u, binding.address_v);
+        }
     }
 }
 } // namespace tajs::assets

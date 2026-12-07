@@ -246,6 +246,37 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
     asset_view.draw(textured_world.camera, preview_frame);
     require(asset_view.capture() == expected_asset_preview,
             "Closing the source world must preserve pixels and resource lifetimes in the preview view.");
+
+    auto expanded = textured_world;
+    auto distinct = expanded.sections.front();
+    distinct.mesh = std::make_shared<assets::MeshAsset const>(*distinct.mesh);
+    distinct.id = std::numeric_limits<scene::EntityId>::max();
+    static_cast<void>(expanded.sections.insert(expanded.sections.begin(), std::move(distinct)));
+    for (auto& section : expanded.sections) {
+        section.material.base_color = {0.0F, 0.0F, 0.0F};
+    }
+
+    const auto ray_resources = std::make_shared<renderer::RenderResources>(device);
+    auto       expanded_view = std::make_unique<renderer::Renderer>(device, assets_dir, ray_resources);
+    require(expanded_view->set_world(std::move(expanded), true).ray_blas_uploaded, "The first view must publish a packed GPU ray atlas.");
+
+    renderer::Renderer subset_view(device, assets_dir, ray_resources);
+    subset_view.resize(96, 64);
+    const auto subset = subset_view.set_world(textured_world, true);
+    require(!subset.ray_blas_uploaded && subset.ray_tlas_rebuilt,
+            "A view over a subset of the atlas must reuse GPU BLAS backing and build its own TLAS.");
+    expanded_view.reset();
+
+    renderer::Renderer standalone(device, assets_dir);
+    standalone.resize(96, 64);
+    require(standalone.set_world(textured_world, true).ray_blas_uploaded, "An isolated device cache must publish its own atlas.");
+    const renderer::FrameOptions reference{.output = renderer::Output::PathReference, .reference_samples = 1U};
+    standalone.draw(textured_world.camera, reference);
+    subset_view.draw(textured_world.camera, reference);
+    require(standalone.path_samples() == 1U && subset_view.path_samples() == 1U, "Both views must render an actual path reference sample.");
+    require(
+        subset_view.capture() == standalone.capture(),
+        "Shared atlas offsets and independent ray materials must preserve the subset's path reference output after closing another view.");
 }
 } // namespace
 

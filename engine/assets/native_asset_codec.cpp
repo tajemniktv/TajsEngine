@@ -142,6 +142,7 @@ NativeAssetMetadata read_metadata(Json const& document) {
         }
     }
     if (auto const payload = document.find("payload"); metadata.kind == AssetKind::Texture2D && payload != document.end()) {
+        metadata.texture_compression = read_enum<TextureCompression>(payload->at("compression"), compressions);
         if (auto const extent = payload->find("extent"); extent != payload->end()) {
             if (!extent->is_array() || extent->size() != 2U) {
                 throw std::runtime_error("A texture extent needs width and height.");
@@ -526,7 +527,7 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
             }
             return Texture2DAsset{.image = std::make_shared<ImageAsset const>(ImageAsset{std::move(encoded)}),
                                   .color_space = read_enum<TextureColorSpace>(payload.at("color_space"), color_spaces),
-                                  .compression = read_enum<TextureCompression>(payload.at("compression"), compressions),
+                                  .compression = *metadata.texture_compression,
                                   .generate_mips = payload.at("generate_mips").get<bool>(),
                                   .extent = extent};
         }

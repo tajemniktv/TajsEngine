@@ -1,10 +1,10 @@
 #include "engine/scene/render_world.h"
 
 #include "engine/assets/material_edit.h"
+#include "engine/scene/document_validation.h"
 
 #include <algorithm>
 #include <cmath>
-#include <format>
 #include <unordered_map>
 #include <stdexcept>
 #include <utility>
@@ -22,29 +22,11 @@ using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMat
 
 std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityRecord const& entity, assets::AssetDatabase const& database,
                                                   ResolvedMaterials& materials) {
-    auto const& component = *entity.components.static_mesh;
-    auto const* record = database.find(component.mesh);
-    auto const* mesh = record != nullptr ? record->get<assets::StaticMeshAsset>() : nullptr;
-    if (mesh == nullptr) {
-        throw std::invalid_argument(std::format("Missing or incompatible Static Mesh asset {}.", assets::asset_id_string(component.mesh)));
-    }
-    std::vector<assets::AssetId> assignments;
-    assignments.reserve(mesh->slots.size());
-    for (auto const& slot : mesh->slots) {
-        assignments.push_back(slot.material);
-    }
-    for (auto const& [slot_id, material] : component.materials) {
-        auto const slot = std::ranges::find(mesh->slots, slot_id, &assets::MaterialSlot::identifier);
-        if (slot == mesh->slots.end()) {
-            throw std::invalid_argument(std::format("Entity {} overrides unknown material slot '{}'.", entity.id, slot_id));
-        }
-        assignments[static_cast<std::size_t>(slot - mesh->slots.begin())] = material;
-    }
-
+    auto const                     placement = resolve_static_mesh_placement(entity, database);
     std::vector<ResolvedPrimitive> result;
-    result.reserve(mesh->primitives.size());
-    for (auto const& primitive : mesh->primitives) {
-        auto const id = assignments.at(primitive.slot);
+    result.reserve(placement.mesh.primitives.size());
+    for (auto const& primitive : placement.mesh.primitives) {
+        auto const id = placement.materials.at(primitive.slot);
         auto const [material, fresh] = materials.try_emplace(id);
         if (fresh && id) {
             material->second = database.resolve_material(id);
@@ -113,7 +95,7 @@ void extract_light(RenderWorldSnapshot& world, EntityRecord const& object, Entit
 
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityGraph const& document, EntityTransforms const& transforms,
-                   assets::AssetDatabase const& database, EntityId active_environment = 0) {
+                   assets::AssetDatabase const& database) {
     world.sections.reserve(document.objects.size());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
@@ -130,18 +112,7 @@ void extract_graph(RenderWorldSnapshot& world, EntityGraph const& document, Enti
                 extract_geometry(world, object, transforms.world(index), resolve_scene_mesh(object, database, materials));
             }
         }
-        if (auto const& environment = object.components.environment;
-            environment && environment->texture && object.id != active_environment) {
-            if (auto const* record = database.find(environment->texture);
-                record == nullptr || record->kind() != assets::AssetKind::EnvironmentTexture) {
-                throw std::invalid_argument("An environment needs an Environment Texture asset.");
-            }
-        }
-        if (auto const& collider = object.components.collider; collider && collider->mesh) {
-            if (auto const* record = database.find(collider->mesh); record == nullptr || record->kind() != assets::AssetKind::StaticMesh) {
-                throw std::invalid_argument("A mesh collider needs a Static Mesh asset.");
-            }
-        }
+        validate_entity_asset_types(object, database);
         extract_light(world, object, transforms, index);
     }
 }
@@ -166,7 +137,7 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::
     }
     world.sun = evaluate_scene_sun(document, transforms);
     XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
-    extract_graph(world, document, transforms, database, document.active_environment);
+    extract_graph(world, document, transforms, database);
     return world;
 }
 

@@ -1,7 +1,7 @@
 #include "engine/project/project_authoring_session.h"
 
 #include "engine/scene/components.h"
-#include "engine/scene/render_world.h"
+#include "engine/scene/document_validation.h"
 
 #include <algorithm>
 #include <cwchar>
@@ -34,6 +34,18 @@ bool changed(AssetRecord const* before, AssetRecord const* after) {
     return before == nullptr || after == nullptr || !same_authored_asset(*before, *after);
 }
 
+bool asset_render_inputs_changed(AssetRecord const* before, AssetRecord const* after) {
+    if (!before || !after) {
+        return before != after;
+    }
+    if (before->shares_payload(*after)) {
+        return false;
+    }
+    auto const* first = before->get<assets::CompositionAsset>();
+    auto const* second = after->get<assets::CompositionAsset>();
+    return first == nullptr || second == nullptr || !same_render_inputs(first->graph, second->graph);
+}
+
 std::optional<AssetRecord> copy_record(AssetRecord const* record) { return record ? std::optional(*record) : std::nullopt; }
 
 template <typename Replacement> AssetCatalog replace_records(AssetCatalog const& base, AssetIds const& ids, Replacement replacement) {
@@ -61,8 +73,7 @@ template <typename Replacement> AssetCatalog replace_records(AssetCatalog const&
     return std::make_shared<AssetDatabase const>(AssetDatabase::from_records(records));
 }
 
-bool depends_on(LevelDocument const& document, AssetDatabase const& database, AssetIds const& roots) {
-    auto     pending = graph_asset_references(document);
+bool depends_on(std::vector<AssetId> pending, AssetDatabase const& database, AssetIds const& roots) {
     AssetIds visited;
     for (std::size_t index = 0; index < pending.size(); ++index) {
         auto const id = pending[index];
@@ -75,6 +86,14 @@ bool depends_on(LevelDocument const& document, AssetDatabase const& database, As
         }
     }
     return false;
+}
+
+void validate_named_level(LevelDocument const& document, std::string_view name, AssetDatabase const& database) {
+    try {
+        validate_authored_level(document, database);
+    } catch (std::exception const& error) {
+        throw std::invalid_argument(std::format("Level '{}': {}", name, error.what()));
+    }
 }
 
 // The saved record satisfies ordinary ID references. Some authored references require a specific slot or texture mode.
@@ -156,8 +175,8 @@ private:
             }
             auto const  id = material.textures[index].texture;
             auto const* record = saved_.find(id);
-            auto const* texture = record != nullptr && changed(record, draft_.find(id)) ? record->get<assets::Texture2DAsset>() : nullptr;
-            if (texture != nullptr && texture->compression == assets::TextureCompression::BC5) {
+            if (record != nullptr && changed(record, draft_.find(id)) && record->kind() == assets::AssetKind::Texture2D &&
+                record->texture_compression() == assets::TextureCompression::BC5) {
                 include(id);
             }
         }
@@ -227,7 +246,7 @@ AssetId ProjectAuthoringSession::add_level(LevelDocument document, std::string n
         std::ranges::any_of(levels_, [&](auto const& entry) { return entry.second.document && same_path(entry.second.path, path); })) {
         throw std::invalid_argument("A Level is already open at that path.");
     }
-    static_cast<void>(extract_render_world(document, *database_));
+    validate_authored_level(document, *database_);
     if (!id) {
         id = assets::new_asset_id();
     }
@@ -301,6 +320,9 @@ bool ProjectAuthoringSession::dirty(DocumentKey key) const {
     if (key.kind == DocumentKind::Asset) {
         return changed(saved_database_->find(key.id), database_->find(key.id));
     }
+    if (key.kind == DocumentKind::ProjectSettings) {
+        return settings_document() == key && settings_dirty();
+    }
     auto const* level = find_level(key.id);
     return level != nullptr && level->document && level->version != level->saved_version;
 }
@@ -347,6 +369,7 @@ SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
         }
     }
     if (edit.settings && *edit.settings != settings()) {
+        static_cast<void>(require_project());
         validate_project_render_settings(*edit.settings);
         transaction.settings_before = settings_;
         transaction.settings_after = std::make_shared<ProjectRenderSettings const>(std::move(*edit.settings));
@@ -369,25 +392,15 @@ AssetCatalog ProjectAuthoringSession::apply_assets(Transaction const& transactio
 
 void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std::span<LevelVersion const> versions,
                                             AssetDatabase const& database) const {
-    AssetIds assets_changed, assets_removed, meshes_with_removed_slots;
+    AssetIds assets_changed;
     for (auto const& edit : transaction.assets) {
-        assets_changed.insert(edit.id);
         auto const* previous = database_->find(edit.id);
         auto const* next = database.find(edit.id);
-        if (previous && !next) {
-            assets_removed.insert(edit.id);
-        } else if (previous && next && previous->kind() != next->kind()) {
+        if (previous && next && previous->kind() != next->kind()) {
             throw std::invalid_argument("An existing asset cannot change type.");
-        } else if (previous && next && project_ && !previous->shares_payload(*next)) {
-            auto const* mesh = previous->get<assets::StaticMeshAsset>();
-            if (mesh != nullptr) {
-                auto const& slots = next->get<assets::StaticMeshAsset>()->slots;
-                if (std::ranges::any_of(mesh->slots, [&](auto const& slot) {
-                        return !std::ranges::contains(slots, slot.identifier(), &assets::MaterialSlot::identifier);
-                    })) {
-                    meshes_with_removed_slots.insert(edit.id);
-                }
-            }
+        }
+        if (previous && (!next || asset_edit_affects_level_validation(*previous, *next))) {
+            assets_changed.insert(edit.id);
         }
     }
     for (auto const& [id, level] : levels_) {
@@ -395,37 +408,26 @@ void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std:
         bool const  level_changed = edit != transaction.levels.end();
         auto const& document =
             level_changed ? versions[static_cast<std::size_t>(edit - transaction.levels.begin())].document : level.document;
-        if (document && (level_changed || (!assets_changed.empty() && depends_on(*document, database, assets_changed)))) {
-            try {
-                static_cast<void>(extract_render_world(*document, database));
-            } catch (std::exception const& error) {
-                throw std::invalid_argument(std::format("Level '{}': {}", level.name, error.what()));
-            }
+        if (document &&
+            (level_changed || (!assets_changed.empty() && depends_on(graph_asset_references(*document), database, assets_changed)))) {
+            validate_named_level(*document, level.name, database);
         }
     }
 
-    if (project_ && (!assets_removed.empty() || !meshes_with_removed_slots.empty())) {
-        for (auto const& entry : project_->levels()) {
-            if (levels_.contains(entry.metadata.id)) {
-                continue;
-            }
-            if (std::ranges::any_of(entry.metadata.dependencies, [&](AssetId id) { return assets_removed.contains(id); })) {
-                throw std::invalid_argument("Level '" + entry.metadata.name + "' refers to the asset being removed.");
-            }
-            for (auto const& reference : entry.metadata.mesh_slots) {
-                if (meshes_with_removed_slots.contains(reference.mesh) &&
-                    !std::ranges::contains(database.find(reference.mesh)->get<assets::StaticMeshAsset>()->slots, reference.slot,
-                                           &assets::MaterialSlot::identifier)) {
-                    throw std::invalid_argument(
-                        std::format("Level '{}' still uses material slot '{}'.", entry.metadata.name, reference.slot));
+    if (project_ && !assets_changed.empty()) {
+        project_->asset_store().with_read_lock([&] {
+            for (auto const& entry : project_->levels()) {
+                if (!levels_.contains(entry.metadata.id) && depends_on(entry.metadata.dependencies, database, assets_changed)) {
+                    auto const snapshot = project_->read_level(entry.path);
+                    validate_named_level(snapshot.level.document, entry.metadata.name, database);
                 }
             }
-        }
+        });
     }
 }
 
 SessionChange ProjectAuthoringSession::perform(Transaction transaction, AssetCatalog database) {
-    if (transaction.levels.empty() && transaction.assets.empty() && !transaction.settings_after) {
+    if (transaction.levels.empty() && transaction.assets.empty() && !transaction.settings_before) {
         return {};
     }
     undo_.push_back(std::move(transaction));
@@ -462,14 +464,36 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
             document.next_entity_id = level.next_entity_id;
             state.document = std::make_shared<LevelDocument const>(std::move(document));
         }
+        DocumentKey const key{DocumentKind::Level, edit.id};
+        result.documents.push_back(key);
+        if (level.document != state.document &&
+            (!level.document || !state.document || !same_render_inputs(*level.document, *state.document))) {
+            result.render_inputs.push_back(key);
+        }
         versions.push_back(std::move(state));
-        result.documents.push_back({DocumentKind::Level, edit.id});
     }
     validate_edit(transaction, versions, *database);
     for (auto const& edit : transaction.assets) {
-        result.documents.push_back({DocumentKind::Asset, edit.id});
+        DocumentKey const key{DocumentKind::Asset, edit.id};
+        result.documents.push_back(key);
+        if (asset_render_inputs_changed(database_->find(edit.id), database->find(edit.id))) {
+            result.render_inputs.push_back(key);
+        }
     }
-    result.settings = transaction.settings_after != nullptr;
+    auto next_settings = settings_;
+    if (transaction.settings_before) {
+        next_settings = forward ? transaction.settings_after : transaction.settings_before;
+        if (forward && transaction.discard) {
+            next_settings = std::make_shared<ProjectRenderSettings const>(saved_settings_);
+        }
+        if (*next_settings != *settings_) {
+            auto const key = settings_document().value();
+            result.documents.push_back(key);
+            if (resolve_render_settings(*next_settings).values != resolve_render_settings(*settings_).values) {
+                result.render_inputs.push_back(key);
+            }
+        }
+    }
     for (std::size_t index = 0; index < transaction.levels.size(); ++index) {
         auto& level = levels_.at(transaction.levels[index].id);
         auto& state = versions[index];
@@ -480,9 +504,7 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         level.version = state.version;
     }
     database_ = std::move(database);
-    if (result.settings) {
-        settings_ = forward ? transaction.settings_after : transaction.settings_before;
-    }
+    settings_ = std::move(next_settings);
     return result;
 }
 
@@ -514,6 +536,8 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
     if (key.kind == DocumentKind::Level) {
         auto const& level = require_level(key.id);
         transaction.levels.push_back({key.id, {level.document, level.version}, {}});
+    } else if (key.kind == DocumentKind::ProjectSettings) {
+        transaction.settings_before = settings_;
     } else {
         transaction.assets.push_back({key.id, copy_record(database_->find(key.id)), std::nullopt});
     }
@@ -521,7 +545,7 @@ SessionChange ProjectAuthoringSession::discard(DocumentKey key) {
 }
 
 SessionChange ProjectAuthoringSession::save(DocumentKey key, fs::path const& destination) {
-    return save_documents(std::span(&key, 1U), false, destination);
+    return save_documents(std::span(&key, 1U), destination);
 }
 
 SessionChange ProjectAuthoringSession::save_all() {
@@ -535,11 +559,13 @@ SessionChange ProjectAuthoringSession::save_all() {
     for (auto const id : dirty_assets()) {
         requested.push_back({DocumentKind::Asset, id});
     }
-    return save_documents(requested, settings_dirty());
+    if (auto const settings = settings_document(); settings && dirty(*settings)) {
+        requested.push_back(*settings);
+    }
+    return save_documents(requested);
 }
 
-SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey const> requested, bool save_settings,
-                                                      fs::path const& destination) {
+SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey const> requested, fs::path const& destination) {
     auto& project = require_project();
     struct LevelWrite {
         AssetId             id;
@@ -551,7 +577,19 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     std::vector<project::NativeDocumentWrite> documents;
     AssetSavePlan                             plan(*saved_database_, *database_);
     SessionChange                             result;
+    std::optional<ProjectRenderSettings>      next_settings;
     for (auto const key : requested) {
+        if (key.kind == DocumentKind::ProjectSettings) {
+            if (settings_document() != key || !destination.empty()) {
+                throw std::invalid_argument("The project settings document does not match the open project.");
+            }
+            if (dirty(key) && !next_settings) {
+                next_settings = settings();
+                documents.push_back(project.settings_write(*next_settings));
+                result.documents.push_back(key);
+            }
+            continue;
+        }
         if (key.kind == DocumentKind::Asset) {
             if (!destination.empty()) {
                 throw std::invalid_argument("Move or rename the asset to change its destination.");
@@ -585,19 +623,14 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     auto const selected = plan.finish();
     auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return database_->find(id); });
     for (auto const& level : level_writes) {
-        static_cast<void>(extract_render_world(level.snapshot.level.document, *baseline));
+        validate_authored_level(level.snapshot.level.document, *baseline);
     }
     auto sorted = std::vector<AssetId>(selected.begin(), selected.end());
     std::ranges::sort(sorted);
     for (auto const id : sorted) {
         result.documents.push_back({DocumentKind::Asset, id});
     }
-    std::optional<ProjectRenderSettings> next_settings;
-    if (save_settings) {
-        next_settings = settings();
-        documents.push_back(project.settings_write(*next_settings));
-    }
-    if (result.documents.empty() && !next_settings) {
+    if (result.documents.empty()) {
         return {};
     }
 
@@ -612,7 +645,6 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     }
     if (next_settings) {
         saved_settings_ = std::move(*next_settings);
-        result.settings = true;
     }
     return result;
 }

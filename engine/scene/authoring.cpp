@@ -1,8 +1,8 @@
 #include "engine/scene/authoring.h"
 
 #include "engine/scene/components.h"
+#include "engine/scene/document_validation.h"
 #include "engine/scene/primitive_authoring.h"
-#include "engine/scene/render_world.h"
 #include "engine/platform/image.h"
 #include <cwchar>
 #include "engine/core/units.h"
@@ -292,7 +292,7 @@ void replace_composition_graph(assets::AssetDatabase& database, assets::AssetId 
     if (record == nullptr || record->kind() != assets::AssetKind::Composition) {
         throw std::invalid_argument("Select a Composition.");
     }
-    static_cast<void>(extract_render_world(graph, database));
+    validate_authored_graph(graph, database);
     database.replace(id, assets::CompositionAsset{.graph = std::move(graph)});
 }
 

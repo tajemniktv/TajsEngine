@@ -14,7 +14,7 @@ constexpr std::array commands{
     EditorCommand{.action = SaveProject, .label = L"Save All"},
     EditorCommand{.action = Undo, .label = L"Undo"},
     EditorCommand{.action = Redo, .label = L"Redo"},
-    EditorCommand{.action = Settings, .label = L"Settings"},
+    EditorCommand{.action = Preferences, .label = L"Editor preferences"},
     EditorCommand{.action = ProjectSettings, .label = L"Project settings"},
     EditorCommand{.action = SearchOutliner, .label = L"Find objects"},
     EditorCommand{.action = ToggleOutputLog, .label = L"Output Log"},

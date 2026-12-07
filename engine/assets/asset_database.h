@@ -126,11 +126,13 @@ class DeferredAssetPayload {
 public:
     using Loader = std::function<std::shared_ptr<AssetPayload const>()>;
 
-    DeferredAssetPayload(AssetKind kind, std::vector<AssetId> dependencies, Loader loader);
+    DeferredAssetPayload(AssetKind kind, std::vector<AssetId> dependencies, Loader loader,
+                         std::optional<TextureCompression> texture_compression = {});
     std::shared_ptr<AssetPayload const> const& data() const;
 
-    AssetKind const            kind;
-    std::vector<AssetId> const dependencies;
+    AssetKind const                         kind;
+    std::vector<AssetId> const              dependencies;
+    std::optional<TextureCompression> const texture_compression;
 
 private:
     mutable std::once_flag                      load_once_;
@@ -153,6 +155,7 @@ struct AssetRecord {
     [[nodiscard]] bool is_deferred() const { return !payload && deferred_payload; }
     [[nodiscard]] bool has_payload() const { return payload || deferred_payload; }
     [[nodiscard]] AssetKind kind() const;
+    [[nodiscard]] TextureCompression texture_compression() const;
     [[nodiscard]] std::vector<AssetId> dependencies() const;
     [[nodiscard]] std::shared_ptr<AssetPayload const> const& payload_data() const;
     [[nodiscard]] bool shares_payload(AssetRecord const& other) const;
@@ -194,6 +197,7 @@ public:
     void set_material_texture(AssetId id, std::string_view property_name, std::optional<AssetTextureBinding> const& binding);
     [[nodiscard]] TextureBinding resolve_texture_binding(AssetTextureBinding const& binding) const;
     [[nodiscard]] SurfaceMaterial resolve_material(AssetId id) const;
+    void validate_authored_material_geometry(MeshAsset const& mesh, MaterialAsset const& material) const;
     [[nodiscard]] MaterialAsset resolve_authored_material(AssetId id) const;
     void validate() const;
     static AssetDatabase from_records(std::span<AssetRecord const> records);

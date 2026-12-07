@@ -23,7 +23,7 @@ ToolWindow::ToolWindow(HWND owner, graphics::Device& device, ToolRole tool_role)
             if (role == ToolRole::Document) {
                 workspace.close_active_document();
             } else {
-                workspace.command({.action = Action::CloseSettings});
+                workspace.command({.action = Action::ClosePreferences});
             }
             return 0;
         }

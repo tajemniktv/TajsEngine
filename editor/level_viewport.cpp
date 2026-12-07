@@ -1,0 +1,144 @@
+#include "editor/level_viewport.h"
+
+#include <algorithm>
+#include <cmath>
+#include <limits>
+
+namespace tajs::editor {
+using namespace DirectX;
+
+scene::Camera frame_level_bounds(scene::Bounds const& bounds) {
+    scene::Camera camera{.yaw = 0.4F, .pitch = -0.2F};
+    auto const    minimum = XMLoadFloat3(&bounds.min);
+    auto const    maximum = XMLoadFloat3(&bounds.max);
+    auto const    center = minimum * 0.5F + maximum * 0.5F;
+    XMFLOAT3      extents{};
+    XMStoreFloat3(&extents, maximum * 0.5F - minimum * 0.5F);
+    auto const radius = std::hypot(static_cast<double>(extents.x), extents.y, extents.z);
+    auto const distance = radius > 0.0 ? radius * 2.7 : 5.0;
+    auto const far_distance = distance + radius * 2.0;
+    if (std::isfinite(far_distance) && far_distance < std::numeric_limits<float>::max()) {
+        camera.near_distance_m = static_cast<float>(std::clamp(distance * 0.01, static_cast<double>(std::numeric_limits<float>::min()),
+                                                               static_cast<double>(scene::Camera::near_clip)));
+        camera.far_distance_m = static_cast<float>(std::max(far_distance, static_cast<double>(scene::Camera::far_clip)));
+        XMStoreFloat3(&camera.position, center - camera.forward() * static_cast<float>(distance));
+    } else {
+        XMStoreFloat3(&camera.position, center);
+    }
+    return camera;
+}
+
+void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+                            renderer::FrameOptions frame, std::filesystem::path const& shaders,
+                            std::shared_ptr<renderer::RenderResources> const& resources) {
+    publication_pending_ = false;
+    frame.output = view.output;
+    auto staged = viewport_scene(document, view.hidden);
+    auto world = scene::extract_render_world(staged.document(document), database);
+    if (!view.framed) {
+        view.camera = view.bookmark = frame_level_bounds(world.bounds);
+        view.framed = true;
+    }
+    world.camera = view.camera;
+    if (!renderer_) {
+        renderer_ = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources);
+    }
+    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame));
+    frame_ = frame;
+    if (failed_) {
+        renderer_->reset_surface_history();
+    }
+    failed_ = false;
+}
+
+void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries) {
+    renderer_->set_world(world, ray_queries);
+    world_ = std::move(world);
+    visibility_ = std::move(staged);
+    dirty_ = true;
+}
+
+void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
+                          bool ray_queries) {
+    auto staged = viewport_scene(document, view.hidden);
+    auto world = scene::extract_render_world(staged.document(document), database);
+    world.camera = view.camera;
+    publish(std::move(staged), std::move(world), ray_queries);
+}
+
+void LevelViewport::set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                                   LevelDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
+    auto staged = viewport_scene(document, hidden);
+    auto world = scene::extract_render_world(staged.document(document), database);
+    world.camera = view.camera;
+    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame_));
+    view.hidden = std::move(hidden);
+    camera_moved();
+}
+
+void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next) {
+    if (next.near_distance_m != view.camera.near_distance_m) {
+        auto world = world_;
+        world.camera = next;
+        renderer_->set_world(std::move(world), renderer::frame_needs_ray_scene(frame_));
+    }
+    view.camera = next;
+    world_.camera = next;
+    camera_moved();
+}
+
+void LevelViewport::set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+                               renderer::Output output) {
+    auto frame = frame_;
+    frame.output = output;
+    if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
+        stage(document, database, view, true);
+    }
+    frame_ = frame;
+    view.output = output;
+    dirty_ = true;
+}
+
+ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, bool moving, bool ui_pending, bool waiting_for_ui) {
+    if (!renderer_ || failed_ || viewport.cx <= 0 || viewport.cy <= 0) {
+        return {};
+    }
+    if (moving || viewport.cx != extent_.cx || viewport.cy != extent_.cy) {
+        dirty_ = true;
+    }
+    bool const ready = renderer_->preview_texture().resource != nullptr;
+    bool const changed = dirty_;
+    bool const can_record = device.submission_complete(submission_);
+    bool const urgent = (changed && moving) || waiting_for_ui;
+    return {.preview_ready = ready,
+            .render = can_record && (!ready || urgent || !ui_pending),
+            .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
+            .waiting_for_submission = !can_record};
+}
+
+void LevelViewport::resize(SIZE viewport) { renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy)); }
+
+void LevelViewport::record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
+                           std::span<renderer::OverlayTriangle const> overlay) {
+    if (work.render) {
+        renderer_->record(camera, frame_, selection, overlay);
+        extent_ = viewport;
+        dirty_ = false;
+    } else if (work.refresh_overlay) {
+        renderer_->record_preview_overlay(selection, overlay);
+    }
+    overlay_dirty_ = false;
+}
+
+void LevelViewport::camera_moved() {
+    renderer_->reset_surface_history();
+    dirty_ = true;
+}
+
+std::vector<std::uint8_t> LevelViewport::capture(SIZE extent, scene::Camera const& camera) {
+    resize(extent);
+    renderer_->draw(camera, frame_);
+    invalidate_overlay();
+    return renderer_->capture();
+}
+} // namespace tajs::editor

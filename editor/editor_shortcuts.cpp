@@ -22,7 +22,7 @@ constexpr std::array workspace_bindings{
     WorkspaceShortcut{.action = SaveAs, .key = 'S', .modifiers = control_shift, .label = L"Ctrl+Shift+S"},
     WorkspaceShortcut{.action = Undo, .key = 'Z', .modifiers = control, .label = L"Ctrl+Z"},
     WorkspaceShortcut{.action = Redo, .key = 'Y', .modifiers = control, .label = L"Ctrl+Y"},
-    WorkspaceShortcut{.action = Settings, .key = VK_OEM_COMMA, .modifiers = control, .label = L"Ctrl+,"},
+    WorkspaceShortcut{.action = Preferences, .key = VK_OEM_COMMA, .modifiers = control, .label = L"Ctrl+,"},
     WorkspaceShortcut{.action = SearchOutliner, .key = 'F', .modifiers = control, .label = L"Ctrl+F"},
     WorkspaceShortcut{.action = ToggleOutputLog, .key = 'L', .modifiers = control, .label = L"Ctrl+L"},
     WorkspaceShortcut{.action = ShowAssets, .key = VK_SPACE, .modifiers = control, .label = L"Ctrl+Space"},

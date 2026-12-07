@@ -1,0 +1,68 @@
+#pragma once
+
+#include "editor/document_views.h"
+#include "editor/scene_tools.h"
+#include "engine/renderer/frame/renderer.h"
+
+namespace tajs::editor {
+struct ViewportWork {
+    bool preview_ready = false;
+    bool render = false;
+    bool refresh_overlay = false;
+    bool waiting_for_submission = false;
+};
+
+scene::Camera frame_level_bounds(scene::Bounds const& bounds);
+
+// One render view follows the document view across window hosts. Camera and selection
+// remain in the document view. Accepted authoring data is an input to publication.
+class LevelViewport {
+public:
+    void refresh(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+                 renderer::FrameOptions frame, std::filesystem::path const& shaders,
+                 std::shared_ptr<renderer::RenderResources> const& resources);
+    void stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
+               bool ray_queries);
+    void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+                        std::unordered_set<scene::EntityId> hidden);
+    void set_camera(LevelDocumentViewState& view, scene::Camera next);
+    void set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
+                    renderer::Output output);
+
+    void invalidate_publication() { publication_pending_ = true; }
+    [[nodiscard]] bool publication_pending() const { return publication_pending_; }
+    void publication_failed() { failed_ = true; }
+    [[nodiscard]] bool failed() const { return failed_; }
+    [[nodiscard]] bool available() const { return renderer_ != nullptr; }
+    [[nodiscard]] renderer::FrameOptions const& frame() const { return frame_; }
+    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
+    [[nodiscard]] unsigned path_samples() const { return renderer_ ? renderer_->path_samples() : 0U; }
+
+    [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving, bool ui_pending, bool waiting_for_ui);
+    void resize(SIZE viewport);
+    void record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
+                std::span<renderer::OverlayTriangle const> overlay);
+    [[nodiscard]] renderer::PreviewTexture preview() const { return renderer_ ? renderer_->preview_texture() : renderer::PreviewTexture{}; }
+    [[nodiscard]] renderer::PassTimings const& timings() const { return renderer_->timings(); }
+    [[nodiscard]] renderer::FramePlan const& frame_plan() const { return renderer_->frame_plan(); }
+    void submitted(std::uint64_t submission) { submission_ = submission; }
+    void invalidate_overlay() { overlay_dirty_ = true; }
+    void camera_moved();
+    [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
+
+private:
+    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries);
+
+    std::unique_ptr<renderer::Renderer> renderer_;
+    ViewportScene                       visibility_;
+    scene::RenderWorldSnapshot          world_;
+    renderer::FrameOptions              frame_;
+    bool                                dirty_ = true;
+    SIZE                                extent_{};
+    std::uint64_t                       submission_ = 0;
+    bool                                overlay_dirty_ = true;
+    bool                                failed_ = false;
+    bool                                publication_pending_ = true;
+};
+} // namespace tajs::editor

@@ -409,7 +409,7 @@ void apply_project_render_edits(Options const& options) {
                                    edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
     }
     static_cast<void>(session.commit({.settings = std::move(settings)}));
-    static_cast<void>(session.save_all());
+    static_cast<void>(session.save(session.settings_document().value()));
 }
 
 void write_asset_row(assets::AssetId id, std::string_view const kind, std::string_view const name, std::uint64_t const revision,

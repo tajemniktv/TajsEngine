@@ -1,5 +1,5 @@
 #include "engine/scene/components.h"
-#include "engine/scene/render_world.h"
+#include "engine/scene/document_validation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -153,7 +153,7 @@ std::vector<EntityId> instantiate_composition(EntityGraph& document, assets::Com
     if (parsed.objects.empty()) {
         throw std::invalid_argument("A reusable composition needs at least one entity.");
     }
-    static_cast<void>(extract_render_world(parsed, database));
+    validate_authored_graph(parsed, database);
     auto                                   next = document.next_entity_id;
     std::unordered_map<EntityId, EntityId> remapping;
     std::vector<EntityId>                  roots;

@@ -19,9 +19,9 @@ Use the shared TajsUI button, numeric field, slider, and disclosure widgets. The
 
 ## Documents and windows
 
-Open a Level or asset from Content to add it to the document tab strip. Opening a document with an existing view focuses that view. Levels and asset views can **Detach to window** and **Dock in workspace** with the same draft and view state.
+Open a Level or asset from Content or choose **File → Project Settings** to add it to the document tab strip. Opening a document with an existing view focuses that view. **Detach to window** and **Dock in workspace** move the same view, including its selection, camera, or scroll state.
 
-**File → Save Document** (Ctrl+S) saves the current document in the focused window and the dependencies its saved version requires. **File → Save All** saves every dirty Level, asset, and applied project setting together. An asterisk marks the documents that have unsaved changes.
+**File → Save Document** (Ctrl+S) saves the current document in the focused window and the dependencies its saved version requires. **File → Save All** saves all dirty project documents together. An asterisk marks documents that have unsaved changes.
 
 Closing a dirty document prompts for **Save**, **Discard**, or **Cancel**. A failed save keeps the document open. Discard restores its saved state or removes an unsaved document, provided the other drafts stay valid. Closing the final document leaves an empty workspace. Leaving the project prompts separately for all pending changes.
 
@@ -43,7 +43,7 @@ Viewport navigation and camera bookmarks belong to the Level view. Activating a 
 
 ## Property editing and transactions
 
-`engine/scene/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the scene authoring functions.
+`engine/assets/material_properties.h` maps each stable `MaterialProperty` to its authored name, label, value kind, unit, and validation range. `material_edit` owns property availability, validation, and override changes. Editors should use these definitions when creating rows and submit edits through the project authoring session.
 
 **Add entity** makes a new entity from a template. **Add component** attaches a capability to the selected entity while keeping its ID and transform. An entity can carry one component of each family. The light variants share one Light component slot. Details shows attached components in collapsible sections. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a section is local UI state and leaves Level history intact.
 
@@ -67,9 +67,7 @@ Drag Outliner and Details tabs onto either side of the viewport or onto a side d
 
 The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes. The viewport displays editor presentation FPS, completed renderer GPU time and Path Reference sample progress separately. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
-**Settings** opens a detachable window. The **Project** tab applies rendering defaults and quality profiles to the shared project draft.
-The **Editor** tab applies personal preferences and local cache settings. **Dock in editor** and **Detach window** preserve the current tab
-and its draft. **Save All** persists applied Project changes.
+**Project Settings** edits rendering defaults and quality profiles in the project draft. Valid field edits take effect immediately and participate in project Undo, Save Document, and Save All. **Editor Preferences** (Ctrl+,) manages personal preferences and local cache settings through its own Apply button.
 
 Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. Workspace layout is saved with editor preferences independently of Level save and undo.
 

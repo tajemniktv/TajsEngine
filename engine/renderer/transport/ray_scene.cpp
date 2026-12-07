@@ -3,25 +3,26 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/renderer/frame/frame_layout.h"
+#include "engine/renderer/geometry/render_resources.h"
 
 namespace tajs::renderer {
 namespace {
 using namespace frame_layout;
-using graphics::Device;
 
 constexpr std::size_t material_offset = offsetof(InstanceData, color_opacity);
 constexpr unsigned    material_stride{sizeof(InstanceData) - material_offset};
 static_assert(material_stride == 72U + sizeof(GpuMaterialLayers));
-constexpr unsigned slots[] = {ray_nodes_srv, ray_triangles_srv, ray_blas_srv, ray_instances_srv, ray_materials_srv};
-constexpr unsigned strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGeometryTriangle)>(),
-                                graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGpuInstance)>(), material_stride};
-constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray geometry", L"Ray mesh BLAS nodes", L"Ray mesh instances", L"Ray instance materials"};
+constexpr unsigned slots[] = {ray_nodes_srv, ray_instances_srv, ray_materials_srv};
+constexpr unsigned strides[] = {graphics::d3d_uint<sizeof(RayBvhNode)>(), graphics::d3d_uint<sizeof(RayGpuInstance)>(), material_stride};
+constexpr wchar_t const* names[] = {L"Ray TLAS", L"Ray mesh instances", L"Ray instance materials"};
 } // namespace
 
-RayScene::RayScene(Device& graphics, graphics::DescriptorHeap const& srvs) : graphics_(graphics), srvs_(srvs) {
+RayScene::RayScene(RenderResources& resources, graphics::DescriptorHeap const& srvs)
+    : render_resources_(resources), graphics_(resources.device()), srvs_(srvs) {
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         structured_view(graphics_.native(), nullptr, 1U, strides[index], srvs_.cpu(slots[index]));
     }
+    bind_geometry();
 }
 
 RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const placements, std::span<InstanceData const> const instances,
@@ -35,14 +36,15 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
 
     bool const restore = rebuild_buffers_;
     rebuild_buffers_ = true;
-    auto const [blas_changed, tlas_rebuilt, tlas_refitted, instances_changed] = acceleration_.set_instances(placements);
-    stats.ray_blas_uploaded = blas_changed || restore;
-    stats.ray_tlas_rebuilt = tlas_rebuilt;
-    stats.ray_tlas_refitted = tlas_refitted;
-    bool const changed[] = {tlas_rebuilt || tlas_refitted || restore, stats.ray_blas_uploaded, stats.ray_blas_uploaded,
-                            instances_changed || restore, publication.materials != material_bytes_ || restore};
-    std::span<std::byte const> const bytes[] = {std::as_bytes(acceleration_.tlas_nodes()), std::as_bytes(acceleration_.triangles()),
-                                                std::as_bytes(acceleration_.blas_nodes()), std::as_bytes(acceleration_.instances()),
+    auto geometry = render_resources_.ray_geometry(placements);
+    publication.geometry = std::move(geometry.buffers);
+    auto const update = acceleration_.set_instances(placements, publication.geometry ? publication.geometry->atlas : nullptr);
+    stats.ray_blas_uploaded = geometry.uploaded;
+    stats.ray_tlas_rebuilt = update.tlas_rebuilt;
+    stats.ray_tlas_refitted = update.tlas_refitted;
+    bool const changed[] = {update.tlas_rebuilt || update.tlas_refitted || restore, update.instances_changed || restore,
+                            publication.materials != material_bytes_ || restore};
+    std::span<std::byte const> const bytes[] = {std::as_bytes(acceleration_.tlas_nodes()), std::as_bytes(acceleration_.instances()),
                                                 publication.materials};
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (changed[index]) {
@@ -56,14 +58,22 @@ RayScene::Publication RayScene::prepare(std::span<RayInstanceInput const> const 
 }
 
 void RayScene::retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const {
+    if (geometry_ && geometry_ != publication.geometry) {
+        resources.push_back(geometry_->triangles.Get());
+        resources.push_back(geometry_->nodes.Get());
+    }
     for (unsigned index = 0U; index < resources_.size(); ++index) {
-        if (publication.counts[index] != 0U && resources_[index] != nullptr) {
+        if (publication.counts[index].has_value() && resources_[index] != nullptr) {
             resources.push_back(resources_[index].Get());
         }
     }
 }
 
 void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr<ID3D12Resource>> buffers) {
+    if (geometry_ != publication.geometry) {
+        geometry_ = std::move(publication.geometry);
+        bind_geometry();
+    }
     unsigned buffer = 0U;
     for (unsigned index = 0U; index < resources_.size(); ++index) {
         if (auto const count = publication.counts[index]) {
@@ -78,5 +88,14 @@ void RayScene::publish(Publication publication, std::span<Microsoft::WRL::ComPtr
     material_bytes_ = std::move(publication.materials);
     rebuild_buffers_ = false;
     ready_ = true;
+}
+
+void RayScene::bind_geometry() {
+    structured_view(graphics_.native(), geometry_ ? geometry_->triangles.Get() : nullptr,
+                    geometry_ ? static_cast<unsigned>(geometry_->atlas->triangles().size()) : 1U,
+                    graphics::d3d_uint<sizeof(RayGeometryTriangle)>(), srvs_.cpu(ray_triangles_srv));
+    structured_view(graphics_.native(), geometry_ ? geometry_->nodes.Get() : nullptr,
+                    geometry_ ? static_cast<unsigned>(geometry_->atlas->nodes().size()) : 1U, graphics::d3d_uint<sizeof(RayBvhNode)>(),
+                    srvs_.cpu(ray_blas_srv));
 }
 } // namespace tajs::renderer

@@ -211,7 +211,8 @@ AssetRecord NativeAssetStore::defer_entry(NativeAssetEntry const& entry) const {
         .source_key = metadata.source_key,
         .revision = metadata.revision,
         .payload = {},
-        .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload)),
+        .deferred_payload = std::make_shared<DeferredAssetPayload>(metadata.kind, metadata.dependencies, std::move(load_payload),
+                                                                   metadata.texture_compression),
         .import_provenance = metadata.import_provenance,
     };
 }
@@ -502,8 +503,14 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
         if (removed.contains(id)) {
             throw std::invalid_argument("An asset in the staged dependency graph still references a deleted asset: " + asset_id_string(id));
         }
-        auto const edit = pending.find(id);
-        records.push_back(edit == pending.end() ? decode_entry(require(id)) : staged[edit->second]);
+        if (auto const edit = pending.find(id); edit != pending.end()) {
+            records.push_back(staged[edit->second]);
+        } else {
+            auto const& entry = require(id);
+            auto const  kind = entry.metadata.kind;
+            records.push_back(kind == AssetKind::Texture2D || kind == AssetKind::EnvironmentTexture ? defer_entry(entry)
+                                                                                                    : decode_entry(entry));
+        }
         auto const dependencies = records.back().dependencies();
         static_cast<void>(validate.insert(validate.end(), dependencies.begin(), dependencies.end()));
     }

@@ -1,10 +1,14 @@
 #include "engine/scene/authoring.h"
+#include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
+#include "engine/scene/components.h"
 
 #include <algorithm>
 #include <cmath>
 #include <filesystem>
+#include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 
 namespace {
@@ -66,6 +70,49 @@ float saved_roughness(Fixture const& fixture, assets::AssetId id) {
     NativeProject project(fixture.project);
     auto const    record = project.asset_store().load(id);
     return record.get<assets::MaterialAsset>()->surface.roughness;
+}
+
+void project_settings_lifecycle(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession session;
+    expect(!session.settings_document(), "Project Settings requires an open project.");
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const key = session.settings_document().value();
+    expect(key == DocumentKey{DocumentKind::ProjectSettings, session.project()->descriptor().id},
+           "Project Settings uses the persisted project identity.");
+
+    auto const id = session.open_level(session.project()->startup_level());
+    auto const saved_level = session.find_level(id)->saved->contents;
+    rename_camera(session, id, "Unsaved camera");
+    auto draft = session.settings();
+    draft.profiles.emplace("Preview", RenderSettingsLayer{});
+    auto const profile = session.commit({.settings = draft});
+    expect(profile.documents == std::vector{key} && profile.render_inputs.empty() && session.dirty(key),
+           "An inactive profile changes the settings document without invalidating Level render inputs.");
+
+    edit_render_setting(draft.defaults, "exposure_ev", "2");
+    auto const exposure = session.commit({.settings = draft});
+    expect(exposure.documents == std::vector{key} && exposure.render_inputs == std::vector{key},
+           "A change to effective exposure identifies the settings render input.");
+    auto const saved = session.save(key);
+    expect(saved.documents == std::vector{key} && saved.render_inputs.empty() && !session.dirty(key) && session.dirty(level(id)) &&
+               session.project()->read_level(session.project()->startup_level()).contents == saved_level,
+           "Saving Project Settings advances only the descriptor baseline.");
+
+    ProjectAuthoringSession reloaded;
+    reloaded.reset(std::make_unique<NativeProject>(fixture.project));
+    expect(reloaded.settings_document() == key && reloaded.settings() == draft,
+           "Project Settings retains its identity and saved contents when reopened.");
+    rejects([&] { session.save({DocumentKind::ProjectSettings, assets::new_asset_id()}); }, "Save rejects a foreign project identity.");
+
+    expect(session.restore(HistoryDirection::Undo).documents == std::vector{key} && session.dirty(key),
+           "Undo restores the settings edit and updates its dirty state.");
+    expect(session.discard(key).documents == std::vector{key} && session.settings() == draft && !session.dirty(key),
+           "Discard restores Project Settings to its saved baseline.");
+    expect(session.restore(HistoryDirection::Undo).documents == std::vector{key} && session.dirty(key) && session.dirty(level(id)),
+           "Undo restores a discarded settings draft independently of Level drafts.");
+    expect(session.restore(HistoryDirection::Redo).documents == std::vector{key} && !session.dirty(key),
+           "Redo restores the settings discard.");
 }
 
 void specific_saves_and_identity(fs::path const& root) {
@@ -222,15 +269,138 @@ void concurrent_save(fs::path const& root) {
                std::abs(saved_roughness(fixture, fixture.first_material) - .47F) < .0001F,
            "A conflicting asset save leaves Level disk state, both drafts, and history unchanged.");
 }
+
+void authoring_validation_is_independent_of_render_payloads() {
+    ProjectAuthoringSession session;
+    assets::AssetDatabase   catalog;
+    auto                    draft = create_default_level();
+    auto const              material = catalog.create("Authored Material", assets::MaterialAsset{});
+    auto const              mesh_entity = create_entity(draft, catalog, EntityTemplate::Box, {});
+    auto const              mesh_id = draft.objects.back().components.static_mesh->mesh;
+    auto const              slot = catalog.find(mesh_id)->get<assets::StaticMeshAsset>()->slots.front().identifier();
+    set_material_slot(draft, mesh_entity, slot, material);
+    draft.active_environment = create_entity(draft, catalog, EntityTemplate::Environment, {});
+
+    auto const environment = assets::new_asset_id();
+    auto const texture = assets::new_asset_id();
+    unsigned   payload_loads = 0;
+    auto const unavailable_bulk = [&]() -> std::shared_ptr<assets::AssetPayload const> {
+        ++payload_loads;
+        throw std::runtime_error("Preview bulk is unavailable.");
+    };
+    std::vector records(catalog.records().begin(), catalog.records().end());
+    records.push_back({.id = environment,
+                       .name = "Deferred HDR",
+                       .folder = {},
+                       .source = {},
+                       .source_key = {},
+                       .payload = {},
+                       .deferred_payload = std::make_shared<assets::DeferredAssetPayload>(assets::AssetKind::EnvironmentTexture,
+                                                                                          std::vector<assets::AssetId>{}, unavailable_bulk),
+                       .import_provenance = {}});
+    records.push_back(
+        {.id = texture,
+         .name = "Deferred Texture",
+         .folder = {},
+         .source = {},
+         .source_key = {},
+         .payload = {},
+         .deferred_payload = std::make_shared<assets::DeferredAssetPayload>(assets::AssetKind::Texture2D, std::vector<assets::AssetId>{},
+                                                                            unavailable_bulk, assets::TextureCompression::None),
+         .import_provenance = {}});
+    auto assets = std::make_shared<assets::AssetDatabase>(assets::AssetDatabase::from_records(records));
+    assets->set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture});
+    authored_environment(draft)->texture = environment;
+    session.reset({}, std::move(assets));
+    auto const id = session.add_level(std::move(draft), "Headless Level");
+    auto       renamed = *session.find_level(id)->document;
+    set_entity_name(renamed, renamed.active_camera, "Renamed Camera");
+    auto const metadata = session.commit({.level = id, .document = std::move(renamed)});
+    expect(metadata.documents == std::vector{level(id)} && metadata.render_inputs.empty() && payload_loads == 0,
+           "Level metadata edits publish without loading unavailable preview bulk or rebuilding the viewport.");
+    expect(session.restore(HistoryDirection::Undo).render_inputs.empty() && session.restore(HistoryDirection::Redo).render_inputs.empty(),
+           "Undo and Redo preserve the same metadata-only change semantics.");
+
+    auto edited_assets = std::make_shared<assets::AssetDatabase>(*session.database());
+    edited_assets->rename(material, "Renamed Material");
+    expect(session.commit({.database = edited_assets}).render_inputs.empty(), "Renaming an asset preserves render inputs.");
+    edited_assets = std::make_shared<assets::AssetDatabase>(*session.database());
+    edited_assets->set_material_parameter(material, "roughness", "0.71");
+    expect(session.commit({.database = edited_assets}).render_inputs == std::vector{asset(material)} && payload_loads == 0,
+           "A material parameter edit identifies the affected asset without loading texture pixels.");
+
+    auto moved = *session.find_level(id)->document;
+    set_world_position(moved, mesh_entity, {1, 2, 3});
+    expect(session.commit({.level = id, .document = std::move(moved)}).render_inputs == std::vector{level(id)},
+           "A transform edit identifies the affected render inputs.");
+
+    auto invalid = *session.find_level(id)->document;
+    authored_environment(invalid)->texture = material;
+    rejects([&] { session.commit({.level = id, .document = std::move(invalid)}); },
+            "Headless validation must reject an environment reference with the wrong asset type.");
+    auto invalid_assets = std::make_shared<assets::AssetDatabase>(*session.database());
+    invalid_assets->set_material_texture(material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
+    rejects([&] { session.commit({.database = invalid_assets}); },
+            "Headless validation must reject a binding to a UV channel missing from referenced geometry.");
+    expect(payload_loads == 0, "Validating component types and material mappings does not load preview bulk.");
+}
+
+void saved_levels_protect_material_compatibility(fs::path const& root) {
+    Fixture                 fixture(root);
+    ProjectAuthoringSession setup;
+    setup.reset(std::make_unique<NativeProject>(fixture.project));
+    auto const id = setup.open_level(setup.project()->startup_level());
+    auto       document = *setup.find_level(id)->document;
+    auto       catalog = std::make_shared<assets::AssetDatabase>(*setup.database());
+    auto const mesh_entity = create_entity(document, *catalog, EntityTemplate::Box, {});
+    auto const mesh = document.objects.back().components.static_mesh->mesh;
+    auto const slot = std::string(catalog->find(mesh)->get<assets::StaticMeshAsset>()->slots.front().identifier());
+    auto const png_path = fixture.directory / L"Color.png";
+    platform::write_png(png_path, 1, 1, {128, 64, 32, 255});
+    auto image = std::make_shared<assets::ImageAsset>();
+    {
+        std::ifstream file(png_path, std::ios::binary);
+        image->encoded.assign(std::istreambuf_iterator<char>(file), {});
+    }
+    auto const texture = catalog->create("Color", assets::Texture2DAsset{.image = std::move(image)});
+    catalog->set_material_texture(fixture.second_material, "base_color_texture", assets::AssetTextureBinding{texture});
+    set_material_slot(document, mesh_entity, slot, fixture.second_material);
+    setup.commit({.level = id, .document = std::move(document), .database = std::move(catalog)});
+    setup.save_all();
+
+    ProjectAuthoringSession session;
+    session.reset(std::make_unique<NativeProject>(fixture.project));
+    auto edited = std::make_shared<assets::AssetDatabase>(*session.database());
+    edited->set_material_texture(fixture.second_material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
+    rejects([&] { session.commit({.database = edited}); }, "An unopened Level protects the UV channel of its assigned Material.");
+    expect(!session.dirty() && !session.can_undo(), "Rejection preserves the clean session and its history.");
+
+    session.open_level(session.project()->startup_level());
+    auto repaired = *session.find_level(id)->document;
+    set_material_slot(repaired, mesh_entity, slot, {});
+    session.commit({.level = id, .document = std::move(repaired), .database = std::move(edited)});
+    auto const key = asset(fixture.second_material);
+    rejects([&] { session.save(key); }, "A partial save cannot invalidate the older saved version of a repaired Level.");
+    expect(session.dirty(key) && session.dirty(level(id)), "A rejected partial save leaves both edited drafts available.");
+    session.save_all();
+    ProjectAuthoringSession reopened;
+    reopened.reset(std::make_unique<NativeProject>(fixture.project));
+    expect(!session.dirty() && reopened.open_level(reopened.project()->startup_level()) == id &&
+               reopened.database()->resolve_authored_material(fixture.second_material).textures.front().texcoord == 1,
+           "Save All atomically publishes the compatible combination of Level and Material.");
+}
 } // namespace
 
 int main(int argc, char** argv) try {
     if (argc != 2) {
         throw std::invalid_argument("Expected a fixture directory.");
     }
+    project_settings_lifecycle(argv[1]);
     specific_saves_and_identity(argv[1]);
     dependency_and_discard(argv[1]);
     concurrent_save(argv[1]);
+    authoring_validation_is_independent_of_render_payloads();
+    saved_levels_protect_material_compatibility(argv[1]);
     return 0;
 } catch (std::exception const& error) {
     std::cerr << error.what() << '\n';

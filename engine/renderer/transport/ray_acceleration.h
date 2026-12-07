@@ -70,6 +70,25 @@ struct RayInstanceInput {
     bool                           casts_shadows = true;
 };
 
+// An immutable layout of mesh data. Absolute offsets in the packed buffers are
+// independent of instance order and are resolved when a view builds its placements.
+class PackedRayGeometry {
+public:
+    explicit PackedRayGeometry(std::span<std::shared_ptr<RayBlas const> const> meshes);
+
+    [[nodiscard]] bool contains(RayBlas const& mesh) const { return roots_.contains(&mesh); }
+    [[nodiscard]] std::uint32_t root(RayBlas const& mesh) const { return roots_.at(&mesh); }
+    [[nodiscard]] std::span<std::shared_ptr<RayBlas const> const> meshes() const { return meshes_; }
+    [[nodiscard]] std::span<RayBvhNode const> nodes() const { return nodes_; }
+    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+
+private:
+    std::vector<std::shared_ptr<RayBlas const>>       meshes_;
+    std::unordered_map<RayBlas const*, std::uint32_t> roots_;
+    std::vector<RayBvhNode>                           nodes_;
+    std::vector<RayGeometryTriangle>                  triangles_;
+};
+
 struct RayAccelerationUpdate {
     bool blas_changed = false;
     bool tlas_rebuilt = false;
@@ -93,11 +112,14 @@ struct RayHit {
 
 class RayAcceleration {
 public:
-    RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs);
+    // The GPU path supplies the device atlas. Standalone CPU queries pack just the referenced meshes.
+    RayAccelerationUpdate set_instances(std::span<RayInstanceInput const> inputs, std::shared_ptr<PackedRayGeometry const> geometry = {});
 
-    [[nodiscard]] std::span<RayBvhNode const> blas_nodes() const { return blas_nodes_; }
+    [[nodiscard]] std::span<RayBvhNode const> blas_nodes() const { return geometry_ ? geometry_->nodes() : std::span<RayBvhNode const>{}; }
     [[nodiscard]] std::span<RayBvhNode const> tlas_nodes() const { return tlas_nodes_; }
-    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
+    [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const {
+        return geometry_ ? geometry_->triangles() : std::span<RayGeometryTriangle const>{};
+    }
     [[nodiscard]] std::span<RayGpuInstance const> instances() const { return instances_; }
 
     // Geometry-only queries. Surface evaluation, sidedness and cutout are supplied by the consumer.
@@ -107,11 +129,10 @@ public:
 private:
     [[nodiscard]] std::optional<RayHit> trace(RayQuery const& ray, bool first_hit) const;
 
-    std::vector<RayInstanceInput>                     sources_;
-    std::unordered_map<RayBlas const*, std::uint32_t> roots_;
-    std::vector<RayBvhNode>                           blas_nodes_, tlas_nodes_;
-    std::vector<RayGeometryTriangle>                  triangles_;
-    std::vector<RayGpuInstance>                       instances_;
-    std::vector<std::uint32_t>                        tlas_parents_, tlas_leaves_;
+    std::vector<RayInstanceInput>            sources_;
+    std::shared_ptr<PackedRayGeometry const> geometry_;
+    std::vector<RayBvhNode>                  tlas_nodes_;
+    std::vector<RayGpuInstance>              instances_;
+    std::vector<std::uint32_t>               tlas_parents_, tlas_leaves_;
 };
 } // namespace tajs::renderer

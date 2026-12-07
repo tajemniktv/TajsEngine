@@ -35,7 +35,7 @@ struct SessionEdit {
 
 struct SessionChange {
     std::vector<DocumentKey> documents;
-    bool                     settings = false;
+    std::vector<DocumentKey> render_inputs;
 };
 
 // An authoring thread owns one session. Hosts select and present its documents independently.
@@ -48,6 +48,10 @@ public:
     [[nodiscard]] NativeProject const* project() const { return project_.get(); }
     [[nodiscard]] AssetCatalog const& database() const { return database_; }
     [[nodiscard]] ProjectRenderSettings const& settings() const { return *settings_; }
+    [[nodiscard]] std::shared_ptr<ProjectRenderSettings const> const& settings_snapshot() const { return settings_; }
+    [[nodiscard]] std::optional<DocumentKey> settings_document() const {
+        return project_ ? std::optional<DocumentKey>{{DocumentKind::ProjectSettings, project_->descriptor().id}} : std::nullopt;
+    }
     [[nodiscard]] bool settings_dirty() const { return *settings_ != saved_settings_; }
     [[nodiscard]] bool assets_dirty() const;
     [[nodiscard]] bool dirty(DocumentKey key) const;
@@ -104,7 +108,7 @@ private:
     [[nodiscard]] AssetCatalog apply_assets(Transaction const& transaction, bool forward) const;
     SessionChange perform(Transaction transaction, AssetCatalog database);
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
-    SessionChange save_documents(std::span<DocumentKey const> requested, bool save_settings, std::filesystem::path const& destination = {});
+    SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
 
     std::unique_ptr<NativeProject> project_;
     AssetCatalog                   database_ = std::make_shared<assets::AssetDatabase const>();

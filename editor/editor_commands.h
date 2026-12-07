@@ -26,7 +26,7 @@ enum class Action : unsigned {
     RestoreCamera,
     ResetCamera,
     Inspector,
-    Settings = 123,
+    Preferences = 123,
     ProjectLevels,
     ShowOutliner,
     ShowAssets,
@@ -49,8 +49,8 @@ enum class Action : unsigned {
     ToggleTransformSnap,
     ProjectSettings = 646,
     CombinedTool,
-    ToggleSettingsHost,
-    CloseSettings,
+    TogglePreferencesHost,
+    ClosePreferences,
     ResetWorkspaceLayout,
 };
 

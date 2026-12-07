@@ -370,9 +370,9 @@ void Workspace::State::build_header(Item& root) {
     style_button(command(title, {.x = controls, .y = 8.0F, .width = compact ? 46.F : 105.F, .height = 28.0F}, L"Focus view",
                          Action::ToggleViewportFocus, true, focus_viewport),
                  Icon::Focus, focus_viewport, compact);
-    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F}, L"Settings",
-                        [this] { send({.action = Action::Settings}); }),
-                 Icon::Settings, static_cast<bool>(settings), true, true);
+    style_button(button(title, "title.preferences", {.x = width - 154.0F, .y = 8.0F, .width = 30.0F, .height = 28.0F},
+                        L"Editor preferences", [this] { send({.action = Action::Preferences}); }),
+                 Icon::Settings, static_cast<bool>(preferences_view), true, true);
     style_button(button(title, "title.minimize", {.x = width - 118.0F, .y = 8.0F, .width = 32.0F, .height = 28.0F}, L"Minimize window",
                         [this] {
                             if (!PostMessageW(window.handle(), WM_SYSCOMMAND, SC_MINIMIZE, 0)) {
@@ -766,19 +766,25 @@ void Workspace::State::arrange_workspace() {
     regions_ = workspace_layout(client, layout, focus_viewport, diagnostics_visible);
     auto root = node("workspace", Role::Window, {.x = 0.0F, .y = 0.0F, .width = width, .height = height}, L"TajsEngine");
     root.on_paint = [](Item const& self, DrawList& out) { out.rectangle(self.bounds, canvas); };
-    if (settings) {
-        float const top = settings_detached ? 3.F : 86.F;
-        if (!settings_detached) {
+    auto const* tab = active_tab();
+    if (preferences_view) {
+        float const top = preferences_detached ? 3.F : 86.F;
+        if (!preferences_detached) {
             build_header(root);
         }
-        build_settings(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F});
+        build_preferences(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F});
+    } else if (tab && tab->document.kind == scene::DocumentKind::ProjectSettings) {
+        float const top = detached_document ? 3.F : 86.F;
+        if (!detached_document) {
+            build_header(root);
+        }
+        build_project_settings_document(root, {.x = 3.F, .y = top, .width = width - 6.F, .height = height - top - 3.F}, *tab);
     } else if (detached_document && !active_document(scene::DocumentKind::Level)) {
-        if (auto const* tab = active_tab()) {
+        if (tab) {
             build_asset_document(root, {.x = 3.F, .y = 3.F, .width = width - 6.F, .height = height - 6.F}, *tab);
         }
     } else {
         build_header(root);
-        auto const* tab = active_tab();
         if (tab && tab->document.kind == scene::DocumentKind::Level) {
             build_viewport(root);
             if (auto const b = box(regions_.outliner); b.width > 0.F) {
@@ -851,7 +857,8 @@ void Workspace::resize(float const w, float const h) {
 
 Rect Workspace::viewport_rect() {
     state_->arrange_workspace();
-    return !state_->settings && state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport) : Rect{};
+    return !state_->preferences_view && state_->active_document(scene::DocumentKind::Level) ? State::box(state_->regions_.viewport)
+                                                                                            : Rect{};
 }
 
 bool Workspace::viewport_interactive(Point point) {
@@ -863,7 +870,8 @@ bool Workspace::viewport_interactive(Point point) {
 bool Workspace::content_interactive(Point point) {
     auto& s = *state_;
     s.arrange_workspace();
-    return !s.settings && !s.modal && !s.popup_menu.open() && State::box(s.regions_.assets).contains(point);
+    return !s.preferences_view && !s.active_document(scene::DocumentKind::ProjectSettings) && !s.modal && !s.popup_menu.open() &&
+           State::box(s.regions_.assets).contains(point);
 }
 
 bool Workspace::caption_interactive(Point p) const {
