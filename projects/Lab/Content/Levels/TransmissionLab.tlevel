@@ -3,14 +3,14 @@
   "schema_version": 1,
   "id": "3561d44a-7222-4c96-82a3-db4ec7a64454",
   "name": "transmission-lab",
-  "revision": 5,
+  "revision": 7,
   "settings": {
     "active_camera": 20,
     "active_sun": 21
   },
   "graph": {
-    "schema_version": 2,
-    "next_entity_id": 22,
+    "schema_version": 3,
+    "next_entity_id": 23,
     "entities": [
       {
         "id": 1,

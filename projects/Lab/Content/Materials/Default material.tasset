@@ -1,0 +1,74 @@
+{
+  "id": "11c7814d-ee7e-491d-887c-5e5e2c1850b7",
+  "kind": "material",
+  "name": "Default material",
+  "payload": {
+    "parameters": {
+      "alpha_cutoff": 0.0,
+      "attenuation_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "attenuation_distance_m": 0.0,
+      "coat": 0.0,
+      "coat_normal_scale": 1.0,
+      "coat_roughness": 0.0,
+      "color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "diffuse_transmission": 0.0,
+      "diffuse_transmission_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "dispersion": 0.0,
+      "double_sided": false,
+      "emission": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "ior": 1.5,
+      "metallic": 1.0,
+      "normal_scale": 1.0,
+      "occlusion_strength": 1.0,
+      "opacity": 1.0,
+      "roughness": 1.0,
+      "sheen_color": [
+        0.0,
+        0.0,
+        0.0
+      ],
+      "sheen_roughness": 0.0,
+      "specular": 1.0,
+      "specular_color": [
+        1.0,
+        1.0,
+        1.0
+      ],
+      "thickness_m": 0.0,
+      "transmission": 0.0,
+      "unlit": false
+    },
+    "shading_model": "pbr"
+  },
+  "revision": 1,
+  "schema_version": 2,
+  "source": {
+    "fingerprint": "32a1cebffa3cca704ae88201e8ec74a0ce6cafb15de7017bcf67cb8e22b8db33",
+    "group": "3fe69f06-1a5e-446f-81eb-5024c67c78b1",
+    "importer": "gltf",
+    "importer_version": 1,
+    "object": "material:default",
+    "options": {
+      "allow_index_matches": false,
+      "source_mode": "standalone"
+    },
+    "original_path": "E:/dev/TajsEngine/.codex/references/assets/glTF-Sample-Assets/Models/MultipleScenes/glTF-Embedded/MultipleScenes.gltf",
+    "path": "E:/dev/TajsEngine/.codex/references/assets/glTF-Sample-Assets/Models/MultipleScenes/glTF-Embedded/MultipleScenes.gltf"
+  }
+}

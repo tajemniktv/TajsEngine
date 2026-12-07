@@ -53,8 +53,9 @@
       "thickness_m": 0.25,
       "transmission": 1.0,
       "unlit": false
-    }
+    },
+    "shading_model": "pbr"
   },
-  "revision": 1,
+  "revision": 7,
   "schema_version": 2
 }
