@@ -46,6 +46,7 @@ A scripted run opens its own editor session without taking foreground focus and 
 | `perform` | Widget ID, action, optional value |
 | `click` | Widget ID, optional `left` or `right` |
 | `drag` | Source widget ID, destination widget ID |
+| `edit-activate` | Text field ID, replacement text, button ID, optional detached Asset ID |
 | `assert` | Widget ID, semantic field, expected text |
 | `assert-missing` | Widget ID |
 | `remember` | Variable name, telemetry field |
@@ -59,3 +60,8 @@ Use a `snapshot` to discover IDs, labels, roles, bounds, values, and supported a
 Telemetry includes `presented`, `scene_frames`, and `path_samples`. Use `eq`, `ne`, `lt`, `le`, `gt`, or `ge` to compare the current value with a constant or a value saved by `remember`. This can verify that opening a menu presents a frame without changing the scene frame count. The harness emits one JSON object per line with the command, line number, and telemetry. A failed assertion or rejected action emits an error with its source line.
 
 The `ui` report includes cumulative workspace rebuild and draw-list time, DirectWrite layout-cache hits and misses, layout creation time, resident glyphs and atlas pages, and CPU and completed GPU compositor time. Divide the cumulative times by their corresponding counts for averages. GPU measurements cover the compositor command interval, including glyph transfers when an atlas grows. They exclude scene rendering and presentation wait time.
+
+
+The `edit-activate` step sends keyboard editing input and activates the button before the next frame. Unlike semantic `set-value`, it leaves the text pending when the button runs. The optional asset ID explicitly routes to that detached document; the step fails rather than falling back to the main workspace. This tests the editor's real pending-edit and command path, not Windows keyboard focus or capture.
+
+With `-DTAJS_INTERACTIVE_EDITOR_TESTS=ON`, CTest also runs `editor.material_pending_save` on the Windows desktop using Python 3 and WARP. It copies Lab, types a roughness edit and invokes Save once in both hosts, verifies the saved file and two untouched documents, then restarts the Editor to read the saved value back. The run prints the artifact directory and does not use the current project or editor preferences.

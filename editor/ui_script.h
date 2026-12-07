@@ -1,5 +1,6 @@
 #pragma once
 
+#include "engine/core/asset_id.h"
 #include "engine/ui/tajs_ui.h"
 #include "engine/ui/text_layout.h"
 #include "engine/ui/d3d12_compositor.h"
@@ -8,6 +9,7 @@
 #include <chrono>
 #include <cstdint>
 #include <filesystem>
+#include <functional>
 #include <iostream>
 #include <map>
 #include <string>
@@ -34,10 +36,11 @@ public:
     [[nodiscard]] bool done() const { return position_ == commands_.size(); }
     [[nodiscard]] bool waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
     [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
-    bool step(ui::Tree& tree, UiScriptState const& state, Clock::time_point now = Clock::now());
+    using DetachedAssetTree = std::function<ui::Tree*(assets::AssetId)>;
+    bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now());
 
 private:
-    enum class Operation { Snapshot, Perform, Click, Drag, Assert, AssertMissing, Remember, AssertState, Wait };
+    enum class Operation { Snapshot, Perform, EditActivate, Click, Drag, Assert, AssertMissing, Remember, AssertState, Wait };
 
     struct Command {
         Operation                operation;
@@ -46,7 +49,8 @@ private:
     };
 
     [[noreturn]] void fail(std::size_t line, std::string_view message) const;
-    void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, Clock::time_point now);
+    void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
+                 Clock::time_point now);
     void report(std::string_view operation, Command const& command, UiScriptState const& state, std::string_view extra = {}) const;
 
     std::ostream&                                     output_;

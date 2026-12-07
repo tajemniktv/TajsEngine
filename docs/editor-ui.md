@@ -79,6 +79,23 @@ Save drafts before renaming or moving a folder that contains native documents. O
 
 Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
 
-Use Details for quick contextual asset edits. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Existing editable placements keep their own entity data.
+Use Details to edit the selected entity and its material overrides. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Existing editable placements keep their own entity data.
 
-Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. The Content Browser and contextual inspectors use the bounded thumbnail cache.
+Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. The Content Browser uses the bounded thumbnail cache.
+
+### Opening assets
+
+A Content Browser click selects an entry without changing the document or Details
+panel. Activation opens the asset document. Clicking the mesh name in Details, **Open assigned material**, or a
+dependency entry navigates to that exact
+document. Property edits and Save use that document's existing view and draft;
+there is no separate asset editing mode in Level Details.
+
+## Ownership checks
+
+- `editor.document_views`: one view per document, rehosting preserves its identity, and closing the last view leaves an empty host.
+- `scene.project_authoring_session`: project operations without a window or renderer, targeted saves, project-wide history, stable IDs on moves, and dependency-aware commits.
+- `editor.command_queue`: dialog ordering and rejection of commands queued for an earlier project.
+- `editor.material_pending_save` (interactive): Browser selection stays separate from editor activation; one Save persists pending text from either host; Cancel, Discard, and Save-close target the Material without writing the Level.
+
+Native cross-window dragging and mixed-DPI hosting still require desktop input checks. The script runner exercises application behavior but does not simulate OS capture or focus transfer.

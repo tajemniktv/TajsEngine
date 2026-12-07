@@ -373,9 +373,6 @@ void Workspace::set_inspector(scene::EntityGraph const& document, int const sele
         s.commit_edit(true);
         s.tree.focus({});
         s.tree.cancel();
-        if (s.page == Panel::AssetInspector) {
-            s.page = Panel::Inspector;
-        }
     }
     s.selection = selected;
     s.object = object ? std::optional(*object) : std::nullopt;
@@ -434,11 +431,6 @@ void Workspace::State::build_details(Item& root, Box b) {
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
     };
-    if (active_document(scene::DocumentKind::Level) && native_assets().find(active_asset)) {
-        style_button(button(dock, "details.show_asset", {.x = b.width - 93.0F, .y = 6.0F, .width = 81.0F, .height = 25.0F}, L"Asset",
-                            [this] { inspect_asset(active_asset); }),
-                     Icon::Box, false, false, true);
-    }
     if (!object.has_value()) {
         label(dock, "details.empty", {.x = 12.0F, .y = 42.0F, .width = b.width - 24.0F, .height = 27.0F},
               L"Select an object to inspect it.", muted);

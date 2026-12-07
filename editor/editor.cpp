@@ -432,7 +432,12 @@ private:
         state.workspace = main_window().workspace.profile();
         state.text = ui::text_layout_stats();
         state.composition = compositor_.stats();
-        if (script.step(main_window().workspace.semantic_tree(), state, tick)) {
+        auto const detached_asset = [this](assets::AssetId id) -> ui::Tree* {
+            auto const* view = views_.find(scene::DocumentKey{scene::DocumentKind::Asset, id});
+            auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
+            return host && !host->closing ? &host->workspace.semantic_tree() : nullptr;
+        };
+        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick)) {
             return true;
         }
 
@@ -2239,7 +2244,7 @@ private:
                 capture();
                 break;
             case Action::Inspector:
-                context_workspace().show_panel(Workspace::Panel::Inspector);
+                context_workspace().show_inspector();
                 break;
             case Action::Preferences:
                 open_preferences();

@@ -196,9 +196,6 @@ void Workspace::State::build_content_entries(Item& dock, Box bounds, Box view, b
         };
         auto select = [this, entry, path_order](bool control, bool shift) {
             content.select(entry.selection(), *path_order, control, shift);
-            if (entry.kind == ContentEntryKind::Asset) {
-                inspect_asset(entry.id);
-            }
             request();
         };
         auto const selected_path = content.selected(entry.selection());

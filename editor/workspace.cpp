@@ -765,11 +765,7 @@ void Workspace::State::arrange_workspace() {
                 build_outliner(root, b);
             }
             if (auto const b = box(regions_.details); b.width > 0.F) {
-                if (page == Panel::Inspector) {
-                    build_details(root, b);
-                } else {
-                    build_asset_inspector(root, b);
-                }
+                build_details(root, b);
             }
         } else if (tab) {
             build_asset_document(root, box(regions_.viewport_frame), *tab);
@@ -784,9 +780,6 @@ void Workspace::State::arrange_workspace() {
         } else if (auto const area = box(regions_.viewport_frame); area.width > 20.F) {
             label(root, "workspace.no_document", {.x = area.x + 12.F, .y = area.y + 12.F, .width = area.width - 24.F, .height = 30.F},
                   document_tabs.empty() ? L"Open a Level or asset from Content." : L"Choose a document tab.", muted);
-            if (auto const b = box(regions_.details); b.width > 0.F && page == Panel::AssetInspector) {
-                build_asset_inspector(root, b);
-            }
         }
         if (auto const b = box(regions_.assets); b.width > 0.0F) {
             build_content(root, b);
@@ -993,7 +986,6 @@ void Workspace::set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, 
         s.tree.cancel();
         s.tree.focus({});
         s.close_menu();
-        s.page = Panel::Inspector;
     }
     s.document_tabs = std::move(tabs);
     s.active_view = active;
@@ -1124,14 +1116,13 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
     }
 }
 
-void Workspace::show_panel(Panel page) {
+void Workspace::show_inspector() {
     auto& s = *state_;
     auto  next = s.layout;
     show_dock(next, DockPanel::Details);
     s.focus_viewport = false;
     s.level_view().details_y = 0.0F;
     s.apply_layout(next);
-    s.page = page;
 }
 
 void Workspace::show_asset_browser(bool const visible) {

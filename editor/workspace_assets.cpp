@@ -87,7 +87,6 @@ void Workspace::set_project_references(AssetId target, std::optional<std::vector
 
 void Workspace::show_reference_entity() {
     auto& s = *state_;
-    s.page = Panel::Inspector;
     s.focus_viewport = false;
     auto next = s.layout;
     next.details_visible = true;
@@ -162,19 +161,16 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
     auto& s = *state_;
     if (reset_selection) {
         s.content.set_filter(ContentFilter::All);
-        s.active_asset = {};
         s.content.reset_selection();
         s.tree.cancel();
         s.tree.focus({});
-        s.asset_views.clear();
+        s.texture_metadata.clear();
         s.reference_asset = {};
         s.project_references.reset();
-        if (s.page == Panel::AssetInspector) {
-            s.page = Panel::Inspector;
-        }
     }
     s.asset_catalog = std::move(assets);
     auto const& database = s.native_assets();
+    std::erase_if(s.texture_metadata, [&](auto const& entry) { return !database.find(entry.first); });
     std::erase_if(s.asset_thumbnails, [&](auto const& entry) {
         if (database.find(entry.first) != nullptr) {
             return false;
@@ -189,18 +185,10 @@ void Workspace::set_native_assets(std::shared_ptr<assets::AssetDatabase const> a
             s.thumbnail_assets.emplace(token, record.id);
         }
     }
-    if (!database.find(s.active_asset)) {
-        s.active_asset = {};
-        if (s.page == Panel::AssetInspector) {
-            s.page = Panel::Inspector;
-        }
-    }
     if (selected && database.find(selected)) {
-        if (s.active_asset != selected) {
-            s.content.set_filter(ContentFilter::All);
-            s.content.set_search({});
-            s.inspect_asset(selected);
-        }
+        // Selection in Content is not an editing session. Never replace the
+        // visible document as a side effect of catalog publication.
+        s.content.select(ContentSelection{scene::DocumentKey{scene::DocumentKind::Asset, selected}}, {}, false, false);
     }
     s.request();
 }
@@ -244,28 +232,10 @@ void Workspace::State::paint_asset_preview(DrawList& out, Box bounds, AssetId as
     out.image(image, token, {.x = 0.F, .y = 0.F, .width = 1.F, .height = 1.F}, {.r = 1.F, .g = 1.F, .b = 1.F, .a = 1.F}, 6.F);
 }
 
-void Workspace::State::inspect_asset(AssetId id) {
-    if (!native_assets().find(id)) {
-        return;
+void Workspace::State::open_asset_document(AssetId id) {
+    if (native_assets().find(id)) {
+        open_document(scene::DocumentKind::Asset, id);
     }
-    if (detached_document) {
-        if (id != active_document(scene::DocumentKind::Asset)) {
-            open_document(scene::DocumentKind::Asset, id);
-        }
-        return;
-    }
-    active_asset = id;
-    focus_viewport = false;
-    auto next = layout;
-    next.details_visible = true;
-    if (next.details_dock == DockSide::Left) {
-        next.left_dock_tab = DockPanel::Details;
-    } else {
-        next.right_dock_tab = DockPanel::Details;
-    }
-    apply_layout(next);
-    page = Panel::AssetInspector;
-    request();
 }
 
 void Workspace::State::ask_asset_text(std::wstring title, std::wstring initial, std::function<void(std::wstring)> apply) {
@@ -593,7 +563,8 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
     auto&      slots = region(parent, "details.mesh_component", Role::Group, area, L"Static Mesh Component", header);
     style_button(button(
                      slots, "details.mesh_component.open", {.x = 4.0F, .y = 2.0F, .width = area.width - 8.0F, .height = 26.0F},
-                     wide(record->name), [this, mesh_id] { inspect_asset(mesh_id); }, true, false, Role::Button, L"Inspect mesh asset"),
+                     wide(record->name), [this, mesh_id] { open_asset_document(mesh_id); }, true, false, Role::Button,
+                     L"Inspect mesh asset"),
                  Icon::Box, false, false, true);
     for (unsigned i = 0U; i < mesh->slots.size(); ++i) {
         auto const& slot = mesh->slots[i];
@@ -620,7 +591,7 @@ float Workspace::State::build_mesh_slots(Item& parent, Box area, scene::EntityRe
                                    [](AssetRecord const& candidate) { return material_kind(candidate.kind()); }, assign,
                                    {{.id = "asset.choice.inspect_material",
                                      .label = L"Open assigned material",
-                                     .choose = [this, material] { inspect_asset(material); },
+                                     .choose = [this, material] { open_asset_document(material); },
                                      .enabled = static_cast<bool>(material)},
                                     {.id = "asset.choice.create_slot_instance",
                                      .label = L"Create and assign Material Instance",
@@ -842,31 +813,18 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         build_asset_inspector(
             document,
             {.x = side_width + 6.F, .y = body_top + top_height, .width = b.width - side_width - 12.F, .height = body_height - top_height},
-            asset, true);
+            tab);
     }
 }
 
-void Workspace::State::build_asset_inspector(Item& root, Box b) { build_asset_inspector(root, b, active_asset, false); }
-
-void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, bool const document) {
-    auto const* record = native_assets().find(asset);
+void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab const& tab) {
+    auto const* record = native_assets().find(tab.document.id);
     if (!record) {
         return;
     }
     auto const id = record->id;
     auto&      dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Asset inspector");
-    label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 141.0F, .height = 28.0F}, L"Asset", text, true);
-    if (!document) {
-        style_button(button(dock, "asset_inspector.entity", {.x = b.width - 153.0F, .y = 5.0F, .width = 25.0F, .height = 25.0F}, L"Entity",
-                            [this] {
-                                page = Panel::Inspector;
-                                request();
-                            }),
-                     Icon::Hierarchy, false, true, true);
-        style_button(button(dock, "asset_inspector.open", {.x = b.width - 122.0F, .y = 5.0F, .width = 80.0F, .height = 25.0F}, L"Open",
-                            [this, id] { open_document(scene::DocumentKind::Asset, id); }),
-                     Icon::List, false, false, true);
-    }
+    label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 22.0F, .height = 28.0F}, L"Asset", text, true);
     style_button(button(dock, "asset_inspector.actions", {.x = b.width - 38.0F, .y = 5.0F, .width = 27.0F, .height = 25.0F},
                         L"Asset actions",
                         [this, id] {
@@ -903,10 +861,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
     auto const      kind_text = std::wstring(kind_label(record->kind()));
     Box const       area{.x = 9.0F, .y = 37.0F, .width = b.width - 22.0F, .height = std::max(0.f, b.height - 44.0F)};
     constexpr float row = 28.0F;
-    auto&           cache = asset_views[id];
-    auto const*     tab = document ? active_tab() : nullptr;
-    auto const      document_view = tab ? tab->asset_state : nullptr;
-    auto&           view = document_view ? *document_view : cache.contextual;
+    auto&           view = *tab.asset_state;
     using MaterialProperty = assets::MaterialProperty;
     constexpr auto       first_binding = static_cast<unsigned>(MaterialProperty::BaseColorTexture);
     constexpr std::array binding_properties{MaterialProperty::BaseColor,
@@ -1092,9 +1047,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
             bool const open = view.sections[group];
             auto&      section = button(
                 list, key("asset_inspector.section", group), {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, section_names[group],
-                [this, id, group, document_view] {
-                    auto& sections = document_view ? document_view->sections : asset_views.at(id).contextual.sections;
-                    sections[group] = !sections[group];
+                [this, group, state = tab.asset_state] {
+                    state->sections[group] = !state->sections[group];
                     request();
                 },
                 true, false, Role::Toggle, open ? L"Expanded" : L"Collapsed");
@@ -1246,6 +1200,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
         }
     }
     if (image) {
+        auto& cache = texture_metadata[id];
         if (cache.image_source.lock() != image->image || cache.image_dimensions.empty()) {
             cache.image_source = image->image;
             cache.image_dimensions = L"Unavailable";
@@ -1358,7 +1313,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, AssetId asset, b
         for (auto const dependency : dependencies) {
             style_button(button(list, "asset_inspector.dep." + assets::asset_id_string(dependency),
                                 {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, asset_name(native_assets(), dependency, L"Missing asset"),
-                                [this, dependency] { inspect_asset(dependency); }),
+                                [this, dependency] { open_asset_document(dependency); }),
                          Icon::Link, false, false, true);
             y += row;
         }

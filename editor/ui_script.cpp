@@ -189,6 +189,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
     constexpr std::array syntax{
         Syntax{.name = "snapshot", .operation = Operation::Snapshot, .min_fields = 1ULL, .max_fields = 2ULL},
         Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
+        Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 5ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
@@ -240,11 +241,11 @@ std::chrono::milliseconds UiScript::delay_remaining(Clock::time_point now) const
     return now < resume_at_ ? std::chrono::ceil<std::chrono::milliseconds>(resume_at_ - now) : std::chrono::milliseconds::zero();
 }
 
-bool UiScript::step(ui::Tree& tree, UiScriptState const& state, Clock::time_point now) {
+bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now) {
     if (done() || waiting_for_frame(state.presented) || now < resume_at_) {
         return false;
     }
-    execute(commands_[position_], tree, state, now);
+    execute(commands_[position_], tree, state, detached_asset, now);
     last_presented_ = state.presented;
     ++position_;
     if (done()) {
@@ -253,7 +254,8 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, Clock::time_poin
     return true;
 }
 
-void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, Clock::time_point now) {
+void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
+                       Clock::time_point now) {
     auto const& fields = command.fields;
     switch (command.operation) {
         case Operation::Snapshot: {
@@ -282,6 +284,33 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             report("perform", command, state,
                    std::format(R"(,"id":{},"action":{},"value":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
                                json_quote(argument)));
+            break;
+        }
+        case Operation::EditActivate: {
+            auto* target = &tree;
+            if (fields.size() == 5ULL) {
+                auto const id = assets::parse_asset_id(fields[4ULL]);
+                target = id ? detached_asset(id) : nullptr;
+            }
+            if (!target) {
+                fail(command.line, "The requested detached asset document is not open.");
+            }
+            auto const focused = [&] {
+                auto const* widget = target->focused();
+                return widget && widget->id == fields[1ULL] && widget->role == ui::Role::TextField;
+            };
+            auto const value = wide_text(fields[2ULL]);
+            // Use keyboard editing, not SetValue (which immediately commits).
+            // Activating the button before the next frame exercises pending edits.
+            if (!target->perform(fields[1ULL], ui::Action::Focus, {}) || !focused() ||
+                !target->dispatch({.type = ui::InputType::KeyDown, .key = 'A', .control = true}) ||
+                !target->dispatch({.type = ui::InputType::Text, .text = value}) || !focused() ||
+                !target->perform(fields[3ULL], ui::Action::Activate, {})) {
+                fail(command.line, "Could not type into the focused field and activate the button in one step.");
+            }
+            report("edit-activate", command, state,
+                   std::format(R"(,"field":{},"value":{},"button":{},"host":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
+                               json_quote(fields[3ULL]), json_quote(fields.size() == 5ULL ? fields[4ULL] : "main")));
             break;
         }
         case Operation::Click:

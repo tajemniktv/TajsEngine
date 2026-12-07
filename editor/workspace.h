@@ -95,9 +95,7 @@ public:
     void set_presentation_rate(double fps);
     void set_timings(renderer::PassTimings const& timings, renderer::FramePlan const& plan, unsigned path_samples);
 
-    enum class Panel { Inspector, AssetInspector };
-
-    void show_panel(Panel page);
+    void show_inspector();
     void show_project_levels(bool from_tabs);
     void show_asset_browser(bool visible);
     void toggle_asset_browser();

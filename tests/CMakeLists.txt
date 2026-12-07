@@ -220,3 +220,12 @@ add_test(NAME editor.content_browser
 add_executable(tajs_editor_action_queue_test editor_action_queue.cpp)
 target_link_libraries(tajs_editor_action_queue_test PRIVATE Tajs::Engine)
 add_test(NAME editor.command_queue COMMAND tajs_editor_action_queue_test)
+
+option(TAJS_INTERACTIVE_EDITOR_TESTS "Run Windows Editor workflow tests on the local desktop" OFF)
+if(TAJS_INTERACTIVE_EDITOR_TESTS)
+    find_package(Python3 REQUIRED COMPONENTS Interpreter)
+    add_test(NAME editor.material_pending_save
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/material_pending_save.py" "$<TARGET_FILE:TajsEngine>"
+    )
+    set_tests_properties(editor.material_pending_save PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 LABELS "interactive")
+endif()

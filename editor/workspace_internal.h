@@ -197,13 +197,12 @@ struct Workspace::State {
         std::function<bool(assets::AssetKind)> accepts;
         std::function<void(assets::AssetId)>   assign;
     };
-    void build_asset_inspector(Item& root, Box b);
-    void build_asset_inspector(Item& root, Box b, assets::AssetId asset, bool document);
+    void build_asset_inspector(Item& root, Box b, DocumentTab const& tab);
     void build_asset_document(Item& root, Box b, DocumentTab const& tab);
     void build_reference_results(Item& root);
     void build_add_component(Item& parent, Box area, scene::EntityRecord const& selected_object);
     float build_mesh_slots(Item& parent, Box area, scene::EntityRecord const& selected_object);
-    void inspect_asset(assets::AssetId id);
+    void open_asset_document(assets::AssetId id);
     void open_asset_actions(assets::AssetRecord const& record, Box at);
     void ask_asset_text(std::wstring title, std::wstring initial, std::function<void(std::wstring)> apply);
     void open_asset_choices(std::string popup_id, std::string_view anchor, std::function<bool(assets::AssetRecord const&)> const& filter,
@@ -237,7 +236,6 @@ struct Workspace::State {
     ui::PointerDrag                                               hierarchy_drag;
     scene::EntityId                                               hierarchy_target = 0;
     bool                                                          pin_log = true;
-    Panel                                                         page = Panel::Inspector;
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
     void set_transform_fields(scene::EntityRecord const& value);
     std::optional<scene::EntityRecord> object;
@@ -258,18 +256,16 @@ struct Workspace::State {
     LevelDocumentViewState             empty_level_view;
     std::shared_ptr<assets::AssetDatabase const> asset_catalog;
     [[nodiscard]] assets::AssetDatabase const& native_assets() const;
-    assets::AssetId active_asset{};
-    struct AssetInspectorView {
-        AssetDocumentViewState                  contextual;
+    struct TextureMetadata {
         std::weak_ptr<assets::ImageAsset const> image_source;
         std::wstring                            image_dimensions;
         unsigned                                image_width = 0, image_height = 0;
     };
-    std::unordered_map<assets::AssetId, AssetInspectorView, assets::AssetIdHash> asset_views;
-    std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash>      asset_thumbnails;
-    std::unordered_map<ui::TextureId, assets::AssetId>                           thumbnail_assets;
-    LiveAssetPreview                                                             live_asset_preview;
-    std::function<bool(ui::InputEvent const&)>                                   asset_document_input;
+    std::unordered_map<assets::AssetId, TextureMetadata, assets::AssetIdHash> texture_metadata;
+    std::unordered_map<assets::AssetId, ui::TextureId, assets::AssetIdHash>   asset_thumbnails;
+    std::unordered_map<ui::TextureId, assets::AssetId>                        thumbnail_assets;
+    LiveAssetPreview                                                          live_asset_preview;
+    std::function<bool(ui::InputEvent const&)>                                asset_document_input;
     struct AssetPreviewDrag {
         ui::Point previous;
         bool      moved = false;
