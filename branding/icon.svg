@@ -1,0 +1,33 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="240 44 920 920" role="img">
+<title>TajsEngine prismatic symbol</title>
+<defs>
+  <linearGradient id="prismTop" gradientUnits="userSpaceOnUse" x1="543" y1="442" x2="781" y2="355">
+    <stop offset="0" stop-color="#c9baf7"/><stop offset="1" stop-color="#b9abef"/>
+  </linearGradient>
+  <linearGradient id="prismFace" gradientUnits="userSpaceOnUse" x1="565" y1="475" x2="565" y2="785">
+    <stop offset="0" stop-color="#979be0"/><stop offset="1" stop-color="#9cdcf7"/>
+  </linearGradient>
+  <linearGradient id="rayBlue" gradientUnits="userSpaceOnUse" x1="778" y1="365" x2="1118" y2="365">
+    <stop offset="0" stop-color="#83aaf1"/><stop offset=".36" stop-color="#8dacf3" stop-opacity=".82"/><stop offset="1" stop-color="#a9bdf1" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="rayLavender" gradientUnits="userSpaceOnUse" x1="778" y1="365" x2="1118" y2="365">
+    <stop offset="0" stop-color="#c8b9f6"/><stop offset=".36" stop-color="#c3b4f5" stop-opacity=".77"/><stop offset="1" stop-color="#c8b9f6" stop-opacity="0"/>
+  </linearGradient>
+  <linearGradient id="rayMint" gradientUnits="userSpaceOnUse" x1="778" y1="365" x2="1118" y2="365">
+    <stop offset="0" stop-color="#93d4cf"/><stop offset=".36" stop-color="#92d2ce" stop-opacity=".8"/><stop offset="1" stop-color="#a7dcd8" stop-opacity="0"/>
+  </linearGradient>
+</defs>
+<g id="monogram" fill="#363c4f">
+  <path id="letter-T" d="M389 355H781L543 442V712L471 809V467H283Z"/>
+  <path id="letter-E-upper" d="M778 365L947 416L894 485H660Z"/>
+  <path id="letter-E-lower" d="M639 508L627 542H856L801 622H665L615 689H900L821 785H543Z"/>
+  <path id="prism-upper-face" fill="url(#prismTop)" d="M543 442L781 355L639 508Z"/>
+  <path id="prism-lower-face" fill="url(#prismFace)" d="M543 442L639 508L543 785Z"/>
+</g>
+<g id="dispersed-light">
+  <path fill="url(#rayBlue)" d="M778 365L1118 200V278Z"/>
+  <path fill="url(#rayLavender)" d="M778 365L1118 278V355Z"/>
+  <path fill="url(#rayMint)" d="M778 365L1118 355V460Z"/>
+</g>
+</svg>
