@@ -107,7 +107,7 @@ static_assert(sizeof(GpuSurfaceInstance) == 80U);
 static_assert(offsetof(InstanceData, color_opacity) == 88U);
 
 InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publication const& textures, unsigned row) {
-    using graphics::TextureColorSpace;
+    using assets::TextureColorSpace;
     InstanceData data{};
     auto const   transform = XMLoadFloat4x4(&instance.transform);
     auto const   determinant = XMVectorGetX(XMMatrixDeterminant(transform));
@@ -125,11 +125,11 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
     data.color_opacity = {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity};
     data.material_factors = {m.roughness, m.metallic, m.normal_scale, m.occlusion_strength};
     data.emission_cutoff = {m.emission.x, m.emission.y, m.emission.z, m.alpha_cutoff};
-    data.textures = {textures.binding(m.base_color_texture, TextureColorSpace::Srgb),
+    data.textures = {textures.binding(m.base_color_texture, TextureColorSpace::SRgb),
                      textures.binding(m.metallic_roughness_texture, TextureColorSpace::Linear),
                      textures.binding(m.normal_texture, TextureColorSpace::Linear),
                      textures.binding(m.occlusion_texture, TextureColorSpace::Linear),
-                     textures.binding(m.emissive_texture, TextureColorSpace::Srgb)};
+                     textures.binding(m.emissive_texture, TextureColorSpace::SRgb)};
     data.double_sided = sidedness(instance);
     auto const dielectric = m.specular_color;
     auto const sheen = m.sheen_color;
@@ -143,16 +143,16 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
         .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, m.unlit ? 1.0F : 0.0F},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
-                 textures.binding(m.specular_color_texture, TextureColorSpace::Srgb),
+                 textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
                  textures.binding(m.coat_roughness_texture, TextureColorSpace::Linear),
                  textures.binding(m.coat_normal_texture, TextureColorSpace::Linear),
-                 textures.binding(m.sheen_color_texture, TextureColorSpace::Srgb),
+                 textures.binding(m.sheen_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.sheen_roughness_texture, TextureColorSpace::Linear),
                  textures.binding(m.transmission_texture, TextureColorSpace::Linear),
                  textures.binding(m.thickness_texture, TextureColorSpace::Linear),
                  textures.binding(m.diffuse_transmission_texture, TextureColorSpace::Linear),
-                 textures.binding(m.diffuse_transmission_color_texture, TextureColorSpace::Srgb),
+                 textures.binding(m.diffuse_transmission_color_texture, TextureColorSpace::SRgb),
                  std::bit_cast<std::uint32_t>(m.thickness_m > 0.0F ? std::cbrt(std::abs(determinant)) : 1.0F)},
     };
     return data;

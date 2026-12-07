@@ -155,7 +155,7 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
                  0.25f / resized_width, (1.0f / 3.0f) / resized_height, jittered.depth);
     frame.temporal_antialiasing = false;
 
-    auto cutout = test::open_world(test::lab_directory / "Sources" / "Textured.gltf");
+    auto cutout = test::open_source_world(test::lab_directory / "Sources" / "Textured.gltf");
     viewer.resize(width, height);
     viewer.reset_surface_history();
     frame.output = renderer::Output::SurfaceId;

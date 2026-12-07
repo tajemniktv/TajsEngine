@@ -2,6 +2,7 @@
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring.h"
 #include "engine/core/units.h"
+#include "tools/capture/source_model.h"
 
 #include <cmath>
 #include <format>
@@ -76,7 +77,7 @@ void check_import_framing(const std::filesystem::path& folder, float scale) {
     write_fixture(path, asset);
 
     using namespace DirectX;
-    const auto level = open_level(path);
+    const auto level = tajs::capture::open_source_model(path);
     const auto camera = evaluate_scene_camera(level.document);
     const auto distance = XMVectorGetX(XMVector3Length(XMLoadFloat3(&camera.position)));
     require(distance > 3 * scale && distance < 4 * scale, "The imported camera fit scales with the geometry.");

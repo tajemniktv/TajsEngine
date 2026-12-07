@@ -28,7 +28,7 @@ ViewportScene viewport_scene(scene::LevelDocument const& authored, std::unordere
 
 scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Camera const& camera, float x, float y, float width,
                             float height);
-scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::LevelDocument const& document,
+scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityGraph const& document,
                             scene::EntityTransforms const& transforms, std::size_t entity);
 std::optional<DirectX::XMFLOAT3> viewport_plane_point(scene::Camera const& camera, DirectX::XMFLOAT2 pixel, DirectX::XMFLOAT2 viewport,
                                                       DirectX::XMFLOAT3 point, DirectX::XMFLOAT3 normal);

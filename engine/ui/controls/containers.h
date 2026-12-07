@@ -19,4 +19,25 @@ void add_modal_backdrop(Widget& root, std::string id, Rect viewport, Color tint)
 void bind_disclosure(Widget& widget, std::function<void(bool)> expand);
 void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::function<void()> begin, std::function<void(Point)> move,
                         std::function<void(bool cancel)> finish);
+
+struct DockDropZone {
+    Dock side;
+    Rect tabs;
+};
+
+[[nodiscard]] Rect dock_drop_edge(Rect frame, Dock side, float thickness);
+[[nodiscard]] std::optional<Dock> dock_drop_target(Rect frame, float thickness, std::span<DockDropZone const> zones, Point position);
+
+// The host supplies eligible zones and applies the drop to its panel model.
+class DockTabDrag {
+public:
+    using Target = std::function<std::optional<Dock>(Point)>;
+
+    void bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop);
+    [[nodiscard]] std::optional<Dock> preview() const { return preview_; }
+
+private:
+    PointerDrag         pointer_;
+    std::optional<Dock> preview_;
+};
 } // namespace tajs::ui

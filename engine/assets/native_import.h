@@ -23,6 +23,8 @@ struct NativeImportOptions {
     bool                            refresh = false;
     bool                            relink = false;
     bool                            allow_index_matches = false;
+    // Catalog folder for newly created assets. An engaged empty path selects the primary content root.
+    std::optional<std::filesystem::path> destination_folder{};
 };
 
 struct ImportHierarchyReplacement {
@@ -39,6 +41,9 @@ struct NativeImportResult {
 };
 
 NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false);
+// Managed groups retain their source-file closure when imported again by path or by asset ID.
+bool native_import_reads_managed_source(AssetDatabase const& database, std::filesystem::path const& source,
+                                        NativeImportOptions const& options);
 // Stages and validates a source group. Edited or legacy hierarchies require an explicit second operation.
 NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options);
 void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacement replacement);

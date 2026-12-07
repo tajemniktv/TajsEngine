@@ -111,8 +111,6 @@ struct Workspace::State {
         bool            hidden = false;
     };
 
-    enum class AssetFilter { All, Meshes, Materials, Textures, Compositions, Levels };
-
     enum class Splitter { LeftDock, RightDock, Drawer };
 
     enum LogLevel { All, Debug, Info, Warning, Error };
@@ -155,8 +153,8 @@ struct Workspace::State {
     void scrollbar(Item& parent, std::string id, Box b, float& offset, float content_height);
     void splitter(Item& parent, Box b, Splitter kind);
     void dock_drag(Item& item, DockPanel panel);
-    [[nodiscard]] std::optional<DockSide> dock_target(DockPanel panel, ui::Point position) const;
-    [[nodiscard]] Box dock_target_rect(DockSide side) const;
+    static constexpr float dock_drop_size = 52.F;
+    [[nodiscard]] std::optional<ui::Dock> dock_target(DockPanel panel, ui::Point position) const;
 
     void send(Event event);
     void send_asset(AssetEvent event);
@@ -191,6 +189,8 @@ struct Workspace::State {
     void build_details(Item& root, Box b);
     void build_content(Item& root, Box b);
     void build_native_assets(Item& root, Box b);
+    void navigate_content(std::filesystem::path path);
+    void build_content_navigation(Item& dock, Box view, std::filesystem::path const& current_mount);
     void build_content_entries(Item& dock, Box bounds, Box view, bool grid);
     struct AssetDropTarget {
         std::string                            widget;
@@ -234,13 +234,10 @@ struct Workspace::State {
     float                                                         width = 0, height = 0;
     bool                                                          rebuild = true, repaint = true, present_dirty = true;
     bool                                                          focus_viewport = false, diagnostics_visible = false;
-    ui::PointerDrag                                               docking_drag;
+    ui::DockTabDrag                                               docking_drag;
     ui::PointerDrag                                               hierarchy_drag;
     scene::EntityId                                               hierarchy_target = 0;
-    std::optional<DockSide>                                       dock_preview;
     bool                                                          pin_log = true;
-    AssetFilter                                                   native_asset_filter = AssetFilter::All;
-    std::optional<bool>                                           asset_grid;
     Panel                                                         page = Panel::Inspector;
     std::array<std::wstring, static_cast<unsigned>(Field::Count)> fields;
     void set_transform_fields(scene::EntityRecord const& value);
@@ -260,8 +257,9 @@ struct Workspace::State {
     ViewId                             active_view = 0;
     bool                               detached_document = false;
     LevelDocumentViewState             empty_level_view;
-    assets::AssetDatabase              native_assets;
-    assets::AssetId                    active_asset{};
+    std::shared_ptr<assets::AssetDatabase const> asset_catalog;
+    [[nodiscard]] assets::AssetDatabase const& native_assets() const;
+    assets::AssetId active_asset{};
     struct AssetInspectorView {
         AssetDocumentViewState                  contextual;
         std::weak_ptr<assets::ImageAsset const> image_source;
@@ -273,44 +271,39 @@ struct Workspace::State {
     std::unordered_map<ui::TextureId, assets::AssetId>                           thumbnail_assets;
     LiveAssetPreview                                                             live_asset_preview;
     std::function<bool(ui::InputEvent const&)>                                   asset_document_input;
-    std::optional<ui::Point>                                                     asset_preview_drag;
-    std::function<AssetPreviewStatus(assets::AssetId)>                           preview_lookup;
-    ui::TextureId                                                                next_asset_thumbnail = 1ULL << 61;
-    std::optional<std::vector<scene::ProjectReference>>                          project_references;
-    assets::AssetId                                                              reference_asset{};
-    float                                                                        reference_results_y = 0.F;
-    std::vector<OutlinerRow>                                                     outliner;
-    std::vector<scene::NativeLevelEntry>                                         project_levels;
-    std::vector<std::filesystem::path>                                           content_mounts;
-    std::vector<ContentAssetPath>                                                content_paths;
-    std::filesystem::path                                                        content_folder;
-    std::filesystem::path                                                        content_scanned_folder;
-    bool                                                                         content_scanned_recursively = false;
-    std::vector<std::pair<std::filesystem::path, DWORD>>                         content_disk_entries;
-    std::vector<std::filesystem::path>                                           content_selection;
-    assets::AssetId                                                              startup_level{};
-    float                                                                        thumbnail_width = 132.0F;
-    bool                                                                         content_sort_descending = false;
-    ui::PointerDrag                                                              content_drag;
-    std::filesystem::path                                                        content_drop;
-    std::vector<AssetDropTarget>                                                 asset_drop_targets;
-    std::vector<std::size_t>                                                     visible_objects, visible_logs;
-    float                                                                        assets_y = 0, log_y = 0;
-    std::wstring                                                                 asset_search, log_search, log_subsystem;
-    std::vector<core::LogRecord>                                                 logs;
-    std::uint64_t                                                                log_sequence = 0;
-    std::uint64_t                                                                log_clear_through = 0;
-    std::uint64_t                                                                log_selected = 0;
-    LogLevel                                                                     severity = All;
-    std::optional<assets::MaterialProperty>                                      reset_property;
-    std::string                                                                  pending_focus;
-    ui::PopupMenu                                                                popup_menu;
-    bool                                                                         pending_viewport_focus = false;
-    std::optional<Modal>                                                         modal;
-    std::shared_ptr<PreferencesView>                                             preferences_view;
-    bool                                                                         preferences_detached = false;
-    std::optional<ui::Point>                                                     splitter_start;
-    WorkspacePreferences                                                         before_split;
+    struct AssetPreviewDrag {
+        ui::Point previous;
+        bool      moved = false;
+    };
+    std::optional<AssetPreviewDrag>                          asset_preview_drag;
+    std::function<std::optional<scene::EntityId>(ui::Point)> asset_document_pick;
+    std::function<AssetPreviewStatus(assets::AssetId)>       preview_lookup;
+    ui::TextureId                                            next_asset_thumbnail = 1ULL << 61;
+    std::optional<std::vector<scene::ProjectReference>>      project_references;
+    assets::AssetId                                          reference_asset{};
+    float                                                    reference_results_y = 0.F;
+    std::vector<OutlinerRow>                                 outliner;
+    ContentBrowser                                           content;
+    ui::PointerDrag                                          content_drag;
+    std::filesystem::path                                    content_drop;
+    std::vector<AssetDropTarget>                             asset_drop_targets;
+    std::vector<std::size_t>                                 visible_objects, visible_logs;
+    float                                                    log_y = 0;
+    std::wstring                                             log_search, log_subsystem;
+    std::vector<core::LogRecord>                             logs;
+    std::uint64_t                                            log_sequence = 0;
+    std::uint64_t                                            log_clear_through = 0;
+    std::uint64_t                                            log_selected = 0;
+    LogLevel                                                 severity = All;
+    std::optional<assets::MaterialProperty>                  reset_property;
+    std::string                                              pending_focus;
+    ui::PopupMenu                                            popup_menu;
+    bool                                                     pending_viewport_focus = false;
+    std::optional<Modal>                                     modal;
+    std::shared_ptr<PreferencesView>                         preferences_view;
+    bool                                                     preferences_detached = false;
+    std::optional<ui::Point>                                 splitter_start;
+    WorkspacePreferences                                     before_split;
 };
 
 // Define these after State is complete so clang-cl can check optional::emplace constraints.

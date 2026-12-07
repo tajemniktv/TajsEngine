@@ -20,6 +20,7 @@ struct NativeAssetMetadata {
 };
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes);
+std::filesystem::path native_asset_filename(std::string_view name);
 NativeAssetMetadata inspect_native_asset(std::string_view json);
 AssetRecord decode_native_asset(std::string_view json, std::filesystem::path const& project_root);
 // Publishes any required immutable bulk files before returning the manifest to write.

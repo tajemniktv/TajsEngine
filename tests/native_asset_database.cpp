@@ -63,6 +63,14 @@ void native_assets(const std::filesystem::path& folder) {
     triangle->vertices.resize(3);
     triangle->vertices[1].position.x = 1;
     triangle->vertices[2].position.y = 1;
+    triangle->vertices[1].uv1 = {1, 0};
+    triangle->vertices[2].uv1 = {0, 1};
+    for (auto& vertex : triangle->vertices) {
+        vertex.normal = {0, 0, 1};
+        vertex.tangent = {1, 0, 0, 1};
+    }
+    triangle->texcoord_mask = 1U << 1U;
+    triangle->tangent_texcoord = 1U;
     triangle->max = {1, 1, 0};
     triangle->indices = {0, 1, 2};
     triangle->source_mesh_name = "ChairSeat";

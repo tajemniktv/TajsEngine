@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/mesh_asset.h"
+#include "engine/assets/surface_material.h"
 #include "engine/graphics/memory/texture_upload.h"
 
 #include <span>
@@ -21,10 +22,10 @@ struct RenderMesh {
 };
 
 struct RenderTextureKey {
-    assets::ImageAsset const*   image;
-    graphics::TextureColorSpace color_space;
-    assets::TextureCompression  compression;
-    bool                        mipmaps;
+    assets::ImageAsset const*  image;
+    assets::TextureColorSpace  color_space;
+    assets::TextureCompression compression;
+    bool                       mipmaps;
     bool operator==(RenderTextureKey const&) const = default;
 };
 

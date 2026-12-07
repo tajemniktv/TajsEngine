@@ -393,14 +393,31 @@ AssetCatalog ProjectAuthoringSession::apply_assets(Transaction const& transactio
 void ProjectAuthoringSession::validate_edit(Transaction const& transaction, std::span<LevelVersion const> versions,
                                             AssetDatabase const& database) const {
     AssetIds assets_changed;
+    AssetIds compositions_changed;
     for (auto const& edit : transaction.assets) {
         auto const* previous = database_->find(edit.id);
         auto const* next = database.find(edit.id);
         if (previous && next && previous->kind() != next->kind()) {
             throw std::invalid_argument("An existing asset cannot change type.");
         }
-        if (previous && (!next || asset_edit_affects_level_validation(*previous, *next))) {
+        if (previous && (!next || asset_edit_affects_graph_validation(*previous, *next))) {
             assets_changed.insert(edit.id);
+        }
+        if (next && next->kind() == assets::AssetKind::Composition && (!previous || !previous->shares_payload(*next))) {
+            compositions_changed.insert(edit.id);
+        }
+    }
+    if (!assets_changed.empty() || !compositions_changed.empty()) {
+        for (auto const& record : database.records()) {
+            if (record.kind() == assets::AssetKind::Composition &&
+                (compositions_changed.contains(record.id) ||
+                 (!assets_changed.empty() && depends_on(record.dependencies(), database, assets_changed)))) {
+                try {
+                    validate_authored_graph(record.get<assets::CompositionAsset>()->graph, database);
+                } catch (std::invalid_argument const& error) {
+                    throw std::invalid_argument(std::format("Composition '{}': {}", record.name, error.what()));
+                }
+            }
         }
     }
     for (auto const& [id, level] : levels_) {
@@ -622,10 +639,7 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
     }
     auto const selected = plan.finish();
     auto       baseline = replace_records(saved_database_, selected, [&](AssetId id) { return database_->find(id); });
-    for (auto const& level : level_writes) {
-        validate_authored_level(level.snapshot.level.document, *baseline);
-    }
-    auto sorted = std::vector<AssetId>(selected.begin(), selected.end());
+    auto       sorted = std::vector<AssetId>(selected.begin(), selected.end());
     std::ranges::sort(sorted);
     for (auto const id : sorted) {
         result.documents.push_back({DocumentKind::Asset, id});

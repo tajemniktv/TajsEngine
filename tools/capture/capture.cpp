@@ -1,18 +1,62 @@
 #include "tools/capture/capture.h"
-#include "engine/project/native_project.h"
+#include "tools/capture/source_model.h"
+
+#include "engine/assets/native_import.h"
 
 #include "engine/platform/png.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
+#include <cmath>
 #include <format>
+#include <limits>
 #include <ostream>
 #include <set>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::capture {
+scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
+    using namespace scene;
+    using namespace DirectX;
+    OpenedLevel opened{.document = create_default_level(), .assets = {}};
+    auto const  composition_asset = assets::import_gltf_composition(opened.assets, source, assets::load_gltf(source));
+    auto const& composition = *opened.assets.find(composition_asset)->get<assets::CompositionAsset>();
+    static_cast<void>(instantiate_composition(opened.document, composition, opened.assets));
+    auto const world = extract_render_world(opened.document, opened.assets);
+    if (world.sections.empty()) {
+        throw std::runtime_error("The selected glTF has no mesh placements.");
+    }
+    auto const minimum = XMLoadFloat3(&world.bounds.min);
+    auto const maximum = XMLoadFloat3(&world.bounds.max);
+    auto const center = minimum * 0.5F + maximum * 0.5F;
+    XMFLOAT3   half_extent{};
+    XMStoreFloat3(&half_extent, maximum * 0.5F - minimum * 0.5F);
+    double const radius =
+        std::hypot(static_cast<double>(half_extent.x), static_cast<double>(half_extent.y), static_cast<double>(half_extent.z));
+    double const distance = radius > 0.0 ? radius * 2.65 : 0.25;
+    double const far_distance = distance + radius * 2.0;
+    if (!std::isfinite(far_distance) || far_distance > std::numeric_limits<float>::max()) {
+        throw std::runtime_error("The glTF is too large to frame.");
+    }
+    auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
+    auto&      camera = *authored_camera(opened.document);
+    XMFLOAT3   position{};
+    XMStoreFloat3(&position, center + camera_offset * static_cast<float>(distance));
+    if (distance < 0.25 || far_distance > Camera::far_clip) {
+        camera.near_distance_m = static_cast<float>(std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
+        camera.far_distance_m = static_cast<float>(far_distance);
+        validate_camera_clip(camera);
+    }
+    XMFLOAT3 direction{};
+    XMStoreFloat3(&direction, -camera_offset);
+    Camera const view{
+        .position = position, .yaw = std::atan2(direction.x, direction.z), .pitch = std::asin(std::clamp(direction.y, -1.0F, 1.0F))};
+    set_world_view(opened.document, opened.document.active_camera, view);
+    return opened;
+}
+
 namespace {
 using namespace renderer;
 
@@ -210,7 +254,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             renderer.emplace(*graphics, assets);
             renderer->resize(options.width, options.height);
         }
-        const auto opened = scene::open_level(level.path);
+        const auto opened = scene::is_gltf(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
         auto       world = scene::extract_render_world(opened.document, opened.assets);
         const auto camera = world.camera;
         const auto frames = capture_frames(options, opened.render_settings);

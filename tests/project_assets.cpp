@@ -175,14 +175,17 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     const auto replacement = fixture / "Relinked/Model/sample.gltf";
     write_external_model(original, false);
     write_external_model(replacement, true);
-    create_native_project(project_path, "Managed source test");
+    create_native_project(project_path, "Managed source test", {.content_roots = {L"Content", L"Shared"}, .levels_root = {}});
     NativeProject project(project_path);
     auto          revisions = project_asset_revisions(project);
     auto          database = project.asset_store().load_catalog();
     const auto    baseline = database;
-    const auto    initial =
-        assets::apply_native_import(database, assets::read_native_import(original, assets::AssetKind::StaticMesh, true),
-                                    {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    const auto    folder = project_path.parent_path() / "Shared/Models";
+    const auto    destination = project.asset_store().asset_folder(folder);
+    database.create("SAMPLE", assets::MaterialAsset{}, destination);
+    const auto initial = assets::apply_native_import(
+        database, assets::read_native_import(original, assets::AssetKind::StaticMesh, true),
+        {.project_root = project_path.parent_path(), .mode = assets::ImportSourceMode::Managed, .destination_folder = destination});
     const auto  composition = initial.asset;
     const auto& record = *database.find(composition);
     const auto  group = record.import_provenance->group;
@@ -195,11 +198,22 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "mesh.bin") &&
                 std::filesystem::is_regular_file(snapshot.parent_path().parent_path() / "parent.png"),
             "Managed glTF must record group provenance and copy the root and both external sidecars.");
+    require(record.name == "sample 2", "Import names must avoid collisions with existing native files on Windows.");
+    require(assets::native_import_reads_managed_source(database, original, {}) &&
+                assets::native_import_reads_managed_source(
+                    database, replacement, {.project_root = project_path.parent_path(), .existing = composition, .relink = true}),
+            "Repeating a managed import by original path or relinking by asset ID must read the full source closure.");
     write_project_changes(project, baseline, database, revisions);
 
     std::filesystem::rename(fixture / "Original", fixture / "Original offline");
     NativeProject reopened(project_path);
     database = reopened.asset_store().load_catalog();
+    require(std::ranges::all_of(database.records(),
+                                [&](auto const& member) {
+                                    return !member.import_provenance || member.import_provenance->group != group ||
+                                           reopened.asset_store().find(member.id)->path.parent_path() == folder;
+                                }),
+            "Every imported member must be saved in the selected folder in the secondary content root.");
     require(database.find(composition)->import_provenance->fingerprint == fingerprint &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1},
             "Saved source provenance and native image dimensions must round-trip.");
@@ -213,6 +227,9 @@ void check_managed_import_and_relink(const std::filesystem::path& directory) {
     database.replace(composition, edited);
     auto relink = assets::apply_native_import(database, assets::read_native_import(replacement, assets::AssetKind::Composition, true),
                                               {.project_root = project_path.parent_path(), .existing = composition, .relink = true});
+    auto const* new_mesh = database.find(database.find(composition)->source, "mesh:name:Mount");
+    require(new_mesh && new_mesh->folder == destination && database.find(removed_mesh)->folder == destination,
+            "Relinking adds new members beside an existing group and leaves retained assets in place.");
     require(relink.asset == composition && relink.replace_hierarchy && database.find(composition)->import_provenance->group == group &&
                 database.find(composition)->source != snapshot &&
                 database.find(texture)->get<assets::Texture2DAsset>()->extent == assets::TextureExtent{1, 1} &&

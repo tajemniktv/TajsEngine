@@ -139,6 +139,8 @@ void Window::show(bool const activate) const {
 
 void Window::hide() const { ShowWindow(window_, SW_HIDE); }
 
+void Window::set_enabled(bool enabled) const { EnableWindow(window_, enabled ? TRUE : FALSE); }
+
 void Window::set_handler(Handler handler) { handler_ = std::move(handler); }
 
 void Window::use_client_caption(PointTest draggable, PointTest maximize_button) {

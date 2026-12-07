@@ -39,13 +39,15 @@ endif()
 
 add_executable(TajsEngine
     editor/main.cpp
-    editor/tool_window.cpp
+    editor/editor_windows.cpp
     editor/asset_document_preview.cpp
     editor/asset_import.cpp
     editor/asset_preview_source.cpp
     editor/asset_thumbnails.cpp
+    editor/content_browser.cpp
     editor/editor.cpp
     editor/editor_commands.cpp
+    editor/editor_project.cpp
     editor/level_transform.cpp
     editor/level_viewport.cpp
     editor/editor_shortcuts.cpp

@@ -20,21 +20,6 @@ std::size_t opened_manifest_fingerprint(std::size_t const contents, fs::path con
     return contents ^ (std::hash<std::wstring_view>{}(path.native()) << 1);
 }
 
-fs::path asset_filename(std::string_view const name) {
-    auto filename = utf8_path(name).native();
-    std::ranges::replace_if(filename, invalid_filename_character, L'_');
-    while (filename.ends_with(L'.') || filename.ends_with(L' ')) {
-        filename.pop_back();
-    }
-    if (filename.empty()) {
-        throw std::invalid_argument("The asset name must contain a valid filename character.");
-    }
-    if (reserved_filename(filename)) {
-        static_cast<void>(filename.insert(filename.begin(), L'_'));
-    }
-    return filename + L".tasset";
-}
-
 } // namespace
 
 NativeAssetStore::NativeAssetStore(fs::path const& project_root, std::vector<fs::path> const& content_roots) {
@@ -332,7 +317,7 @@ fs::path NativeAssetStore::asset_folder(fs::path const& absolute_folder) const {
 
 fs::path NativeAssetStore::edited_path(AssetId const id, std::string_view const name, fs::path const& folder) const {
     auto const& entry = require(id);
-    auto const  filename = name == entry.metadata.name ? entry.path.filename() : asset_filename(name);
+    auto const  filename = name == entry.metadata.name ? entry.path.filename() : native_asset_filename(name);
     auto const  destination = folder == folder_for(entry.path) ? entry.path.parent_path() : asset_folder_path(folder);
     return asset_path(destination / filename);
 }
@@ -386,7 +371,7 @@ NativeAssetStore::StagedAssets NativeAssetStore::stage(std::span<NativeAssetWrit
             if (original != nullptr) {
                 destination = original->path;
             } else {
-                destination = asset_folder_path(record.folder) / asset_filename(record.name);
+                destination = asset_folder_path(record.folder) / native_asset_filename(record.name);
             }
         }
         destination = asset_path(destination);

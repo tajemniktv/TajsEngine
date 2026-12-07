@@ -394,18 +394,6 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             database.erase(edit.asset);
             result.selected = {};
             break;
-        case SetCompositionProperty: {
-            auto const* composition = record->get<assets::CompositionAsset>();
-            if (!composition) {
-                throw std::invalid_argument("Select a Composition.");
-            }
-            auto graph = composition->graph;
-            if (!apply_property_edit(graph, {.entity = edit.entity, .property = edit.property, .value = edit.value})) {
-                return {.selected = edit.asset, .changed = false};
-            }
-            replace_composition_graph(database, edit.asset, std::move(graph));
-            break;
-        }
         case SetMaterialParent: {
             auto const* asset = record->get<assets::MaterialInstanceAsset>();
             if (asset == nullptr) {

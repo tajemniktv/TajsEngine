@@ -45,7 +45,7 @@ template <class Work> void run_with_gpu_held(graphics::Device& device, Work work
 }
 
 void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
-    auto document = test::open_world(test::lab_directory / "Sources" / "Textured.gltf");
+    auto document = test::open_source_world(test::lab_directory / "Sources" / "Textured.gltf");
     require(document.sections.size() == 2 && document.sections[0].mesh, "Resource fixture must have shared textured geometry.");
     auto alternate = document.sections[0].material.metallic_roughness_texture.image;
     require(alternate && alternate != document.sections[0].material.base_color_texture.image,

@@ -575,6 +575,22 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
 
 std::string hash_asset_bytes(std::span<std::uint8_t const> bytes) { return digest(bytes); }
 
+std::filesystem::path native_asset_filename(std::string_view const name) {
+    using namespace project::native_files;
+    auto filename = utf8_path(name).native();
+    std::ranges::replace_if(filename, invalid_filename_character, L'_');
+    while (filename.ends_with(L'.') || filename.ends_with(L' ')) {
+        filename.pop_back();
+    }
+    if (filename.empty()) {
+        throw std::invalid_argument("The asset name must contain a valid filename character.");
+    }
+    if (reserved_filename(filename)) {
+        static_cast<void>(filename.insert(filename.begin(), L'_'));
+    }
+    return filename + L".tasset";
+}
+
 NativeAssetMetadata inspect_native_asset(std::string_view json) {
     auto const document = Json::parse(json);
     auto       metadata = read_metadata(document);

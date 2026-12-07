@@ -57,7 +57,7 @@ endif()
 add_test(NAME assets.gltf_import COMMAND tajs_gltf_import_test "${CMAKE_CURRENT_BINARY_DIR}/gltf-import")
 
 add_executable(tajs_textured_scene_test textured_scene.cpp)
-target_link_libraries(tajs_textured_scene_test PRIVATE Tajs::Engine)
+target_link_libraries(tajs_textured_scene_test PRIVATE Tajs::Capture)
 if(MSVC)
     target_compile_options(tajs_textured_scene_test PRIVATE /W4 /permissive-)
 endif()
@@ -116,7 +116,7 @@ add_test(NAME renderer.metric_rendering
 )
 
 add_executable(tajs_scene_units_test scene_units.cpp)
-target_link_libraries(tajs_scene_units_test PRIVATE Tajs::Engine)
+target_link_libraries(tajs_scene_units_test PRIVATE Tajs::Capture)
 if(MSVC)
     target_compile_options(tajs_scene_units_test PRIVATE /W4 /permissive-)
 endif()
@@ -130,7 +130,7 @@ target_link_libraries(tajs_frame_plan_test PRIVATE Tajs::Engine)
 add_test(NAME renderer.frame_plan COMMAND tajs_frame_plan_test)
 
 add_executable(tajs_motion_surface_test motion_surface.cpp)
-target_link_libraries(tajs_motion_surface_test PRIVATE Tajs::Engine)
+target_link_libraries(tajs_motion_surface_test PRIVATE Tajs::Capture)
 add_dependencies(tajs_motion_surface_test TajsEngineAssets)
 add_test(NAME renderer.motion_surface
     COMMAND tajs_motion_surface_test "$<TARGET_FILE_DIR:TajsEngine>/assets"
@@ -160,7 +160,7 @@ add_test(NAME assets.reimport_material_authoring
 )
 
 add_executable(tajs_resource_lifetimes_test resource_lifetimes.cpp)
-target_link_libraries(tajs_resource_lifetimes_test PRIVATE Tajs::Engine)
+target_link_libraries(tajs_resource_lifetimes_test PRIVATE Tajs::Capture)
 add_dependencies(tajs_resource_lifetimes_test TajsEngineAssets)
 if(MSVC)
     target_compile_options(tajs_resource_lifetimes_test PRIVATE /W4 /permissive-)
@@ -210,3 +210,13 @@ add_test(NAME settings.typed_scopes COMMAND tajs_settings_test "${CMAKE_CURRENT_
 add_executable(tajs_document_views_test document_views.cpp)
 target_link_libraries(tajs_document_views_test PRIVATE Tajs::Engine)
 add_test(NAME editor.document_views COMMAND tajs_document_views_test)
+
+add_executable(tajs_content_browser_test content_browser.cpp ../editor/content_browser.cpp ../editor/scene_tools.cpp)
+target_link_libraries(tajs_content_browser_test PRIVATE Tajs::Engine)
+add_test(NAME editor.content_browser
+    COMMAND tajs_content_browser_test "${CMAKE_CURRENT_BINARY_DIR}/content-browser"
+)
+
+add_executable(tajs_editor_action_queue_test editor_action_queue.cpp)
+target_link_libraries(tajs_editor_action_queue_test PRIVATE Tajs::Engine)
+add_test(NAME editor.command_queue COMMAND tajs_editor_action_queue_test)

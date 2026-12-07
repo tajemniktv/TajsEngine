@@ -1,5 +1,6 @@
 #include "editor/asset_import.h"
 
+#include <stdexcept>
 #include <utility>
 
 namespace tajs::editor {
@@ -13,24 +14,31 @@ void ImportDraft::resolve_hierarchy(bool replace) {
 
 std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringSession const& session, std::uint64_t generation,
                                                         std::filesystem::path const& source, assets::AssetKind kind,
-                                                        assets::AssetId existing, bool managed, bool relink) {
+                                                        assets::AssetId existing, bool managed, bool relink,
+                                                        std::filesystem::path const& destination) {
     if (source.empty() || pending()) {
         return std::nullopt;
     }
-    auto        path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
-    auto const* record = session.database()->find(existing);
-    bool const  managed_source =
-        managed || (record && record->import_provenance && record->import_provenance->mode == assets::ImportSourceMode::Managed);
-    auto const* project = session.project();
+    auto                                 path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
+    auto const*                          project = session.project();
+    std::optional<std::filesystem::path> destination_folder;
+    if (!destination.empty()) {
+        if (!project) {
+            throw std::invalid_argument("Open a project to import into a content folder.");
+        }
+        destination_folder = project->asset_store().asset_folder(destination);
+    }
+    assets::NativeImportOptions options{
+        .project_root = project ? project->path().parent_path() : std::filesystem::path{},
+        .existing = existing,
+        .mode = managed ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
+        .refresh = static_cast<bool>(existing),
+        .relink = relink,
+        .destination_folder = std::move(destination_folder),
+    };
+    auto const managed_source = assets::native_import_reads_managed_source(*session.database(), path, options);
     request_.emplace(Request{.source = path,
-                             .options =
-                                 {
-                                     .project_root = project ? project->path().parent_path() : std::filesystem::path{},
-                                     .existing = existing,
-                                     .mode = managed ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
-                                     .refresh = static_cast<bool>(existing),
-                                     .relink = relink,
-                                 },
+                             .options = std::move(options),
                              .generation = generation,
                              .result = std::async(std::launch::async, assets::read_native_import, path, kind, managed_source)});
     return path;

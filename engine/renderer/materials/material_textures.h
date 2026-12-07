@@ -22,7 +22,7 @@ public:
         Slots                                             slots;
         unsigned                                          uploads = 0;
 
-        [[nodiscard]] std::uint32_t binding(assets::TextureBinding const& binding, graphics::TextureColorSpace color_space) const;
+        [[nodiscard]] std::uint32_t binding(assets::TextureBinding const& binding, assets::TextureColorSpace color_space) const;
     };
 
     MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned first_slot, unsigned capacity);

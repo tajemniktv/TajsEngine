@@ -1,9 +1,9 @@
 #include "engine/ui/text_layout.h"
-#include "engine/graphics/d3d12/device.h"
 
 #include <algorithm>
 #include <chrono>
 #include <cmath>
+#include <format>
 #include <limits>
 #include <map>
 #include <stdexcept>
@@ -12,8 +12,13 @@
 namespace tajs::ui {
 namespace {
 using Microsoft::WRL::ComPtr;
-using graphics::check;
 using LayoutKey = std::tuple<std::wstring, float, float, float, bool, Font, TextOverflow>;
+
+void check(HRESULT result, std::string_view operation) {
+    if (FAILED(result)) {
+        throw std::runtime_error(std::format("{} failed (HRESULT 0x{:08X}).", operation, static_cast<unsigned>(result)));
+    }
+}
 
 struct Cache {
     ComPtr<IDWriteFactory>                                             factory;

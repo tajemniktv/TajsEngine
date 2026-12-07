@@ -87,7 +87,6 @@ enum class AssetOperation {
     Move,
     Delete,
     UpdateComposition,
-    SetCompositionProperty,
     SetMaterialParent,
     SetMaterialParameter,
     SetMaterialTexture,

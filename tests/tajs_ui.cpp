@@ -5,6 +5,7 @@
 #include "engine/ui/text_edit.h"
 #include "engine/ui/text_layout.h"
 
+#include <array>
 #include <cmath>
 #include <iostream>
 #include <limits>
@@ -441,6 +442,43 @@ void popup_search_and_tab_overflow() {
            "overflow reserves its control width and keeps the selected tab visible");
 }
 
+void dock_tab_drag() {
+    Tree                tree;
+    DockTabDrag         drag;
+    unsigned            clicks = 0;
+    unsigned            redraws = 0;
+    std::optional<Dock> drop;
+    Rect const          frame{70.F, 0.F, 180.F, 120.F};
+    std::array const    zones{DockDropZone{Dock::Left, {0.F, 0.F, 70.F, 24.F}}, DockDropZone{Dock::Right, {250.F, 0.F, 70.F, 24.F}}};
+    auto const          build = [&] {
+        auto root = node("root");
+        auto tab = node("panel.tab", zones.front().tabs);
+        bind_button(tab, [&] { ++clicks; });
+        drag.bind(
+            tab, [&](Point point) { return dock_drop_target(frame, 25.F, zones, point); }, [&] { ++redraws; },
+            [&](Dock side, Point) { drop = side; });
+        root.add(std::move(tab));
+        tree.replace(std::move(root));
+        tree.arrange({0.F, 0.F, 320.F, 120.F});
+    };
+    build();
+    tree.dispatch(mouse(InputType::PointerDown, 10.F, 10.F, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerUp, 11.F, 11.F, PointerButton::Left));
+    expect(clicks == 1 && !drop && redraws == 0, "click activates the dock tab without starting a drag");
+    tree.dispatch(mouse(InputType::PointerDown, 10.F, 10.F, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 230.F, 62.F));
+    expect(drag.preview() == Dock::Right && redraws == 1, "drag previews an eligible viewport edge");
+    build();
+    tree.dispatch(mouse(InputType::PointerUp, 270.F, 14.F, PointerButton::Left));
+    expect(drop == Dock::Right && !drag.preview() && redraws == 2 && clicks == 1,
+           "captured drag survives a UI rebuild and drops onto the target tab strip");
+    drop.reset();
+    tree.dispatch(mouse(InputType::PointerDown, 10.F, 10.F, PointerButton::Left));
+    tree.dispatch(mouse(InputType::PointerMove, 230.F, 62.F));
+    tree.cancel();
+    expect(!drop && !drag.preview() && redraws == 4, "cancel clears the dock preview without committing");
+}
+
 } // namespace
 
 int main() {
@@ -456,6 +494,7 @@ int main() {
         overlay_and_column();
         control_edit_and_measured_scroll();
         popup_search_and_tab_overflow();
+        dock_tab_drag();
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

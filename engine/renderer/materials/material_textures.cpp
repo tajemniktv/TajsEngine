@@ -1,4 +1,5 @@
 #include "engine/renderer/materials/material_textures.h"
+#include "engine/renderer/materials/texture_product_upload.h"
 
 #include "engine/assets/texture_product.h"
 #include "engine/graphics/d3d12/device.h"
@@ -11,7 +12,31 @@
 
 namespace tajs::renderer {
 namespace {
-using graphics::TextureColorSpace;
+using assets::TextureColorSpace;
+
+DXGI_FORMAT shader_format(assets::TextureProductSettings const settings) {
+    using enum assets::TextureCompression;
+    if (settings.color_space != assets::TextureColorSpace::Linear && settings.color_space != assets::TextureColorSpace::SRgb) {
+        throw std::invalid_argument("Texture products require an effective linear or sRGB color space.");
+    }
+    bool const srgb = settings.color_space == assets::TextureColorSpace::SRgb;
+    switch (settings.compression) {
+        case None:
+            return srgb ? DXGI_FORMAT_R8G8B8A8_UNORM_SRGB : DXGI_FORMAT_R8G8B8A8_UNORM;
+        case BC1:
+            return srgb ? DXGI_FORMAT_BC1_UNORM_SRGB : DXGI_FORMAT_BC1_UNORM;
+        case BC3:
+            return srgb ? DXGI_FORMAT_BC3_UNORM_SRGB : DXGI_FORMAT_BC3_UNORM;
+        case BC5:
+            if (srgb) {
+                throw std::invalid_argument("BC5 requires linear two-channel data.");
+            }
+            return DXGI_FORMAT_BC5_UNORM;
+        case BC7:
+            return srgb ? DXGI_FORMAT_BC7_UNORM_SRGB : DXGI_FORMAT_BC7_UNORM;
+    }
+    throw std::invalid_argument("Unknown texture compression format.");
+}
 
 struct MaterialBinding {
     constexpr MaterialBinding(assets::TextureBinding assets::SurfaceMaterial::* binding, TextureColorSpace const fallback,
@@ -24,22 +49,22 @@ struct MaterialBinding {
 };
 
 constexpr std::array<MaterialBinding, 16U> material_bindings{
-    {{&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::Srgb},
+    {{&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::metallic_roughness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::normal_texture, TextureColorSpace::Linear, true},
      {&assets::SurfaceMaterial::occlusion_texture, TextureColorSpace::Linear},
-     {&assets::SurfaceMaterial::emissive_texture, TextureColorSpace::Srgb},
+     {&assets::SurfaceMaterial::emissive_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::specular_texture, TextureColorSpace::Linear},
-     {&assets::SurfaceMaterial::specular_color_texture, TextureColorSpace::Srgb},
+     {&assets::SurfaceMaterial::specular_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::coat_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::coat_roughness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::coat_normal_texture, TextureColorSpace::Linear, true},
-     {&assets::SurfaceMaterial::sheen_color_texture, TextureColorSpace::Srgb},
+     {&assets::SurfaceMaterial::sheen_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::sheen_roughness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::transmission_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::thickness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::diffuse_transmission_texture, TextureColorSpace::Linear},
-     {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::Srgb}}};
+     {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::SRgb}}};
 
 void validate_sampler(assets::TextureBinding const& binding) {
     using assets::TextureAddress;
@@ -59,11 +84,15 @@ struct Request {
 
 RenderTextureKey texture_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
     auto const space = binding.color_space == assets::TextureColorSpace::Automatic ? fallback
-                       : binding.color_space == assets::TextureColorSpace::SRgb    ? TextureColorSpace::Srgb
+                       : binding.color_space == assets::TextureColorSpace::SRgb    ? TextureColorSpace::SRgb
                                                                                    : TextureColorSpace::Linear;
     return {.image = binding.image.get(), .color_space = space, .compression = binding.compression, .mipmaps = binding.generate_mips};
 }
 } // namespace
+
+graphics::SampledTextureUpload texture_product_upload(assets::TextureProduct const& product, wchar_t const* name) {
+    return {.format = shader_format(product.settings), .mips = product.mips, .bytes = product.bytes, .name = name};
+}
 
 std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding const& binding, TextureColorSpace const color_space) const {
     if (binding.image == nullptr) {
@@ -166,21 +195,19 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
         }
     }
 
-    auto const                                         cache = assets::derived_data_options();
-    std::vector<assets::TextureProduct>                products;
-    std::vector<graphics::SampledTextureProductUpload> uploads;
+    auto const                                  cache = assets::derived_data_options();
+    std::vector<assets::TextureProduct>         products;
+    std::vector<graphics::SampledTextureUpload> uploads;
     products.reserve(pending.size());
     uploads.reserve(pending.size());
     for (auto const& upload : pending) {
         auto const& key = upload.request.key;
-        auto const  color_space =
-            key.color_space == TextureColorSpace::Srgb ? assets::TextureColorSpace::SRgb : assets::TextureColorSpace::Linear;
         products.push_back(assets::build_texture_product(
             assets::decoded_texture(upload.request.image->encoded, 0U, cache),
-            {.color_space = color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
-        uploads.push_back({.product = products.back(), .name = L"Scene material texture"});
+            {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
+        uploads.push_back(texture_product_upload(products.back(), L"Scene material texture"));
     }
-    auto textures = graphics::upload_sampled_texture_products(device_, uploads);
+    auto textures = graphics::upload_sampled_textures(device_, uploads);
     for (std::size_t index = 0U; index < pending.size(); ++index) {
         auto const& [slot, request] = pending[index];
         publication.entries[slot] =

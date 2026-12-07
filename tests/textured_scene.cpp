@@ -1,5 +1,8 @@
 #include "engine/platform/image.h"
+#include "engine/assets/texture_product.h"
+#include "engine/renderer/materials/texture_product_upload.h"
 #include "render_fixture.h"
+#include "tools/capture/source_model.h"
 #include "engine/renderer/materials/material_textures.h"
 
 #include <algorithm>
@@ -160,15 +163,21 @@ void check_textured_primitives(renderer::Renderer& viewer) {
 
 void check_block_compression(graphics::Device& device, renderer::Renderer& viewer) {
     using assets::TextureCompression;
-    using graphics::TextureColorSpace;
+    using assets::TextureColorSpace;
     constexpr unsigned  side = 80;
     constexpr auto      center = (side / 2 * side + side / 2) * 4;
     platform::RgbaImage pixels{12, 8, std::vector<std::uint8_t>(12 * 8 * 4, 96)};
-    const std::array    requests{
-        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC1 test", TextureCompression::BC1, true},
-        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC3 test", TextureCompression::BC3, true},
-        graphics::SampledTextureUpload{pixels, TextureColorSpace::Linear, L"BC5 test", TextureCompression::BC5, true},
-        graphics::SampledTextureUpload{pixels, TextureColorSpace::Srgb, L"BC7 test", TextureCompression::BC7, false},
+    const std::array    products{
+        assets::build_texture_product(pixels, {TextureColorSpace::SRgb, TextureCompression::BC1, true}),
+        assets::build_texture_product(pixels, {TextureColorSpace::SRgb, TextureCompression::BC3, true}),
+        assets::build_texture_product(pixels, {TextureColorSpace::Linear, TextureCompression::BC5, true}),
+        assets::build_texture_product(pixels, {TextureColorSpace::SRgb, TextureCompression::BC7, false}),
+    };
+    const std::array requests{
+        renderer::texture_product_upload(products[0], L"BC1 test"),
+        renderer::texture_product_upload(products[1], L"BC3 test"),
+        renderer::texture_product_upload(products[2], L"BC5 test"),
+        renderer::texture_product_upload(products[3], L"BC7 test"),
     };
     const auto           textures = graphics::upload_sampled_textures(device, requests);
     constexpr std::array formats{DXGI_FORMAT_BC1_UNORM_SRGB, DXGI_FORMAT_BC3_UNORM_SRGB, DXGI_FORMAT_BC5_UNORM, DXGI_FORMAT_BC7_UNORM_SRGB};
@@ -259,7 +268,7 @@ void check_block_compression(graphics::Device& device, renderer::Renderer& viewe
 }
 
 void run(const std::filesystem::path& assets, bool warp, bool validate) {
-    auto imported = scene::open_level(test::lab_directory / "Sources" / "Textured.gltf");
+    auto imported = capture::open_source_model(test::lab_directory / "Sources" / "Textured.gltf");
     auto document = scene::extract_render_world(imported.document, imported.assets);
     require(document.sections.size() == 2 && document.sections[0].mesh && document.sections[0].mesh == document.sections[1].mesh,
             "Two imported nodes should share one source mesh.");

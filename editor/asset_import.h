@@ -22,7 +22,7 @@ class AssetImport {
 public:
     std::optional<std::filesystem::path> begin(scene::ProjectAuthoringSession const& session, std::uint64_t generation,
                                                std::filesystem::path const& source, assets::AssetKind kind, assets::AssetId existing,
-                                               bool managed, bool relink);
+                                               bool managed, bool relink, std::filesystem::path const& destination = {});
     [[nodiscard]] bool pending() const { return request_.has_value(); }
     [[nodiscard]] bool ready() const;
     [[nodiscard]] std::optional<ImportDraft> take(scene::ProjectAuthoringSession const& session, std::uint64_t generation);

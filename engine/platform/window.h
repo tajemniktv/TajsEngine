@@ -30,6 +30,7 @@ public:
     [[nodiscard]] HWND handle() const { return window_; }
     void show(bool activate = true) const;
     void hide() const;
+    void set_enabled(bool enabled) const;
     using Handler = std::function<std::optional<LRESULT>(UINT, WPARAM, LPARAM)>;
     void set_handler(Handler handler);
     using PointTest = std::function<bool(POINT)>;

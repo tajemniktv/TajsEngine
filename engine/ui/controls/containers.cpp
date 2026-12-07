@@ -72,4 +72,45 @@ void bind_splitter_drag(Widget& widget, std::optional<Point>& origin, std::funct
         return InputReply::Ignored;
     };
 }
+
+Rect dock_drop_edge(Rect frame, Dock side, float thickness) {
+    auto const x = std::clamp(thickness, 0.F, std::max(0.F, frame.width * .5F));
+    auto const y = std::clamp(thickness, 0.F, std::max(0.F, frame.height * .5F));
+    switch (side) {
+        case Dock::Left:
+            return {frame.x, frame.y, x, frame.height};
+        case Dock::Right:
+            return {frame.right() - x, frame.y, x, frame.height};
+        case Dock::Top:
+            return {frame.x + x, frame.y, frame.width - 2.F * x, y};
+        case Dock::Bottom:
+            return {frame.x + x, frame.bottom() - y, frame.width - 2.F * x, y};
+        case Dock::Fill:
+            return frame;
+    }
+    return {};
+}
+
+std::optional<Dock> dock_drop_target(Rect frame, float thickness, std::span<DockDropZone const> zones, Point position) {
+    for (auto const& zone : zones) {
+        if (zone.tabs.contains(position) || dock_drop_edge(frame, zone.side, thickness).contains(position)) {
+            return zone.side;
+        }
+    }
+    return std::nullopt;
+}
+
+void DockTabDrag::bind(Widget& tab, Target target, std::function<void()> redraw, std::function<void(Dock, Point)> drop) {
+    auto hover = [this, target, redraw = std::move(redraw)](std::optional<Point> position) {
+        auto const next = position ? target(*position) : std::nullopt;
+        if (std::exchange(preview_, next) != next) {
+            redraw();
+        }
+    };
+    bind_drag(tab, pointer_, std::move(hover), [target = std::move(target), drop = std::move(drop)](Point position) {
+        if (auto const side = target(position)) {
+            drop(*side, position);
+        }
+    });
+}
 } // namespace tajs::ui

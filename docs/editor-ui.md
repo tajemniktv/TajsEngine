@@ -79,6 +79,6 @@ Save drafts before renaming or moving a folder that contains native documents. O
 
 Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
 
-Use Details for quick contextual asset edits. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. The Outliner adds, deletes, reparents, and hides entities in the preview. Existing editable placements keep their own entity data.
+Use Details for quick contextual asset edits. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Existing editable placements keep their own entity data.
 
 Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. The Content Browser and contextual inspectors use the bounded thumbnail cache.

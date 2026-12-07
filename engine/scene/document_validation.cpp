@@ -125,7 +125,7 @@ void validate_authored_level(LevelDocument const& level, assets::AssetDatabase c
     validate_graph_assets(level, database);
 }
 
-bool asset_edit_affects_level_validation(assets::AssetRecord const& before, assets::AssetRecord const& after) {
+bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, assets::AssetRecord const& after) {
     if (before.shares_payload(after)) {
         return false;
     }

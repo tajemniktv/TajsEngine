@@ -1,5 +1,6 @@
 #pragma once
 
+#include "editor/editor_commands.h"
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/document.h"
 #include "engine/project/document_key.h"
@@ -43,6 +44,7 @@ struct LevelDocumentViewState {
     scene::EntityId                     selected_entity = 0;
     scene::Camera                       camera{}, bookmark{};
     std::unordered_set<scene::EntityId> hidden;
+    TransformTool                       transform_tool = TransformTool::Select;
     renderer::Output                    output = renderer::Output::Lighting;
     bool                                framed = false;
     float                               outliner_y = 0.F, details_y = 0.F;

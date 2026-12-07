@@ -2,10 +2,7 @@
 
 #include "engine/platform/native_file_transaction.h"
 
-#include "engine/scene/components.h"
-#include "engine/assets/native_import.h"
 #include "engine/scene/document_validation.h"
-#include "engine/scene/render_world.h"
 
 #include <nlohmann/json.hpp>
 
@@ -14,11 +11,10 @@
 #include <format>
 #include <iterator>
 #include <cwchar>
-#include <cmath>
 #include <fstream>
-#include <limits>
 #include <stdexcept>
 #include <type_traits>
+#include <unordered_map>
 #include <unordered_set>
 #include <utility>
 
@@ -363,8 +359,14 @@ project::NativeDocumentWrite NativeProject::level_write(fs::path const& path, Na
 }
 
 struct NativeProject::DocumentBatch {
+    struct LevelWrite {
+        NativeLevel     level;
+        fs::path        path;
+        GraphReferences references;
+    };
+
     std::vector<FileEdit>                  files;
-    std::vector<NativeLevelEntry>          levels;
+    std::vector<LevelWrite>                levels;
     std::optional<NativeProjectDescriptor> descriptor;
     std::string                            descriptor_contents;
     bool                                   changes_level_set = false;
@@ -405,7 +407,7 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
             batch.descriptor_contents = document.contents;
         } else if (!destination.empty()) {
             static_cast<void>(checked_level_path(destination));
-            auto level = inspect_native_level(document.contents);
+            auto level = decode_native_level(document.contents);
             if (expected) {
                 auto const source = inspect_native_level(*expected);
                 bool const valid = document.copy_source ? level.id != source.id && level.revision == 1U
@@ -415,7 +417,8 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
                         "A Level update keeps its identity and advances its revision. A copy needs a new identity.");
                 }
             }
-            batch.levels.push_back({.metadata = std::move(level), .path = destination});
+            auto references = graph_references(level.document);
+            batch.levels.push_back({.level = std::move(level), .path = destination, .references = std::move(references)});
             batch.changes_level_set |= !expected || document.copy_source;
         } else {
             batch.changes_level_set = true;
@@ -426,20 +429,76 @@ NativeProject::DocumentBatch NativeProject::stage_documents(std::span<project::N
     return batch;
 }
 
-void NativeProject::validate_saved_levels(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
-                                          assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const {
-    std::vector<assets::AssetId> pending;
+void NativeProject::validate_documents(DocumentBatch const& batch, std::span<assets::NativeAssetDelete const> deletions,
+                                       assets::NativeAssetStore::StagedAssets const& staged, assets::AssetId startup) const {
+    std::unordered_map<assets::AssetId, assets::AssetRecord, assets::AssetIdHash> records;
     for (auto const& record : staged.records) {
+        records.emplace(record.id, record);
+    }
+    auto const record_for = [&](assets::AssetId id) -> assets::AssetRecord const& {
+        if (auto const found = records.find(id); found != records.end()) {
+            return found->second;
+        }
+        if (std::ranges::contains(deletions, id, &assets::NativeAssetDelete::id)) {
+            throw std::invalid_argument("The project document still references a deleted asset: " + assets::asset_id_string(id));
+        }
+        return records.emplace(id, assets_.defer_entry(assets_.require(id))).first->second;
+    };
+    auto const catalog_for = [&](std::vector<assets::AssetId> dependencies) {
+        std::vector<assets::AssetRecord>                         closure;
+        std::unordered_set<assets::AssetId, assets::AssetIdHash> loaded;
+        for (std::size_t index = 0; index < dependencies.size(); ++index) {
+            auto const id = dependencies[index];
+            if (loaded.insert(id).second) {
+                auto const& record = record_for(id);
+                closure.push_back(record);
+                auto const references = record.dependencies();
+                dependencies.insert(dependencies.end(), references.begin(), references.end());
+            }
+        }
+        return assets::AssetDatabase::from_records(closure);
+    };
+    auto const validate_level = [&](NativeLevel const& level, std::vector<assets::AssetId> const& dependencies) {
+        try {
+            validate_authored_level(level.document, catalog_for(dependencies));
+        } catch (std::invalid_argument const& error) {
+            throw std::invalid_argument(std::format("Saved Level '{}' would become invalid. {}", level.name, error.what()));
+        }
+    };
+    for (auto const& write : batch.levels) {
+        validate_level(write.level, write.references.dependencies);
+    }
+
+    std::vector<assets::AssetId> pending;
+    std::vector<assets::AssetId> compositions;
+    for (auto const& record : staged.records) {
+        if (record.kind() == assets::AssetKind::Composition) {
+            compositions.push_back(record.id);
+        }
         if (auto const* original = assets_.find(record.id);
-            original != nullptr && asset_edit_affects_level_validation(assets_.defer_entry(*original), record)) {
+            original != nullptr && asset_edit_affects_graph_validation(assets_.defer_entry(*original), record)) {
             pending.push_back(record.id);
         }
     }
     std::unordered_set<assets::AssetId, assets::AssetIdHash> affected;
     for (std::size_t index = 0; index < pending.size(); ++index) {
         if (auto const id = pending[index]; affected.insert(id).second) {
+            if (assets_.require(id).metadata.kind == assets::AssetKind::Composition &&
+                !std::ranges::contains(staged.records, id, &assets::AssetRecord::id) &&
+                !std::ranges::contains(deletions, id, &assets::NativeAssetDelete::id)) {
+                compositions.push_back(id);
+            }
             auto const referrers = assets_.references_to(id);
             pending.insert(pending.end(), referrers.begin(), referrers.end());
+        }
+    }
+    for (auto const id : compositions) {
+        auto const& record = record_for(id);
+        auto const& graph = record.get<assets::CompositionAsset>()->graph;
+        try {
+            validate_authored_graph(graph, catalog_for(record.dependencies()));
+        } catch (std::invalid_argument const& error) {
+            throw std::invalid_argument(std::format("Saved Composition '{}' would become invalid. {}", record.name, error.what()));
         }
     }
     if (!batch.changes_level_set && deletions.empty() && affected.empty()) {
@@ -467,30 +526,12 @@ void NativeProject::validate_saved_levels(DocumentBatch const& batch, std::span<
             }
         }
         if (std::ranges::any_of(entry.metadata.dependencies, [&](auto id) { return affected.contains(id); })) {
-            auto                                                     dependencies = entry.metadata.dependencies;
-            std::vector<assets::AssetRecord>                         records;
-            std::unordered_set<assets::AssetId, assets::AssetIdHash> loaded;
-            for (std::size_t index = 0; index < dependencies.size(); ++index) {
-                auto const id = dependencies[index];
-                if (!loaded.insert(id).second) {
-                    continue;
-                }
-                auto const edit = std::ranges::find(staged.records, id, &assets::AssetRecord::id);
-                records.push_back(edit == staged.records.end() ? assets_.defer_entry(assets_.require(id)) : *edit);
-                auto const references = records.back().dependencies();
-                dependencies.insert(dependencies.end(), references.begin(), references.end());
-            }
-            try {
-                auto const level = decode_native_level(read_document(entry.path));
-                validate_authored_level(level.document, assets::AssetDatabase::from_records(records));
-            } catch (std::exception const& error) {
-                throw std::invalid_argument(std::format("Saved Level '{}' would become invalid. {}", entry.metadata.name, error.what()));
-            }
+            validate_level(decode_native_level(read_document(entry.path)), entry.metadata.dependencies);
         }
     }
     if (batch.changes_level_set) {
         for (auto const& entry : batch.levels) {
-            if (!ids.insert(entry.metadata.id).second) {
+            if (!ids.insert(entry.level.id).second) {
                 throw std::invalid_argument("The transaction would duplicate a native Level identity: " + path_string(entry.path));
             }
         }
@@ -521,11 +562,11 @@ void NativeProject::write(std::span<assets::NativeAssetWrite const> writes, std:
         auto                                                            batch = stage_documents(documents);
         std::vector<assets::NativeAssetStore::StagedDocumentReferences> references;
         references.reserve(batch.levels.size());
-        for (auto& entry : batch.levels) {
-            references.push_back({entry.path, {std::move(entry.metadata.dependencies), std::move(entry.metadata.mesh_slots)}});
+        for (auto const& entry : batch.levels) {
+            references.push_back({entry.path, entry.references});
         }
         auto staged = assets_.stage(writes, deletions, references);
-        validate_saved_levels(batch, deletions, staged, batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
+        validate_documents(batch, deletions, staged, batch.descriptor ? batch.descriptor->startup_level : on_disk.startup_level);
         std::ranges::move(batch.files, std::back_inserter(staged.files));
         check_edits(staged.files);
         assets_.encode(staged);
@@ -603,53 +644,9 @@ void create_native_project(fs::path const& destination, std::string name, Native
     NativeProject::create(destination, std::move(name), std::move(level), database, {});
 }
 
-namespace {
-OpenedLevel open_source_model(fs::path const& source) {
-    using namespace DirectX;
-    OpenedLevel opened{.document = create_default_level(), .assets = {}};
-    auto const  composition_asset = assets::import_gltf_composition(opened.assets, source, assets::load_gltf(source));
-    auto const& composition = *opened.assets.find(composition_asset)->get<assets::CompositionAsset>();
-    static_cast<void>(instantiate_composition(opened.document, composition, opened.assets));
-    auto const world = extract_render_world(opened.document, opened.assets);
-    if (world.sections.empty()) {
-        throw std::runtime_error("The selected glTF has no mesh placements.");
-    }
-    auto const minimum = XMLoadFloat3(&world.bounds.min);
-    auto const maximum = XMLoadFloat3(&world.bounds.max);
-    auto const center = minimum * 0.5F + maximum * 0.5F;
-    XMFLOAT3   half_extent{};
-    XMStoreFloat3(&half_extent, maximum * 0.5F - minimum * 0.5F);
-    double const radius =
-        std::hypot(static_cast<double>(half_extent.x), static_cast<double>(half_extent.y), static_cast<double>(half_extent.z));
-    double const distance = radius > 0.0 ? radius * 2.65 : 0.25;
-    double const far = distance + radius * 2.0;
-    if (!std::isfinite(far) || far > std::numeric_limits<float>::max()) {
-        throw std::runtime_error("The glTF is too large to frame.");
-    }
-    auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
-    auto&      camera = *authored_camera(opened.document);
-    XMFLOAT3   position{};
-    XMStoreFloat3(&position, center + camera_offset * static_cast<float>(distance));
-    if (distance < 0.25 || far > Camera::far_clip) {
-        camera.near_distance_m = static_cast<float>(std::max(static_cast<double>(std::numeric_limits<float>::min()), distance * 0.001));
-        camera.far_distance_m = static_cast<float>(far);
-        validate_camera_clip(camera);
-    }
-    XMFLOAT3 direction{};
-    XMStoreFloat3(&direction, -camera_offset);
-    Camera const view{
-        .position = position, .yaw = std::atan2(direction.x, direction.z), .pitch = std::asin(std::clamp(direction.y, -1.0F, 1.0F))};
-    set_world_view(opened.document, opened.document.active_camera, view);
-    return opened;
-}
-} // namespace
-
 OpenedLevel open_level(fs::path const& source) {
-    if (is_gltf(source)) {
-        return open_source_model(source);
-    }
     if (!is_native_project(source) && !is_native_level(source)) {
-        throw std::invalid_argument("Open a .tproject or .tlevel document, or preview a glTF source model.");
+        throw std::invalid_argument("Open a .tproject or .tlevel document.");
     }
     auto const descriptor = is_native_project(source) ? std::optional(source) : find_native_project(source);
     if (!descriptor.has_value()) {

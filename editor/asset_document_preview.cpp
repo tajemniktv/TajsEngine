@@ -1,15 +1,36 @@
 #include "editor/asset_document_preview.h"
 
 #include "editor/scene_tools.h"
+#include "engine/assets/texture_product.h"
+#include "engine/renderer/materials/texture_product_upload.h"
+#include "engine/scene/document_validation.h"
 
 #include <algorithm>
 #include <cmath>
 
 namespace tajs::editor {
 using namespace DirectX;
+namespace {
+bool preview_input_changed(assets::AssetRecord const* before, assets::AssetRecord const* after) {
+    if (!before || !after) {
+        return true;
+    }
+    if (after->kind() == assets::AssetKind::Composition && before->kind() == assets::AssetKind::Composition) {
+        if (before->shares_payload(*after)) {
+            return false;
+        }
+        return !scene::same_render_inputs(before->get<assets::CompositionAsset>()->graph, after->get<assets::CompositionAsset>()->graph);
+    }
+    return !before->shares_payload(*after);
+}
+}
 
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
-                                   unsigned height, std::unordered_set<scene::EntityId> const* hidden) {
+                                   unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected) {
+    if (selected_ != selected) {
+        selected_ = selected;
+        dirty_ = interactive_;
+    }
     bool const changed_visibility = hidden ? *hidden != hidden_ : !hidden_.empty();
     if (changed_visibility) {
         if (hidden) {
@@ -20,9 +41,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
     }
     auto const changed =
         changed_visibility || asset != asset_ || (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
-                                                      auto const* old = database_->find(dependency);
-                                                      auto const* next = database->find(dependency);
-                                                      return !old || !next || !old->shares_payload(*next);
+                                                      return preview_input_changed(database_->find(dependency), database->find(dependency));
                                                   }));
     if (changed) {
         asset_ = asset;
@@ -68,9 +87,10 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
 void AssetDocumentPreview::publish(AssetPreviewSource source) {
     auto& device = resources_->device();
     if (auto* pixels = std::get_if<platform::RgbaImage>(&source)) {
-        graphics::SampledTextureUpload const upload{.image = *pixels, .name = L"Asset document image", .generate_mips = false};
-        auto                                 textures = graphics::upload_sampled_textures(device, std::span(&upload, 1U));
-        ID3D12Resource*                      previous = image_.resource.Get();
+        auto const      product = assets::build_texture_product(*pixels, {.generate_mips = false});
+        auto const      upload = renderer::texture_product_upload(product, L"Asset document image");
+        auto            textures = graphics::upload_sampled_textures(device, std::span(&upload, 1U));
+        ID3D12Resource* previous = image_.resource.Get();
         device.defer_release(std::span(&previous, 1U));
         image_ = std::move(textures.front());
         image_extent_ = {static_cast<float>(pixels->width), static_cast<float>(pixels->height)};
@@ -83,11 +103,18 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     if (!renderer_) {
         renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_);
     }
-    auto const center = XMLoadFloat3(&world.bounds.min) * .5F + XMLoadFloat3(&world.bounds.max) * .5F;
+    auto const  center = XMLoadFloat3(&world.bounds.min) * .5F + XMLoadFloat3(&world.bounds.max) * .5F;
+    auto const  fitted = world.camera;
+    auto const* record = database_->find(asset_);
+    if (record && record->kind() == assets::AssetKind::Composition) {
+        static_cast<void>(renderer_->set_world(world, false));
+        world_ = std::move(world);
+    } else {
+        static_cast<void>(renderer_->set_world(std::move(world), false));
+    }
     XMStoreFloat3(&center_, center);
-    fitted_ = world.camera;
+    fitted_ = fitted;
     distance_ = XMVectorGetX(XMVector3Length(center - XMLoadFloat3(&fitted_.position)));
-    static_cast<void>(renderer_->set_world(std::move(world), false));
     if (!interactive_) {
         image_extent_ = {};
         has_frame_ = false;
@@ -103,6 +130,14 @@ scene::Camera AssetDocumentPreview::camera() const {
     result.near_distance_m = fitted_.near_distance_m / std::max(zoom_, 1.F);
     result.far_distance_m = fitted_.far_distance_m / std::min(zoom_, 1.F);
     return result;
+}
+
+std::optional<scene::EntityId> AssetDocumentPreview::pick(ui::Point normalized) const {
+    if (!has_frame_ || !interactive_ || !diagnostic_.empty() || pending_.valid() || running_ != requested_) {
+        return std::nullopt;
+    }
+    return pick_object(world_, camera(), normalized.x * image_extent_.width, normalized.y * image_extent_.height, image_extent_.width,
+                       image_extent_.height);
 }
 
 void AssetDocumentPreview::orbit(float dx, float dy) {
@@ -140,9 +175,9 @@ bool AssetDocumentPreview::input(ui::InputEvent const& event) {
 }
 
 LiveAssetPreview AssetDocumentPreview::state() const {
-    return {.status = {!diagnostic_.empty() ? AssetPreviewState::Unavailable
-                       : has_frame_         ? AssetPreviewState::Ready
-                                            : AssetPreviewState::Loading,
+    return {.status = {has_frame_             ? AssetPreviewState::Ready
+                       : !diagnostic_.empty() ? AssetPreviewState::Unavailable
+                                              : AssetPreviewState::Loading,
                        diagnostic_},
             .image_extent = image_extent_,
             .pan = pan_,
@@ -153,7 +188,23 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
         if (dirty_) {
-            renderer_->record(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false});
+            std::optional<scene::Bounds> selection;
+            if (selected_ && diagnostic_.empty() && !pending_.valid()) {
+                auto const* record = database_->find(asset_);
+                auto const* composition = record ? record->get<assets::CompositionAsset>() : nullptr;
+                if (composition) {
+                    auto const& graph = composition->graph;
+                    auto const  entity = std::ranges::find(graph.objects, selected_, &scene::EntityRecord::id);
+                    if (entity != graph.objects.end()) {
+                        auto const index = static_cast<std::size_t>(entity - graph.objects.begin());
+                        auto const visibility = hidden_graph_entities(graph, hidden_);
+                        if (visibility.empty() || !visibility[index]) {
+                            selection = entity_bounds(world_, graph, scene::EntityTransforms(graph), index);
+                        }
+                    }
+                }
+            }
+            renderer_->record(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false}, selection ? &*selection : nullptr);
             dirty_ = false;
             has_frame_ = true;
         }

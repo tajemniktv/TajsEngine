@@ -4,6 +4,7 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/platform/image.h"
+#include "engine/platform/native_file_transaction.h"
 #include "engine/assets/material_edit.h"
 #include "engine/entity_graph/native_graph.h"
 
@@ -34,11 +35,25 @@ std::string hash_text(std::string_view const text) {
 
 std::string graph_fingerprint(scene::EntityGraph const& graph) { return hash_text(scene::encode_native_graph(graph)); }
 
-bool same_path(fs::path const& left, fs::path const& right) { return _wcsicmp(left.c_str(), right.c_str()) == 0; }
+using project::native_files::same_path;
+
+bool imports_from(AssetRecord const& record, fs::path const& source) {
+    return same_path(record.source, source) || (record.import_provenance && same_path(record.import_provenance->original_source, source));
+}
+
+AssetRecord const* import_owner(AssetDatabase const& database, AssetId existing, fs::path const& source) {
+    if (existing) {
+        return database.find(existing);
+    }
+    auto const records = database.records();
+    auto const found = std::ranges::find_if(records, [&](AssetRecord const& record) { return imports_from(record, source); });
+    return found == records.end() ? nullptr : &*found;
+}
 
 struct ImportRun {
     fs::path                        source;
     std::optional<ImportProvenance> provenance{};
+    std::optional<fs::path>         destination_folder{};
     bool                            refresh = false;
     std::unordered_set<std::string> ambiguous{};
 
@@ -63,10 +78,10 @@ std::string clean_import_name(std::string name) {
             character = '_';
         }
     }
-    return name.empty() ? "Imported" : name;
+    return name.find_first_not_of(" .") == std::string::npos ? "Imported" : name;
 }
 
-AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, std::string name, std::filesystem::path const& folder,
+AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, std::string name, std::filesystem::path const& default_folder,
               AssetPayload payload, bool const refresh, std::string imported_graph = {}) {
     auto provenance = run.provenance;
     if (provenance) {
@@ -82,11 +97,15 @@ AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, st
         }
         return id;
     }
+    auto const& folder = run.destination_folder ? *run.destination_folder : default_folder;
     name = clean_import_name(std::move(name));
     std::string candidate = name;
-    for (unsigned suffix = 2U;
-         std::ranges::any_of(database.records(), [&](auto const& entry) { return entry.folder == folder && entry.name == candidate; });
-         ++suffix) {
+    auto const  collision = [&](fs::path const& filename) {
+        return std::ranges::any_of(database.records(), [&](auto const& entry) {
+            return same_path(entry.folder, folder) && same_path(native_asset_filename(entry.name), filename);
+        });
+    };
+    for (unsigned suffix = 2U; collision(native_asset_filename(candidate)); ++suffix) {
         candidate = name + " " + std::to_string(suffix);
     }
     return database.create(std::move(candidate), std::move(payload), folder, run.source, std::move(key), std::move(provenance));
@@ -447,24 +466,23 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
     return source;
 }
 
+bool native_import_reads_managed_source(AssetDatabase const& database, fs::path const& source, NativeImportOptions const& options) {
+    if (options.mode) {
+        return *options.mode == ImportSourceMode::Managed;
+    }
+    auto const* owner =
+        options.existing ? database.find(options.existing) : import_owner(database, {}, fs::weakly_canonical(fs::absolute(source)));
+    return owner != nullptr && owner->import_provenance && owner->import_provenance->mode == ImportSourceMode::Managed;
+}
+
 NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options) {
-    auto const* selected = options.existing ? database.find(options.existing) : nullptr;
+    auto const* selected = import_owner(database, options.existing, source.path);
     if (options.existing && (selected == nullptr || selected->source.empty())) {
         throw std::invalid_argument("Select an asset with an import source.");
     }
     auto const* gltf = std::get_if<GltfAsset>(&source.payload);
     auto const  importer = gltf != nullptr ? gltf_importer : image_importer;
-    auto const  assets_from_source = [&](AssetRecord const& record) {
-        return same_path(record.source, source.path) ||
-               (record.import_provenance && same_path(record.import_provenance->original_source, source.path));
-    };
-    if (selected == nullptr) {
-        auto const assets = database.records();
-        if (auto const found = std::ranges::find_if(assets, assets_from_source); found != assets.end()) {
-            selected = &*found;
-        }
-    }
-    if (selected != nullptr && !options.relink && !assets_from_source(*selected)) {
+    if (selected != nullptr && !options.relink && !imports_from(*selected, source.path)) {
         throw std::invalid_argument("Use Relink source to change the import locator.");
     }
     if (selected != nullptr) {
@@ -495,10 +513,28 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     };
     if (selected != nullptr) {
         for (auto const& record : database.records()) {
-            if (!members(record) && (same_path(record.source, effective) || assets_from_source(record))) {
+            if (!members(record) && (same_path(record.source, effective) || imports_from(record, source.path))) {
                 throw std::invalid_argument("Another import group already owns the requested source.");
             }
         }
+    }
+
+    auto destination = options.destination_folder;
+    if (destination) {
+        *destination = destination->lexically_normal();
+        if (destination->has_root_path() || std::ranges::find(*destination, fs::path("..")) != destination->end()) {
+            throw std::invalid_argument("Import destination must stay inside the project library.");
+        }
+        if (*destination == L".") {
+            destination->clear();
+        } else if (!destination->empty() && !destination->has_filename()) {
+            *destination = destination->parent_path();
+        }
+    } else if (selected != nullptr && std::ranges::all_of(database.records(), [&](AssetRecord const& record) {
+                   return !members(record) || same_path(record.folder, selected->folder);
+               })) {
+        // A group kept together can add new source objects beside its existing members.
+        destination = selected->folder;
     }
 
     ImportRun run{.source = effective,
@@ -508,6 +544,7 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                                                  .original_source = original,
                                                  .mode = mode,
                                                  .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches)},
+                  .destination_folder = std::move(destination),
                   .refresh = options.refresh || options.existing || options.relink};
 
     auto               staged = database;

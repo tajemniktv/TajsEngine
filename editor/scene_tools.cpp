@@ -179,7 +179,7 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
     return selected;
 }
 
-scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::LevelDocument const& document,
+scene::Bounds entity_bounds(scene::RenderWorldSnapshot const& world, scene::EntityGraph const& document,
                             scene::EntityTransforms const& transforms, std::size_t entity) {
     auto const                                                        root = document.objects.at(entity).id;
     std::unordered_map<scene::EntityId, std::vector<scene::EntityId>> children;

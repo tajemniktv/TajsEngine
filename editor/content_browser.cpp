@@ -1,0 +1,261 @@
+#include "editor/content_browser.h"
+
+#include "editor/scene_tools.h"
+#include "engine/platform/native_file_transaction.h"
+
+#include <algorithm>
+#include <cwctype>
+#include <unordered_set>
+#include <utility>
+#include <windows.h>
+
+namespace tajs::editor {
+namespace fs = std::filesystem;
+namespace {
+bool inside_folder(fs::path const& path, fs::path const& folder) {
+    auto const relative = path.lexically_relative(folder);
+    return !relative.empty() && !relative.has_root_path() && *relative.begin() != L"..";
+}
+}
+
+ContentSelection ContentEntry::selection() const {
+    if (id) {
+        auto const document = kind == ContentEntryKind::Level ? scene::DocumentKind::Level : scene::DocumentKind::Asset;
+        return scene::DocumentKey{document, id};
+    }
+    return path;
+}
+
+void ContentBrowser::set_project(std::vector<fs::path> mounts, std::vector<ContentAssetPath> assets, assets::AssetId startup) {
+    if (mounts_ != mounts || (!mounts.empty() && !mount_for(folder_))) {
+        folder_ = mounts.empty() ? fs::path{} : mounts.front();
+        reset_selection();
+    }
+    mounts_ = std::move(mounts);
+    asset_paths_ = std::move(assets);
+    startup_ = startup;
+    scanned_folder_.clear();
+    disk_entries_.clear();
+}
+
+void ContentBrowser::set_levels(std::span<scene::NativeLevelEntry const> levels) { levels_.assign(levels.begin(), levels.end()); }
+
+void ContentBrowser::remap(fs::path const& source, fs::path const& destination) {
+    auto const remap_path = [&](fs::path& path) {
+        if (auto next = project::native_files::path_after_folder_move(path, source, destination)) {
+            path = std::move(*next);
+        }
+    };
+    remap_path(folder_);
+    for (auto& entry : selection_) {
+        if (auto* path = std::get_if<fs::path>(&entry)) {
+            remap_path(*path);
+        }
+    }
+}
+
+void ContentBrowser::reset_selection() {
+    selection_.clear();
+    scroll_ = 0.F;
+}
+
+fs::path const* ContentBrowser::mount_for(fs::path const& path) const {
+    auto const mount = std::ranges::find_if(mounts_, [&](fs::path const& candidate) { return inside_folder(path, candidate); });
+    return mount == mounts_.end() ? nullptr : &*mount;
+}
+
+bool ContentBrowser::navigate(fs::path path) {
+    if (!mount_for(path)) {
+        return false;
+    }
+    folder_ = std::move(path);
+    reset_selection();
+    return true;
+}
+
+void ContentBrowser::select(ContentSelection const& entry, std::span<ContentSelection const> order, bool control, bool shift) {
+    if (shift && !selection_.empty()) {
+        auto const first = std::ranges::find(order, selection_.front());
+        auto const last = std::ranges::find(order, entry);
+        if (first != order.end() && last != order.end()) {
+            auto const [begin, end] = std::minmax(first, last);
+            selection_.assign(begin, end + 1);
+        }
+    } else if (control) {
+        if (std::erase(selection_, entry) == 0) {
+            selection_.push_back(entry);
+        }
+    } else {
+        selection_ = {entry};
+    }
+}
+
+bool ContentBrowser::selected(ContentSelection const& entry) const { return std::ranges::contains(selection_, entry); }
+
+void ContentBrowser::set_filter(ContentFilter filter) {
+    filter_ = filter;
+    scroll_ = 0.F;
+}
+
+void ContentBrowser::set_search(std::wstring search) {
+    search_ = std::move(search);
+    scroll_ = 0.F;
+}
+
+void ContentBrowser::set_grid(bool grid) {
+    grid_ = grid;
+    scroll_ = 0.F;
+}
+
+void ContentBrowser::set_thumbnail_width(float width) {
+    thumbnail_width_ = width;
+    scroll_ = 0.F;
+}
+
+void ContentBrowser::reverse_sort() {
+    descending_ = !descending_;
+    scroll_ = 0.F;
+}
+
+bool ContentBrowser::allows(assets::AssetKind kind) const {
+    using enum assets::AssetKind;
+    switch (filter_) {
+        case ContentFilter::All:
+            return true;
+        case ContentFilter::Meshes:
+            return kind == StaticMesh;
+        case ContentFilter::Materials:
+            return kind == Material || kind == MaterialInstance;
+        case ContentFilter::Textures:
+            return kind == Texture2D || kind == EnvironmentTexture;
+        case ContentFilter::Compositions:
+            return kind == Composition;
+        case ContentFilter::Levels:
+            return false;
+    }
+    return false;
+}
+
+void ContentBrowser::scan(bool recursive) {
+    if (scanned_folder_ == folder_ && scanned_recursively_ == recursive) {
+        return;
+    }
+    scanned_folder_ = folder_;
+    scanned_recursively_ = recursive;
+    disk_entries_.clear();
+    auto const add = [&](fs::directory_entry const& item) {
+        auto const flags = GetFileAttributesW(item.path().c_str());
+        if (flags == INVALID_FILE_ATTRIBUTES) {
+            return false;
+        }
+        bool const link = (flags & FILE_ATTRIBUTE_REPARSE_POINT) != 0UL;
+        disk_entries_.push_back({.path = item.path(), .directory = (flags & FILE_ATTRIBUTE_DIRECTORY) != 0UL, .link = link});
+        return !link;
+    };
+    std::error_code error;
+    if (recursive) {
+        for (fs::recursive_directory_iterator file(folder_, fs::directory_options::skip_permission_denied, error), end;
+             !error && file != end; file.increment(error)) {
+            if (!add(*file)) {
+                file.disable_recursion_pending();
+            }
+        }
+    } else {
+        for (fs::directory_iterator file(folder_, fs::directory_options::skip_permission_denied, error), end; !error && file != end;
+             file.increment(error)) {
+            add(*file);
+        }
+    }
+}
+
+std::vector<ContentEntry> ContentBrowser::entries(assets::AssetDatabase const& database) {
+    bool const                   mounted = !folder_.empty();
+    bool const                   recursive = !search_.empty();
+    std::vector<ContentEntry>    result;
+    std::unordered_set<fs::path> native_paths, folders;
+    auto const                   include = [&](fs::path const& path) {
+        if (!mounted) {
+            return true;
+        }
+        if (!inside_folder(path, folder_) || path == folder_) {
+            return false;
+        }
+        if (!recursive && path.parent_path() != folder_) {
+            auto const relative = path.lexically_relative(folder_);
+            folders.insert(folder_ / *relative.begin());
+            return false;
+        }
+        return true;
+    };
+    auto const add_asset = [&](assets::AssetRecord const& record, fs::path const& path) {
+        if (include(path) && allows(record.kind())) {
+            result.push_back({.path = path,
+                              .kind = ContentEntryKind::Asset,
+                              .id = record.id,
+                              .name = wide(record.name),
+                              .subtitle = wide(assets::asset_kind_name(record.kind()))});
+        }
+    };
+    if (mounted) {
+        for (auto const& entry : asset_paths_) {
+            native_paths.insert(entry.path);
+            if (auto const* record = database.find(entry.id)) {
+                add_asset(*record, entry.path);
+            }
+        }
+    } else {
+        for (auto const& record : database.records()) {
+            add_asset(record, record.folder);
+        }
+    }
+    for (auto const& level : levels_) {
+        native_paths.insert(level.path);
+        if (include(level.path) && (filter_ == ContentFilter::All || filter_ == ContentFilter::Levels)) {
+            result.push_back({.path = level.path,
+                              .kind = ContentEntryKind::Level,
+                              .id = level.metadata.id,
+                              .name = wide(level.metadata.name),
+                              .subtitle = level.metadata.id == startup_ ? L"Startup Level" : L"Level"});
+        }
+    }
+    if (mounted) {
+        scan(recursive);
+        for (auto const& entry : disk_entries_) {
+            if (native_paths.contains(entry.path)) {
+                continue;
+            }
+            if (entry.directory && !entry.link) {
+                folders.insert(entry.path);
+            } else if (filter_ == ContentFilter::All) {
+                result.push_back({.path = entry.path,
+                                  .kind = ContentEntryKind::File,
+                                  .name = entry.path.filename().wstring(),
+                                  .subtitle = entry.link ? L"Link" : entry.path.extension().wstring()});
+            }
+        }
+    }
+    for (auto const& path : folders) {
+        result.push_back({.path = path, .kind = ContentEntryKind::Folder, .name = path.filename().wstring(), .subtitle = L"Folder"});
+    }
+    if (recursive) {
+        auto const matches = [this](std::wstring_view value) {
+            return !std::ranges::search(value, search_, [](wchar_t a, wchar_t b) { return std::towlower(a) == std::towlower(b); }).empty();
+        };
+        std::erase_if(result, [&](auto const& entry) {
+            auto const path = mounted ? entry.path.lexically_relative(folder_) : entry.path;
+            return !matches(entry.name) && !matches(path.generic_wstring()) && !matches(entry.subtitle);
+        });
+    }
+    std::ranges::sort(result, [&](auto const& a, auto const& b) {
+        if ((a.kind == ContentEntryKind::Folder) != (b.kind == ContentEntryKind::Folder)) {
+            return a.kind == ContentEntryKind::Folder;
+        }
+        if (!mounted && a.path != b.path) {
+            return a.path < b.path;
+        }
+        auto const order = CompareStringOrdinal(a.name.c_str(), -1, b.name.c_str(), -1, TRUE);
+        return order == CSTR_EQUAL || order == 0 ? a.path < b.path : order == (descending_ ? CSTR_GREATER_THAN : CSTR_LESS_THAN);
+    });
+    return result;
+}
+} // namespace tajs::editor

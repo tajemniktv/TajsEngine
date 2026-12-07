@@ -406,7 +406,7 @@ void Workspace::State::build_document_tabs(Item& root) {
     constexpr float action_width = 32.F;
     auto const*     current = active_tab();
     bool const      has_level = current && current->document.kind == scene::DocumentKind::Level;
-    auto const      actions = action_width * (1.0F + (project_levels.empty() ? 0.0F : 1.0F) + (has_level ? 1.0F : 0.0F));
+    auto const      actions = action_width * (1.0F + (content.levels().empty() ? 0.0F : 1.0F) + (has_level ? 1.0F : 0.0F));
     auto const      available = std::max(0.F, width - 14.F - actions - 2.F * margin);
     auto const      selected = std::ranges::find(document_tabs, active_view, &DocumentTab::view);
     auto const      index =
@@ -451,7 +451,7 @@ void Workspace::State::build_document_tabs(Item& root) {
                      Icon::More, false, true, true);
         x += action_width;
     }
-    if (!project_levels.empty()) {
+    if (!content.levels().empty()) {
         style_button(button(tabs, "document.browse_levels", {.x = x, .y = 2.F, .width = action_width - margin, .height = 27.F},
                             L"Browse project levels", [this] { send({.action = Action::ProjectLevels, .index = 1}); }),
                      Icon::List, false, true, true);
@@ -627,58 +627,32 @@ void Workspace::State::build_viewport(Item& root) {
     }
 }
 
-Workspace::State::Box Workspace::State::dock_target_rect(DockSide side) const {
-    auto const      view = box(regions_.viewport_frame);
-    constexpr float target = 52.0F;
-    switch (side) {
-        case DockSide::Left:
-            return {.x = view.x, .y = view.y, .width = target, .height = view.height};
-        case DockSide::Right:
-            return {.x = view.right() - target, .y = view.y, .width = target, .height = view.height};
-        case DockSide::Bottom:
-            return {.x = view.x + target, .y = view.bottom() - target, .width = view.width - 2.0F * target, .height = target};
-    }
-    return {};
-}
-
-std::optional<DockSide> Workspace::State::dock_target(DockPanel panel, Point position) const {
-    for (auto const side : {DockSide::Left, DockSide::Right, DockSide::Bottom}) {
-        if (side == DockSide::Bottom && panel != DockPanel::Content) {
-            continue;
-        }
-        auto const tabs = box(side == DockSide::Left    ? regions_.left_dock.tabs
-                              : side == DockSide::Right ? regions_.right_dock.tabs
-                                                        : regions_.drawer_tabs);
-        if (tabs.contains(position) || dock_target_rect(side).contains(position)) {
-            return side;
-        }
-    }
-    return std::nullopt;
+std::optional<ui::Dock> Workspace::State::dock_target(DockPanel panel, Point position) const {
+    const std::array zones{ui::DockDropZone{ui::Dock::Left, box(regions_.left_dock.tabs)},
+                           ui::DockDropZone{ui::Dock::Right, box(regions_.right_dock.tabs)},
+                           ui::DockDropZone{ui::Dock::Bottom, box(regions_.drawer_tabs)}};
+    auto const       eligible = std::span{zones}.first(panel == DockPanel::Content ? zones.size() : zones.size() - 1U);
+    return ui::dock_drop_target(box(regions_.viewport_frame), dock_drop_size, eligible, position);
 }
 
 void Workspace::State::dock_drag(Item& item, DockPanel panel) {
-    bind_drag(
-        item, docking_drag,
-        [this, panel](std::optional<Point> position) {
-            dock_preview = position ? dock_target(panel, *position) : std::nullopt;
-            request(false);
-        },
-        [this, panel](Point position) {
-            if (auto const target = dock_target(panel, position)) {
-                auto next = layout;
-                for (auto const other : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
-                    auto const id = key("dock.pane", static_cast<unsigned>(other));
-                    if (auto const* tab = tree.find(id); tab && tab->bounds.contains(position) && other != panel) {
-                        move_dock_tab_before(next, panel, other);
-                        break;
-                    }
+    docking_drag.bind(
+        item, [this, panel](Point position) { return dock_target(panel, position); }, [this] { request(false); },
+        [this, panel](ui::Dock target, Point position) {
+            auto const side = target == ui::Dock::Left ? DockSide::Left : target == ui::Dock::Right ? DockSide::Right : DockSide::Bottom;
+            auto       next = layout;
+            for (auto const other : {DockPanel::Outliner, DockPanel::Details, DockPanel::Content}) {
+                auto const id = key("dock.pane", static_cast<unsigned>(other));
+                if (auto const* tab = tree.find(id); tab && tab->bounds.contains(position) && other != panel) {
+                    move_dock_tab_before(next, panel, other);
+                    break;
                 }
-                show_dock(next, panel, *target);
-                if (*target == DockSide::Bottom) {
-                    diagnostics_visible = false;
-                }
-                apply_layout(next);
             }
+            show_dock(next, panel, side);
+            if (side == DockSide::Bottom) {
+                diagnostics_visible = false;
+            }
+            apply_layout(next);
         });
 }
 
@@ -894,8 +868,8 @@ DrawList const& Workspace::draw_list() {
         auto const begin = std::chrono::steady_clock::now();
         s.draws.clear();
         s.tree.draw(s.draws);
-        if (s.dock_preview) {
-            auto const marker = s.dock_target_rect(*s.dock_preview);
+        if (auto const preview = s.docking_drag.preview()) {
+            auto const marker = ui::dock_drop_edge(State::box(s.regions_.viewport_frame), *preview, State::dock_drop_size);
             auto       fill = State::accent;
             fill.a = .25F;
             s.draws.rectangle(marker, fill, 6.0F, State::accent);
@@ -1242,6 +1216,10 @@ void Workspace::show_add_menu() {
     auto  anchor = Rect{.x = 171.0F, .y = 8.0F, .width = 72.0F, .height = 28.0F};
     if (auto const* add = s.tree.find("title.add")) {
         anchor = add->bounds;
+    } else if (auto const* asset_add = s.tree.find("asset_document.add")) {
+        anchor = asset_add->bounds;
+    } else if (auto const* outliner = s.tree.find("outliner.more")) {
+        anchor = outliner->bounds;
     }
     std::vector<State::MenuItem> items;
     items.reserve(scene::entity_template_descriptors.size() + 1U);
@@ -1284,7 +1262,7 @@ void Workspace::show_view_picker() {
 void Workspace::show_project_levels(bool const from_tabs) {
     auto&                        s = *state_;
     std::vector<State::MenuItem> items;
-    for (auto const& entry : s.project_levels) {
+    for (auto const& entry : s.content.levels()) {
         auto const id = entry.metadata.id;
         auto const document = scene::DocumentKey{.kind = scene::DocumentKind::Level, .id = id};
         auto const tab = std::ranges::find(s.document_tabs, document, &DocumentTab::document);
@@ -1292,7 +1270,7 @@ void Workspace::show_project_levels(bool const from_tabs) {
         if (tab != s.document_tabs.end() && tab->dirty) {
             title += L" *";
         }
-        if (id == s.startup_level) {
+        if (id == s.content.startup()) {
             title += L" (startup)";
         }
         if (tab != s.document_tabs.end() && tab->view == s.active_view) {

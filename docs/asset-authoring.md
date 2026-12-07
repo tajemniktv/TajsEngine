@@ -10,6 +10,8 @@ The Content Browser can rename or move a folder containing native assets, Levels
 
 An import records its source path, subobject key, importer version and options, import group, and SHA-256 fingerprint of the source file closure. Standalone imports can reimport from the external source. **Import with managed source** copies the glTF/GLB or image into the project's `Sources/Imports/` store. For glTF this includes external buffers and images and preserves their relative layout. Managed source snapshots are separate from native bulk and derived data.
 
+Content Browser imports and source-file drops create new native assets in the selected folder. Importing without a destination uses the project's default asset folders. Reimport preserves the file locations of existing assets. New source objects join the existing folder when the whole import group shares one.
+
 TajsEngine supports paths longer than `MAX_PATH` when Windows has the **Enable Win32 long paths** policy enabled. [Windows long-path requirements](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
 
 Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group. Matching objects keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique glTF names give stable subobject keys. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations.
@@ -42,7 +44,7 @@ The `.tproject` descriptor identifies the project and its startup Level by ID. B
 
 Asset, entity, and project settings edits share project undo and redo. **Save Document** writes the focused document and the dependencies it needs for a valid saved state. **Save All** writes all dirty Level drafts, assets, and project settings in one transaction. Native project saves validate affected references, detect stale edits, and recover interrupted file transactions when reopened. **Find references** opens a results pane with dependent assets and the owning Level, entity, and field for Level references. Select a row to inspect the asset or open the Level and select the entity. Open drafts take precedence over their saved Levels. Saves reject a material slot removal while a placement in a Level or reusable composition still assigns to that slot. Saving the mesh and repaired assignments in one transaction is supported.
 
-The **Derived Data Cache** section in **Settings → Editor** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
+The **Derived Data Cache** section in **Editor Preferences** controls the cache location, disk budget, usage, enable state, and clearing. The default global budget is 4 GiB. `TAJSENGINE_DERIVED_DATA` overrides the location for the process. Within a process, simultaneous requests for the same decoded texture or derived product share the in-progress result when they use the same enabled cache and budget. Clearing derived products leaves the project's `Bulk/` intact.
 
 ## Command line
 
@@ -52,6 +54,7 @@ The CLI and the editor share the project authoring session, asset registry, prop
 TajsEngine --project Study/Study.tproject --init-project Study
 TajsEngine --project Survey/Survey.tproject --init-project Survey --content-root Assets --content-root Shared --levels-root Maps
 TajsEngine --project Study/Study.tproject --import-asset Chair.glb --list-assets
+TajsEngine --project Study/Study.tproject --import-asset Chair.glb --import-destination "Content/Furniture"
 TajsEngine --project Study/Study.tproject --import-asset Room.gltf --managed-source
 TajsEngine --project Study/Study.tproject --reimport-asset COMPOSITION_ID
 TajsEngine --project Study/Study.tproject --relink-source COMPOSITION_ID Moved/Room.gltf
@@ -65,7 +68,7 @@ For a native project from the earlier layout, move `Levels/` into `Content/` and
 
 ## Render settings
 
-Open **Settings → Project** to edit project defaults, create or rename quality profiles, and select the active profile. **Apply** updates the project draft as one undoable edit. Use **Save All** to persist it with pending Level and asset edits.
+Open **File → Project Settings** to edit project defaults, create or rename quality profiles, and select the active profile. Valid changes take effect in the project draft and participate in Undo. Use **Save Document** for Project Settings or **Save All** for pending Level and asset edits as well.
 
 Levels use the active quality profile, followed by project defaults and engine defaults. Project Settings shows the effective source for each value. **Override** pins the value in the layer you are editing. **Reset** removes it from that layer so it follows inheritance again. Camera optics, Environment properties, and light settings belong to their authored components. The Lab uses its project defaults and passes workload-specific sampling options to captures.
 

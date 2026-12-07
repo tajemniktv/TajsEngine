@@ -434,7 +434,7 @@ void Workspace::State::build_details(Item& root, Box b) {
         draw_icon(out, {.x = b.x, .y = b.y, .width = 18.0F, .height = b.height}, Icon::List, muted);
         caption(out, {.x = b.x + 26.0F, .y = b.y, .width = b.width - 26.0F, .height = b.height}, self.label, text, true);
     };
-    if (active_document(scene::DocumentKind::Level) && native_assets.find(active_asset)) {
+    if (active_document(scene::DocumentKind::Level) && native_assets().find(active_asset)) {
         style_button(button(dock, "details.show_asset", {.x = b.width - 93.0F, .y = 6.0F, .width = 81.0F, .height = 25.0F}, L"Asset",
                             [this] { inspect_asset(active_asset); }),
                      Icon::Box, false, false, true);
@@ -630,7 +630,7 @@ void Workspace::State::build_details(Item& root, Box b) {
     }
     if (parts.environment && section(4U, L"Environment", "environment")) {
         auto const  map = parts.environment->texture;
-        auto const* asset = native_assets.find(map);
+        auto const* asset = native_assets().find(map);
         auto const  assign = [this, entity](assets::AssetId id) {
             send_asset({.action = AssetAction::SetEnvironment, .asset = id, .entity = entity});
         };

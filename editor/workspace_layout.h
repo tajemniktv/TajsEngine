@@ -18,8 +18,8 @@ struct DockColumn {
 struct WorkspaceLayout {
     static constexpr int title_height = 44;
     static constexpr int toolbar_height = title_height;
-    static constexpr int scene_tabs_height = 42;
-    static constexpr int dock_top = toolbar_height + scene_tabs_height;
+    static constexpr int document_tabs_height = 42;
+    static constexpr int dock_top = toolbar_height + document_tabs_height;
     static constexpr int viewport_inset = 4;
     static constexpr int status_height = 27;
     static constexpr int drawer_tab_height = 35;

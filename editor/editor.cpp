@@ -1,6 +1,8 @@
 #include "editor/editor.h"
 
-#include "editor/tool_window.h"
+#include "editor/editor_windows.h"
+#include "editor/editor_action_queue.h"
+#include "editor/editor_project.h"
 #include "editor/asset_thumbnails.h"
 #include "editor/asset_document_preview.h"
 #include "editor/asset_import.h"
@@ -20,7 +22,6 @@
 #include "engine/platform/message_timer.h"
 #include "engine/platform/png.h"
 #include "engine/platform/system_utilization.h"
-#include "engine/ui/windows_automation.h"
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
@@ -68,64 +69,11 @@ class Editor {
 public:
     Editor(std::filesystem::path const& assets, std::filesystem::path const& scene, bool const warp, bool const validation,
            bool const ambient_occlusion)
-        : shader_assets_(assets), window_(nullptr), workspace_(window_), automation_(window_.handle()), graphics_(warp, validation),
-          main_surface_(graphics_.create_presentation_surface(window_.handle())),
+        : shader_assets_(assets), graphics_(warp, validation), windows_(graphics_),
           utilization_(warp ? std::nullopt : std::optional{graphics_.native().GetAdapterLuid()}),
           render_resources_(std::make_shared<RenderResources>(graphics_)), compositor_(graphics_, assets),
           thumbnails_(assets, render_resources_), no_ao_override_(!ambient_occlusion) {
-        bind_commands(workspace_, {});
-        workspace_.set_asset_preview_lookup([this](assets::AssetId asset) { return thumbnails_.status(asset); });
-        window_.set_handler([this](UINT message, WPARAM wparam, LPARAM lparam) -> std::optional<LRESULT> {
-            if (message == WM_GETOBJECT) {
-                if (auto const result = automation_.object(wparam, lparam, workspace_.semantic_tree())) {
-                    return result;
-                }
-            }
-            if (message == ui::UiAutomation::action_message) {
-                automation_.perform_pending(workspace_.semantic_tree());
-                return 0;
-            }
-            if (message == WM_CLOSE) {
-                workspace_.command({.action = Action::Close});
-                return 0;
-            }
-            if (message == WM_COMMAND && HIWORD(wparam) == 1) {
-                auto const  action = static_cast<Action>(LOWORD(wparam));
-                auto const* focus = workspace_.semantic_tree().focused();
-                if (focus && focus->role == ui::Role::TextField && (action == Action::Undo || action == Action::Redo)) {
-                    ui::InputEvent edit_key{.type = ui::InputType::KeyDown, .position = {}};
-                    edit_key.key = static_cast<std::uint32_t>(action == Action::Undo ? L'Z' : L'Y');
-                    edit_key.control = true;
-                    workspace_.input(edit_key);
-                } else {
-                    workspace_.command({.action = action});
-                }
-                return 0;
-            }
-            return std::nullopt;
-        });
-        auto shortcuts = editor_accelerators();
-        window_.set_shortcuts(shortcuts);
-        window_.set_ui_input(
-            [this](ui::InputEvent const& event) {
-                bool const handled = workspace_.input(event);
-                window_.set_ui_capture(workspace_.input_captured());
-                return handled;
-            },
-            [this](POINT point) { return workspace_.viewport_interactive(dip_point(point)); }, [this] { return workspace_.text_caret(); });
-        window_.use_client_caption(
-            [this](POINT point) {
-                auto const position = dip_point(point);
-                return workspace_.caption_interactive(position);
-            },
-            [this](POINT point) { return workspace_.caption_maximize(dip_point(point)); });
-        window_.set_file_drop_handler([this](POINT point, std::vector<std::filesystem::path> paths) {
-            if (workspace_.content_interactive(dip_point(point))) {
-                for (auto& path : paths) {
-                    content_imports_.push_back(std::move(path));
-                }
-            }
-        });
+        bind_host(main_window());
         std::wstring preference_issue;
         try {
             preferences_path_ = editor_preferences_path();
@@ -134,16 +82,16 @@ public:
             core::log_format(core::LogLevel::Warning, "editor", "Could not read editor preferences: {}", error.what());
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
-        workspace_.restore_layout(preferences_.workspace);
+        main_window().workspace.restore_layout(preferences_.workspace);
         if (scene.empty() || scene::is_gltf(scene)) {
-            auto const id = session_.add_level(tajs::scene::create_default_level(), "Untitled", {}, {}, true);
+            auto const id = project_.session().add_level(tajs::scene::create_default_level(), "Untitled", {}, {}, true);
             open_document({DocumentKind::Level, id});
         }
         if (!scene.empty()) {
             open(scene);
         }
         if (!preference_issue.empty()) {
-            workspace_.set_status(std::move(preference_issue));
+            main_window().workspace.set_status(std::move(preference_issue));
         }
     }
 
@@ -163,22 +111,22 @@ public:
         }
         UiScriptState script_state;
         activate_tool_windows_ = !script;
-        window_.show(!script);
-        FrameTiming       timing;
-        auto              previous_tick = Clock::now();
-        Clock::time_point next_load_update{};
-        while (!closed_ && window_.poll()) {
+        main_window().window.show(!script);
+        platform::MessageTimer timer;
+        auto                   previous_tick = Clock::now();
+        Clock::time_point      next_load_update{};
+        while (!closed_ && main_window().window.poll()) {
             auto const tick = Clock::now();
-            workspace_.poll();
+            main_window().workspace.poll();
             if (thumbnails_.prepare(graphics_)) {
-                workspace_.refresh_asset_previews();
-                for (auto& tool : tool_windows_) {
+                main_window().workspace.refresh_asset_previews();
+                for (auto& tool : windows_.secondary()) {
                     tool->workspace.refresh_asset_previews();
                 }
-                present_dirty_ = true;
+                main_window().dirty = true;
             }
             if (tick >= next_load_update) {
-                workspace_.set_system_load(utilization_.latest());
+                main_window().workspace.set_system_load(utilization_.latest());
                 next_load_update = tick + std::chrono::seconds(1);
             }
             float const elapsed = std::min(0.05F, std::chrono::duration<float>(tick - previous_tick).count());
@@ -187,42 +135,42 @@ public:
             if (closed_ || (script && script->done())) {
                 break;
             }
-            record_tool_frames(elapsed);
+            record_secondary_frames(elapsed);
             auto const  input = update_frame_input(elapsed);
-            auto* const preview = prepare_asset_document(workspace_, {}, input.dpi);
-            present_dirty_ |= preview && preview->wants_frame();
+            auto* const preview = prepare_asset_document(main_window().workspace, {}, input.extent.dpi);
+            main_window().dirty |= preview && preview->wants_frame();
             std::chrono::milliseconds script_delay{};
             if (script && step_script(*script, script_state, tick, script_delay)) {
                 // Apply scripted actions through the normal editor event loop before advancing.
                 continue;
             }
-            auto work = level_runtime().viewport.plan(graphics_, input.viewport, input.moving_camera, present_dirty_, scene_waits_for_ui_);
-            if (auto* commands = try_begin_editor_frame(input, work, timing, tick, script_delay)) {
-                record_editor_frame(*commands, input, work, timing, script_state, preview);
+            auto       work = level_runtime().viewport.plan(graphics_, input.extent.viewport, input.moving_camera, main_window().dirty,
+                                                            main_window().viewport_waits_for_ui);
+            auto const frame_start = Clock::now();
+            if (auto* commands = try_begin_main_frame(input, work, timer, tick, frame_start, script_delay)) {
+                record_host_frame(main_window(), *commands, input.extent, work, preview, frame_start);
+                script_state.scene_frames += work.render ? 1 : 0;
+                ++script_state.presented;
             }
         }
         graphics_.wait_idle();
     }
 
 private:
+    struct FileImport {
+        HostId                host;
+        std::filesystem::path source, destination;
+    };
+
     using Clock = platform::MessageTimer::Clock;
 
-    struct FrameTiming {
-        platform::MessageTimer timer;
-        Clock::time_point      last_present{};
-        Clock::time_point      next_frame{};
-        Clock::time_point      frame_start{};
-        HANDLE                 ready_frame_event = nullptr;
-        unsigned               frame_limit = 0;
-        double                 present_seconds = 0.0;
+    struct FrameInput {
+        WindowExtent extent;
+        bool         moving_camera;
     };
 
-    struct FrameInput {
-        SIZE  client{};
-        SIZE  viewport{};
-        float dpi = 1.0F;
-        bool  moving_camera = false;
-    };
+    EditorWindow& main_window() { return windows_.main(); }
+    EditorWindow const& main_window() const { return windows_.main(); }
 
     struct HostScope {
         HostId& current;
@@ -250,12 +198,7 @@ private:
     }
 
     Workspace& context_workspace() { return host_workspace(context_host_); }
-    platform::Window& context_window() {
-        auto* tool = find_tool(context_host_);
-        return tool ? tool->window : window_;
-    }
-
-    using QueuedAction = std::variant<WorkspaceCommand, std::function<void()>>;
+    platform::Window& context_window() { return host_window(context_host_).window; }
 
     AssetDocumentPreview* prepare_asset_document(Workspace& workspace, HostId host, float scale) {
         auto const* view = views_.find(views_.active(host));
@@ -271,8 +214,9 @@ private:
             preview = std::make_unique<AssetDocumentPreview>(shader_assets_, render_resources_);
         }
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
-        preview->prepare(view->document.id, session_.database(), extent(bounds.width), extent(bounds.height),
-                         view->level_state ? &view->level_state->hidden : nullptr);
+        preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
+                         view->level_state ? &view->level_state->hidden : nullptr,
+                         view->level_state ? view->level_state->selected_entity : scene::EntityId{});
         workspace.set_live_asset_preview(preview->state());
         return preview.get();
     }
@@ -282,52 +226,83 @@ private:
             auto const found = document_previews_.find(views_.active(host));
             return found != document_previews_.end() && found->second->input(event);
         });
+        workspace.set_asset_document_picker([this, host](ui::Point point) -> std::optional<scene::EntityId> {
+            auto const found = document_previews_.find(views_.active(host));
+            return found == document_previews_.end() ? std::nullopt : found->second->pick(point);
+        });
         workspace.set_command_sink([this, host](WorkspaceCommand command) {
             if (auto const* event = std::get_if<Event>(&command);
                 event && (event->action == Action::SaveProject || event->action == Action::Close || event->action == Action::OpenFile)) {
                 if (host) {
-                    workspace_.commit_pending_input();
+                    main_window().workspace.commit_pending_input();
                 }
-                for (auto& tool : tool_windows_) {
-                    if (tool->host != host && tool->role == ToolRole::Document && !tool->closing) {
+                for (auto& tool : windows_.secondary()) {
+                    if (tool->host != host && tool->role == WindowRole::Document && !tool->closing) {
                         tool->workspace.commit_pending_input();
                     }
                 }
             }
-            actions_.emplace_back(host, std::move(command));
+            actions_.push(host, project_.generation(), std::move(command));
         });
     }
 
-    Workspace& host_workspace(HostId host) {
-        if (!host) {
-            return workspace_;
-        }
-        for (auto const& tool : tool_windows_) {
-            if (tool->host == host && !tool->closing) {
-                return tool->workspace;
-            }
-        }
-        return workspace_;
+    EditorWindow& host_window(HostId host) {
+        auto* secondary = windows_.secondary(host);
+        return secondary ? *secondary : main_window();
     }
 
+    Workspace& host_workspace(HostId host) { return host_window(host).workspace; }
+
     void process_editor_actions() {
-        while (!actions_.empty() && !closed_) {
-            auto [host, action] = std::move(actions_.front());
-            actions_.pop_front();
+        while (!closed_) {
+            auto entry = actions_.next(project_.generation());
+            if (!entry) {
+                return;
+            }
+            auto const host = entry->host;
+            if (host && !windows_.secondary(host)) {
+                continue;
+            }
             HostScope const scope(context_host_, host);
             try {
-                if (auto* command = std::get_if<WorkspaceCommand>(&action)) {
-                    if (!host || find_tool(host)) {
-                        std::visit([this, host](auto const& intent) { dispatch_intent(intent, host); }, *command);
-                    }
+                if (auto* command = std::get_if<WorkspaceCommand>(&entry->action)) {
+                    std::visit([this, host](auto const& intent) { dispatch_intent(intent, host); }, *command);
                 } else {
-                    std::get<std::function<void()>>(action)();
+                    if (entry->completes_transition) {
+                        end_transition();
+                    }
+                    std::get<Continuation>(entry->action)();
                 }
             } catch (std::exception const& error) {
                 core::log_format(core::LogLevel::Warning, "editor", "Editor action failed: {}", error.what());
                 host_workspace(host).set_status(wide(error.what()));
                 // Resynchronize controls that optimistically displayed the rejected edit.
                 sync_document();
+            }
+        }
+    }
+
+    void begin_transition(HostId host) {
+        actions_.pause(host);
+        if (host != main_document_host) {
+            main_window().window.set_enabled(false);
+        }
+        for (auto const& window : windows_.secondary()) {
+            if (window->host != host && !window->closing) {
+                window->window.set_enabled(false);
+            }
+        }
+    }
+
+    void end_transition() noexcept {
+        if (!actions_.transition()) {
+            return;
+        }
+        actions_.resume();
+        main_window().window.set_enabled(true);
+        for (auto const& window : windows_.secondary()) {
+            if (!window->closing) {
+                window->window.set_enabled(true);
             }
         }
     }
@@ -352,7 +327,7 @@ private:
         }
     }
     void dispatch_intent(DocumentCommand const& command, HostId host) {
-        if (transition_prompt_) {
+        if (actions_.transition()) {
             return;
         }
         if (command.action == DocumentAction::Open) {
@@ -386,11 +361,11 @@ private:
 
     void report_dialog_enqueue_failure(std::string_view detail, bool releases_transition) noexcept {
         if (releases_transition) {
-            transition_prompt_ = false;
+            end_transition();
         }
         core::log_format(core::LogLevel::Warning, "editor", "Could not queue editor dialog action: {}", detail);
         try {
-            workspace_.set_status(L"Could not queue the editor dialog action.");
+            main_window().workspace.set_status(L"Could not queue the editor dialog action.");
         } catch (...) {
             // Diagnostics must not escape the window callback.
         }
@@ -399,7 +374,7 @@ private:
     template <class MakeAction>
     void enqueue_dialog_action(MakeAction&& make_action, bool releases_transition = false, HostId host = {}) noexcept {
         try {
-            actions_.emplace_back(host, std::function<void()>(std::forward<MakeAction>(make_action)()));
+            actions_.push(host, project_.generation(), std::function<void()>(std::forward<MakeAction>(make_action)()), releases_transition);
         } catch (std::exception const& error) {
             report_dialog_enqueue_failure(error.what(), releases_transition);
         } catch (...) {
@@ -409,137 +384,141 @@ private:
 
     FrameInput update_frame_input(float elapsed) {
         finish_native_import();
-        while (!import_pending() && !transition_prompt_ && !content_imports_.empty()) {
-            auto source = std::move(content_imports_.front());
+        while (!import_pending() && !actions_.transition() && !content_imports_.empty()) {
+            auto import = std::move(content_imports_.front());
             content_imports_.pop_front();
+            auto const&     source = import.source;
+            auto const      host = windows_.secondary(import.host) ? import.host : main_document_host;
+            HostScope const scope(context_host_, host);
             try {
                 auto const extension = source.extension().wstring();
                 auto const ext = [&](wchar_t const* value) {
                     return CompareStringOrdinal(extension.c_str(), -1, value, -1, TRUE) == CSTR_EQUAL;
                 };
                 if (scene::is_gltf(source)) {
-                    begin_native_import(source, assets::AssetKind::StaticMesh);
+                    begin_native_import(source, assets::AssetKind::StaticMesh, {}, false, false, import.destination);
                 } else if (ext(L".hdr")) {
-                    begin_native_import(source, assets::AssetKind::EnvironmentTexture);
+                    begin_native_import(source, assets::AssetKind::EnvironmentTexture, {}, false, false, import.destination);
                 } else if (ext(L".png") || ext(L".jpg") || ext(L".jpeg") || ext(L".tif") || ext(L".tiff") || ext(L".bmp")) {
-                    begin_native_import(source, assets::AssetKind::Texture2D);
+                    begin_native_import(source, assets::AssetKind::Texture2D, {}, false, false, import.destination);
                 } else {
-                    workspace_.set_status(L"No native importer for " + source.filename().wstring());
+                    context_workspace().set_status(L"No native importer for " + source.filename().wstring());
                 }
             } catch (std::exception const& error) {
-                workspace_.set_status(wide(error.what()));
+                context_workspace().set_status(wide(error.what()));
             }
         }
-        handle_keys();
-        auto const  client = window_.client_size();
-        float const dpi = window_.dpi_scale();
-        workspace_.resize(static_cast<float>(client.cx) / dpi, static_cast<float>(client.cy) / dpi);
-        auto const viewport_bounds = workspace_.viewport_rect();
-        window_.set_scene_region({.left = std::lround(viewport_bounds.x * dpi),
-                                  .top = std::lround(viewport_bounds.y * dpi),
-                                  .right = std::lround(viewport_bounds.right() * dpi),
-                                  .bottom = std::lround(viewport_bounds.bottom() * dpi)});
-        SIZE const size = window_.viewport_size();
-        for (auto const& event : window_.take_pointer_events()) {
-            handle_pointer(event, size);
+        return measure_host(main_window(), elapsed);
+    }
+
+    FrameInput measure_host(EditorWindow& host, float elapsed) {
+        auto const extent = host.measure();
+        bool       moving = false;
+        if (!actions_.transition()) {
+            handle_keys();
         }
-        bool const moving_camera = update_camera(elapsed);
-        bool const window_dirty = window_.take_redraw();
-        present_dirty_ = workspace_.consume_present_dirty() || window_dirty || present_dirty_;
-        if (present_dirty_ && automation_.requested()) {
-            automation_.publish(workspace_.semantic_tree());
+        if (active_level_id() && !actions_.transition()) {
+            for (auto const& event : host.window.take_pointer_events()) {
+                handle_pointer(event, extent.viewport);
+            }
+            moving = update_camera(elapsed);
         }
-        return {.client = client, .viewport = size, .dpi = dpi, .moving_camera = moving_camera};
+        host.update_dirty();
+        return {extent, moving};
     }
 
     bool step_script(UiScript& script, UiScriptState& state, Clock::time_point tick, std::chrono::milliseconds& delay) {
         state.path_samples = level_runtime().viewport.path_samples();
-        state.workspace = workspace_.profile();
+        state.workspace = main_window().workspace.profile();
         state.text = ui::text_layout_stats();
         state.composition = compositor_.stats();
-        if (script.step(workspace_.semantic_tree(), state, tick)) {
+        if (script.step(main_window().workspace.semantic_tree(), state, tick)) {
             return true;
         }
 
         delay = script.delay_remaining(tick);
         if (delay.count() == 0 && script.waiting_for_frame(state.presented)) {
-            present_dirty_ = true;
+            main_window().dirty = true;
         }
         return false;
     }
 
-    ID3D12GraphicsCommandList* try_begin_editor_frame(FrameInput const& input, ViewportWork& work, FrameTiming& timing,
-                                                      Clock::time_point tick, std::chrono::milliseconds script_delay) {
+    ID3D12GraphicsCommandList* try_begin_main_frame(FrameInput const& input, ViewportWork& work, platform::MessageTimer& timer,
+                                                    Clock::time_point tick, Clock::time_point start,
+                                                    std::chrono::milliseconds script_delay) {
         using namespace std::chrono_literals;
-        bool const background_work =
-            import_pending() || thumbnails_.pending() || std::ranges::any_of(tool_windows_, [](auto const& tool) {
-                return tool->closing || ((tool->dirty || tool->viewport_pending) && !IsIconic(tool->window.handle()));
-            });
-        if (input.client.cx <= 0 || input.client.cy <= 0 || (!present_dirty_ && !work.render && !work.refresh_overlay)) {
+        auto&      host = main_window();
+        auto const client = input.extent.client;
+        bool const detached_viewport_pending = std::ranges::any_of(windows_.secondary(), [](auto const& window) {
+            return !window->closing && window->viewport_pending && !IsIconic(window->window.handle());
+        });
+        bool const background_work = import_pending() || thumbnails_.pending() || detached_viewport_pending ||
+                                     std::ranges::any_of(windows_.secondary(), [](auto const& window) {
+                                         return window->closing || (window->dirty && !IsIconic(window->window.handle()));
+                                     });
+        if (client.cx <= 0 || client.cy <= 0 || (!host.dirty && !work.render && !work.refresh_overlay)) {
             if (!work.waiting_for_submission) {
-                timing.next_frame = {};
-                timing.last_present = {};
-                timing.present_seconds = 0.0;
+                host.next_frame = {};
+                host.last_present = {};
+                host.present_seconds = 0.0;
             }
-            bool const attached_viewport_pending = std::ranges::any_of(tool_windows_, [](auto const& tool) {
-                return !tool->closing && tool->viewport_pending && !IsIconic(tool->window.handle());
-            });
-            auto const idle_delay = work.waiting_for_submission || attached_viewport_pending ? 4ms : background_work ? 32ms : 1000ms;
+            auto const idle_delay = work.waiting_for_submission || detached_viewport_pending ? 4ms : background_work ? 32ms : 1000ms;
             auto const delay = script_delay > 0ms ? std::min(idle_delay, script_delay) : idle_delay;
             platform::Window::wait_for_events(static_cast<DWORD>(delay.count()));
             return nullptr;
         }
-        if (!graphics_.try_resize_surface(*main_surface_, static_cast<unsigned>(input.client.cx), static_cast<unsigned>(input.client.cy))) {
+        if (!resize_surface(host, client)) {
             platform::Window::wait_for_events(8UL);
             return nullptr;
         }
-        if (timing.frame_limit != preferences_.frame_limit) {
-            timing.frame_limit = preferences_.frame_limit;
-            timing.next_frame = {};
-        }
-        timing.frame_start = Clock::now();
-        if (work.render && work.preview_ready && timing.frame_start < timing.next_frame) {
-            if (!present_dirty_ && !work.refresh_overlay) {
-                auto deadline =
-                    input.moving_camera || background_work ? std::min(timing.next_frame, timing.frame_start + 16ms) : timing.next_frame;
+        host.set_frame_limit(preferences_.frame_limit);
+        if (work.render && work.preview_ready && start < host.next_frame) {
+            if (!host.dirty && !work.refresh_overlay) {
+                auto deadline = input.moving_camera || background_work ? std::min(host.next_frame, start + 16ms) : host.next_frame;
                 if (script_delay > 0ms) {
                     deadline = std::min(deadline, tick + script_delay);
                 }
-                timing.timer.wait_until(deadline);
+                timer.wait_until(deadline);
                 return nullptr;
             }
             // Keep workspace composition responsive while the viewport is paced.
             work.render = false;
         }
-        if (auto* const event = main_surface_->frame_ready_event(); event && event != timing.ready_frame_event) {
+        if (auto const event = host.surface->frame_ready_event(); event && event != host.ready_event) {
             auto const result = platform::wait_for_messages_or_event(event, input.moving_camera || background_work ? 16U : INFINITE);
             if (result != WAIT_FAILED) {
                 if (result == WAIT_OBJECT_0) {
-                    timing.ready_frame_event = event;
+                    host.ready_event = event;
                 }
                 // Poll and apply input again when the presentation queue makes room.
                 return nullptr;
             }
         }
-        if (work.render) {
-            level_runtime().viewport.resize(input.viewport);
-        }
-        auto* commands = graphics_.try_begin_frame();
+        auto* commands = begin_host_frame(input.extent.viewport, work);
         if (!commands) {
             platform::Window::wait_for_events(4UL);
         }
         return commands;
     }
 
-    void update_render_timing(FrameTiming& timing) {
-        auto const now = timing.frame_start;
-        if (timing.frame_limit != 0U) {
-            auto const period =
-                std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / static_cast<double>(timing.frame_limit)));
-            // Keep the cadence through small wake-up delays, but never catch up missed frames.
-            timing.next_frame =
-                timing.next_frame != Clock::time_point{} && now - timing.next_frame < period ? timing.next_frame + period : now + period;
+    bool resize_surface(EditorWindow& host, SIZE client) {
+        auto const width = static_cast<unsigned>(client.cx);
+        auto const height = static_cast<unsigned>(client.cy);
+        if (!host.surface->needs_resize(width, height)) {
+            return true;
         }
+        if (!graphics_.try_resize_surface(*host.surface, width, height)) {
+            return false;
+        }
+        host.ready_event = nullptr;
+        return true;
+    }
+
+    ID3D12GraphicsCommandList* begin_host_frame(SIZE viewport, ViewportWork const& work) {
+        if (work.render) {
+            level_runtime().viewport.resize(viewport);
+        }
+        return graphics_.try_begin_frame();
     }
 
     void record_level_frame(SIZE size, ViewportWork const& work, std::vector<ui::ImageBinding>& images) {
@@ -557,7 +536,7 @@ private:
                 draw_component_guides(level_document(), level_view().selected_entity, level_view().camera, extent, overlay);
             }
             if (auto const gizmo = viewport_gizmo(extent)) {
-                draw_transform_gizmo(*gizmo, extent, transform_tool_, runtime.gesture.active_axis(), overlay);
+                draw_transform_gizmo(*gizmo, extent, level_view().transform_tool, runtime.gesture.active_axis(), overlay);
             }
             auto const* selection = runtime.selection_bounds ? &*runtime.selection_bounds : nullptr;
             viewport.record(size, work, level_view().camera, selection, overlay);
@@ -570,83 +549,51 @@ private:
         }
     }
 
-    void record_editor_frame(ID3D12GraphicsCommandList& commands, FrameInput const& input, ViewportWork const& work, FrameTiming& timing,
-                             UiScriptState& script_state, AssetDocumentPreview* asset_preview) {
-        workspace_.set_presentation_rate(timing.present_seconds > 0.0 ? 1.0 / timing.present_seconds : 0.0);
-        if (work.render) {
-            update_render_timing(timing);
-        }
+    void record_host_frame(EditorWindow& host, ID3D12GraphicsCommandList& commands, WindowExtent const& extent, ViewportWork const& work,
+                           AssetDocumentPreview* preview, Clock::time_point start) {
         std::vector<ui::ImageBinding> images;
-        record_level_frame(input.viewport, work, images);
-        if (asset_preview) {
-            asset_preview->record(images);
-            workspace_.set_live_asset_preview(asset_preview->state());
+        record_level_frame(extent.viewport, work, images);
+        if (preview) {
+            preview->record(images);
+            host.workspace.set_live_asset_preview(preview->state());
         }
-        auto const& draw = workspace_.draw_list();
-        thumbnails_.append(graphics_, commands, draw, workspace_, images);
-        auto const destination = graphics_.begin_back_buffer(*main_surface_);
-        compositor_.record(commands, destination, static_cast<unsigned>(input.client.cx), static_cast<unsigned>(input.client.cy), input.dpi,
-                           draw, images);
-        graphics_.end_back_buffer();
-        graphics_.submit(*main_surface_, preferences_.vsync, false);
-        auto const present = Clock::now();
-        if (timing.last_present != Clock::time_point{}) {
-            auto const elapsed = std::chrono::duration<double>(present - timing.last_present).count();
-            timing.present_seconds = timing.present_seconds > 0.0 ? std::lerp(timing.present_seconds, elapsed, 0.15) : elapsed;
-        }
-        timing.last_present = present;
+        host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start);
         if (work.render || work.refresh_overlay) {
-            level_runtime().viewport.submitted(graphics_.last_submission());
+            level_runtime().viewport.submitted(host.submission);
         }
-        if (work.render) {
-            ++script_state.scene_frames;
+    }
+
+    void bind_host(EditorWindow& host) {
+        bind_commands(host.workspace, host.host);
+        host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
+        if (host.role != WindowRole::Preferences) {
+            host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {
+                auto const destination = host.workspace.import_destination();
+                for (auto& path : paths) {
+                    content_imports_.push_back({host.host, std::move(path), destination});
+                }
+            });
         }
-        scene_waits_for_ui_ = !work.render && input.viewport.cx > 0 && input.viewport.cy > 0;
-        ++script_state.presented;
-        timing.ready_frame_event = nullptr;
-        workspace_.consume_present_dirty();
-        present_dirty_ = false;
     }
 
-    ToolWindow* find_tool(HostId host) const {
-        auto const found = std::ranges::find_if(tool_windows_, [host](auto const& tool) { return tool->host == host && !tool->closing; });
-        return found == tool_windows_.end() ? nullptr : found->get();
-    }
-
-    void retire_tool(ToolWindow& tool) {
-        tool.closing = true;
-        tool.workspace.set_command_sink({});
-        tool.window.hide();
-    }
-
-    std::unique_ptr<ToolWindow> create_tool(ToolRole role) {
-        auto tool = std::make_unique<ToolWindow>(window_.handle(), graphics_, role);
-        tool->host = next_host_++;
-        bind_commands(tool->workspace, tool->host);
-        return tool;
+    std::unique_ptr<EditorWindow> create_window(WindowRole role) {
+        auto window = windows_.create(role);
+        bind_host(*window);
+        return window;
     }
 
     void open_asset_document(assets::AssetId asset) { open_document({DocumentKind::Asset, asset}); }
 
     void open_document(DocumentKey key, bool activate = true) {
         if (key.kind == DocumentKind::Level) {
-            if (!session_.find_level(key.id) || !session_.find_level(key.id)->document) {
-                if (!native_project()) {
-                    throw std::invalid_argument("The Level is no longer in the project.");
-                }
-                auto const level = std::ranges::find(native_levels_, key.id, [](auto const& entry) { return entry.metadata.id; });
-                if (level == native_levels_.end()) {
-                    throw std::invalid_argument("The Level is no longer in the project.");
-                }
-                key.id = session_.open_level(level->path);
-            }
+            key.id = project_.load_level(key.id);
         } else if (!document_exists(key)) {
             if (key.kind == DocumentKind::ProjectSettings) {
                 throw std::invalid_argument("Project Settings belongs to a different project.");
             }
             throw std::invalid_argument("The asset is no longer in the project.");
         }
-        auto const* asset_record = key.kind == DocumentKind::Asset ? session_.database()->find(key.id) : nullptr;
+        auto const* asset_record = key.kind == DocumentKind::Asset ? project_.session().database()->find(key.id) : nullptr;
         auto const  id = views_.open(key, false, asset_record && asset_record->kind() == assets::AssetKind::Composition);
         if (key.kind == DocumentKind::Level) {
             level_runtimes_.try_emplace(id);
@@ -666,10 +613,10 @@ private:
         auto const host = view->host;
         finish_move(false);
         views_.activate(id);
-        if (auto* tool = find_tool(host)) {
+        if (auto* tool = windows_.secondary(host)) {
             tool->window.show(activate_tool_windows_);
         } else if (context_host_) {
-            window_.show(activate_tool_windows_);
+            main_window().window.show(activate_tool_windows_);
         }
         sync_active_document();
     }
@@ -680,22 +627,22 @@ private:
             return;
         }
         finish_move(false);
-        auto       tool = create_tool(ToolRole::Document);
+        auto       tool = create_window(WindowRole::Document);
         auto const host = tool->host;
         if (view->document.kind == DocumentKind::Level) {
             auto shortcuts = editor_accelerators();
             tool->window.set_shortcuts(shortcuts);
             tool->workspace.restore_layout(preferences_.workspace);
         }
-        tool->workspace.set_asset_preview_lookup([this](assets::AssetId asset) { return thumbnails_.status(asset); });
-        tool->workspace.set_native_assets(*session_.database());
-        tool_windows_.push_back(std::move(tool));
+        tool->workspace.set_native_assets(project_.session().database());
+        tool->workspace.set_assets_busy(import_pending());
+        auto& detached = windows_.adopt(std::move(tool));
         views_.move(id, host);
         views_.activate(id);
-        tool_windows_.back()->workspace.set_project_levels(native_levels_);
+        detached.workspace.set_project_levels(project_.levels());
         refresh_content_paths();
         sync_active_document();
-        tool_windows_.back()->window.show(activate_tool_windows_);
+        detached.window.show(activate_tool_windows_);
     }
 
     void dock_document(ViewId id) {
@@ -707,8 +654,8 @@ private:
         finish_move(false);
         views_.move(id, HostId{});
         views_.activate(id);
-        if (auto* tool = find_tool(host)) {
-            retire_tool(*tool);
+        if (auto* tool = windows_.secondary(host)) {
+            windows_.retire(*tool);
         }
         sync_active_document();
     }
@@ -722,21 +669,21 @@ private:
         views_.close(id);
         document_previews_.erase(id);
         level_runtimes_.erase(id);
-        if (auto* tool = find_tool(host); tool && !views_.active(host)) {
-            retire_tool(*tool);
+        if (auto* tool = windows_.secondary(host); tool && !views_.active(host)) {
+            windows_.retire(*tool);
         }
         sync_active_document();
     }
 
     bool document_exists(DocumentKey key) const {
         if (key.kind == DocumentKind::ProjectSettings) {
-            return session_.settings_document() == key;
+            return project_.session().settings_document() == key;
         }
         if (key.kind == DocumentKind::Level) {
-            auto const* level = session_.find_level(key.id);
+            auto const* level = project_.session().find_level(key.id);
             return level && level->document;
         }
-        return session_.database()->find(key.id) != nullptr;
+        return project_.session().database()->find(key.id) != nullptr;
     }
 
     std::wstring document_name(DocumentKey key) const {
@@ -744,10 +691,10 @@ private:
             return L"Project Settings";
         }
         if (key.kind == DocumentKind::Level) {
-            auto const* level = session_.find_level(key.id);
+            auto const* level = project_.session().find_level(key.id);
             return level ? wide(level->name) : L"Level";
         }
-        auto const* asset = session_.database()->find(key.id);
+        auto const* asset = project_.session().database()->find(key.id);
         return asset ? wide(asset->name) : L"Asset";
     }
 
@@ -758,18 +705,16 @@ private:
             return;
         }
         auto const key = view->document;
-        if (!session_.dirty(key)) {
+        if (!project_.session().dirty(key)) {
             close_document(id);
             return;
         }
         auto const host = view->host;
-        transition_prompt_ = true;
         host_workspace(host).show_prompt(L"Unsaved changes", L"Save changes to “" + document_name(key) + L"” before closing?",
                                          [this, id, key, host](unsigned answer) {
                                              enqueue_dialog_action(
                                                  [&] {
                                                      return [this, id, key, host, answer] {
-                                                         transition_prompt_ = false;
                                                          if (!views_.find(id) || answer > 1U) {
                                                              return;
                                                          }
@@ -777,7 +722,7 @@ private:
                                                              return;
                                                          }
                                                          if (answer == 1U) {
-                                                             auto const edited = session_.discard(key);
+                                                             auto const edited = project_.session().discard(key);
                                                              list_native_levels();
                                                              set_asset_catalog();
                                                              invalidate_level_views(edited);
@@ -787,115 +732,56 @@ private:
                                                  },
                                                  true, host);
                                          });
+        begin_transition(host);
     }
 
-    void record_tool_frames(float elapsed) {
-        static_cast<void>(std::erase_if(
-            tool_windows_, [&](auto const& tool) { return tool->closing && graphics_.submission_complete(tool->submission); }));
-        for (auto& tool : tool_windows_) {
-            if (tool->closing || IsIconic(tool->window.handle()) != FALSE) {
+    void record_secondary_frames(float elapsed) {
+        windows_.collect();
+        for (auto& host : windows_.secondary()) {
+            if (host->closing || IsIconic(host->window.handle()) != FALSE) {
                 continue;
             }
-            HostScope const scope(context_host_, tool->host);
-            auto const      client = tool->window.client_size();
-            auto const      dpi = tool->window.dpi_scale();
+            HostScope const scope(context_host_, host->host);
+            host->workspace.poll();
+            auto const input = measure_host(*host, elapsed);
+            auto const [client, viewport, dpi] = input.extent;
             if (client.cx <= 0 || client.cy <= 0) {
                 continue;
             }
-            tool->workspace.poll();
-            tool->workspace.resize(static_cast<float>(client.cx) / dpi, static_cast<float>(client.cy) / dpi);
-            auto* const preview = prepare_asset_document(tool->workspace, tool->host, dpi);
-            bool        moving = false;
-            SIZE        viewport{};
-            if (active_level_id()) {
-                auto const area = tool->workspace.viewport_rect();
-                tool->window.set_scene_region({.left = std::lround(area.x * dpi),
-                                               .top = std::lround(area.y * dpi),
-                                               .right = std::lround(area.right() * dpi),
-                                               .bottom = std::lround(area.bottom() * dpi)});
-                viewport = tool->window.viewport_size();
-                handle_keys();
-                for (auto const& event : tool->window.take_pointer_events()) {
-                    handle_pointer(event, viewport);
-                }
-                moving = update_camera(elapsed);
-            }
-            tool->dirty |= tool->window.take_redraw() || (preview && preview->wants_frame());
-            tool->dirty |= tool->workspace.consume_present_dirty();
+            auto* const preview = prepare_asset_document(host->workspace, host->host, dpi);
+            host->dirty |= preview && preview->wants_frame();
             auto& level = level_runtime().viewport;
-            auto  work = level.plan(graphics_, viewport, moving, tool->dirty, tool->viewport_waits_for_ui);
-            tool->viewport_pending = viewport.cx > 0 && viewport.cy > 0 && level.available() && !level.failed();
-            if (tool->frame_limit != preferences_.frame_limit) {
-                tool->frame_limit = preferences_.frame_limit;
-                tool->next_frame = {};
-            }
-            auto const tick = Clock::now();
-            if (work.render && work.preview_ready && tick < tool->next_frame) {
+            auto  work = level.plan(graphics_, viewport, input.moving_camera, host->dirty, host->viewport_waits_for_ui);
+            host->viewport_pending = viewport.cx > 0 && viewport.cy > 0 && level.available() && !level.failed();
+            host->set_frame_limit(preferences_.frame_limit);
+            auto const start = Clock::now();
+            if (work.render && work.preview_ready && start < host->next_frame) {
                 work.render = false;
             }
-            if ((!tool->dirty && !work.render && !work.refresh_overlay) || !graphics_.submission_complete(tool->submission)) {
+            if ((!host->dirty && !work.render && !work.refresh_overlay) || !graphics_.submission_complete(host->submission) ||
+                !resize_surface(*host, client)) {
                 continue;
             }
-            auto const width = static_cast<unsigned>(client.cx);
-            auto const height = static_cast<unsigned>(client.cy);
-            if (tool->surface->needs_resize(width, height)) {
-                if (!graphics_.try_resize_surface(*tool->surface, width, height)) {
+            if (auto const event = host->surface->frame_ready_event(); event && event != host->ready_event) {
+                if (WaitForSingleObject(event, 0U) != WAIT_OBJECT_0) {
                     continue;
                 }
-                tool->ready = false;
+                host->ready_event = event;
             }
-            if (auto const event = tool->surface->frame_ready_event(); !tool->ready && event != nullptr) {
-                tool->ready = WaitForSingleObject(event, 0U) == WAIT_OBJECT_0;
-                if (!tool->ready) {
-                    continue;
-                }
-            }
-            if (work.render) {
-                level.resize(viewport);
-            }
-            if (auto* commands = graphics_.try_begin_frame()) {
-                std::vector<ui::ImageBinding> images;
-                record_level_frame(viewport, work, images);
-                if (preview) {
-                    preview->record(images);
-                    tool->workspace.set_live_asset_preview(preview->state());
-                }
-                thumbnails_.append(graphics_, *commands, tool->workspace.draw_list(), tool->workspace, images);
-                auto const destination = graphics_.begin_back_buffer(*tool->surface);
-                compositor_.record(*commands, destination, width, height, dpi, tool->workspace.draw_list(), images);
-                graphics_.end_back_buffer();
-                graphics_.submit(*tool->surface, preferences_.vsync, false);
-                tool->submission = graphics_.last_submission();
-                if (work.render || work.refresh_overlay) {
-                    level.submitted(tool->submission);
-                }
-                if (work.render && tool->frame_limit != 0U) {
-                    auto const period =
-                        std::chrono::ceil<Clock::duration>(std::chrono::duration<double>(1.0 / static_cast<double>(tool->frame_limit)));
-                    tool->next_frame = tool->next_frame != Clock::time_point{} && tick - tool->next_frame < period
-                                           ? tool->next_frame + period
-                                           : tick + period;
-                }
-                tool->viewport_waits_for_ui = tool->viewport_pending && !work.render;
-                tool->ready = false;
-                tool->dirty = false;
+            if (auto* commands = begin_host_frame(viewport, work)) {
+                record_host_frame(*host, *commands, input.extent, work, preview, start);
             }
         }
     }
 
-    ui::Point dip_point(POINT point) const {
-        auto const dpi = window_.dpi_scale();
-        return {.x = static_cast<float>(point.x) / dpi, .y = static_cast<float>(point.y) / dpi};
-    }
-
     void set_asset_catalog(assets::AssetId selected = {}, bool const reset_selection = false) {
-        thumbnails_.set_database(session_.database());
-        workspace_.set_native_assets(*session_.database(), selected, reset_selection);
-        for (auto& tool : tool_windows_) {
-            if (reset_selection && tool->role == ToolRole::Document) {
-                retire_tool(*tool);
-            } else if (!tool->closing && tool->role == ToolRole::Document) {
-                tool->workspace.set_native_assets(*session_.database());
+        thumbnails_.set_database(project_.session().database());
+        main_window().workspace.set_native_assets(project_.session().database(), selected, reset_selection);
+        for (auto& tool : windows_.secondary()) {
+            if (reset_selection && tool->role == WindowRole::Document) {
+                windows_.retire(*tool);
+            } else if (!tool->closing && tool->role == WindowRole::Document) {
+                tool->workspace.set_native_assets(project_.session().database());
             }
         }
         refresh_content_paths();
@@ -904,7 +790,7 @@ private:
 
     void refresh_content_paths() {
         if (!native_project()) {
-            workspace_.set_project_content({}, {}, {});
+            main_window().workspace.set_project_content({}, {}, {});
             return;
         }
         auto const&                        descriptor = native_project()->descriptor();
@@ -922,7 +808,7 @@ private:
         }
         std::vector<ContentAssetPath>             paths;
         std::unordered_set<std::filesystem::path> drawn;
-        for (auto const& record : session_.database()->records()) {
+        for (auto const& record : project_.session().database()->records()) {
             auto const* saved = store.find(record.id);
             auto const  path = saved ? store.edited_path(record.id, record.name, record.folder)
                                      : store.asset_folder_path(record.folder) / (assets::asset_id_string(record.id) + ".tasset");
@@ -934,12 +820,12 @@ private:
                 paths.push_back({{}, saved.path});
             }
         }
-        for (auto& tool : tool_windows_) {
-            if (!tool->closing && tool->role == ToolRole::Document) {
+        for (auto& tool : windows_.secondary()) {
+            if (!tool->closing && tool->role == WindowRole::Document) {
                 tool->workspace.set_project_content(roots, paths, descriptor.startup_level);
             }
         }
-        workspace_.set_project_content(std::move(roots), std::move(paths), descriptor.startup_level);
+        main_window().workspace.set_project_content(std::move(roots), std::move(paths), descriptor.startup_level);
     }
 
     void refresh_asset_references(assets::AssetId asset, bool const report = false) {
@@ -947,9 +833,9 @@ private:
             return;
         }
         try {
-            auto const drafts = reference_drafts();
+            auto const drafts = project_.reference_drafts();
             context_workspace().set_project_references(
-                asset, scene::find_project_references(native_project(), asset, session_.database().get(), drafts), report);
+                asset, scene::find_project_references(native_project(), asset, project_.session().database().get(), drafts), report);
         } catch (...) {
             context_workspace().set_project_references(asset, std::nullopt, report);
             if (report) {
@@ -958,18 +844,8 @@ private:
         }
     }
 
-    scene::NativeProject* native_project() { return session_.project(); }
-    scene::NativeProject const* native_project() const { return session_.project(); }
-
-    std::vector<scene::ProjectLevelDraft> reference_drafts() const {
-        std::vector<scene::ProjectLevelDraft> drafts;
-        for (auto const& [id, level] : session_.levels()) {
-            if (level.document) {
-                drafts.push_back({.id = id, .name = level.name, .path = level.path, .document = level.document.get()});
-            }
-        }
-        return drafts;
-    }
+    scene::NativeProject* native_project() { return project_.session().project(); }
+    scene::NativeProject const* native_project() const { return project_.session().project(); }
 
     assets::AssetId active_level_id() const {
         auto const* view = views_.find(views_.active(context_host_));
@@ -991,61 +867,41 @@ private:
             return *preview;
         }
         static LevelDocument const empty_level;
-        auto const*                level = session_.find_level(active_level_id());
+        auto const*                level = project_.session().find_level(active_level_id());
         return level && level->document ? *level->document : empty_level;
     }
 
     std::wstring level_name() const { return document_name({DocumentKind::Level, active_level_id()}); }
 
     void list_native_levels() {
-        native_levels_ = native_project() ? native_project()->levels() : std::vector<scene::NativeLevelEntry>{};
-        for (auto const& [id, level] : session_.levels()) {
-            if (level.document && !level.saved && !level.path.empty()) {
-                native_levels_.push_back({.metadata = {.id = id, .name = level.name, .revision = 0}, .path = level.path});
-            }
-        }
-        std::ranges::sort(native_levels_, {}, &scene::NativeLevelEntry::path);
-        workspace_.set_project_levels(native_levels_);
-        for (auto& tool : tool_windows_) {
-            if (!tool->closing && tool->role == ToolRole::Document) {
-                tool->workspace.set_project_levels(native_levels_);
+        project_.refresh_levels();
+        main_window().workspace.set_project_levels(project_.levels());
+        for (auto& tool : windows_.secondary()) {
+            if (!tool->closing && tool->role == WindowRole::Document) {
+                tool->workspace.set_project_levels(project_.levels());
             }
         }
     }
 
-    void reset_project(scene::ProjectAuthoringSession next) {
-        workspace_.cancel_input();
+    void reset_project_views() {
+        main_window().workspace.cancel_input();
         views_.clear();
         document_previews_.clear();
         level_runtimes_.clear();
-        ++project_session_;
         content_imports_.clear();
-        session_ = std::move(next);
         thumbnails_.clear();
         list_native_levels();
         set_asset_catalog({}, true);
     }
 
     void open_native(std::filesystem::path const& path) {
-        bool const project_file = scene::is_native_project(path);
-        auto const descriptor = project_file ? std::optional(path) : scene::find_native_project(path);
-        if (!descriptor) {
-            throw std::runtime_error("The Level must be inside its native project.");
+        auto const opened = project_.open(path);
+        if (opened.changed_project) {
+            reset_project_views();
         }
-        auto const      changed_project = !native_project() || native_project()->path() != *descriptor;
-        assets::AssetId id;
-        if (changed_project) {
-            auto                           project = std::make_unique<scene::NativeProject>(*descriptor);
-            auto const                     destination = project_file ? project->startup_level() : path;
-            scene::ProjectAuthoringSession next;
-            next.reset(std::move(project));
-            id = next.open_level(destination);
-            reset_project(std::move(next));
-        } else {
-            id = session_.open_level(project_file ? native_project()->startup_level() : path);
-        }
-        open_document({DocumentKind::Level, id});
-        workspace_.set_status((project_file ? L"Opened project " : L"Opened Level ") + (project_file ? project_name() : level_name()));
+        open_document({DocumentKind::Level, opened.level});
+        context_workspace().set_status((opened.project_file ? L"Opened project " : L"Opened Level ") +
+                                       (opened.project_file ? project_name() : level_name()));
     }
 
     void open(std::filesystem::path const& source) {
@@ -1061,7 +917,7 @@ private:
 
     bool level_dirty() const {
         auto const id = active_level_id();
-        return id && (session_.dirty({DocumentKind::Level, id}) || level_runtime().gesture.changed());
+        return id && (project_.session().dirty({DocumentKind::Level, id}) || level_runtime().gesture.changed());
     }
 
     bool save_document(DocumentKey key, HostId host = {}) {
@@ -1069,7 +925,7 @@ private:
         if (!native_project()) {
             return save_project(key.kind == DocumentKind::Level ? key.id : assets::AssetId{});
         }
-        static_cast<void>(session_.save(key));
+        static_cast<void>(project_.session().save(key));
         list_native_levels();
         set_asset_catalog();
         sync_view();
@@ -1086,12 +942,12 @@ private:
         if (!native_project()) {
             return save_document(key);
         }
-        auto const* level = session_.find_level(key.id);
+        auto const* level = project_.session().find_level(key.id);
         auto const  path = context_window().select_level_destination(level->path.wstring());
         if (path.empty()) {
             return false;
         }
-        auto const saved = session_.save_level_as(key.id, path);
+        auto const saved = project_.session().save_level_as(key.id, path);
         list_native_levels();
         set_asset_catalog();
         open_document({DocumentKind::Level, saved});
@@ -1101,74 +957,52 @@ private:
     bool save_project(assets::AssetId startup = {}) {
         finish_open_gestures();
         if (native_project()) {
-            static_cast<void>(session_.save_all());
+            static_cast<void>(project_.session().save_all());
             list_native_levels();
             set_asset_catalog();
-            workspace_.set_status(L"Saved project");
+            main_window().workspace.set_status(L"Saved project");
             sync_view();
             return true;
         }
-        if (!startup) {
-            startup = active_level_id();
-        }
-        if (!startup) {
-            auto const available =
-                std::ranges::find_if(session_.levels(), [](auto const& entry) { return entry.second.document != nullptr; });
-            if (available != session_.levels().end()) {
-                startup = available->first;
-            }
-        }
-        auto const destination = window_.select_project_destination(L"Project.tproject");
+        auto const destination = context_window().select_project_destination(L"Project.tproject");
         if (destination.empty()) {
             return false;
         }
-        auto const* level = session_.find_level(startup);
-        auto        document = level && level->document ? *level->document : scene::create_default_level();
-        if (!startup) {
-            startup = assets::new_asset_id();
-        }
-        scene::create_native_project(destination, utf8(destination.stem().wstring()),
-                                     {.id = startup, .name = "Main", .document = std::move(document)}, *session_.database());
-        auto                           project = std::make_unique<scene::NativeProject>(destination);
-        auto const                     path = project->startup_level();
-        scene::ProjectAuthoringSession next;
-        next.reset(std::move(project));
-        auto const id = next.open_level(path);
-        session_ = std::move(next);
-        ++project_session_;
+        auto const id = project_.save_as_project(destination, startup ? startup : active_level_id());
+        content_imports_.clear();
         list_native_levels();
         set_asset_catalog();
         if (active_level_id() == id) {
             refresh_level_render();
         }
         sync_document();
-        workspace_.set_status(L"Saved " + destination.filename().wstring());
+        main_window().workspace.set_status(L"Saved " + destination.filename().wstring());
         return true;
     }
 
-    using Continuation = std::function<void()>;
+    using Continuation = EditorActionQueue::Continuation;
 
     void confirm_leave(std::wstring message, std::function<bool()> save_action, Continuation proceed) {
-        workspace_.show_prompt(L"Unsaved changes", std::move(message),
-                               [this, save_action = std::move(save_action), proceed = std::move(proceed)](unsigned answer) mutable {
-                                   enqueue_dialog_action(
-                                       [&] {
-                                           return [this, answer, save_action = std::move(save_action),
-                                                   proceed = std::move(proceed)]() mutable {
-                                               transition_prompt_ = false;
-                                               if (answer == 1U || (answer == 0U && save_action())) {
-                                                   proceed();
-                                               }
-                                           };
-                                       },
-                                       true);
-                               });
-        transition_prompt_ = true;
+        auto const host = context_host_;
+        host_workspace(host).show_prompt(
+            L"Unsaved changes", std::move(message),
+            [this, host, save_action = std::move(save_action), proceed = std::move(proceed)](unsigned answer) mutable {
+                enqueue_dialog_action(
+                    [&] {
+                        return [answer, save_action = std::move(save_action), proceed = std::move(proceed)]() mutable {
+                            if (answer == 1U || (answer == 0U && save_action())) {
+                                proceed();
+                            }
+                        };
+                    },
+                    true, host);
+            });
+        begin_transition(host);
     }
 
     void finish_before_project_change(Continuation proceed) {
         finish_open_gestures();
-        if (session_.dirty()) {
+        if (project_.session().dirty()) {
             confirm_leave(L"Save project drafts before leaving?", [this] { return save_project(); }, std::move(proceed));
         } else {
             proceed();
@@ -1177,11 +1011,22 @@ private:
 
     bool import_pending() const { return asset_import_.pending(); }
 
+    void set_import_busy(bool busy) {
+        main_window().workspace.set_assets_busy(busy);
+        for (auto const& host : windows_.secondary()) {
+            if (!host->closing && host->role == WindowRole::Document) {
+                host->workspace.set_assets_busy(busy);
+            }
+        }
+    }
+
     void begin_native_import(std::filesystem::path const& source, assets::AssetKind kind, assets::AssetId existing = {},
-                             bool const managed_source = false, bool const relink = false) {
-        if (auto const started = asset_import_.begin(session_, project_session_, source, kind, existing, managed_source, relink)) {
-            workspace_.set_assets_busy(true);
-            workspace_.set_status((existing ? L"Reimporting " : L"Importing ") + started->filename().wstring());
+                             bool managed = false, bool relink = false, std::filesystem::path const& destination = {}) {
+        if (auto begun =
+                asset_import_.begin(project_.session(), project_.generation(), source, kind, existing, managed, relink, destination)) {
+            import_host_ = context_host_;
+            set_import_busy(true);
+            context_workspace().set_status((existing ? L"Reimporting " : L"Importing ") + begun->filename().wstring());
         }
     }
 
@@ -1190,18 +1035,20 @@ private:
         for (auto const& note : draft.imported.diagnostics) {
             core::log(core::LogLevel::Warning, "assets", note);
         }
-        workspace_.set_status(draft.imported.diagnostics.empty()
-                                  ? (draft.refreshing ? L"Reimported " : L"Imported ") + draft.source.filename().wstring()
-                                  : wide(draft.imported.diagnostics.front()));
+        context_workspace().set_status(draft.imported.diagnostics.empty()
+                                           ? (draft.refreshing ? L"Reimported " : L"Imported ") + draft.source.filename().wstring()
+                                           : wide(draft.imported.diagnostics.front()));
     }
 
     void finish_native_import() {
-        if (transition_prompt_ || !asset_import_.ready()) {
+        if (actions_.transition() || !asset_import_.ready()) {
             return;
         }
-        workspace_.set_assets_busy(false);
+        set_import_busy(false);
+        auto const      host = windows_.secondary(import_host_) ? import_host_ : main_document_host;
+        HostScope const scope(context_host_, host);
         try {
-            auto draft = asset_import_.take(session_, project_session_);
+            auto draft = asset_import_.take(project_.session(), project_.generation());
             if (!draft) {
                 return;
             }
@@ -1210,27 +1057,26 @@ private:
                 return;
             }
             auto staged = std::make_shared<ImportDraft>(std::move(*draft));
-            workspace_.show_prompt(
+            context_workspace().show_prompt(
                 L"Reimport Composition",
                 L"The existing composition may contain edits. Preserve it or replace it with the imported hierarchy.",
-                [this, staged](unsigned answer) {
+                [this, staged, host](unsigned answer) {
                     enqueue_dialog_action(
                         [this, staged, answer] {
                             return [this, staged, answer] {
-                                transition_prompt_ = false;
                                 if (answer <= 1U) {
                                     staged->resolve_hierarchy(answer == 1U);
                                     publish_native_import(*staged);
                                 }
                             };
                         },
-                        true);
+                        true, host);
                 },
                 L"Preserve", L"Replace");
-            transition_prompt_ = true;
+            begin_transition(host);
         } catch (std::exception const& error) {
             core::log_format(core::LogLevel::Warning, "assets", "Import failed: {}", error.what());
-            workspace_.set_status(wide(error.what()));
+            context_workspace().set_status(wide(error.what()));
         }
     }
 
@@ -1238,9 +1084,9 @@ private:
                               std::optional<LevelDocument> authored = std::nullopt,
                               std::optional<Selection>     authored_selection = std::nullopt) {
         finish_move(false);
-        auto const edited = session_.commit({.level = authored ? active_level_id() : assets::AssetId{},
-                                             .document = std::move(authored),
-                                             .database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
+        auto const edited = project_.session().commit({.level = authored ? active_level_id() : assets::AssetId{},
+                                                       .document = std::move(authored),
+                                                       .database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
         if (authored_selection) {
             level_view().selected_entity = authored_selection->id;
         }
@@ -1252,34 +1098,30 @@ private:
         invalidate_level_views(edited);
         set_asset_catalog(selected);
         sync_active_document();
-        workspace_.set_status(L"Project assets edited");
+        main_window().workspace.set_status(L"Project assets edited");
     }
 
-    void place_native(assets::AssetId asset, std::optional<ui::Point> drop = {}) {
-        if (!active_level_id()) {
-            throw std::invalid_argument("Activate a Level to place an asset.");
-        }
-        auto     document = level_document();
-        XMFLOAT3 position{};
-        XMStoreFloat3(&position, XMLoadFloat3(&level_view().camera.position) + level_view().camera.forward() * 3.0F);
+    XMFLOAT3 placement_position(float distance, std::optional<ui::Point> drop = {}) {
+        auto const& camera = level_view().camera;
+        XMFLOAT3    position{};
+        XMStoreFloat3(&position, XMLoadFloat3(&camera.position) + camera.forward() * distance);
         if (drop) {
-            auto const rect = context_workspace().viewport_rect();
+            auto const rect = host_window(context_host_).workspace.viewport_rect();
             XMFLOAT3   normal{};
-            XMStoreFloat3(&normal, level_view().camera.forward());
-            if (auto const point = viewport_plane_point(level_view().camera, {drop->x - rect.x, drop->y - rect.y},
-                                                        {rect.width, rect.height}, position, normal)) {
-                position = *point;
+            XMStoreFloat3(&normal, camera.forward());
+            if (auto const point =
+                    viewport_plane_point(camera, {drop->x - rect.x, drop->y - rect.y}, {rect.width, rect.height}, position, normal)) {
+                return *point;
             }
         }
-        auto const entity = scene::place_asset(document, *session_.database(), asset, position);
-        change(std::move(document), {entity});
+        return position;
     }
 
     assets::CompositionAsset const* composition_document(DocumentView const* view) const {
         if (!view || view->document.kind != DocumentKind::Asset || !view->level_state) {
             return nullptr;
         }
-        auto const* asset = session_.database()->find(view->document.id);
+        auto const* asset = project_.session().database()->find(view->document.id);
         return asset ? asset->get<assets::CompositionAsset>() : nullptr;
     }
 
@@ -1294,187 +1136,218 @@ private:
         workspace.set_inspector(graph, graph_entity_index(graph, state.selected_entity));
     }
 
-    template <typename Mutate>
-    void change_composition(DocumentView const& view, assets::CompositionAsset const& composition, Mutate mutate) {
-        auto       database = *session_.database();
-        auto       graph = composition.graph;
-        auto const selection = mutate(graph, database);
-        if (!selection) {
+    struct GraphAssets {
+        assets::AssetDatabase const&         original;
+        std::optional<assets::AssetDatabase> staged{};
+
+        assets::AssetDatabase const& read() const { return staged ? *staged : original; }
+        assets::AssetDatabase& write() {
+            if (!staged) {
+                staged.emplace(original);
+            }
+            return *staged;
+        }
+    };
+
+    template <typename Mutate> void edit_graph(DocumentView const& view, Mutate mutate) {
+        auto const  catalog = project_.session().database();
+        GraphAssets assets{*catalog};
+        if (view.document.kind == DocumentKind::Level) {
+            auto level = level_document();
+            if (auto const selection = mutate(level, assets)) {
+                if (assets.staged) {
+                    change_native_assets(std::move(*assets.staged), {}, std::move(level), Selection{*selection});
+                } else {
+                    change(std::move(level), {*selection});
+                }
+            }
             return;
         }
-        scene::replace_composition_graph(database, view.document.id, std::move(graph));
-        auto const edited = session_.commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database))});
-        view.level_state->selected_entity = *selection;
-        publish_asset_changes(edited, {});
+        auto const* composition = composition_document(&view);
+        if (!composition) {
+            return;
+        }
+        auto graph = composition->graph;
+        if (auto const selection = mutate(graph, assets)) {
+            scene::replace_composition_graph(assets.write(), view.document.id, std::move(graph));
+            auto const edited =
+                project_.session().commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(*assets.staged))});
+            view.level_state->selected_entity = *selection;
+            publish_asset_changes(edited, {});
+        }
     }
 
-    bool dispatch_composition(Event const& event) {
-        auto const* view = views_.find(event.view);
-        auto const* composition = composition_document(view);
-        if (!composition) {
-            return false;
+    scene::EntityGraph const* active_graph(DocumentView const& view) const {
+        if (view.document.kind == DocumentKind::Level) {
+            return &level_document();
         }
-        auto&       workspace = context_workspace();
-        auto&       state = *view->level_state;
-        auto const& graph = composition->graph;
+        auto const* composition = composition_document(&view);
+        return composition ? &composition->graph : nullptr;
+    }
+
+    void sync_graph_selection(DocumentView const& view, scene::EntityGraph const& graph) {
+        if (view.document.kind == DocumentKind::Level) {
+            sync_outliner();
+            sync_inspector();
+            level_runtime().viewport.invalidate_overlay();
+        } else {
+            sync_composition_host(context_workspace(), view, graph);
+        }
+    }
+
+    void dispatch_graph_view(Event const& event) {
+        auto const* view = views_.find(views_.active(context_host_));
+        auto const* graph = view ? active_graph(*view) : nullptr;
+        if (!graph) {
+            return;
+        }
+        auto&      state = *view->level_state;
+        auto const entity = event.entity ? event.entity : state.selected_entity;
+        auto const index = graph_entity_index(*graph, entity);
         switch (event.action) {
             case Action::SelectObject:
-                if (graph_entity_index(graph, event.entity) != no_selection) {
+                if (!event.entity || index != no_selection) {
                     state.selected_entity = event.entity;
-                    sync_composition_host(workspace, *view, graph);
+                    sync_graph_selection(*view, *graph);
                 }
-                return true;
+                break;
             case Action::ChooseParent:
-                workspace.show_parent_menu(graph, graph_entity_index(graph, state.selected_entity));
-                return true;
+                context_workspace().show_parent_menu(*graph, index);
+                break;
             case Action::SetParent:
-                change_composition(*view, *composition, [&](auto& draft, auto&) -> std::optional<scene::EntityId> {
-                    scene::reparent(draft, event.entity, event.target_entity);
-                    return event.entity;
-                });
-                return true;
-            case Action::DeleteObject: {
-                auto const entity = event.entity ? event.entity : state.selected_entity;
-                if (entity) {
-                    change_composition(*view, *composition, [&](auto& draft, auto&) -> std::optional<scene::EntityId> {
-                        scene::remove_entity(draft, entity);
-                        return scene::EntityId{};
+            case Action::DeleteObject:
+                if (index != no_selection) {
+                    edit_graph(*view, [&](auto& draft, GraphAssets&) -> std::optional<scene::EntityId> {
+                        if (event.action == Action::DeleteObject) {
+                            scene::remove_entity(draft, entity);
+                            return graph_entity_index(draft, state.selected_entity) == no_selection ? scene::EntityId{}
+                                                                                                    : state.selected_entity;
+                        }
+                        if (draft.objects[static_cast<std::size_t>(index)].parent == event.target_entity) {
+                            return std::nullopt;
+                        }
+                        scene::reparent(draft, entity, event.target_entity);
+                        return entity;
                     });
                 }
-                return true;
-            }
-            case Action::ToggleObjectVisibility: {
-                int const index = graph_entity_index(graph, event.entity);
-                if (index == no_selection) {
-                    return true;
-                }
-                if (!state.hidden.erase(event.entity)) {
-                    auto const hidden = hidden_graph_entities(graph, state.hidden);
-                    if (!hidden.empty() && hidden[static_cast<std::size_t>(index)]) {
-                        workspace.set_status(L"Show the parent to reveal this entity.");
-                        return true;
+                break;
+            case Action::ToggleObjectVisibility:
+            case Action::ShowAllObjects: {
+                auto hidden = state.hidden;
+                if (event.action == Action::ShowAllObjects) {
+                    hidden.clear();
+                } else if (index == no_selection) {
+                    return;
+                } else if (!hidden.erase(entity)) {
+                    auto const visibility = hidden_graph_entities(*graph, hidden);
+                    if (!visibility.empty() && visibility[static_cast<std::size_t>(index)] != 0U) {
+                        context_workspace().set_status(L"Show the parent to reveal this entity.");
+                        return;
                     }
-                    state.hidden.insert(event.entity);
+                    hidden.insert(entity);
                 }
-                sync_composition_host(workspace, *view, graph);
-                return true;
+                if (view->document.kind == DocumentKind::Level) {
+                    change_viewport_visibility(std::move(hidden));
+                } else {
+                    state.hidden = std::move(hidden);
+                    sync_graph_selection(*view, *graph);
+                }
+                break;
             }
-            case Action::ShowAllObjects:
-                state.hidden.clear();
-                sync_composition_host(workspace, *view, graph);
-                return true;
             default:
-                return false;
+                break;
         }
     }
 
-    bool dispatch_composition(AssetEvent const& event) {
-        auto const* view = views_.find(event.view);
-        auto const* composition = composition_document(view);
-        if (!composition) {
-            return false;
+    void dispatch_graph_edit(AssetEvent const& event) {
+        auto const* view = views_.find(views_.active(context_host_));
+        if (!view || !view->level_state) {
+            throw std::invalid_argument("Open a Level or Composition for this command.");
         }
+        bool const level = view->document.kind == DocumentKind::Level;
+        auto const selection = view->level_state->selected_entity;
+        auto const value = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
         using enum AssetAction;
-        switch (event.action) {
-            case SetEntityProperty:
-            case AddComponent:
-            case RemoveComponent:
-            case CreateEntity:
-            case AssignMesh:
-            case SetEnvironment:
-            case Place:
-            case AssignMaterial:
-            case CreateSlotInstance:
-                break;
-            default:
-                return false;
-        }
-        change_composition(
-            *view, *composition, [&](scene::EntityGraph& graph, assets::AssetDatabase& database) -> std::optional<scene::EntityId> {
-                switch (event.action) {
-                    case SetEntityProperty:
-                        if (!scene::apply_property_edit(graph, {.entity = event.entity,
-                                                                .property = event.property,
-                                                                .value = event.value ? std::optional(utf8(*event.value)) : std::nullopt})) {
-                            return {};
-                        }
-                        return event.entity;
-                    case AddComponent:
-                    case RemoveComponent:
-                        scene::edit_entity_component(
-                            graph, event.entity,
-                            event.action == AddComponent ? scene::ComponentOperation::Attach : scene::ComponentOperation::Remove,
-                            event.property, event.reference, event.value ? std::filesystem::path(*event.value) : std::filesystem::path{});
-                        return event.entity;
-                    case CreateEntity: {
-                        auto const descriptor =
-                            std::ranges::find(scene::entity_template_descriptors, event.property, &scene::EntityTemplateDescriptor::key);
-                        if (descriptor == scene::entity_template_descriptors.end()) {
-                            throw std::invalid_argument("Unknown entity creation template.");
-                        }
-                        return scene::create_entity(graph, database, descriptor->kind, {});
+        edit_graph(*view, [&](auto& graph, GraphAssets& assets) -> std::optional<scene::EntityId> {
+            switch (event.action) {
+                case SetEntityProperty:
+                    return scene::apply_property_edit(graph, {.entity = event.entity, .property = event.property, .value = value})
+                               ? std::optional(selection)
+                               : std::nullopt;
+                case AddComponent:
+                case RemoveComponent:
+                case MakeActive:
+                    scene::edit_entity_component(graph, event.entity,
+                                                 event.action == AddComponent      ? scene::ComponentOperation::Attach
+                                                 : event.action == RemoveComponent ? scene::ComponentOperation::Remove
+                                                                                   : scene::ComponentOperation::Activate,
+                                                 event.property, event.reference,
+                                                 event.value ? std::filesystem::path(*event.value) : std::filesystem::path{});
+                    return event.entity;
+                case CreateEntity: {
+                    auto const descriptor =
+                        std::ranges::find(scene::entity_template_descriptors, event.property, &scene::EntityTemplateDescriptor::key);
+                    if (descriptor == scene::entity_template_descriptors.end()) {
+                        throw std::invalid_argument("Unknown entity creation template.");
                     }
-                    case AssignMesh:
-                        return scene::assign_entity_mesh(graph, database, event.entity, event.reference) ? std::optional(event.entity)
-                                                                                                         : std::nullopt;
-                    case SetEnvironment:
-                        return scene::assign_entity_environment_texture(graph, database, event.entity, event.asset)
-                                   ? std::optional(event.entity)
-                                   : std::nullopt;
-                    case Place:
-                        if (event.asset == view->document.id) {
-                            throw std::invalid_argument("A Composition cannot be placed inside itself.");
-                        }
-                        return scene::place_asset(graph, database, event.asset);
-                    case AssignMaterial:
-                    case CreateSlotInstance:
-                        static_cast<void>(scene::apply_asset_edit(graph, database,
-                                                                  {.operation = event.action == AssignMaterial
-                                                                                    ? scene::AssetOperation::AssignMaterial
-                                                                                    : scene::AssetOperation::CreateSlotInstance,
-                                                                   .asset = event.asset,
-                                                                   .property = event.property,
-                                                                   .value = event.value ? std::optional(utf8(*event.value)) : std::nullopt,
-                                                                   .slot = event.slot,
-                                                                   .entity = event.entity}));
-                        return event.entity;
-                    default:
-                        throw std::logic_error("Unexpected Composition graph command.");
+                    auto       position = level ? placement_position(5.0F) : XMFLOAT3{};
+                    auto const kind = descriptor->kind;
+                    if (level && (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box ||
+                                  kind == scene::EntityTemplate::Column)) {
+                        position.y = std::max(kind == scene::EntityTemplate::Box ? 0.5F : 0.0F, position.y);
+                    }
+                    return scene::create_entity(graph, assets.write(), kind, position);
                 }
-            });
-        return true;
+                case AssignMesh:
+                    return scene::assign_entity_mesh(graph, assets.read(), event.entity, event.reference) ? std::optional(event.entity)
+                                                                                                          : std::nullopt;
+                case SetEnvironment:
+                    return scene::assign_entity_environment_texture(graph, assets.read(), event.entity, event.asset)
+                               ? std::optional(event.entity)
+                               : std::nullopt;
+                case Place:
+                    if (!level && event.asset == view->document.id) {
+                        throw std::invalid_argument("A Composition cannot be placed inside itself.");
+                    }
+                    return scene::place_asset(graph, assets.read(), event.asset,
+                                              level ? placement_position(3.0F, event.viewport_drop) : XMFLOAT3{});
+                case AssignMaterial:
+                case CreateSlotInstance: {
+                    auto const result =
+                        scene::apply_asset_edit(graph, assets.write(),
+                                                {.operation = event.action == AssignMaterial ? scene::AssetOperation::AssignMaterial
+                                                                                             : scene::AssetOperation::CreateSlotInstance,
+                                                 .asset = event.asset,
+                                                 .reference = event.reference,
+                                                 .property = event.property,
+                                                 .value = value,
+                                                 .slot = event.slot,
+                                                 .entity = event.entity});
+                    return result.changed ? std::optional(selection) : std::nullopt;
+                }
+                default:
+                    throw std::logic_error("Unexpected graph authoring command.");
+            }
+        });
     }
 
     void dispatch_native_asset(AssetEvent const& event) {
         using enum AssetAction;
-        if (transition_prompt_) {
+        if (actions_.transition()) {
             return;
         }
         finish_move(false);
-        if (dispatch_composition(event)) {
-            return;
-        }
         switch (event.action) {
             case SetEntityProperty:
-                edit_entity_property(event);
-                break;
             case AddComponent:
-                edit_component(event, scene::ComponentOperation::Attach);
-                break;
-            case CreateEntity: {
-                auto const descriptor =
-                    std::ranges::find(scene::entity_template_descriptors, event.property, &scene::EntityTemplateDescriptor::key);
-                if (descriptor == scene::entity_template_descriptors.end()) {
-                    throw std::invalid_argument("Unknown entity creation template.");
-                }
-                add(descriptor->kind);
-                break;
-            }
             case RemoveComponent:
-                edit_component(event, scene::ComponentOperation::Remove);
-                break;
             case MakeActive:
-                edit_component(event, scene::ComponentOperation::Activate);
+            case CreateEntity:
+            case AssignMesh:
+            case Place:
+            case AssignMaterial:
+            case CreateSlotInstance:
+                dispatch_graph_edit(event);
                 break;
             case ViewFromCamera:
                 set_viewport_camera(scene::evaluate_entity_camera(level_document(), event.entity));
@@ -1482,13 +1355,6 @@ private:
             case AlignCameraToView:
                 align_camera_to_viewport(event.entity);
                 break;
-            case AssignMesh: {
-                auto document = level_document();
-                if (scene::assign_entity_mesh(document, *session_.database(), event.entity, event.reference)) {
-                    change(std::move(document), {event.entity});
-                }
-                break;
-            }
             case Import:
                 choose_native_import(event);
                 break;
@@ -1518,15 +1384,9 @@ private:
             case Relink:
                 reimport_native_asset(event);
                 break;
-            case Place:
-                place_native(event.asset, event.viewport_drop);
-                break;
             case SetEnvironment: {
-                if (event.entity != 0U) {
-                    auto document = level_document();
-                    if (scene::assign_entity_environment_texture(document, *session_.database(), event.entity, event.asset)) {
-                        change(std::move(document), {event.entity});
-                    }
+                if (event.entity) {
+                    dispatch_graph_edit(event);
                     break;
                 }
                 auto const* current = scene::authored_environment(level_document());
@@ -1541,37 +1401,14 @@ private:
         }
     }
 
-    void edit_entity_property(AssetEvent const& event) {
-        if (!active_level_id() || event.view != views_.active(context_host_)) {
-            return;
-        }
-        auto       document = level_document();
-        auto const text = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
-        try {
-            if (scene::apply_property_edit(document, {.entity = event.entity, .property = event.property, .value = text})) {
-                change(std::move(document), {level_view().selected_entity});
-            }
-        } catch (...) {
-            sync_inspector();
-            throw;
-        }
-    }
-
-    void edit_component(AssetEvent const& event, scene::ComponentOperation operation) {
-        auto document = level_document();
-        scene::edit_entity_component(document, event.entity, operation, event.property, event.reference,
-                                     event.value ? std::filesystem::path(*event.value) : std::filesystem::path{});
-        change(std::move(document), {event.entity});
-    }
-
     std::filesystem::path select_asset_source(assets::AssetKind kind) {
         switch (kind) {
             case assets::AssetKind::Texture2D:
-                return window_.select_material_texture();
+                return context_window().select_material_texture();
             case assets::AssetKind::EnvironmentTexture:
-                return window_.select_environment();
+                return context_window().select_environment();
             default:
-                return window_.select_mesh_asset();
+                return context_window().select_mesh_asset();
         }
     }
 
@@ -1580,7 +1417,7 @@ private:
             return;
         }
         auto const source = event.value ? std::filesystem::path(*event.value) : select_asset_source(event.kind);
-        begin_native_import(source, event.kind, {}, event.managed_source);
+        begin_native_import(source, event.kind, {}, event.managed_source, false, event.destination);
     }
 
     void edit_level_file(AssetEvent const& event) {
@@ -1588,12 +1425,12 @@ private:
             throw std::invalid_argument("Open a project to organize Levels.");
         }
         namespace fs = std::filesystem;
-        auto const level = std::ranges::find_if(native_levels_, [&](auto const& entry) { return entry.metadata.id == event.asset; });
-        if (level == native_levels_.end() || level->metadata.revision == 0ULL) {
+        auto const level = std::ranges::find_if(project_.levels(), [&](auto const& entry) { return entry.metadata.id == event.asset; });
+        if (level == project_.levels().end() || level->metadata.revision == 0ULL) {
             throw std::invalid_argument("Save the Level before changing its file.");
         }
         if (event.action == AssetAction::DeleteLevel) {
-            session_.delete_level(event.asset, event.reference);
+            project_.session().delete_level(event.asset, event.reference);
             if (auto const* view = views_.find(DocumentKey{DocumentKind::Level, event.asset})) {
                 close_document(view->id);
             }
@@ -1618,7 +1455,7 @@ private:
             }
             bool const duplicate = event.action == AssetAction::DuplicateLevel;
             if (duplicate || destination != source || (name && *name != level->metadata.name)) {
-                static_cast<void>(session_.relocate_level(event.asset, destination, std::move(name), duplicate));
+                static_cast<void>(project_.session().relocate_level(event.asset, destination, std::move(name), duplicate));
             }
         }
         list_native_levels();
@@ -1651,7 +1488,7 @@ private:
                     throw std::logic_error("Unexpected content file command.");
             }
         }();
-        auto const result = scene::edit_content_file(session_, {action, event.path, event.destination, event.value});
+        auto const result = scene::edit_content_file(project_.session(), {action, event.path, event.destination, event.value});
         switch (result.outcome) {
             case Open:
                 context_window().open_document(result.path);
@@ -1660,8 +1497,8 @@ private:
                 refresh_content_paths();
                 break;
             case RelocatedFolder:
-                workspace_.remap_content_paths(result.path, result.destination);
-                for (auto& tool : tool_windows_) {
+                main_window().workspace.remap_content_paths(result.path, result.destination);
+                for (auto& tool : windows_.secondary()) {
                     if (!tool->closing) {
                         tool->workspace.remap_content_paths(result.path, result.destination);
                     }
@@ -1678,7 +1515,7 @@ private:
 
     void navigate_project_reference(scene::ProjectReference const& reference) {
         if (reference.kind == scene::ProjectReferenceKind::Asset) {
-            if (!session_.database()->find(reference.owner)) {
+            if (!project_.session().database()->find(reference.owner)) {
                 throw std::invalid_argument("The referenced asset is no longer in the project.");
             }
             open_asset_document(reference.owner);
@@ -1695,7 +1532,7 @@ private:
     }
 
     void reimport_native_asset(AssetEvent const& event) {
-        auto const* record = session_.database()->find(event.asset);
+        auto const* record = project_.session().database()->find(event.asset);
         if (!record || record->source.empty()) {
             throw std::runtime_error("This asset has no external source.");
         }
@@ -1708,9 +1545,10 @@ private:
             if (event.value) {
                 source = std::filesystem::path(*event.value);
             } else if (gltf) {
-                source = window_.select_mesh_asset();
+                source = context_window().select_mesh_asset();
             } else {
-                source = kind == assets::AssetKind::Texture2D ? window_.select_material_texture() : window_.select_environment();
+                source = kind == assets::AssetKind::Texture2D ? context_window().select_material_texture()
+                                                              : context_window().select_environment();
             }
         }
         begin_native_import(source, kind, record->id, false, relink);
@@ -1744,23 +1582,17 @@ private:
                     return scene::AssetOperation::SetTextureCompression;
                 case SetTextureMipmaps:
                     return scene::AssetOperation::SetTextureMipmaps;
-                case AssignMaterial:
-                    return scene::AssetOperation::AssignMaterial;
-                case CreateSlotInstance:
-                    return scene::AssetOperation::CreateSlotInstance;
                 case SetMeshCollision:
                     return scene::AssetOperation::SetMeshCollision;
                 case SetMeshBuildSetting:
                     return scene::AssetOperation::SetMeshBuildSetting;
                 case UpdateComposition:
                     return scene::AssetOperation::UpdateComposition;
-                case SetCompositionProperty:
-                    return scene::AssetOperation::SetCompositionProperty;
                 default:
                     throw std::logic_error("Unexpected asset authoring operation.");
             }
         }();
-        auto database = *session_.database();
+        auto database = *project_.session().database();
         auto value = event.value ? std::optional(utf8(*event.value)) : std::nullopt;
         if (event.action == Move && !event.destination.empty() && native_project()) {
             value = utf8(native_project()->asset_store().asset_folder(event.destination).generic_wstring());
@@ -1785,11 +1617,7 @@ private:
         if (!result.changed) {
             return;
         }
-        if (event.action == AssignMaterial) {
-            change(std::move(*document), {level_view().selected_entity});
-        } else {
-            change_native_assets(std::move(database), result.selected, result.level_changed ? std::move(document) : std::nullopt);
-        }
+        change_native_assets(std::move(database), result.selected, result.level_changed ? std::move(document) : std::nullopt);
     }
 
     std::wstring project_name() const {
@@ -1806,18 +1634,19 @@ private:
                 tabs.push_back({.view = view.id,
                                 .document = view.document,
                                 .title = document_name(view.document),
-                                .dirty = session_.dirty(view.document),
+                                .dirty = project_.session().dirty(view.document),
                                 .asset_state = view.asset_state,
                                 .level_state = view.level_state,
                                 .project_settings_state = view.project_settings_state,
-                                .project_settings = view.project_settings_state ? session_.settings_snapshot() : nullptr});
+                                .project_settings = view.project_settings_state ? project_.session().settings_snapshot() : nullptr});
             }
         }
         auto const* view = views_.find(active);
-        bool const  dirty = view && session_.dirty(view->document);
+        bool const  dirty = view && project_.session().dirty(view->document);
         workspace.set_view(view ? document_name(view->document) : L"", project_name(), dirty,
-                           active_level_id() ? transform_tool_ : TransformTool::Select, session_.can_undo(), session_.can_redo(),
-                           level_runtime().viewport.frame(), preferences_, static_cast<bool>(native_project()));
+                           active_level_id() ? level_view().transform_tool : TransformTool::Select, project_.session().can_undo(),
+                           project_.session().can_redo(), level_runtime().viewport.frame(), preferences_,
+                           static_cast<bool>(native_project()));
         workspace.set_document_tabs(std::move(tabs), active, detached);
         try {
             if (auto const* composition = composition_document(view)) {
@@ -1831,9 +1660,9 @@ private:
     }
 
     void sync_view() {
-        sync_host(workspace_, {}, false);
-        for (auto& tool : tool_windows_) {
-            if (tool->role == ToolRole::Document && !tool->closing) {
+        sync_host(main_window().workspace, {}, false);
+        for (auto& tool : windows_.secondary()) {
+            if (tool->role == WindowRole::Document && !tool->closing) {
                 sync_host(tool->workspace, tool->host, true);
             }
         }
@@ -1855,8 +1684,8 @@ private:
     void sync_active_document() {
         sync_view();
         sync_level_host(main_document_host);
-        for (auto& tool : tool_windows_) {
-            if (tool->role == ToolRole::Document && !tool->closing) {
+        for (auto& tool : windows_.secondary()) {
+            if (tool->role == WindowRole::Document && !tool->closing) {
                 sync_level_host(tool->host);
             }
         }
@@ -1868,7 +1697,7 @@ private:
             auto const* view = views_.find(key);
             if (view && !document_exists(key)) {
                 close_document(view->id);
-            } else if (!view && reopen_dirty && document_exists(key) && session_.dirty(key)) {
+            } else if (!view && reopen_dirty && document_exists(key) && project_.session().dirty(key)) {
                 open_document(key, false);
             }
         }
@@ -1891,7 +1720,7 @@ private:
             if (std::ranges::contains(edited.render_inputs, DocumentKey{DocumentKind::Asset, asset})) {
                 return true;
             }
-            if (auto const* record = session_.database()->find(asset)) {
+            if (auto const* record = project_.session().database()->find(asset)) {
                 auto const dependencies = record->dependencies();
                 pending.insert(pending.end(), dependencies.begin(), dependencies.end());
             }
@@ -1905,7 +1734,7 @@ private:
         }
         for (auto const& view : views_.ordered()) {
             if (view.document.kind == DocumentKind::Level) {
-                auto const* level = session_.find_level(view.document.id);
+                auto const* level = project_.session().find_level(view.document.id);
                 if (level && level->document && affects_level(edited, *level)) {
                     level_runtimes_.at(view.id).viewport.invalidate_publication();
                 }
@@ -1919,8 +1748,8 @@ private:
         }
         auto& viewport = level_runtime().viewport;
         try {
-            viewport.refresh(level_document(), *session_.database(), level_view(), effective_frame(&session_.settings()), shader_assets_,
-                             render_resources_);
+            viewport.refresh(level_document(), *project_.session().database(), level_view(),
+                             effective_frame(&project_.session().settings()), shader_assets_, render_resources_);
         } catch (std::exception const& error) {
             viewport.publication_failed();
             core::log_format(core::LogLevel::Warning, "editor", "Viewport publish failed: {}", error.what());
@@ -1938,7 +1767,7 @@ private:
     void apply_editor_preferences() {
         sync_view();
         sync_inspector();
-        workspace_.set_status({});
+        main_window().workspace.set_status({});
         save_preferences();
     }
 
@@ -1950,7 +1779,7 @@ private:
             save_editor_preferences(preferences_path_, preferences_);
         } catch (std::exception const& error) {
             core::log_format(core::LogLevel::Warning, "editor", "Could not save editor preferences: {}", error.what());
-            workspace_.set_status(L"Applied for this session. " + wide(error.what()));
+            main_window().workspace.set_status(L"Applied for this session. " + wide(error.what()));
         }
     }
 
@@ -1976,37 +1805,14 @@ private:
         if (!active_level_id() || !viewport.available() || viewport.failed()) {
             return;
         }
-        viewport.set_visibility(level_document(), *session_.database(), level_view(), std::move(hidden));
+        viewport.set_visibility(level_document(), *project_.session().database(), level_view(), std::move(hidden));
         sync_outliner();
         sync_outline(selection_index());
     }
 
-    void toggle_object_visibility(int const index) {
-        if (index < 0 || static_cast<std::size_t>(index) >= level_document().objects.size()) {
-            return;
-        }
-        auto       hidden = level_view().hidden;
-        auto const id = level_document().objects[index].id;
-        if (!hidden.erase(id)) {
-            if (level_runtime().viewport.visibility().is_hidden(index)) {
-                context_workspace().set_status(L"Show the parent to reveal this entity.");
-                return;
-            }
-            hidden.insert(id);
-        }
-        change_viewport_visibility(std::move(hidden));
-    }
+    int selection_index(Selection selection) const { return graph_entity_index(level_document(), selection.id); }
 
     int selection_index() const { return selection_index({level_view().selected_entity}); }
-
-    int selection_index(Selection selection) const {
-        if (selection.id == 0ULL) {
-            return no_selection;
-        }
-        auto const& objects = level_document().objects;
-        auto const  selected = std::ranges::find(objects, selection.id, &EntityRecord::id);
-        return selected == objects.end() ? no_selection : static_cast<int>(selected - objects.begin());
-    }
 
     void sync_inspector() {
         int const index = selection_index();
@@ -2028,13 +1834,13 @@ private:
     }
 
     std::optional<TransformGizmo> viewport_gizmo(XMFLOAT2 viewport) const {
-        if (transform_tool_ == TransformTool::Select || !level_runtime().selection_world ||
+        if (level_view().transform_tool == TransformTool::Select || !level_runtime().selection_world ||
             level_runtime().viewport.frame().output == Output::ShadowMap) {
             return std::nullopt;
         }
         auto const* start = level_runtime().gesture.initial_world();
-        auto const& world = start && transform_tool_ != TransformTool::Move ? *start : *level_runtime().selection_world;
-        return make_transform_gizmo(level_view().camera, XMLoadFloat4x4(&world), viewport, transform_tool_, local_transform_);
+        auto const& world = start && level_view().transform_tool != TransformTool::Move ? *start : *level_runtime().selection_world;
+        return make_transform_gizmo(level_view().camera, XMLoadFloat4x4(&world), viewport, level_view().transform_tool, local_transform_);
     }
 
     void frame_selection() {
@@ -2067,7 +1873,7 @@ private:
         if (!active_level_id()) {
             throw std::invalid_argument("Activate a Level for this command.");
         }
-        auto const edited = session_.commit({.level = active_level_id(), .document = std::move(document)});
+        auto const edited = project_.session().commit({.level = active_level_id(), .document = std::move(document)});
         level_view().selected_entity = selection.id;
         context_workspace().set_status({});
         if (!edited.render_inputs.empty() || level_runtime().viewport.failed()) {
@@ -2078,7 +1884,7 @@ private:
 
     void restore(scene::HistoryDirection direction) {
         finish_open_gestures();
-        auto const edited = session_.restore(direction);
+        auto const edited = project_.session().restore(direction);
         if (edited.documents.empty()) {
             return;
         }
@@ -2092,11 +1898,11 @@ private:
 
     void dispatch_intent(ProjectSettingsCommand const& command, HostId host) {
         auto const* view = views_.find(command.view);
-        if (transition_prompt_ || !view || view->host != host || view->document != command.document ||
-            session_.settings_document() != command.document) {
+        if (actions_.transition() || !view || view->host != host || view->document != command.document ||
+            project_.session().settings_document() != command.document) {
             return;
         }
-        auto       settings = session_.settings();
+        auto       settings = project_.session().settings();
         auto const name = command.value ? utf8(*command.value) : std::string{};
         auto const existing = settings.profiles.find(command.layer);
         auto const profile = !command.layer.empty();
@@ -2142,7 +1948,7 @@ private:
                 selection.emplace();
                 break;
         }
-        auto const edited = session_.commit({.settings = std::move(settings)});
+        auto const edited = project_.session().commit({.settings = std::move(settings)});
         if (selection) {
             view->project_settings_state->layer = *selection;
             view->project_settings_state->profile_name = wide(*selection);
@@ -2177,82 +1983,19 @@ private:
             (current != nullptr ? *current : scene::Environment{}) == environment) {
             return;
         }
-        scene::set_level_environment(document, *session_.database(), environment);
+        scene::set_level_environment(document, *project_.session().database(), environment);
         change(std::move(document), {level_view().selected_entity});
-    }
-
-    void add(scene::EntityTemplate kind) {
-        if (!active_level_id()) {
-            throw std::invalid_argument("Activate a Level to add an entity.");
-        }
-        auto     document = level_document();
-        auto     database = *session_.database();
-        XMFLOAT3 position{};
-        XMStoreFloat3(&position, XMLoadFloat3(&level_view().camera.position) + level_view().camera.forward() * 5.0F);
-        if (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box || kind == scene::EntityTemplate::Column) {
-            position.y = std::max(kind == scene::EntityTemplate::Box ? 0.5F : 0.0F, position.y);
-        }
-        Selection const selection{scene::create_entity(document, database, kind, position)};
-        if (database.records().size() == session_.database()->records().size()) {
-            change(std::move(document), selection);
-        } else {
-            change_native_assets(std::move(database), {}, std::move(document), selection);
-        }
     }
 
     void new_level() {
-        auto const* previous = session_.find_level(active_level_id());
-        if (!previous && !native_project()) {
-            auto const found = std::ranges::find_if(session_.levels(), [](auto const& entry) { return entry.second.document != nullptr; });
-            if (found != session_.levels().end()) {
-                previous = &found->second;
-            }
-        }
-        auto document = previous && previous->document ? scene::create_default_level(scene::evaluate_scene_camera(*previous->document))
-                                                       : scene::create_default_level();
-        std::filesystem::path destination;
-        auto                  name = std::wstring(L"Untitled");
-        if (native_project()) {
-            auto const directory = native_project()->levels_directory();
-            destination = directory / (name + L".tlevel");
-            for (unsigned suffix = 2U;
-                 std::filesystem::exists(destination) || std::ranges::contains(native_levels_, destination, &scene::NativeLevelEntry::path);
-                 ++suffix) {
-                name = std::format(L"Untitled {}", suffix);
-                destination = directory / (name + L".tlevel");
-            }
+        bool const standalone = native_project() == nullptr;
+        auto const id = project_.create_level(active_level_id());
+        if (standalone) {
+            reset_project_views();
         } else {
-            // Replacing the standalone document follows the project leave decision.
-            reset_project({});
+            list_native_levels();
         }
-        auto const id = session_.add_level(std::move(document), utf8(name), std::move(destination));
-        list_native_levels();
         open_document({DocumentKind::Level, id});
-    }
-
-    void remove_selection() {
-        int const index = selection_index();
-        if (index < 0) {
-            return;
-        }
-        auto document = level_document();
-        scene::remove_entity(document, document.objects[index].id);
-        change(std::move(document), {});
-    }
-
-    void parent_selection(int const parent_index) {
-        int const   index = selection_index();
-        auto const& source = level_document().objects;
-        if (index < 0 || parent_index < -1 || (parent_index >= 0 && static_cast<std::size_t>(parent_index) >= source.size())) {
-            return;
-        }
-        auto const parent = parent_index < 0 ? 0ULL : source[parent_index].id;
-        if (source[index].parent == parent) {
-            return;
-        }
-        auto document = level_document();
-        scene::reparent(document, source[index].id, parent);
-        change(std::move(document), {level_view().selected_entity});
     }
 
     void capture() {
@@ -2282,10 +2025,8 @@ private:
         }
 
         auto const absolute = std::filesystem::weakly_canonical(std::filesystem::absolute(path));
-        bool const project_file = scene::is_native_project(absolute);
-        auto const owner = project_file ? std::optional(absolute) : scene::find_native_project(absolute);
         auto       complete = [this, path = std::move(path)] { open(path); };
-        if (!native_project() || !owner || *owner != native_project()->path()) {
+        if (!project_.owns(absolute)) {
             finish_before_project_change(std::move(complete));
         } else {
             complete();
@@ -2293,7 +2034,7 @@ private:
     }
 
     void set_transform_tool(TransformTool tool) {
-        transform_tool_ = tool;
+        level_view().transform_tool = tool;
         context_workspace().set_status({});
         sync_view();
         level_runtime().viewport.invalidate_overlay();
@@ -2301,7 +2042,7 @@ private:
     }
 
     void toggle_transform_option(Action action) {
-        if (transform_tool_ == TransformTool::Select) {
+        if (level_view().transform_tool == TransformTool::Select) {
             return;
         }
         if (action == Action::ToggleTransformSpace) {
@@ -2315,10 +2056,10 @@ private:
         context_window().focus_scene();
     }
 
-    ToolWindow* preferences_window() const { return find_tool(preferences_host_); }
+    EditorWindow* preferences_window() const { return windows_.secondary(preferences_host_); }
 
-    std::unique_ptr<ToolWindow> create_preferences_window() {
-        auto tool = create_tool(ToolRole::Preferences);
+    std::unique_ptr<EditorWindow> create_preferences_window() {
+        auto tool = create_window(WindowRole::Preferences);
         tool->window.title(L"Editor Preferences");
         return tool;
     }
@@ -2344,34 +2085,34 @@ private:
         preferences_host_ = tool->host;
         tool->workspace.bind_preferences(preferences_view_, true);
         tool->window.show(activate_tool_windows_);
-        tool_windows_.push_back(std::move(tool));
+        windows_.adopt(std::move(tool));
     }
 
     void toggle_preferences_host() {
         if (auto* tool = preferences_window()) {
             tool->workspace.commit_pending_input();
             tool->workspace.close_preferences();
-            workspace_.bind_preferences(preferences_view_, false);
+            main_window().workspace.bind_preferences(preferences_view_, false);
             preferences_host_ = main_document_host;
-            retire_tool(*tool);
-            window_.show(activate_tool_windows_);
+            windows_.retire(*tool);
+            main_window().window.show(activate_tool_windows_);
         } else if (preferences_view_) {
             auto tool = create_preferences_window();
-            workspace_.commit_pending_input();
-            workspace_.close_preferences();
+            main_window().workspace.commit_pending_input();
+            main_window().workspace.close_preferences();
             tool->workspace.bind_preferences(preferences_view_, true);
             preferences_host_ = tool->host;
             tool->window.show(activate_tool_windows_);
-            tool_windows_.push_back(std::move(tool));
+            windows_.adopt(std::move(tool));
         }
     }
 
     void close_preferences() {
         if (auto* tool = preferences_window()) {
             tool->workspace.close_preferences();
-            retire_tool(*tool);
+            windows_.retire(*tool);
         } else {
-            workspace_.close_preferences();
+            main_window().workspace.close_preferences();
         }
         preferences_host_ = main_document_host;
         preferences_view_.reset();
@@ -2386,19 +2127,16 @@ private:
         if (viewport.frame().output != output && core::log_enabled(core::LogLevel::Debug)) {
             core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}", utf8(outputs[static_cast<std::size_t>(index)].name));
         }
-        viewport.set_output(level_document(), *session_.database(), level_view(), output);
+        viewport.set_output(level_document(), *project_.session().database(), level_view(), output);
         context_workspace().set_status({});
         sync_view();
     }
 
     void dispatch(Event const& event) {
-        if (transition_prompt_) {
+        if (actions_.transition()) {
             return;
         }
         finish_move(false);
-        if (dispatch_composition(event)) {
-            return;
-        }
         switch (event.action) {
             case Action::Open:
                 context_workspace().show_open_menu();
@@ -2423,10 +2161,12 @@ private:
                 frame_selection();
                 break;
             case Action::ToggleObjectVisibility:
-                toggle_object_visibility(event.entity ? selection_index({event.entity}) : event.index);
-                break;
             case Action::ShowAllObjects:
-                change_viewport_visibility({});
+            case Action::ChooseParent:
+            case Action::SetParent:
+            case Action::DeleteObject:
+            case Action::SelectObject:
+                dispatch_graph_view(event);
                 break;
             case Action::OpenFile:
                 choose_document_file();
@@ -2492,26 +2232,6 @@ private:
             case Action::ToggleTransformSnap:
                 toggle_transform_option(event.action);
                 break;
-            case Action::ChooseParent:
-                context_workspace().show_parent_menu(level_document(), selection_index());
-                break;
-            case Action::SetParent:
-                if (event.entity) {
-                    auto document = level_document();
-                    scene::reparent(document, event.entity, event.target_entity);
-                    change(std::move(document), {event.entity});
-                } else {
-                    parent_selection(event.index);
-                }
-                break;
-            case Action::DeleteObject:
-                remove_selection();
-                break;
-            case Action::SelectObject:
-                if (selection_index({event.entity}) >= 0) {
-                    select({event.entity});
-                }
-                break;
             case Action::Capture:
                 capture();
                 break;
@@ -2522,7 +2242,7 @@ private:
                 open_preferences();
                 break;
             case Action::ProjectSettings:
-                if (auto const settings = session_.settings_document()) {
+                if (auto const settings = project_.session().settings_document()) {
                     if (preferences_view_ && preferences_host_ == main_document_host) {
                         toggle_preferences_host();
                     }
@@ -2558,12 +2278,15 @@ private:
     void handle_keys() {
         for (unsigned index = 0U; index < std::min(viewport_outputs.size(), std::size_t{9ULL}); ++index) {
             if (context_window().take_key('1' + index)) {
-                dispatch({.action = Action::SetOutput, .index = static_cast<int>(viewport_outputs[index])});
+                dispatch_intent(Event{.action = Action::SetOutput,
+                                      .index = static_cast<int>(viewport_outputs[index]),
+                                      .view = views_.active(context_host_)},
+                                context_host_);
             }
         }
         for (auto const& command : viewport_shortcuts()) {
             if (context_window().take_key(command.key)) {
-                dispatch({.action = command.action, .index = command.action == Action::ToggleObjectVisibility ? selection_index() : 0});
+                dispatch_intent(Event{.action = command.action, .view = views_.active(context_host_)}, context_host_);
             }
         }
         if (context_window().take_key(VK_ESCAPE)) {
@@ -2608,14 +2331,14 @@ private:
             if (auto const gizmo = viewport_gizmo(viewport)) {
                 auto& runtime = level_runtime();
                 runtime.gesture = LevelTransformGesture::begin(level_document(), level_view().selected_entity, *runtime.selection_world,
-                                                               *gizmo, level_view().camera, pixel, viewport, transform_tool_);
+                                                               *gizmo, level_view().camera, pixel, viewport, level_view().transform_tool);
                 if (runtime.gesture) {
                     runtime.viewport.invalidate_overlay();
                     return;
                 }
             }
             select({pick_object(level_runtime().viewport.world(), level_view().camera, pixel.x, pixel.y, viewport.x, viewport.y)});
-            if (transform_tool_ == TransformTool::Move) {
+            if (level_view().transform_tool == TransformTool::Move) {
                 if (auto const gizmo = viewport_gizmo(viewport)) {
                     auto& runtime = level_runtime();
                     runtime.gesture =
@@ -2645,12 +2368,17 @@ private:
             if (index < 0) {
                 return;
             }
-            runtime.viewport.stage(next->document, *session_.database(), level_view(),
-                                   renderer::frame_needs_ray_scene(runtime.viewport.frame()));
             auto const [axis, tool, delta, world, factor] = std::tuple{next->axis, next->tool, next->delta, next->world, next->factor};
             runtime.gesture.accept(std::move(*next));
-            sync_outline(index);
             context_workspace().update_drag(level_document().objects[index], level_dirty());
+            try {
+                runtime.viewport.stage(level_document(), *project_.session().database(), level_view(),
+                                       renderer::frame_needs_ray_scene(runtime.viewport.frame()));
+            } catch (std::exception const& error) {
+                context_workspace().set_status(L"Transform preview update failed. " + wide(error.what()));
+                return;
+            }
+            sync_outline(index);
             auto const* const mode = local_transform_ ? L"Local" : L"World";
             auto const        handle = axis ? std::wstring(1ULL, L"XYZ"[*axis]) : tool == TransformTool::Move ? L"XZ" : L"XYZ";
             if (tool == TransformTool::Move) {
@@ -2686,7 +2414,7 @@ private:
         context_workspace().set_status({});
         if (document) {
             try {
-                static_cast<void>(session_.commit({.level = active_level_id(), .document = std::move(*document)}));
+                static_cast<void>(project_.session().commit({.level = active_level_id(), .document = std::move(*document)}));
             } catch (std::exception const& error) {
                 context_workspace().set_status(wide(error.what()));
             }
@@ -2699,19 +2427,15 @@ private:
     }
 
     std::filesystem::path                                             shader_assets_;
-    platform::Window                                                  window_;
-    Workspace                                                         workspace_;
-    ui::UiAutomation                                                  automation_;
     graphics::Device                                                  graphics_;
-    std::unique_ptr<graphics::SwapChain>                              main_surface_;
+    EditorWindows                                                     windows_;
     platform::SystemUtilization                                       utilization_;
     std::shared_ptr<RenderResources>                                  render_resources_;
     ui::D3D12Compositor                                               compositor_;
     AssetThumbnails                                                   thumbnails_;
-    std::vector<std::unique_ptr<ToolWindow>>                          tool_windows_;
     bool                                                              activate_tool_windows_ = true;
-    std::deque<std::pair<HostId, QueuedAction>>                       actions_;
-    scene::ProjectAuthoringSession                                    session_;
+    EditorActionQueue                                                 actions_;
+    EditorProject                                                     project_;
     std::unordered_map<ViewId, std::unique_ptr<AssetDocumentPreview>> document_previews_;
     std::shared_ptr<Workspace::PreferencesView>                       preferences_view_;
     HostId                                                            preferences_host_ = main_document_host;
@@ -2720,19 +2444,13 @@ private:
     LevelRuntime                                                      empty_level_runtime_;
     DocumentViews                                                     views_;
     LevelDocumentViewState                                            empty_level_view_;
-    HostId                                                            next_host_ = 1;
-    std::vector<scene::NativeLevelEntry>                              native_levels_;
     AssetImport                                                       asset_import_;
-    std::deque<std::filesystem::path>                                 content_imports_;
-    std::uint64_t                                                     project_session_ = 0;
+    std::deque<FileImport>                                            content_imports_;
+    HostId                                                            import_host_ = main_document_host;
     EditorPreferences                                                 preferences_;
     std::filesystem::path                                             preferences_path_;
-    TransformTool                                                     transform_tool_ = TransformTool::Select;
     bool                                                              local_transform_ = false;
     bool                                                              snap_transform_ = false;
-    bool                                                              present_dirty_ = true;
-    bool                                                              scene_waits_for_ui_ = false;
-    bool                                                              transition_prompt_ = false;
     bool                                                              closed_ = false;
     bool                                                              no_ao_override_ = false;
 };

@@ -1,7 +1,5 @@
 #pragma once
 
-#include "engine/assets/surface_material.h"
-#include "engine/assets/texture_product.h"
 #include "engine/core/image_pixels.h"
 
 #include <d3d12.h>
@@ -13,19 +11,11 @@
 namespace tajs::graphics {
 class Device;
 
-enum class TextureColorSpace { Linear, Srgb };
-
 struct SampledTextureUpload {
-    core::RgbaImage const&     image;
-    TextureColorSpace          color_space = TextureColorSpace::Linear;
-    wchar_t const*             name = nullptr;
-    assets::TextureCompression compression = assets::TextureCompression::None;
-    bool                       generate_mips = true;
-};
-
-struct SampledTextureProductUpload {
-    assets::TextureProduct const& product;
-    wchar_t const*                name = nullptr;
+    DXGI_FORMAT                       format;
+    std::span<core::TextureMip const> mips;
+    std::span<std::uint8_t const>     bytes;
+    wchar_t const*                    name = nullptr;
 };
 
 struct SampledTexture {
@@ -39,11 +29,6 @@ struct SampledTexture {
     void write_srv(ID3D12Device& device, D3D12_CPU_DESCRIPTOR_HANDLE destination) const;
 };
 
-// Returns the typed SRV format, or rejects a request whose dimensions or color
-// space are incompatible with the authored compression.
-DXGI_FORMAT sampled_texture_format(SampledTextureUpload const& request);
-
 // Enqueues copies of resident textures in request order on the direct queue.
-std::vector<SampledTexture> upload_sampled_texture_products(Device& device, std::span<SampledTextureProductUpload const> requests);
 std::vector<SampledTexture> upload_sampled_textures(Device& device, std::span<SampledTextureUpload const> requests);
 } // namespace tajs::graphics

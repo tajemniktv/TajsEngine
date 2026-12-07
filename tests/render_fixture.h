@@ -4,6 +4,7 @@
 #include "engine/renderer/frame/renderer.h"
 #include "engine/project/native_project.h"
 #include "lab_fixture.h"
+#include "tools/capture/source_model.h"
 
 #include <algorithm>
 #include <filesystem>
@@ -56,8 +57,8 @@ inline auto publish(renderer::Renderer& renderer, scene::RenderWorldSnapshot wor
     return renderer.set_world(std::move(world), rays);
 }
 
-inline auto open_world(const std::filesystem::path& path) {
-    auto level = scene::open_level(path);
+inline auto open_source_world(const std::filesystem::path& path) {
+    auto level = capture::open_source_model(path);
     return scene::extract_render_world(level.document, level.assets);
 }
 

@@ -388,6 +388,32 @@ void saved_levels_protect_material_compatibility(fs::path const& root) {
     expect(!session.dirty() && reopened.open_level(reopened.project()->startup_level()) == id &&
                reopened.database()->resolve_authored_material(fixture.second_material).textures.front().texcoord == 1,
            "Save All atomically publishes the compatible combination of Level and Material.");
+
+    auto&      project = *reopened.project();
+    auto const before = project.read_level(project.startup_level());
+    auto       invalid_level = before.level;
+    ++invalid_level.revision;
+    set_material_slot(invalid_level.document, mesh_entity, slot, fixture.second_material);
+    auto const write = project.level_write(before.path, invalid_level, &before);
+    rejects([&] { project.write({}, std::span(&write, 1)); },
+            "NativeProject must reject a staged Level with an incompatible material binding.");
+    expect(project.read_level(before.path).contents == before.contents,
+           "Rejecting a staged Level preserves the original document and its revision.");
+
+    auto reusable = std::make_shared<assets::AssetDatabase>(*reopened.database());
+    set_material_slot(invalid_level.document, mesh_entity, slot, fixture.first_material);
+    auto const composition = reusable->create("Unused Composition", capture_composition(invalid_level.document, mesh_entity));
+    reopened.commit({.database = reusable});
+    reopened.save(asset(composition));
+    reusable = std::make_shared<assets::AssetDatabase>(*reopened.database());
+    reusable->set_material_texture(fixture.first_material, "base_color_texture", assets::AssetTextureBinding{texture, 1});
+    rejects([&] { reopened.commit({.database = reusable}); }, "An unused Composition protects the UV channel of its assigned Material.");
+    auto const original = project.asset_store().find(fixture.first_material)->metadata.revision;
+    auto const asset_write = assets::NativeAssetWrite{*reusable->find(fixture.first_material), original, {}};
+    rejects([&] { project.write(std::span(&asset_write, 1)); },
+            "NativeProject must validate saved Composition dependencies before publishing a Material.");
+    expect(project.asset_store().find(fixture.first_material)->metadata.revision == original && !reopened.dirty(),
+           "Rejecting a Composition dependency change preserves the saved asset, its revision, and the session.");
 }
 } // namespace
 

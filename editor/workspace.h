@@ -1,7 +1,7 @@
 #pragma once
 
-#include "editor/document_views.h"
-#include "editor/editor_commands.h"
+#include "editor/content_browser.h"
+#include "editor/view_commands.h"
 #include "editor/render_preferences.h"
 #include "engine/assets/asset_database.h"
 #include "engine/project/project_authoring.h"
@@ -62,103 +62,6 @@ enum class Field : unsigned {
     Count
 };
 
-struct Event {
-    Action          action;
-    int             index = 0;
-    std::wstring    value{};
-    scene::EntityId entity = 0;
-    scene::EntityId target_entity = 0;
-    ViewId          view = 0;
-};
-
-enum class AssetAction {
-    Import,
-    Create,
-    Duplicate,
-    Rename,
-    Move,
-    Delete,
-    Reimport,
-    Place,
-    AssignMaterial,
-    SetMaterialParent,
-    SetMaterialParameter,
-    SetMaterialTexture,
-    SetMeshSlotMaterial,
-    SetTextureColorSpace,
-    SetTextureCompression,
-    SetTextureMipmaps,
-    SetEnvironment,
-    AddComponent,
-    CreateEntity,
-    RemoveComponent,
-    MakeActive,
-    ViewFromCamera,
-    AlignCameraToView,
-    AssignMesh,
-    UpdateComposition,
-    SetCompositionProperty,
-    SetEntityProperty,
-    CreateSlotInstance,
-    SetMeshCollision,
-    FindReferences,
-    NavigateReference,
-    Relink,
-    SetMeshBuildSetting,
-    BrowseRefresh,
-    BrowseOpen,
-    BrowseCreateFolder,
-    BrowseRename,
-    BrowseDuplicate,
-    BrowseDelete,
-    BrowseMove,
-    RelocateLevel,
-    DuplicateLevel,
-    DeleteLevel
-};
-
-struct AssetEvent {
-    AssetAction                                action;
-    assets::AssetId                            asset{}, reference{};
-    assets::AssetKind                          kind = assets::AssetKind::StaticMesh;
-    std::string                                property{};
-    std::optional<std::wstring>                value{};
-    unsigned                                   slot = 0;
-    scene::EntityId                            entity = 0;
-    std::optional<assets::AssetTextureBinding> texture_binding{};
-    bool                                       managed_source = false;
-    std::filesystem::path                      path{}, destination{};
-    std::optional<ui::Point>                   viewport_drop{};
-    std::optional<scene::ProjectReference>     project_reference{};
-    ViewId                                     view = 0;
-};
-
-enum class DocumentAction { Open, Activate, Close, Save, Detach, Dock };
-
-struct DocumentCommand {
-    DocumentAction     action;
-    ViewId             view = 0;
-    scene::DocumentKey document{};
-};
-
-enum class ProjectSettingsOperation { SetValue, ActivateLayer, AddProfile, RenameProfile, RemoveProfile };
-
-struct ProjectSettingsCommand {
-    ProjectSettingsOperation    operation;
-    ViewId                      view = 0;
-    scene::DocumentKey          document{};
-    std::string                 layer{}, property{};
-    std::optional<std::wstring> value{};
-};
-
-using WorkspaceCommand = std::variant<Event, AssetEvent, DocumentCommand, ProjectSettingsCommand>;
-using WorkspaceCommandSink = std::function<void(WorkspaceCommand)>;
-
-struct ContentAssetPath {
-    assets::AssetId       id;
-    std::filesystem::path path;
-};
-
 class Workspace {
 public:
     struct Profile {
@@ -205,10 +108,12 @@ public:
     void set_project_levels(std::span<scene::NativeLevelEntry const> levels);
     void set_project_content(std::vector<std::filesystem::path> mounts, std::vector<ContentAssetPath> paths, assets::AssetId startup);
     void remap_content_paths(std::filesystem::path const& source, std::filesystem::path const& destination);
+    [[nodiscard]] std::filesystem::path import_destination() const;
     [[nodiscard]] assets::AssetId reference_target() const;
     void set_project_references(assets::AssetId target, std::optional<std::vector<scene::ProjectReference>> references, bool show);
     void show_reference_entity();
-    void set_native_assets(assets::AssetDatabase const& database, assets::AssetId selected = {}, bool reset_selection = false);
+    void set_native_assets(std::shared_ptr<assets::AssetDatabase const> database, assets::AssetId selected = {},
+                           bool reset_selection = false);
     [[nodiscard]] ui::TextureId native_asset_thumbnail(assets::AssetId id) const;
     [[nodiscard]] assets::AssetId native_asset_for_thumbnail(ui::TextureId token) const;
     void set_asset_preview_lookup(std::function<AssetPreviewStatus(assets::AssetId)> lookup);
@@ -228,6 +133,7 @@ public:
     static constexpr ui::TextureId asset_document_texture = 2;
     void set_live_asset_preview(LiveAssetPreview preview);
     void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
+    void set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick);
     ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);
     ui::Rect viewport_rect();

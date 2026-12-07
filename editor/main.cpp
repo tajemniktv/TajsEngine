@@ -51,6 +51,7 @@ struct Options {
     bool                                   list_render_settings = false;
     bool                                   list_setting_schema = false;
     std::filesystem::path                  import_asset;
+    std::filesystem::path                  import_destination;
     std::optional<assets::AssetId>         import_target;
     bool                                   relink_source = false;
     bool                                   managed_source = false;
@@ -133,7 +134,7 @@ Options parse_options(int argc, wchar_t** argv) {
             flag = L"--save-level";
         }
         if (flag == L"--open" || flag == L"--capture-dir" || flag == L"--capture-report" || flag == L"--save-level" ||
-            flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--project") {
+            flag == L"--ui-script" || flag == L"--import-asset" || flag == L"--import-destination" || flag == L"--project") {
             if (++index == argc || std::wstring_view(argv[index]).starts_with(L"--") || !argv[index][0]) {
                 throw std::runtime_error("Expected a path after a file or directory option.");
             }
@@ -147,6 +148,11 @@ Options parse_options(int argc, wchar_t** argv) {
                 options.ui_script = argv[index];
             } else if (flag == L"--import-asset") {
                 options.import_asset = argv[index];
+            } else if (flag == L"--import-destination") {
+                if (!options.import_destination.empty()) {
+                    throw std::invalid_argument("Specify one import destination.");
+                }
+                options.import_destination = argv[index];
             } else if (flag == L"--project") {
                 options.native_project = argv[index];
             } else {
@@ -450,7 +456,12 @@ void author_native_assets(Options const& options) {
     auto                       database = *session.database();
     assets::NativeImportResult imported;
     if (importing) {
-        auto const* target = options.import_target ? database.find(*options.import_target) : nullptr;
+        auto const*                          target = options.import_target ? database.find(*options.import_target) : nullptr;
+        auto const&                          project = *session.project();
+        std::optional<std::filesystem::path> destination_folder;
+        if (!options.import_destination.empty()) {
+            destination_folder = project.asset_store().asset_folder(project.path().parent_path() / options.import_destination);
+        }
         auto const* source = &options.import_asset;
         if (target != nullptr) {
             if (target->source.empty()) {
@@ -462,22 +473,19 @@ void author_native_assets(Options const& options) {
         } else if (options.import_target.has_value()) {
             throw std::invalid_argument("Select an asset with an import source.");
         }
-        auto const path = std::filesystem::weakly_canonical(std::filesystem::absolute(*source));
-        bool const managed = options.managed_source || std::ranges::any_of(database.records(), [&](auto const& record) {
-                                 return record.import_provenance && record.import_provenance->mode == assets::ImportSourceMode::Managed &&
-                                        ((target && record.id == target->id) || _wcsicmp(record.source.c_str(), path.c_str()) == 0 ||
-                                         _wcsicmp(record.import_provenance->original_source.c_str(), path.c_str()) == 0);
-                             });
+        assets::NativeImportOptions const import_options{
+            .project_root = project.path().parent_path(),
+            .existing = options.import_target.value_or(assets::AssetId{}),
+            .mode = options.managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
+            .refresh = true,
+            .relink = options.relink_source,
+            .allow_index_matches = options.allow_index_matches,
+            .destination_folder = std::move(destination_folder),
+        };
+        auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
         imported = assets::apply_native_import(
             database, assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed),
-            {
-                .project_root = session.project()->path().parent_path(),
-                .existing = options.import_target.value_or(assets::AssetId{}),
-                .mode = options.managed_source ? std::optional(assets::ImportSourceMode::Managed) : std::nullopt,
-                .refresh = true,
-                .relink = options.relink_source,
-                .allow_index_matches = options.allow_index_matches,
-            });
+            import_options);
         if (imported.replace_hierarchy) {
             if (options.replace_imported_hierarchy) {
                 assets::replace_imported_hierarchy(database, std::move(*imported.replace_hierarchy));
@@ -560,7 +568,8 @@ int wmain(int const argc, wchar_t** argv) {
             std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
             std::cout
                 << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
-            std::cout << "TajsEngine --project FILE.tproject --import-asset FILE [--managed-source]\n";
+            std::cout
+                << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source]\n";
             std::cout
                 << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches]\n";
             std::cout
@@ -607,6 +616,10 @@ int wmain(int const argc, wchar_t** argv) {
         if ((!importing && (options.managed_source || options.allow_index_matches || options.replace_imported_hierarchy)) ||
             (options.import_target && !options.relink_source && !options.import_asset.empty())) {
             throw std::runtime_error("Source options require one import, reimport, or relink operation.");
+        }
+        if (!options.import_destination.empty() &&
+            (options.import_asset.empty() || options.import_target || options.import_destination.has_root_path())) {
+            throw std::invalid_argument("--import-destination requires --import-asset and a project-relative content folder.");
         }
         if (!options.initialize_project && (!options.content_roots.empty() || !options.levels_root.empty())) {
             throw std::invalid_argument("Project layout options require --init-project.");
