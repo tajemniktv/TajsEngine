@@ -151,7 +151,77 @@ EditorWindow& EditorWindows::adopt(std::unique_ptr<EditorWindow> window) {
     return *secondary_.back();
 }
 
+void EditorWindows::clear_asset_drag() {
+    if (auto const host = std::exchange(asset_drag_host_, std::nullopt)) {
+        auto* const previous = *host == main_document_host ? &main_ : secondary(*host);
+        if (previous) {
+            previous->workspace.asset_drop({}, {}, AssetDragPhase::Cancel);
+        }
+    }
+}
+
+bool EditorWindows::route_asset_drag(EditorWindow& source, assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
+    bool const native_drag = GetCapture() == source.window.handle();
+    if (phase == AssetDragPhase::Cancel) {
+        clear_asset_drag();
+        if (native_drag) {
+            SetCursor(LoadCursorW(nullptr, IDC_ARROW));
+        }
+        return false;
+    }
+
+    // Native capture sends client coordinates to the source even when the
+    // pointer is over a different window. Semantic drags stay in their host.
+    EditorWindow* destination = &source;
+    if (native_drag) {
+        auto const dpi = source.window.dpi_scale();
+        POINT      screen{std::lround(point.x * dpi), std::lround(point.y * dpi)};
+        if (!ClientToScreen(source.window.handle(), &screen)) {
+            return true;
+        }
+        auto const window = GetAncestor(WindowFromPoint(screen), GA_ROOT);
+        destination = window == main_.window.handle() ? &main_ : nullptr;
+        if (!destination) {
+            auto const found =
+                std::ranges::find_if(secondary_, [window](auto const& host) { return !host->closing && host->window.handle() == window; });
+            if (found != secondary_.end()) {
+                destination = found->get();
+            }
+        }
+        if (destination && ScreenToClient(destination->window.handle(), &screen)) {
+            point = destination->dip_point(screen);
+        } else {
+            destination = nullptr;
+        }
+    }
+
+    if (!destination || asset_drag_host_ != destination->host) {
+        clear_asset_drag();
+    }
+    auto result = AssetDropResult::None;
+    if (destination) {
+        if (destination != &source) {
+            static_cast<void>(destination->workspace.semantic_tree());
+        }
+        result = destination->workspace.asset_drop(asset, point, phase);
+        if (phase == AssetDragPhase::Hover && result != AssetDropResult::None) {
+            asset_drag_host_ = destination->host;
+        } else {
+            asset_drag_host_.reset();
+        }
+    }
+    if (native_drag && phase == AssetDragPhase::Hover) {
+        SetCursor(LoadCursorW(nullptr, result == AssetDropResult::Accepted                             ? IDC_HAND
+                                       : result == AssetDropResult::Rejected || destination != &source ? IDC_NO
+                                                                                                       : IDC_ARROW));
+    }
+    return destination != &source || result != AssetDropResult::None;
+}
+
 void EditorWindows::retire(EditorWindow& window) {
+    if (asset_drag_host_ == window.host) {
+        clear_asset_drag();
+    }
     window.closing = true;
     window.workspace.set_command_sink({});
     window.window.hide();

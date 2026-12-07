@@ -241,6 +241,7 @@ public:
     void replace(Widget root);
     [[nodiscard]] Widget* find(std::string_view id);
     [[nodiscard]] Widget const* find(std::string_view id) const;
+    [[nodiscard]] Widget const* hit_test(Point point);
 
     void arrange(Rect viewport);
     void draw(DrawList& list) const;

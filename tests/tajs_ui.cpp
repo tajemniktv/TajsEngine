@@ -442,6 +442,28 @@ void popup_search_and_tab_overflow() {
            "overflow reserves its control width and keeps the selected tab visible");
 }
 
+void hit_test_uses_visible_drop_surface() {
+    Tree tree;
+    auto root = node("root", {0, 0, 180, 120});
+    auto panel = node("panel", {10, 10, 100, 45});
+    panel.clip_children = true;
+    auto slot = node("slot", {10, 25, 75, 30});
+    bind_button(slot, [] {});
+    panel.add(std::move(slot));
+    root.add(std::move(panel));
+    auto overlay = node("overlay", {40, 35, 20, 20});
+    overlay.block_input = true;
+    root.add(std::move(overlay));
+    tree.replace(std::move(root));
+    tree.arrange({0, 0, 180, 120});
+
+    auto const* visible = tree.hit_test({25, 42});
+    expect(visible && visible->id == "slot", "the visible portion of a drop slot accepts hit testing");
+    auto const* covered = tree.hit_test({48, 42});
+    expect(covered && covered->id == "overlay", "a drop must not hit a slot underneath a pointer-blocking overlay");
+    expect(!tree.hit_test({25, 59}), "a slot clipped by its parent must not accept drops outside the visible region");
+}
+
 void dock_tab_drag() {
     Tree                tree;
     DockTabDrag         drag;
@@ -494,6 +516,7 @@ int main() {
         overlay_and_column();
         control_edit_and_measured_scroll();
         popup_search_and_tab_overflow();
+        hit_test_uses_visible_drop_surface();
         dock_tab_drag();
         return 0;
     } catch (const std::exception& error) {

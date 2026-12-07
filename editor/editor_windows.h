@@ -55,6 +55,7 @@ public:
     bool                                 closing = false;
 
 private:
+    friend class EditorWindows;
     [[nodiscard]] ui::Point dip_point(POINT point) const;
     unsigned frame_limit_ = 0;
 };
@@ -70,13 +71,17 @@ public:
     [[nodiscard]] std::span<std::unique_ptr<EditorWindow> const> secondary() const { return secondary_; }
     [[nodiscard]] std::unique_ptr<EditorWindow> create(WindowRole role);
     EditorWindow& adopt(std::unique_ptr<EditorWindow> window);
+    bool route_asset_drag(EditorWindow& source, assets::AssetId asset, ui::Point point, AssetDragPhase phase);
     void retire(EditorWindow& window);
     void collect();
 
 private:
+    void clear_asset_drag();
+
     graphics::Device&                          device_;
     EditorWindow                               main_;
     std::vector<std::unique_ptr<EditorWindow>> secondary_;
     HostId                                     next_host_ = 1;
+    std::optional<HostId>                      asset_drag_host_;
 };
 } // namespace tajs::editor

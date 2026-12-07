@@ -565,6 +565,9 @@ private:
 
     void bind_host(EditorWindow& host) {
         bind_commands(host.workspace, host.host);
+        host.workspace.set_asset_drag_router([this, &host](assets::AssetId asset, ui::Point point, AssetDragPhase phase) {
+            return windows_.route_asset_drag(host, asset, point, phase);
+        });
         host.workspace.set_asset_preview_lookup([this](assets::AssetId id) { return thumbnails_.status(id); });
         if (host.role != WindowRole::Preferences) {
             host.set_file_import_handler([this, &host](std::vector<std::filesystem::path> paths) {

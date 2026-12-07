@@ -868,6 +868,14 @@ DrawList const& Workspace::draw_list() {
         auto const begin = std::chrono::steady_clock::now();
         s.draws.clear();
         s.tree.draw(s.draws);
+        if (auto const& feedback = s.asset_drop_feedback; feedback) {
+            if (auto const* target = s.tree.find(feedback->widget)) {
+                auto const color = feedback->accepted ? State::live : ui::rgb(0xe78284U);
+                auto       fill = color;
+                fill.a = .25F;
+                s.draws.rectangle(target->bounds, fill, 6.0F, color);
+            }
+        }
         if (auto const preview = s.docking_drag.preview()) {
             auto const marker = ui::dock_drop_edge(State::box(s.regions_.viewport_frame), *preview, State::dock_drop_size);
             auto       fill = State::accent;

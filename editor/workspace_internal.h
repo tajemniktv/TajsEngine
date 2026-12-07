@@ -197,7 +197,6 @@ struct Workspace::State {
         std::function<bool(assets::AssetKind)> accepts;
         std::function<void(assets::AssetId)>   assign;
     };
-    [[nodiscard]] bool try_asset_drop(assets::AssetId asset, ui::Point point);
     void build_asset_inspector(Item& root, Box b);
     void build_asset_inspector(Item& root, Box b, assets::AssetId asset, bool document);
     void build_asset_document(Item& root, Box b, DocumentTab const& tab);
@@ -286,24 +285,31 @@ struct Workspace::State {
     ContentBrowser                                           content;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;
-    std::vector<AssetDropTarget>                             asset_drop_targets;
-    std::vector<std::size_t>                                 visible_objects, visible_logs;
-    float                                                    log_y = 0;
-    std::wstring                                             log_search, log_subsystem;
-    std::vector<core::LogRecord>                             logs;
-    std::uint64_t                                            log_sequence = 0;
-    std::uint64_t                                            log_clear_through = 0;
-    std::uint64_t                                            log_selected = 0;
-    LogLevel                                                 severity = All;
-    std::optional<assets::MaterialProperty>                  reset_property;
-    std::string                                              pending_focus;
-    ui::PopupMenu                                            popup_menu;
-    bool                                                     pending_viewport_focus = false;
-    std::optional<Modal>                                     modal;
-    std::shared_ptr<PreferencesView>                         preferences_view;
-    bool                                                     preferences_detached = false;
-    std::optional<ui::Point>                                 splitter_start;
-    WorkspacePreferences                                     before_split;
+    struct AssetDropFeedback {
+        std::string widget;
+        bool        accepted;
+        bool operator==(AssetDropFeedback const&) const = default;
+    };
+    std::optional<AssetDropFeedback>                                asset_drop_feedback;
+    std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)> asset_drag_router;
+    std::vector<AssetDropTarget>                                    asset_drop_targets;
+    std::vector<std::size_t>                                        visible_objects, visible_logs;
+    float                                                           log_y = 0;
+    std::wstring                                                    log_search, log_subsystem;
+    std::vector<core::LogRecord>                                    logs;
+    std::uint64_t                                                   log_sequence = 0;
+    std::uint64_t                                                   log_clear_through = 0;
+    std::uint64_t                                                   log_selected = 0;
+    LogLevel                                                        severity = All;
+    std::optional<assets::MaterialProperty>                         reset_property;
+    std::string                                                     pending_focus;
+    ui::PopupMenu                                                   popup_menu;
+    bool                                                            pending_viewport_focus = false;
+    std::optional<Modal>                                            modal;
+    std::shared_ptr<PreferencesView>                                preferences_view;
+    bool                                                            preferences_detached = false;
+    std::optional<ui::Point>                                        splitter_start;
+    WorkspacePreferences                                            before_split;
 };
 
 // Define these after State is complete so clang-cl can check optional::emplace constraints.

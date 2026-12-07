@@ -23,6 +23,8 @@ namespace tajs::editor {
 constexpr int no_selection = -1;
 
 enum class AssetPreviewState { Loading, Ready, Unavailable };
+enum class AssetDragPhase { Hover, Drop, Cancel };
+enum class AssetDropResult { None, Rejected, Accepted };
 
 struct AssetPreviewStatus {
     AssetPreviewState state;
@@ -75,6 +77,8 @@ public:
     Workspace& operator=(Workspace const&) = delete;
 
     void set_command_sink(WorkspaceCommandSink sink);
+    void set_asset_drag_router(std::function<bool(assets::AssetId, ui::Point, AssetDragPhase)> route);
+    AssetDropResult asset_drop(assets::AssetId asset, ui::Point point, AssetDragPhase phase);
     void command(Event event);
     void commit_pending_input();
     void close_active_document();

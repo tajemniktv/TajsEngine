@@ -791,6 +791,11 @@ std::vector<SemanticNode> Tree::semantics() const {
     return nodes;
 }
 
+Widget const* Tree::hit_test(Point point) {
+    Route route;
+    return hit_route(root_, point, root_.bounds, route) ? route.back() : nullptr;
+}
+
 void bind_button(Widget& widget, std::function<void()> activate) {
     widget.focusable = true;
     widget.actions = {Action::Activate, Action::Focus};
