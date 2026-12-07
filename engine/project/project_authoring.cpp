@@ -42,6 +42,12 @@ void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId c
                                 .property = std::move(property)});
             }
         };
+        if (entity.composition) {
+            add(entity.composition->source, "Composition source");
+            if (entity.composition->source != target && std::ranges::contains(entity_asset_references(entity), target)) {
+                add(target, "Composition override");
+            }
+        }
         if (auto const& mesh = entity.components.static_mesh) {
             add(mesh->mesh, "Static Mesh");
             for (auto const& material : mesh->materials) {

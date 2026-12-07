@@ -187,6 +187,14 @@ target_link_libraries(tajs_authoring_session_test PRIVATE Tajs::Engine)
 add_test(NAME scene.project_authoring_session
     COMMAND tajs_authoring_session_test "${CMAKE_CURRENT_BINARY_DIR}/authoring-session"
 )
+add_executable(tajs_composition_instances_test composition_instances.cpp)
+target_link_libraries(tajs_composition_instances_test PRIVATE Tajs::Engine)
+if(MSVC)
+    target_compile_options(tajs_composition_instances_test PRIVATE /W4 /permissive-)
+endif()
+add_test(NAME scene.composition_instances
+    COMMAND tajs_composition_instances_test "${CMAKE_CURRENT_BINARY_DIR}/composition-instances"
+)
 add_test(NAME assets.native_storage
     COMMAND "${CMAKE_COMMAND}" "-DENGINE=$<TARGET_FILE:TajsEngine>"
             "-DROOT=${CMAKE_CURRENT_BINARY_DIR}/native-storage"
@@ -228,4 +236,8 @@ if(TAJS_INTERACTIVE_EDITOR_TESTS)
         COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/material_pending_save.py" "$<TARGET_FILE:TajsEngine>"
     )
     set_tests_properties(editor.material_pending_save PROPERTIES RUN_SERIAL TRUE TIMEOUT 300 LABELS "interactive")
+    add_test(NAME editor.composition_authoring
+        COMMAND "${Python3_EXECUTABLE}" "${CMAKE_CURRENT_SOURCE_DIR}/composition_authoring.py" "$<TARGET_FILE:TajsEngine>"
+    )
+    set_tests_properties(editor.composition_authoring PROPERTIES RUN_SERIAL TRUE TIMEOUT 240 LABELS "interactive")
 endif()

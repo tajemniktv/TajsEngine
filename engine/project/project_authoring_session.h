@@ -105,6 +105,7 @@ private:
     [[nodiscard]] SessionLevel& require_level(assets::AssetId id);
     [[nodiscard]] NativeProject& require_project();
     [[nodiscard]] NativeLevelSnapshot saved_level(assets::AssetId id);
+    [[nodiscard]] bool asset_dirty(assets::AssetId id) const;
     [[nodiscard]] std::vector<assets::AssetId> dirty_assets() const;
     [[nodiscard]] std::uint64_t allocate_version();
     void validate_edit(Transaction const& transaction, std::span<LevelVersion const> versions, assets::AssetDatabase const& database) const;
@@ -113,14 +114,16 @@ private:
     SessionChange apply(Transaction const& transaction, bool forward, AssetCatalog database);
     SessionChange save_documents(std::span<DocumentKey const> requested, std::filesystem::path const& destination = {});
 
-    std::unique_ptr<NativeProject> project_;
-    AssetCatalog                   database_ = std::make_shared<assets::AssetDatabase const>();
-    AssetCatalog                   saved_database_ = database_;
-    SettingsVersion                settings_ = std::make_shared<ProjectRenderSettings const>();
-    ProjectRenderSettings          saved_settings_;
-    ProjectAssetRevisions          asset_revisions_;
-    Levels                         levels_;
-    std::deque<Transaction>        undo_, redo_;
-    std::uint64_t                  next_version_ = 1;
+    std::unique_ptr<NativeProject>                                         project_;
+    AssetCatalog                                                           database_ = std::make_shared<assets::AssetDatabase const>();
+    AssetCatalog                                                           saved_database_ = database_;
+    SettingsVersion                                                        settings_ = std::make_shared<ProjectRenderSettings const>();
+    ProjectRenderSettings                                                  saved_settings_;
+    ProjectAssetRevisions                                                  asset_revisions_;
+    std::unordered_map<assets::AssetId, EntityId, assets::AssetIdHash>     composition_entity_ids_;
+    mutable std::unordered_map<assets::AssetId, bool, assets::AssetIdHash> asset_dirty_cache_;
+    Levels                                                                 levels_;
+    std::deque<Transaction>                                                undo_, redo_;
+    std::uint64_t                                                          next_version_ = 1;
 };
 } // namespace tajs::scene

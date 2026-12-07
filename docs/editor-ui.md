@@ -31,7 +31,7 @@ Launching the editor without a project opens an untitled Level. Save it to creat
 
 `editor/editor_commands.cpp` describes actions and labels. `editor/editor_shortcuts.cpp` maps Win64 host keys to those actions. Shortcuts, menus, semantic widget actions, and native window commands enter the same ordered command queue. Commands carry their document or view target. The host resolves the target before mutating drafts through the project authoring session.
 
-The Outliner and viewport share the current Level view's entity selection. Entity IDs identify the target and array positions are resolved against that Level. The Details panel, Outliner highlight, and viewport outline follow the selection. The Outliner eye hides an entity and its descendants in this editor viewport. **Visible** in the Static Mesh Component is authored and applies to saved Levels and captures.
+The Outliner and viewport share the current Level or Composition view's entity selection. Entity IDs identify the target in that document's resolved graph. Linked members have stable resolved IDs and an owning instance/source path; edits are stored in the authored document as local overrides. The Details panel, Outliner highlight, and viewport outline follow the selection. The Outliner eye hides an entity and its descendants in this editor viewport. **Visible** in the Static Mesh Component is authored and applies to saved Levels and captures.
 
 While a text field has focus, Ctrl+Z and Ctrl+Y edit its buffer. Outside text inputs, they undo and redo authoring transactions across the project. Each transaction records its changed documents. If an undo or redo makes a closed document dirty, its view opens as a background tab. Undo and Redo are also available under **File**.
 
@@ -47,19 +47,21 @@ Viewport navigation and camera bookmarks belong to the Level view. Activating a 
 
 **Add entity** makes a new entity from a template. **Add component** attaches a capability to the selected entity while keeping its ID and transform. An entity can carry one component of each family. The light variants share one Light component slot. Details shows attached components in collapsible sections. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a section is local UI state and leaves Level history intact.
 
+Expand an Outliner entity to see its child entities and component rows. Selecting a component row selects its owning entity and focuses that component's section in Details. A component row has no separate transform or persistent identity. Delete on a selected component removes that component; entity deletion acts on the entity selection. The same selection behavior applies inside dedicated Composition editors and to linked members in Levels.
+
 The material editor places texture bindings beside their related **Surface** and **Optics** parameters. The texture picker assigns, clears or resets the reference. Use the adjacent UV control for sampling options. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides.
 
 Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the TajsUI color editor. The linear channels retain HDR values. Distance fields follow the editor's units preference.
 
 Numeric and color channel fields commit on Enter or focus loss and restore their last accepted value with Escape. Save and Close process pending field edits before examining the draft. Invalid values report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same authoring transaction path.
 
-Inspector edits carry the document identity and, for entity fields, the target entity ID. The project authoring session validates and commits the draft. The renderer consumes the committed changes that affect its view. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Closing or reopening the project ends that project authoring session.
+Details edits carry the document identity and, for entity fields, the target entity ID. The project authoring session validates and commits the draft. The renderer consumes the committed changes that affect its view. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Closing or reopening the project ends that project authoring session.
 
 ### File-based authoring
 
-`scene::PropertyEdit` addresses an entity and a stable property key. `--list-properties` prints supported keys, types, units, and reset availability as tab-separated columns. Use `--set-property ENTITY KEY VALUE` to edit a level entity. Enter boolean values as `true` or `false`. Use `--reset-property ENTITY KEY` for resettable fields. Edit the material assigned to a mesh slot with the asset inspector or `--set-asset-property ASSET_ID KEY VALUE`.
+`scene::PropertyEdit` addresses an entity and a stable property key. `--list-properties` prints supported keys, types, units, and reset availability as tab-separated columns. Use `--set-property ENTITY KEY VALUE` to edit a level entity. Enter boolean values as `true` or `false`. Use `--reset-property ENTITY KEY` for resettable fields. Edit the material assigned to a mesh slot with its dedicated asset editor or `--set-asset-property ASSET_ID KEY VALUE`.
 
-Mix `--set-property` and `--reset-property` to edit a Level in command-line order. Use `--open` for the source and `--save-level` for the destination. Saving to a new path writes a new Level with its own identity. Multiple `--set-asset-property` arguments use one asset batch. Each batch is validated before writing its destination.
+Use `--open FILE --list-entities` to list the resolved hierarchy, including selectable linked children and their source paths. Mix `--set-property`, `--reset-property`, `--revert-composition ENTITY`, and `--detach-composition ENTITY` to edit a Level in command-line order. Reset restores a built-in property default; Revert restores Composition inheritance for a member, or all instance overrides when its root is selected. Detach acts on the owning linked instance. Use `--open` for the source and `--save-level` for the destination. Saving to a new path writes a new Level with its own identity. Multiple `--set-asset-property` arguments use one asset batch. Each batch is validated before writing its destination.
 
 ## Workspace docking
 
@@ -81,9 +83,13 @@ Save drafts before renaming or moving a folder that contains native documents. O
 
 Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
 
-Use Details to edit the selected entity and its material overrides. Mesh and material pickers offer search and thumbnail previews. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Existing editable placements keep their own entity data.
+Composition assets offer **Place linked instance**. Selecting a linked instance or member exposes its **Source**, **Edit source**, **Revert overrides**, and **Detach instance** actions in Details and the Outliner context menu. **Edit source** opens the dedicated source Composition editor. **Revert overrides** clears a selected member's local property overrides; on the authored instance root it clears all of that instance's overrides. Root name and placement stay local. **Detach instance** bakes the outer authored instance containing the selection into ordinary local entities, preserving shared mesh and material references.
+
+Use Details to edit the selected entity and its material overrides. Mesh and material pickers offer search and thumbnail previews. Open a Composition to edit its hierarchy, transforms, components, and materials with the shared Outliner and Details controls. Click its preview to select an entity, or use the Outliner to add, delete, reparent, and hide entities. Linked placements follow their source definitions while preserving explicit local property overrides. Source changes do not dirty dependent Level documents. Adding, deleting, or reparenting inherited entities requires editing the source or detaching the instance; ordinary local entities retain their existing editing behavior.
 
 Asset documents render live at the viewport size. Drag to orbit a mesh, Material sphere, or Composition and use the mouse wheel to zoom. Texture documents display the source image at its aspect ratio, with drag to pan and the mouse wheel to zoom. **Frame** resets the view. Asset edits and dependency edits refresh the live preview. Level and asset tabs release their view-specific render resources after five seconds in the background and rebuild them on activation using the saved view state. The Content Browser uses the bounded thumbnail cache.
+
+In a Composition viewport, left-click selects an entity and right-drag orbits the view. The mouse wheel zooms; **Frame** or **F** refits the view. Source changes preserve the current preview camera. Empty and light-only Compositions can be opened and edited without creating a placeholder mesh.
 
 ### Opening assets
 
@@ -97,7 +103,9 @@ there is no separate asset editing mode in Level Details.
 
 - `editor.document_views`: one view per document, rehosting preserves its identity, and closing the last view leaves an empty host.
 - `scene.project_authoring_session`: project operations without a window or renderer, targeted saves, project-wide history, stable IDs on moves, and dependency-aware commits.
+- `scene.composition_instances`: source propagation, local override intent, nested assemblies, stable resolved IDs, detach/revert, source-only saves, and coherent dependency saves.
 - `editor.command_queue`: dialog ordering and rejection of commands queued for an earlier project.
 - `editor.material_pending_save` (interactive): Browser selection stays separate from editor activation; one Save persists pending text from either host; Cancel, Discard, and Save-close target the Material without writing the Level.
+- `editor.composition_authoring` (interactive): component selection, pending Details edits followed by a gizmo drag, source edits in docked and detached hosts, local overrides, reopen, Revert, and Detach use an isolated project.
 
 Native cross-window dragging and mixed-DPI hosting still require desktop input checks. The script runner exercises application behavior but does not simulate OS capture or focus transfer.

@@ -59,6 +59,10 @@ std::wstring preview_value(AssetPreviewStatus const& status) {
 } // namespace
 
 void Workspace::State::send_asset(AssetEvent event) {
+    if (event.action == AssetAction::RemoveComponent || event.action == AssetAction::RevertCompositionOverrides ||
+        event.action == AssetAction::DetachComposition) {
+        flush_edit();
+    }
     event.view = active_view;
     if (command_sink) {
         command_sink(std::move(event));
@@ -289,7 +293,7 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
                      }});
     if (placeable_kind(kind)) {
         items.push_back({.id = "asset.place",
-                         .label = kind == AssetKind::Composition                ? L"Place editable copy"
+                         .label = kind == AssetKind::Composition                ? L"Place linked instance"
                                   : active_document(scene::DocumentKind::Level) ? L"Place in Level"
                                                                                 : L"Place in Composition",
                          .choose = [send_intent] { send_intent(AssetAction::Place); },
@@ -571,6 +575,10 @@ void Workspace::set_asset_document_input(std::function<bool(ui::InputEvent const
     state_->asset_document_input = std::move(input);
 }
 
+void Workspace::set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input) {
+    state_->asset_graph_input = std::move(input);
+}
+
 void Workspace::set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick) {
     state_->asset_document_pick = std::move(pick);
 }
@@ -655,12 +663,37 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
     }
     if (right_controls > next_tool + 72.F) {
         style_button(button(document, "asset_document.frame", {.x = next_tool, .y = 5.F, .width = 67.F, .height = 26.F}, L"Frame",
-                            [this] {
-                                if (asset_document_input && asset_document_input({.type = ui::InputType::KeyDown, .key = 'F'})) {
+                            [this, composition] {
+                                if (composition && object) {
+                                    send({.action = Action::FrameSelection});
+                                } else if (asset_document_input && asset_document_input({.type = ui::InputType::KeyDown, .key = 'F'})) {
                                     request();
                                 }
                             }),
                      Icon::None);
+        next_tool += 71.F;
+    }
+    if (composition) {
+        struct Tool {
+            Action         action;
+            TransformTool  tool;
+            Icon           icon;
+            wchar_t const* label;
+        };
+        constexpr std::array tools{Tool{Action::SelectTool, TransformTool::Select, Icon::Select, L"Select"},
+                                   Tool{Action::MoveTool, TransformTool::Move, Icon::Move, L"Move"},
+                                   Tool{Action::RotateTool, TransformTool::Rotate, Icon::Reset, L"Rotate"},
+                                   Tool{Action::ScaleTool, TransformTool::Scale, Icon::Frame, L"Scale"},
+                                   Tool{Action::CombinedTool, TransformTool::Combined, Icon::Hierarchy, L"Combined transform"}};
+        for (auto const& tool : tools) {
+            if (next_tool + 30.F > right_controls) {
+                break;
+            }
+            auto& item = command(document, {.x = next_tool, .y = 5.F, .width = 27.F, .height = 26.F}, tool.label, tool.action);
+            style_button(item, tool.icon, level_view().transform_tool == tool.tool, true, true);
+            tooltips[item.id] = tool.label;
+            next_tool += 30.F;
+        }
     }
     auto item = node("asset_document.preview", Role::Image, preview, L"Asset preview");
     item.value = preview_value(live_asset_preview.status);
@@ -689,14 +722,38 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
         out.pop_clip();
     };
     item.on_input = [this, composition = record->kind() == AssetKind::Composition](Item& self, InputEvent const& event) {
-        if (event.type == InputType::PointerDown && event.button == PointerButton::Left) {
-            asset_preview_drag = AssetPreviewDrag{event.position};
+        if (composition && asset_graph_input) {
+            auto local = event;
+            local.position = {event.position.x - self.bounds.x, event.position.y - self.bounds.y};
+            ui::Size const extent{self.bounds.width, self.bounds.height};
+            if (asset_graph_drag) {
+                static_cast<void>(asset_graph_input(local, extent));
+                if (event.type == InputType::PointerUp || event.type == InputType::PointerCancel) {
+                    asset_graph_drag = false;
+                    request();
+                    return InputReply::Release;
+                }
+                request();
+                return InputReply::Handled;
+            }
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left && asset_graph_input(local, extent)) {
+                asset_graph_drag = true;
+                asset_preview_drag.reset();
+                request();
+                return InputReply::Capture;
+            }
+        }
+        if (event.type == InputType::PointerDown &&
+            (event.button == PointerButton::Left || (composition && event.button == PointerButton::Right))) {
+            asset_preview_drag = AssetPreviewDrag{.previous = event.position,
+                                                  .selects = event.button == PointerButton::Left,
+                                                  .orbit = !composition || event.button == PointerButton::Right};
             return InputReply::Capture;
         }
         if (event.type == InputType::PointerUp) {
             auto const drag = std::exchange(asset_preview_drag, {});
             auto const bounds = self.bounds;
-            if (drag && !drag->moved && composition && asset_document_pick && bounds.contains(event.position)) {
+            if (drag && drag->selects && !drag->moved && composition && asset_document_pick && bounds.contains(event.position)) {
                 auto const x = (event.position.x - bounds.x) / bounds.width;
                 auto const y = (event.position.y - bounds.y) / bounds.height;
                 if (auto const selected = asset_document_pick({x, y})) {
@@ -724,7 +781,7 @@ void Workspace::State::build_asset_document(Item& root, Box b, DocumentTab const
             }
             asset_preview_drag->previous = event.position;
             asset_preview_drag->moved = true;
-            if (asset_document_input(delta)) {
+            if (asset_preview_drag->orbit && asset_document_input(delta)) {
                 request();
                 return InputReply::Handled;
             }
@@ -750,8 +807,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         return;
     }
     auto const id = record->id;
-    auto&      dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Asset inspector");
-    label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 22.0F, .height = 28.0F}, L"Asset", text, true);
+    auto&      dock = region(root, "dock.asset_inspector", Role::Panel, b, L"Details");
+    label(dock, "asset_inspector.title", {.x = 11.0F, .y = 4.0F, .width = b.width - 22.0F, .height = 28.0F}, L"Details", text, true);
     style_button(button(dock, "asset_inspector.actions", {.x = b.width - 38.0F, .y = 5.0F, .width = 27.0F, .height = 25.0F},
                         L"Asset actions",
                         [this, id] {

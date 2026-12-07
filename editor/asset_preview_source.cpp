@@ -4,6 +4,7 @@
 #include "engine/assets/texture_product.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/composition.h"
 
 #include <algorithm>
 #include <array>
@@ -135,8 +136,8 @@ std::shared_ptr<assets::MeshAsset const> material_sphere() {
     return sphere;
 }
 
-void stage_preview_view(scene::RenderWorldSnapshot& world) {
-    if (world.sections.empty()) {
+void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = false) {
+    if (world.sections.empty() && !allow_empty) {
         throw std::invalid_argument("This asset contains no visible mesh geometry.");
     }
     auto const min = XMLoadFloat3(&world.bounds.min);
@@ -160,6 +161,38 @@ void stage_preview_view(scene::RenderWorldSnapshot& world) {
 }
 
 } // namespace
+
+scene::RenderWorldSnapshot build_composition_preview(scene::EntityGraph const& authored, assets::AssetDatabase const& database,
+                                                     std::unordered_set<scene::EntityId> const& hidden) {
+    auto graph = scene::resolve_compositions(authored, database).graph;
+    if (!hidden.empty()) {
+        auto const  mask = hidden_graph_entities(graph, hidden);
+        std::size_t written = 0;
+        for (std::size_t index = 0; index < graph.objects.size(); ++index) {
+            if (!mask[index]) {
+                if (written != index) {
+                    graph.objects[written] = std::move(graph.objects[index]);
+                }
+                ++written;
+            }
+        }
+        graph.objects.resize(written);
+    }
+    auto world = scene::extract_render_world(graph, database);
+    if (world.sections.empty()) {
+        world.bounds = {{-1.F, -1.F, -1.F}, {1.F, 1.F, 1.F}};
+        scene::EntityTransforms const transforms(graph);
+        for (std::size_t index = 0; index < graph.objects.size(); ++index) {
+            auto const point = transforms.position(index);
+            auto const center = XMLoadFloat3(&point);
+            auto const radius = XMVectorReplicate(.5F);
+            XMStoreFloat3(&world.bounds.min, XMVectorMin(XMLoadFloat3(&world.bounds.min), center - radius));
+            XMStoreFloat3(&world.bounds.max, XMVectorMax(XMLoadFloat3(&world.bounds.max), center + radius));
+        }
+    }
+    stage_preview_view(world, true);
+    return world;
+}
 
 AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, assets::AssetId id, unsigned extent, bool square,
                                        std::unordered_set<scene::EntityId> const& hidden) {
@@ -187,20 +220,7 @@ AssetPreviewSource build_asset_preview(assets::AssetDatabase const& database, as
                                   .authored_outward_normals = true,
                                   .casts_shadows = false});
     } else if (auto const* composition = record->get<assets::CompositionAsset>()) {
-        if (hidden.empty()) {
-            world = scene::extract_render_world(composition->graph, database);
-        } else {
-            auto const&        source = composition->graph;
-            auto const         mask = hidden_graph_entities(source, hidden);
-            scene::EntityGraph graph{.objects = {}, .next_entity_id = source.next_entity_id};
-            graph.objects.reserve(source.objects.size());
-            for (std::size_t index = 0; index < mask.size(); ++index) {
-                if (!mask[index]) {
-                    graph.objects.push_back(source.objects[index]);
-                }
-            }
-            world = scene::extract_render_world(graph, database);
-        }
+        return build_composition_preview(composition->graph, database, hidden);
     } else {
         scene::EntityGraph graph;
         static_cast<void>(scene::place_mesh(graph, id, record->name, {}));

@@ -55,6 +55,7 @@ add_library(tajs_engine STATIC
         scene/authoring.cpp
         scene/component_edit.cpp
         scene/components.cpp
+        scene/composition.cpp
         scene/document.cpp
         scene/document_validation.cpp
         scene/render_world.cpp

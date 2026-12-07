@@ -9,7 +9,7 @@ using namespace document_json;
 using DirectX::XMFLOAT3;
 using DirectX::XMFLOAT4X4;
 
-constexpr unsigned graph_schema_version = 2U;
+constexpr unsigned graph_schema_version = 3U;
 
 Json write_point(XMFLOAT3 value) { return Json::array({value.x, value.y, value.z}); }
 
@@ -180,6 +180,79 @@ StaticMeshComponent read_mesh(Json const& value) {
     return component;
 }
 
+Json write_composition(CompositionInstance const& instance) {
+    Json value = {{"source", assets::asset_id_string(instance.source)}};
+    if (!instance.overrides.empty()) {
+        auto& entries = value["overrides"] = Json::array();
+        for (auto const& override : instance.overrides) {
+            Json path = Json::array();
+            for (auto const& key : override.path) {
+                path.push_back({{"composition", assets::asset_id_string(key.composition)}, {"entity", key.entity}});
+            }
+            Json properties = Json::array();
+            for (auto const& property : override.properties) {
+                Json entry = {{"property", property.property}};
+                if (property.value) {
+                    entry["value"] = parse_json(*property.value);
+                } else {
+                    entry["remove"] = true;
+                }
+                properties.push_back(std::move(entry));
+            }
+            entries.push_back({{"path", std::move(path)}, {"properties", std::move(properties)}});
+        }
+    }
+    return value;
+}
+
+CompositionInstance read_composition(Json const& value) {
+    require_fields(value, {"source", "overrides"});
+    CompositionInstance instance{.source = read_id(value.at("source"))};
+    if (auto const entries = value.find("overrides"); entries != value.end()) {
+        require_array(*entries);
+        for (auto const& entry : *entries) {
+            require_fields(entry, {"path", "properties"});
+            CompositionEntityOverride override;
+            require_array(entry.at("path"));
+            for (auto const& key : entry.at("path")) {
+                require_fields(key, {"composition", "entity"});
+                auto const id = read_unsigned(key.at("entity"));
+                if (id == 0U) {
+                    throw std::invalid_argument("Composition override paths need nonzero source entity IDs.");
+                }
+                override.path.push_back({read_id(key.at("composition")), id});
+            }
+            if (override.path.empty() || override.path.front().composition != instance.source ||
+                std::ranges::any_of(instance.overrides, [&](auto const& previous) { return previous.path == override.path; })) {
+                throw std::invalid_argument("Composition override paths must be unique and belong to the source.");
+            }
+            require_array(entry.at("properties"));
+            for (auto const& field : entry.at("properties")) {
+                require_fields(field, {"property", "value", "remove"});
+                CompositionPropertyOverride property{.property = field.at("property").get<std::string>()};
+                auto const&                 key = property.property;
+                if (!(key == "/name" || key == "/position" || key.starts_with("/position/") || key == "/basis" ||
+                      key == "/rotation_degrees" || key.starts_with("/components/")) ||
+                    std::ranges::contains(override.properties, key, &CompositionPropertyOverride::property)) {
+                    throw std::invalid_argument("Composition overrides require unique editable property paths.");
+                }
+                static_cast<void>(Json::json_pointer(key));
+                bool const has_value = field.contains("value");
+                bool const remove = field.value("remove", false);
+                if (has_value == remove) {
+                    throw std::invalid_argument("A Composition override must contain a value or remove its property.");
+                }
+                if (has_value) {
+                    property.value = field.at("value").dump();
+                }
+                override.properties.push_back(std::move(property));
+            }
+            instance.overrides.push_back(std::move(override));
+        }
+    }
+    return instance;
+}
+
 Json write_entity(EntityRecord const& entity) {
     Json value = {{"id", entity.id}, {"name", entity.name}, {"position", write_point(entity.position)}};
     if (entity.parent != 0U) {
@@ -213,11 +286,14 @@ Json write_entity(EntityRecord const& entity) {
     if (!components.empty()) {
         value["components"] = std::move(components);
     }
+    if (entity.composition) {
+        value["composition"] = write_composition(*entity.composition);
+    }
     return value;
 }
 
 EntityRecord read_entity(Json const& value) {
-    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "components"});
+    require_fields(value, {"id", "name", "parent", "position", "basis", "rotation_degrees", "components", "composition"});
     EntityRecord entity;
     entity.id = read_unsigned(value.at("id"));
     entity.name = value.value("name", "");
@@ -252,6 +328,9 @@ EntityRecord read_entity(Json const& value) {
             }
         }
     }
+    if (auto const instance = value.find("composition"); instance != value.end()) {
+        entity.composition = read_composition(*instance);
+    }
     return entity;
 }
 
@@ -265,7 +344,8 @@ Json write_graph(EntityGraph const& document) {
 
 Json const& graph_entities(Json const& graph) {
     require_fields(graph, {"schema_version", "next_entity_id", "entities"});
-    if (read_unsigned<unsigned>(graph.at("schema_version")) != graph_schema_version) {
+    auto const version = read_unsigned<unsigned>(graph.at("schema_version"));
+    if (version != 2U && version != graph_schema_version) {
         throw std::invalid_argument("Unsupported native graph schema version.");
     }
     auto const& entities = graph.at("entities");
@@ -293,6 +373,12 @@ GraphReferences inspect_graph(Json const& graph) {
     GraphReferences result;
     for (auto const& entity : graph_entities(graph)) {
         require_object(entity);
+        if (auto const instance = entity.find("composition"); instance != entity.end()) {
+            auto const link = read_composition(*instance);
+            result.dependencies.push_back(link.source);
+            auto const references = composition_override_references(link);
+            result.dependencies.insert(result.dependencies.end(), references.begin(), references.end());
+        }
         auto const components = entity.find("components");
         if (components == entity.end()) {
             continue;
@@ -329,6 +415,9 @@ GraphReferences inspect_graph(Json const& graph) {
 
 namespace native_graph_json {
 document_json::Json encode(EntityGraph const& graph) {
+    if (graph.composition_projection) {
+        throw std::invalid_argument("Store Composition edits before saving an expanded graph.");
+    }
     static_cast<void>(validate_graph(graph));
     return write_graph(graph);
 }
@@ -341,7 +430,52 @@ EntityGraph decode(document_json::Json const& value) {
 }
 
 GraphReferences inspect(document_json::Json const& value) { return inspect_graph(value); }
+
+document_json::Json encode_entity(EntityRecord const& entity) { return write_entity(entity); }
+
+EntityRecord decode_entity(document_json::Json const& value) { return read_entity(value); }
 } // namespace native_graph_json
+
+void validate_composition_instance(CompositionInstance const& instance) {
+    static_cast<void>(read_composition(write_composition(instance)));
+}
+
+std::vector<assets::AssetId> composition_override_references(CompositionInstance const& instance) {
+    std::vector<assets::AssetId> references;
+    for (auto const& override : instance.overrides) {
+        for (auto const& property : override.properties) {
+            if (!property.value) {
+                continue;
+            }
+            auto const  value = document_json::parse_json(*property.value);
+            auto const& path = property.property;
+            auto const  add = [&](Json const& id) { references.push_back(document_json::read_id(id)); };
+            if (path == "/components/static_mesh/mesh" || path == "/components/environment/texture" ||
+                path == "/components/collider/mesh" || path.starts_with("/components/static_mesh/materials/")) {
+                add(value);
+            } else if (path == "/components/static_mesh/materials") {
+                document_json::require_object(value);
+                for (auto const& id : value) {
+                    add(id);
+                }
+            } else if (path == "/components/static_mesh" || path == "/components/collider") {
+                collect_reference(value, "mesh", references);
+                if (path == "/components/static_mesh" && value.contains("materials")) {
+                    document_json::require_object(value.at("materials"));
+                    for (auto const& id : value.at("materials")) {
+                        add(id);
+                    }
+                }
+            } else if (path == "/components/environment") {
+                collect_reference(value, "texture", references);
+            }
+        }
+    }
+    std::ranges::sort(references);
+    auto const duplicates = std::ranges::unique(references);
+    references.erase(duplicates.begin(), duplicates.end());
+    return references;
+}
 
 std::string encode_native_graph(EntityGraph const& graph) { return native_graph_json::encode(graph).dump(); }
 

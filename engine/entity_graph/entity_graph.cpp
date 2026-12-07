@@ -12,8 +12,6 @@ namespace tajs::scene {
 namespace {
 using namespace DirectX;
 
-constexpr EntityId exhausted_entity_id = std::numeric_limits<EntityId>::max();
-
 EntityRecord* find_entity(EntityGraph& document, EntityId const id) {
     auto const found = std::ranges::find(document.objects, id, &EntityRecord::id);
     return id != 0U && found != document.objects.end() ? &*found : nullptr;
@@ -79,7 +77,7 @@ void Camera::turn(float const yaw_delta, float const pitch_delta) {
 }
 
 EntityId allocate_entity_id(EntityGraph& document) {
-    if (document.next_entity_id == 0U || document.next_entity_id == exhausted_entity_id) {
+    if (document.next_entity_id == 0U || document.next_entity_id >= first_composition_entity_id) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
     }
     return document.next_entity_id++;
@@ -170,6 +168,9 @@ void set_material_slot(EntityGraph& document, EntityId const entity, std::string
 
 void validate_components(EntityGraph const& document) {
     for (auto const& entity : document.objects) {
+        if (entity.composition) {
+            validate_composition_instance(*entity.composition);
+        }
         auto const& parts = entity.components;
         if (parts.static_mesh) {
             if (!parts.static_mesh->mesh) {
@@ -207,7 +208,11 @@ void validate_components(EntityGraph const& document) {
 
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity) {
     std::vector<assets::AssetId> references;
-    auto const&                  parts = entity.components;
+    if (entity.composition) {
+        references = composition_override_references(*entity.composition);
+        references.push_back(entity.composition->source);
+    }
+    auto const& parts = entity.components;
     if (parts.static_mesh) {
         references.push_back(parts.static_mesh->mesh);
         for (auto const& override : parts.static_mesh->materials) {
@@ -289,7 +294,8 @@ EntityTransforms validate_graph(EntityGraph const& document) {
     validate_components(document);
     std::unordered_set<EntityId> ids;
     for (auto const& object : document.objects) {
-        if (object.id == 0U || object.id >= document.next_entity_id || !ids.insert(object.id).second) {
+        bool const derived = document.composition_projection && object.id >= first_composition_entity_id;
+        if (object.id == 0U || (!derived && object.id >= document.next_entity_id) || !ids.insert(object.id).second) {
             throw std::runtime_error("Entity IDs must be unique, positive, and less than the next entity ID.");
         }
     }

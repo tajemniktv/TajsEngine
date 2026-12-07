@@ -44,6 +44,8 @@ enum class AssetAction {
     AlignCameraToView,
     AssignMesh,
     UpdateComposition,
+    RevertCompositionOverrides,
+    DetachComposition,
     SetEntityProperty,
     CreateSlotInstance,
     SetMeshCollision,

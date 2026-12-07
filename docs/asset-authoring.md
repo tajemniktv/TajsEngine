@@ -1,6 +1,6 @@
 # Asset and level authoring
 
-Select an asset in the Content Browser for quick access in Details. Double-click or press Enter to open its editor in the document tab strip. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place an editable copy of a Composition to add its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
+Select an asset in the Content Browser, then double-click or press Enter to open its dedicated editor in the document tab strip. A single Content Browser selection leaves the active document and Details unchanged. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place a Composition to add a linked instance of its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
 
 Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` among the project's content roots preserves references. Native Levels open and render after an import source is removed.
 
@@ -14,9 +14,11 @@ Content Browser imports and source-file drops create new native assets in the se
 
 TajsEngine supports paths longer than `MAX_PATH` when Windows has the **Enable Win32 long paths** policy enabled. [Windows long-path requirements](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
 
-Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group. Matching objects keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique glTF names give stable subobject keys. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations.
+Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group. Matching mesh, material, and texture assets keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique glTF names give these assets stable subobject keys. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations.
 
-When reimport would replace an edited Composition hierarchy or its saved source hierarchy is unknown, the editor offers **Preserve**, **Replace**, and **Cancel**. The CLI preserves the hierarchy by default and accepts `--replace-imported-hierarchy` when replacement is intended. Saving the refreshed asset catalog publishes the new provenance alongside the native payloads.
+Geometry and image reimports preserve Composition entity IDs and linked instance overrides when the imported hierarchy is unchanged. Any change to the imported hierarchy, including node order, names, transforms, or mesh assignments, offers **Preserve**, **Replace**, and **Cancel**. **Preserve** keeps the current native hierarchy and its instance overrides while allowing mesh and image assets to refresh. **Replace** gives the incoming hierarchy fresh entity IDs; linked instances follow the replacement, and overrides targeting old members remain dormant instead of being applied to a different imported node. The CLI preserves the hierarchy by default and accepts `--replace-imported-hierarchy` when replacement is intended. Saving the refreshed asset catalog publishes the new provenance alongside the native payloads.
+
+Imported nodes currently have no persistent source-node key. Display names and source array indices cannot establish their identity safely across hierarchy replacement. Preserving individual imported node identities through structural reimport requires a future source-node mapping. Ordinary edits inside the native Composition editor already preserve entity IDs and propagate to linked instances as described below.
 
 ## Ownership and inheritance
 
@@ -27,14 +29,30 @@ When reimport would replace an edited Composition hierarchy or its saved source 
 | Parent reference and sparse overrides | Material Instance |
 | Encoded pixels, image dimensions, color space, compression, and mip policy | Texture 2D |
 | Linear HDR source | Environment Texture |
-| Reusable authored hierarchy | Composition |
-| Placed entities, hierarchy, components, and world settings | Level |
+| Reusable authored hierarchy, including nested Composition instances | Composition |
+| Local entities, linked instance roots and overrides, and active world selections | Level |
 
 A Static Mesh Component references a Static Mesh asset by ID. Each named slot can inherit the mesh default or point to a different Material or Material Instance. A Material Instance resolves its parent before applying its overrides. An explicit zero or disabled value overrides inheritance, and a texture can be explicitly cleared. The renderer shares geometry and texture allocations and retains stable entity IDs for picking.
 
-Material assets record the engine's `pbr` shading model. Texture 2D dimensions are available in the asset manifest when the asset has been saved with extent metadata. The Static Mesh inspector can set exact vertex welding for the next reimport and adjust the padding in meters used for shared bounds collision. A Static Mesh Component controls whether its placement participates in collision.
+Material assets record the engine's `pbr` shading model. Texture 2D dimensions are available in the asset manifest when the asset has been saved with extent metadata. The Static Mesh editor can set exact vertex welding for the next reimport and adjust the padding in meters used for shared bounds collision. A Static Mesh Component controls whether its placement participates in collision.
 
-Create or update a Composition from a selected hierarchy. A Composition can contain a reusable object or a spatial group of entities. Edit its hierarchy, transforms, components, and material assignments through the same Outliner and Details controls as a Level. Editable-copy placement remaps entity IDs and parent links while retaining mesh and material references. Definition edits are available to future placements.
+Create a Composition from a selected hierarchy. A Composition can contain one entity with several components, a full fixture, or nested instances of other Compositions. Its dedicated editor uses the same Outliner, entity selection, Transform fields, and component sections in Details as a Level. The same Entity owns the transform for its components; a separately positioned light or mesh belongs on a child Entity.
+
+### Linked Composition instances
+
+Placing a Composition creates a source reference and a local instance root. Its resolved children appear in the Outliner and viewport without being copied into the Level's authored entity list. The source can contain a single root or several roots; several source roots appear beneath a local instance container. Meshes, materials, and textures remain shared asset references.
+
+An instance's name, parent, position, rotation, and scale belong to its local root. Initial placement preserves a single source root's transform and adds the requested position offset; subsequent root placement remains local. Source component values and child transforms are inherited. Editing an inherited entity records sparse property overrides in the containing Level or Composition. Other source properties continue to propagate, including edits through nested Composition definitions. An explicit override remains pinned even if the source temporarily takes the same value. Translation coordinates are overridden separately; rotation and scale share the stored affine basis so shear is preserved.
+
+Source edits immediately affect open dependent previews and remain subject to the source document's Undo and Save. They do not dirty or rewrite dependent Levels. Saving a Level includes changed Composition sources in its dependency closure, so a local override targeting a newly added source entity reopens against the same source definition. Unrelated drafts remain unsaved.
+
+Reverting a selected inherited member removes that member's overrides; reverting the instance root removes its instance overrides. Revert preserves local root placement. Detaching an instance materializes ordinary local entities, preserves the root ID, allocates local IDs for children, and keeps shared asset references. Later source changes no longer affect those detached entities.
+
+Use **Place linked instance** from a Composition asset. **Edit source**, **Revert overrides**, and **Detach instance** are available from linked entity Details and the Outliner context menu. Detach acts on the outer authored instance containing the selected member. An inherited camera, environment, or directional light can be selected as the Level's active component; detaching remaps that selection to the corresponding local entity.
+
+Adding, deleting, or reparenting inherited entities requires editing their source or detaching their owning instance first. Source additions and removals propagate to linked placements; surviving members keep stable resolved IDs. Overrides for removed source members or removed components remain dormant, allowing source undo or restoration to recover the local intent. Cyclic Composition references and incompatible or missing source assets are rejected.
+
+Older Levels containing independent copied entities remain ordinary local entities. They are not silently converted into links to a guessed source.
 
 Entities can carry static mesh, light, camera, environment, collider, and script components. Camera, directional light, and environment components can be selected as the level defaults. Collider dimensions use meters. Collider and script components persist authored data and references for future physics and gameplay runtimes. Skeletal meshes, animation, terrain, particle systems, audio, and node-based material authoring are future capabilities.
 
@@ -48,7 +66,9 @@ The **Derived Data Cache** section in **Editor Preferences** controls the cache 
 
 ## Command line
 
-The CLI and the editor share the project authoring session, asset registry, property validation, and save operations. `--list-properties` lists entity and material properties with their units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data.
+The CLI and the editor share the project authoring session, asset registry, property validation, and save operations. `--list-properties` lists entity and material properties with their units. `--list-assets` prints stable IDs, types, revisions, and dependencies as tab-separated data. `--open FILE --list-entities` prints the resolved Level hierarchy as `id`, `parent`, `name`, `components`, `origin`, `instance`, `source`, and `path` columns. The origin distinguishes local entities, linked roots, and linked members; source paths identify the nested Composition and source entity IDs. Tabs, newlines, and backslashes in names are escaped.
+
+Use those resolved entity IDs with `--set-property` to author local overrides. `--reset-property` retains its built-in default reset meaning; `--revert-composition ENTITY` removes the selected member's overrides, or all instance overrides when the root is selected. `--detach-composition ENTITY` detaches the owning instance. Property edits, Revert, and Detach execute in command-line order and save as one validated Level transaction.
 
 ```powershell
 TajsEngine --project Study/Study.tproject --init-project Study
@@ -62,6 +82,10 @@ TajsEngine --project Study/Study.tproject --set-asset-property MATERIAL_ID rough
 TajsEngine --project Study/Study.tproject --set-asset-property MESH_ID geometry.weld_vertices true
 TajsEngine --project Study/Study.tproject --find-references ASSET_ID
 TajsEngine --project Study/Study.tproject --place-asset COMPOSITION_ID --open Study/Content/Levels/Main.tlevel --save-level Study/Content/Levels/Main.tlevel
+TajsEngine --open Study/Content/Levels/Main.tlevel --list-entities
+TajsEngine --open Study/Content/Levels/Main.tlevel --set-property ENTITY_ID light.intensity 250 --save-level Study/Content/Levels/Main.tlevel
+TajsEngine --open Study/Content/Levels/Main.tlevel --revert-composition ENTITY_ID --save-level Study/Content/Levels/Main.tlevel
+TajsEngine --open Study/Content/Levels/Main.tlevel --detach-composition INSTANCE_ID --save-level Study/Content/Levels/Independent.tlevel
 ```
 
 For a native project from the earlier layout, move `Levels/` into `Content/` and rename `.tajs-bulk/` to `Bulk/`. Level and asset references continue to resolve by ID. Keep any original sources at their recorded paths if you plan to reimport them.

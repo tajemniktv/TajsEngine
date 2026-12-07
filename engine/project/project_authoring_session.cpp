@@ -1,6 +1,8 @@
 #include "engine/project/project_authoring_session.h"
 
+#include "engine/entity_graph/native_graph_json.h"
 #include "engine/scene/components.h"
+#include "engine/scene/composition.h"
 #include "engine/scene/document_validation.h"
 
 #include <algorithm>
@@ -32,6 +34,30 @@ bool changed(AssetRecord const* before, AssetRecord const* after) {
         return false;
     }
     return before == nullptr || after == nullptr || !same_authored_asset(*before, *after);
+}
+
+bool authored_changes(AssetRecord const* before, AssetRecord const* after) {
+    if (!changed(before, after)) {
+        return false;
+    }
+    if (before == nullptr || after == nullptr || before->kind() != assets::AssetKind::Composition ||
+        after->kind() != assets::AssetKind::Composition) {
+        return true;
+    }
+    auto metadata = *after;
+    metadata.payload = before->payload;
+    metadata.deferred_payload = before->deferred_payload;
+    if (!same_authored_asset(*before, metadata)) {
+        return true;
+    }
+    // Undo and Discard retain allocated source identities. That bookkeeping is not
+    // an authored edit, but the exact saved comparison must still publish it when
+    // saving a dependent Level that can retain overrides for removed members.
+    auto first = native_graph_json::encode(before->get<assets::CompositionAsset>()->graph);
+    auto second = native_graph_json::encode(after->get<assets::CompositionAsset>()->graph);
+    first.erase("next_entity_id");
+    second.erase("next_entity_id");
+    return first != second;
 }
 
 bool asset_render_inputs_changed(AssetRecord const* before, AssetRecord const* after) {
@@ -107,11 +133,15 @@ public:
         }
     }
 
-    void level(LevelDocument const& document) {
+    void level(EntityGraph const& document) {
         for (auto const dependency : graph_asset_references(document)) {
             require(dependency);
         }
-        for (auto const& entity : document.objects) {
+        auto const resolved = resolve_compositions(document, draft_);
+        for (auto const dependency : graph_asset_references(resolved.graph)) {
+            require(dependency);
+        }
+        for (auto const& entity : resolved.graph.objects) {
             if (auto const& mesh = entity.components.static_mesh; mesh && !mesh->materials.empty()) {
                 for (auto const& material : mesh->materials) {
                     require_slot(mesh->mesh, material.slot);
@@ -130,10 +160,7 @@ public:
                 require(dependency);
             }
             if (auto const* composition = record->get<assets::CompositionAsset>()) {
-                auto const graph = graph_references(composition->graph);
-                for (auto const& slot : graph.mesh_slots) {
-                    require_slot(slot.mesh, slot.slot);
-                }
+                level(composition->graph);
             } else if (auto const* material = record->get<assets::MaterialAsset>()) {
                 require_texture_modes(*material, nullptr);
             } else if (auto const* instance = record->get<assets::MaterialInstanceAsset>()) {
@@ -145,11 +172,19 @@ public:
 
 private:
     void require(AssetId id) {
+        auto const* record = draft_.find(id);
         if (saved_.find(id) == nullptr) {
-            if (draft_.find(id) == nullptr) {
+            if (record == nullptr) {
                 throw std::invalid_argument(std::format("The document requires missing asset {}.", assets::asset_id_string(id)));
             }
             include(id);
+        }
+        // Instance overrides are authored against the current source structure. Save its
+        // changed definitions in the same transaction, including nested sources even when
+        // their enclosing Composition itself is unchanged.
+        if (record && record->kind() == assets::AssetKind::Composition && required_compositions_.insert(id).second) {
+            include(id);
+            level(record->get<assets::CompositionAsset>()->graph);
         }
     }
 
@@ -185,6 +220,7 @@ private:
     AssetDatabase const& saved_;
     AssetDatabase const& draft_;
     AssetIds             selected_;
+    AssetIds             required_compositions_;
     std::vector<AssetId> pending_;
 };
 } // namespace
@@ -202,6 +238,8 @@ void ProjectAuthoringSession::reset(std::unique_ptr<NativeProject> project, Asse
     settings_ = std::move(settings_version);
     saved_settings_ = std::move(settings);
     asset_revisions_ = std::move(revisions);
+    composition_entity_ids_.clear();
+    asset_dirty_cache_.clear();
     levels_.clear();
     undo_.clear();
     redo_.clear();
@@ -236,6 +274,9 @@ std::uint64_t ProjectAuthoringSession::allocate_version() {
 }
 
 AssetId ProjectAuthoringSession::add_level(LevelDocument document, std::string name, fs::path path, AssetId id, bool pristine) {
+    if (document.composition_projection) {
+        throw std::invalid_argument("Store linked Composition edits before adding a Level draft.");
+    }
     if (project_ && !path.empty()) {
         path = project_->checked_level_path(path);
     }
@@ -347,7 +388,7 @@ std::vector<AssetId> ProjectAuthoringSession::dirty_assets() const {
         return ids;
     }
     for (auto const& record : database_->records()) {
-        if (changed(saved_database_->find(record.id), &record)) {
+        if (asset_dirty(record.id)) {
             ids.push_back(record.id);
         }
     }
@@ -360,18 +401,26 @@ std::vector<AssetId> ProjectAuthoringSession::dirty_assets() const {
     return ids;
 }
 
+bool ProjectAuthoringSession::asset_dirty(AssetId id) const {
+    if (auto const found = asset_dirty_cache_.find(id); found != asset_dirty_cache_.end()) {
+        return found->second;
+    }
+    auto const dirty = authored_changes(saved_database_->find(id), database_->find(id));
+    asset_dirty_cache_.emplace(id, dirty);
+    return dirty;
+}
+
 bool ProjectAuthoringSession::assets_dirty() const {
     if (database_ == saved_database_) {
         return false;
     }
     return database_->records().size() != saved_database_->records().size() ||
-           std::ranges::any_of(database_->records(),
-                               [&](auto const& record) { return changed(saved_database_->find(record.id), &record); });
+           std::ranges::any_of(database_->records(), [&](auto const& record) { return asset_dirty(record.id); });
 }
 
 bool ProjectAuthoringSession::dirty(DocumentKey key) const {
     if (key.kind == DocumentKind::Asset) {
-        return changed(saved_database_->find(key.id), database_->find(key.id));
+        return asset_dirty(key.id);
     }
     if (key.kind == DocumentKind::ProjectSettings) {
         return settings_document() == key && settings_dirty();
@@ -388,6 +437,9 @@ bool ProjectAuthoringSession::dirty() const {
 SessionChange ProjectAuthoringSession::commit(SessionEdit edit) {
     Transaction transaction;
     auto const  stage_level = [&](AssetId id, LevelDocument document) {
+        if (document.composition_projection) {
+            throw std::invalid_argument("Store linked Composition edits before committing a Level draft.");
+        }
         auto const& level = require_level(id);
         if (std::ranges::contains(transaction.levels, id, &LevelChange::id)) {
             throw std::invalid_argument("A transaction may stage a Level only once.");
@@ -518,6 +570,40 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
     if (!database) {
         database = apply_assets(transaction, forward);
     }
+    std::optional<decltype(composition_entity_ids_)> composition_ids;
+    if (!transaction.assets.empty()) {
+        // Source IDs name inherited members in other documents. Rewinding history
+        // must not let a later edit allocate an identity retained by an override.
+        composition_ids = composition_entity_ids_;
+        AssetIds                                              corrected;
+        std::unordered_map<AssetId, AssetRecord, AssetIdHash> replacements;
+        for (auto const& edit : transaction.assets) {
+            auto const* previous = database_->find(edit.id);
+            auto const* next = database->find(edit.id);
+            auto const* first = previous ? previous->get<assets::CompositionAsset>() : nullptr;
+            auto const* second = next ? next->get<assets::CompositionAsset>() : nullptr;
+            if (first == nullptr && second == nullptr) {
+                continue;
+            }
+            auto& high_water = (*composition_ids)[edit.id];
+            if (first != nullptr) {
+                high_water = std::max(high_water, first->graph.next_entity_id);
+            }
+            if (second != nullptr) {
+                high_water = std::max(high_water, second->graph.next_entity_id);
+                if (second->graph.next_entity_id < high_water) {
+                    auto composition = *second;
+                    composition.graph.next_entity_id = high_water;
+                    auto record = *next;
+                    record.payload = std::make_shared<assets::AssetPayload const>(std::move(composition));
+                    record.deferred_payload.reset();
+                    corrected.insert(edit.id);
+                    replacements.emplace(edit.id, std::move(record));
+                }
+            }
+        }
+        database = replace_records(database, corrected, [&](AssetId id) { return &replacements.at(id); });
+    }
     SessionChange             result;
     std::vector<LevelVersion> versions;
     versions.reserve(transaction.levels.size());
@@ -573,7 +659,13 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         level.document = std::move(state.document);
         level.version = state.version;
     }
+    if (database_ != database) {
+        asset_dirty_cache_.clear();
+    }
     database_ = std::move(database);
+    if (composition_ids) {
+        composition_entity_ids_.swap(*composition_ids);
+    }
     settings_ = std::move(next_settings);
     return result;
 }
@@ -703,6 +795,7 @@ SessionChange ProjectAuthoringSession::save_documents(std::span<DocumentKey cons
 
     write_project_changes(project, *saved_database_, *baseline, asset_revisions_, documents);
     saved_database_ = std::move(baseline);
+    asset_dirty_cache_.clear();
     for (auto& write : level_writes) {
         auto& level = levels_.at(write.id);
         level.saved = std::move(write.snapshot);
@@ -858,6 +951,7 @@ void ProjectAuthoringSession::relocate_content_folder(fs::path const& source, fs
     project.relocate_content_folder(from, to, opened);
     database_ = std::move(draft);
     saved_database_ = std::move(baseline);
+    asset_dirty_cache_.clear();
     for (auto& [path, target] : paths) {
         path->swap(target);
     }

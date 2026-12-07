@@ -4,6 +4,8 @@
 
 #include "editor/scene_tools.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/component_edit.h"
+#include "engine/scene/composition.h"
 #include "engine/assets/material_properties.h"
 #include "engine/core/units.h"
 
@@ -108,8 +110,18 @@ std::wstring log_line(core::LogRecord const& record) {
 
 void Workspace::State::refresh_outliner() {
     visible_objects.clear();
+    std::optional<unsigned> collapsed_depth;
     for (std::size_t i = 0ULL; i < outliner.size(); ++i) {
         auto const& row = outliner[i];
+        if (level_view().outliner_search.empty()) {
+            if (collapsed_depth && row.depth > *collapsed_depth) {
+                continue;
+            }
+            collapsed_depth.reset();
+            if (row.expandable && level_view().collapsed_entities.contains(row.entity)) {
+                collapsed_depth = row.depth;
+            }
+        }
         if (level_view().outliner_filter == OutlinerFilter::Visible && row.hidden) {
             continue;
         }
@@ -130,10 +142,56 @@ void Workspace::set_scene(scene::LevelDocument const& document, std::span<std::u
     set_graph(document, hidden);
 }
 
+void Workspace::set_composition_context(scene::EntityGraph const& authored, scene::ResolvedCompositionGraph const& resolved) {
+    auto& contexts = state_->composition_context;
+    contexts.clear();
+    for (auto const& entity : authored.objects) {
+        if (entity.composition) {
+            std::size_t overrides = 0;
+            for (auto const& entry : entity.composition->overrides) {
+                overrides += entry.properties.size();
+            }
+            contexts.emplace(entity.id, State::CompositionContext{.source = entity.composition->source,
+                                                                  .instance = entity.id,
+                                                                  .overrides = overrides,
+                                                                  .instance_name = wide(entity.name)});
+        }
+    }
+    for (auto const& origin : resolved.origins) {
+        if (origin.entity == origin.instance) {
+            continue;
+        }
+        auto const instance = std::ranges::find(authored.objects, origin.instance, &scene::EntityRecord::id);
+        if (instance == authored.objects.end() || !instance->composition) {
+            continue;
+        }
+        auto const& link = *instance->composition;
+        std::size_t overrides = 0;
+        for (auto const& entry : link.overrides) {
+            if (entry.path == origin.path) {
+                overrides += entry.properties.size();
+            }
+        }
+        contexts.emplace(origin.entity,
+                         State::CompositionContext{.source = origin.path.empty() ? link.source : origin.path.back().composition,
+                                                   .instance = origin.instance,
+                                                   .overrides = overrides,
+                                                   .instance_name = wide(instance->name)});
+    }
+}
+
+void Workspace::clear_composition_context() { state_->composition_context.clear(); }
+
 void Workspace::set_graph(scene::EntityGraph const& document, std::span<std::uint8_t const> hidden) {
     auto& s = *state_;
     s.outliner.clear();
     s.outliner.reserve(document.objects.size());
+    std::unordered_set<scene::EntityId> parents;
+    for (auto const& entity : document.objects) {
+        if (entity.parent) {
+            parents.insert(entity.parent);
+        }
+    }
     for (auto const& entry : scene_outliner(document)) {
         auto const& object = document.objects[entry.object];
         auto        title = object.name.empty() ? L"Entity " + std::to_wstring(object.id) : wide(object.name);
@@ -149,12 +207,48 @@ void Workspace::set_graph(scene::EntityGraph const& document, std::span<std::uin
         } else if (object.components.environment) {
             glyph = State::Icon::Globe;
         }
+        if (auto const linked = s.composition_context.find(object.id);
+            linked != s.composition_context.end() && linked->second.instance == object.id) {
+            glyph = State::Icon::Link;
+        }
+        auto const has_components = std::ranges::any_of(scene::component_descriptors, [&](auto const& descriptor) {
+            return scene::has_component(object.components, descriptor.family);
+        });
+        bool const hidden_in_viewport = entry.object < hidden.size() && hidden[entry.object] != 0U;
         s.outliner.push_back({.entity = object.id,
                               .object = static_cast<int>(entry.object),
                               .depth = entry.depth,
                               .name = std::move(title),
                               .glyph = glyph,
-                              .hidden = entry.object < hidden.size() && hidden[entry.object] != 0U});
+                              .hidden = hidden_in_viewport,
+                              .expandable = has_components || parents.contains(object.id)});
+        for (auto const& descriptor : scene::component_descriptors) {
+            if (!scene::has_component(object.components, descriptor.family)) {
+                continue;
+            }
+            if (descriptor.family == scene::ComponentFamily::Light) {
+                auto const kind = object.components.light->kind;
+                if ((descriptor.kind == scene::ComponentKind::PointLight && kind != scene::LightKind::Point) ||
+                    (descriptor.kind == scene::ComponentKind::SpotLight && kind != scene::LightKind::Spot) ||
+                    (descriptor.kind == scene::ComponentKind::DirectionalLight && kind != scene::LightKind::Directional)) {
+                    continue;
+                }
+            }
+            auto const component_glyph = descriptor.family == scene::ComponentFamily::StaticMesh     ? State::Icon::Mesh
+                                         : descriptor.kind == scene::ComponentKind::DirectionalLight ? State::Icon::Sun
+                                         : descriptor.kind == scene::ComponentKind::SpotLight        ? State::Icon::Spot
+                                         : descriptor.kind == scene::ComponentKind::PointLight       ? State::Icon::Light
+                                         : descriptor.family == scene::ComponentFamily::Camera       ? State::Icon::Camera
+                                         : descriptor.family == scene::ComponentFamily::Environment  ? State::Icon::Globe
+                                                                                                     : State::Icon::List;
+            s.outliner.push_back({.entity = object.id,
+                                  .object = static_cast<int>(entry.object),
+                                  .depth = entry.depth + 1U,
+                                  .name = descriptor.family == scene::ComponentFamily::StaticMesh ? L"Static Mesh" : wide(descriptor.label),
+                                  .glyph = component_glyph,
+                                  .hidden = hidden_in_viewport,
+                                  .component = std::string(descriptor.key)});
+        }
     }
     s.refresh_outliner();
 }
@@ -243,7 +337,8 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         caption(out, {.x = b.x + 24.0F, .y = b.y, .width = 51.0F, .height = b.height}, self.label);
     };
     auto const shown = visible_objects.size();
-    auto count = shown == outliner.size() ? std::format(L"{} objects", shown) : std::format(L"{} of {} objects", shown, outliner.size());
+    auto const entity_count = std::ranges::count_if(outliner, [](auto const& row) { return row.component.empty(); });
+    auto       count = std::format(L"{} entities", entity_count);
     label(dock, "outliner.count", {.x = 74.0F, .y = 72.0F, .width = b.width - 86.0F, .height = 27.0F}, std::move(count), muted);
     constexpr float row_height = 28.0F;
     Box const       view{.x = 6.0F, .y = 102.0F, .width = b.width - 17.0F, .height = std::max(0.0F, b.height - 145.0F)};
@@ -261,18 +356,48 @@ void Workspace::State::build_outliner(Item& root, Box b) {
         float const y = static_cast<float>(i) * row_height - level_view().outliner_y;
         auto const  indent = static_cast<float>(std::min(row.depth, 9U)) * 12.0F;
         auto const  inset = 15.0F + std::clamp(indent, 0.0F, std::max(0.0F, view.width - 115.0F));
-        auto const  select = [this, index = row.object, id = row.entity](Action action) {
-            send({.action = action, .index = index, .entity = id});
+        auto const  select = [this, index = row.object, id = row.entity, component = row.component](Action action) {
+            send({.action = action, .index = index, .value = wide(component), .entity = id});
         };
-        auto& widget = button(
-            list, key("outliner.entity", row.entity), {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F},
-            row.name, [select] { select(Action::SelectObject); }, true, selection == row.object, Role::TreeItem,
-            row.hidden ? L"Hidden in viewport" : L"Visible in viewport");
+        bool const component = !row.component.empty();
+        bool const current = selection == row.object && level_view().selected_component == row.component;
+        auto const widget_id = component ? key("outliner.component", row.entity) + "." + row.component : key("outliner.entity", row.entity);
+        auto&      widget = button(
+            list, widget_id, {.x = inset, .y = y, .width = view.width - inset, .height = row_height - 2.0F}, row.name,
+            [select] { select(Action::SelectObject); }, true, current, Role::TreeItem,
+            component    ? L"Component"
+            : row.hidden ? L"Hidden in viewport"
+                         : L"Visible in viewport");
         auto handler = widget.on_input;
-        widget.on_input = [this, select, row, level, handler = std::move(handler)](Item& self, InputEvent const& event) {
+        widget.on_input = [this, select, row, handler = std::move(handler)](Item& self, InputEvent const& event) {
             if (event.type == InputType::PointerDown && event.button == PointerButton::Right) {
                 std::vector<MenuItem> items;
-                if (level && row.object >= 0) {
+                if (auto const linked = composition_context.find(row.entity); linked != composition_context.end()) {
+                    auto const context = linked->second;
+                    items.push_back({.id = "outliner.context.source", .label = L"Edit source", .choose = [this, context] {
+                                         open_asset_document(context.source);
+                                     }});
+                    items.push_back(
+                        {.id = "outliner.context.revert",
+                         .label = L"Revert overrides",
+                         .choose = [this,
+                                    id = row.entity] { send_asset({.action = AssetAction::RevertCompositionOverrides, .entity = id}); },
+                         .enabled = context.overrides != 0});
+                    items.push_back({.id = "outliner.context.detach",
+                                     .label = row.entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
+                                     .choose = [this, context] {
+                                         send_asset({.action = AssetAction::DetachComposition, .entity = context.instance});
+                                     }});
+                }
+                if (!row.component.empty()) {
+                    items.push_back({.id = "outliner.context.remove_component", .label = L"Remove component", .choose = [this, row] {
+                                         send_asset(
+                                             {.action = AssetAction::RemoveComponent, .property = row.component, .entity = row.entity});
+                                     }});
+                    open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y}, std::move(items));
+                    return InputReply::Handled;
+                }
+                if (row.object >= 0) {
                     items.push_back({.id = "outliner.context.frame", .label = L"Frame selection", .choose = [select] {
                                          select(Action::SelectObject);
                                          select(Action::FrameSelection);
@@ -297,16 +422,16 @@ void Workspace::State::build_outliner(Item& root, Box b) {
                 open_menu("menu.outliner", {.x = event.position.x, .y = event.position.y, .width = 0.0F, .height = 0.0F}, std::move(items));
                 return InputReply::Handled;
             }
-            if (level && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
+            if (row.component.empty() && event.type == InputType::PointerDown && event.button == PointerButton::Left && event.clicks > 1U) {
                 select(Action::FrameSelection);
                 return InputReply::Handled;
             }
             return handler(self, event);
         };
         auto const glyph = row.glyph;
-        widget.on_paint = [this, id = row.entity, current = selection == row.object, glyph](Item const& self, DrawList& out) {
+        widget.on_paint = [this, id = row.entity, current, glyph, component](Item const& self, DrawList& out) {
             auto const b = self.bounds;
-            bool const target = hierarchy_target == id;
+            bool const target = !component && hierarchy_target == id;
             if (current || self.hovered || self.focused || target) {
                 surface(out, b, current || target ? selected : field, current || self.focused || target);
             }
@@ -314,13 +439,38 @@ void Workspace::State::build_outliner(Item& root, Box b) {
             caption(out, {.x = b.x + 32.0F, .y = b.y, .width = b.width - 64.0F, .height = b.height}, self.label,
                     self.value == L"Hidden in viewport" ? muted : text);
         };
+        if (component) {
+            continue;
+        }
+        if (row.expandable) {
+            bool const expanded = !level_view().collapsed_entities.contains(row.entity);
+            auto&      disclosure = button(
+                list, key("outliner.disclosure", row.entity), {.x = inset - 15.F, .y = y, .width = 15.F, .height = row_height - 2.F},
+                (expanded ? L"Collapse " : L"Expand ") + row.name,
+                [this, id = row.entity] {
+                    if (!level_view().collapsed_entities.erase(id)) {
+                        level_view().collapsed_entities.insert(id);
+                    }
+                    refresh_outliner();
+                },
+                true, false, Role::Toggle, expanded ? L"Expanded" : L"Collapsed");
+            style_button(disclosure, expanded ? Icon::ChevronDown : Icon::ChevronRight, false, true, true);
+            ui::bind_disclosure(widget, [this, id = row.entity](bool expanded) {
+                if (expanded) {
+                    level_view().collapsed_entities.erase(id);
+                } else {
+                    level_view().collapsed_entities.insert(id);
+                }
+                refresh_outliner();
+            });
+        }
         auto const target_at = [this, source = row.entity](Point point) {
             auto const* viewport = tree.find("outliner.entities");
             if (!viewport || !viewport->bounds.contains(point)) {
                 return scene::EntityId{};
             }
             for (auto const& candidate : outliner) {
-                if (candidate.entity == source) {
+                if (candidate.entity == source || !candidate.component.empty()) {
                     continue;
                 }
                 if (auto const* target = tree.find(key("outliner.entity", candidate.entity)); target && target->bounds.contains(point)) {
@@ -353,9 +503,9 @@ void Workspace::State::build_outliner(Item& root, Box b) {
               content);
     command(dock, {.x = 9.0F, .y = b.height - 34.0F, .width = 68.0F, .height = 25.0F}, L"Add", Action::AddMenu);
     command(dock, {.x = b.width * .42F - 8.F, .y = b.height - 34.0F, .width = 52.F, .height = 25.0F}, L"Parent", Action::ChooseParent,
-            selection >= 0);
-    command(dock, {.x = b.width - 60.0F, .y = b.height - 34.0F, .width = 51.0F, .height = 25.0F}, L"Delete", Action::DeleteObject,
-            selection >= 0);
+            selection >= 0 && level_view().selected_component.empty());
+    command(dock, {.x = b.width - 60.0F, .y = b.height - 34.0F, .width = 51.0F, .height = 25.0F},
+            level_view().selected_component.empty() ? L"Delete" : L"Remove", Action::DeleteObject, selection >= 0);
 }
 
 void Workspace::set_inspector(scene::EntityGraph const& document, int const selection) {
@@ -365,11 +515,27 @@ void Workspace::set_inspector(scene::EntityGraph const& document, int const sele
     auto const  selected = valid ? selection : no_selection;
     auto const  entity = object ? object->id : scene::EntityId{};
     auto&       view = s.level_view();
-    if (view.inspected_entity != entity) {
+    if (!view.selected_component.empty()) {
+        auto const descriptor = std::ranges::find(scene::component_descriptors, view.selected_component, &scene::ComponentDescriptor::key);
+        if (!object || descriptor == scene::component_descriptors.end() || !scene::has_component(object->components, descriptor->family)) {
+            view.selected_component.clear();
+        } else if (descriptor->family == scene::ComponentFamily::Light) {
+            auto const kind = descriptor->kind == scene::ComponentKind::PointLight  ? scene::LightKind::Point
+                              : descriptor->kind == scene::ComponentKind::SpotLight ? scene::LightKind::Spot
+                                                                                    : scene::LightKind::Directional;
+            if (object->components.light->kind != kind) {
+                view.selected_component.clear();
+            }
+        }
+    }
+    bool const component_changed = view.inspected_component != view.selected_component;
+    if (view.inspected_entity != entity || component_changed) {
         view.inspected_entity = entity;
+        view.inspected_component = view.selected_component;
+        view.focus_component = !view.selected_component.empty();
         view.details_y = 0.0F;
     }
-    if (s.selection != selected || (object && (!s.object || object->id != s.object->id))) {
+    if (s.selection != selected || component_changed || (object && (!s.object || object->id != s.object->id))) {
         s.commit_edit(true);
         s.tree.focus({});
         s.tree.cancel();
@@ -466,8 +632,40 @@ void Workspace::State::build_details(Item& root, Box b) {
                         .entity = entity});
         });
     };
-    property_field(Field::Name, {1.0F, y, w - 2.0F, 25.0F});
+    if (level_view().selected_component.empty()) {
+        property_field(Field::Name, {1.0F, y, w - 2.0F, 25.0F});
+    } else {
+        auto const descriptor =
+            std::ranges::find(scene::component_descriptors, level_view().selected_component, &scene::ComponentDescriptor::key);
+        label(list, "details.component_selection", {1.F, y, w - 2.F, 25.F}, wide(object->name) + L" / " + wide(descriptor->label), muted);
+    }
     y += identity;
+    if (auto const linked = composition_context.find(entity); linked != composition_context.end()) {
+        auto const  context = linked->second;
+        auto const* source = native_assets().find(context.source);
+        auto const  name = source ? wide(source->name) : L"Missing Composition";
+        label(list, "details.composition.source", {.x = 3.F, .y = y, .width = w - 6.F, .height = 24.F}, L"Source: " + name, accent);
+        y += row;
+        auto& open = button(
+            list, "details.composition.open_source", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F}, L"Edit source",
+            [this, context] { open_asset_document(context.source); }, source != nullptr);
+        style_button(open, Icon::Link);
+        y += row;
+        label(list, "details.composition.override_count", {.x = 3.F, .y = y, .width = w - 6.F, .height = 23.F},
+              context.overrides ? std::format(L"{} local overrides", context.overrides) : L"Using source properties", muted);
+        y += 25.F;
+        auto const half = (w - 10.F) * .5F;
+        button(
+            list, "details.composition.revert", {.x = 3.F, .y = y, .width = half, .height = 25.F}, L"Revert overrides",
+            [this, entity] { send_asset({.action = AssetAction::RevertCompositionOverrides, .entity = entity}); }, context.overrides != 0);
+        button(list, "details.composition.detach", {.x = half + 7.F, .y = y, .width = half, .height = 25.F},
+               entity == context.instance ? L"Detach instance" : L"Detach " + context.instance_name,
+               [this, context] { send_asset({.action = AssetAction::DetachComposition, .entity = context.instance}); });
+        tooltips["details.composition.detach"] = L"Detach " + context.instance_name + L" and all of its inherited entities.";
+        tooltips["details.composition.revert"] = entity == context.instance ? L"Revert all overrides in " + context.instance_name + L"."
+                                                                            : L"Revert overrides on " + wide(object->name) + L".";
+        y += row + 4.F;
+    }
     Item*      section_background = nullptr;
     auto const finish_section = [&] {
         if (section_background) {
@@ -476,6 +674,11 @@ void Workspace::State::build_details(Item& root, Box b) {
     };
     auto const section = [&](unsigned index, std::wstring title, std::string_view component = {}) {
         finish_section();
+        if (!component.empty() && level_view().focus_component && level_view().selected_component == component) {
+            level_view().sections[index] = true;
+            level_view().details_y = y;
+            level_view().focus_component = false;
+        }
         auto card = node("", Role::None, {.y = y, .width = w});
         card.on_paint = [](Item const& self, DrawList& out) { surface(out, self.bounds, header, true); };
         section_background = &list.add(std::move(card));
@@ -518,7 +721,9 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
         y += row;
     };
-    if (section(0U, object->parent != 0ULL ? L"Local transform" : L"Transform")) {
+    if (section(0U, !level_view().selected_component.empty() ? L"Entity transform"
+                    : object->parent != 0ULL                 ? L"Local transform"
+                                                             : L"Transform")) {
         constexpr std::array axes{L"X", L"Y", L"Z"};
         auto const           labels_width = std::min(77.F, .32F * w);
         auto const           column = (w - labels_width - 3.0F) / 3.0F;

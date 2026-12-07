@@ -109,6 +109,15 @@ struct Workspace::State {
         std::wstring    name;
         Icon            glyph = Icon::Group;
         bool            hidden = false;
+        std::string     component{};
+        bool            expandable = false;
+    };
+
+    struct CompositionContext {
+        assets::AssetId source;
+        scene::EntityId instance = 0;
+        std::size_t     overrides = 0;
+        std::wstring    instance_name{};
     };
 
     enum class Splitter { LeftDock, RightDock, Drawer };
@@ -271,9 +280,13 @@ struct Workspace::State {
     std::unordered_map<ui::TextureId, assets::AssetId>                        thumbnail_assets;
     LiveAssetPreview                                                          live_asset_preview;
     std::function<bool(ui::InputEvent const&)>                                asset_document_input;
+    std::function<bool(ui::InputEvent const&, ui::Size)>                      asset_graph_input;
+    bool                                                                      asset_graph_drag = false;
     struct AssetPreviewDrag {
         ui::Point previous;
         bool      moved = false;
+        bool      selects = true;
+        bool      orbit = true;
     };
     std::optional<AssetPreviewDrag>                          asset_preview_drag;
     std::function<std::optional<scene::EntityId>(ui::Point)> asset_document_pick;
@@ -283,6 +296,7 @@ struct Workspace::State {
     assets::AssetId                                          reference_asset{};
     float                                                    reference_results_y = 0.F;
     std::vector<OutlinerRow>                                 outliner;
+    std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
     ContentBrowser                                           content;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;

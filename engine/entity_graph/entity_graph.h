@@ -15,6 +15,38 @@
 namespace tajs::scene {
 using EntityId = std::uint64_t;
 
+// Authored IDs use the lower half; resolved Composition members use the upper half.
+inline constexpr EntityId first_composition_entity_id = EntityId{1} << 63U;
+
+struct CompositionEntityKey {
+    assets::AssetId composition{};
+    EntityId        entity = 0;
+
+    bool operator==(CompositionEntityKey const&) const = default;
+};
+
+struct CompositionPropertyOverride {
+    // JSON pointer into the native entity record. A missing value removes an optional field.
+    std::string                property;
+    std::optional<std::string> value{};
+
+    bool operator==(CompositionPropertyOverride const&) const = default;
+};
+
+struct CompositionEntityOverride {
+    std::vector<CompositionEntityKey>        path{};
+    std::vector<CompositionPropertyOverride> properties{};
+
+    bool operator==(CompositionEntityOverride const&) const = default;
+};
+
+struct CompositionInstance {
+    assets::AssetId                        source{};
+    std::vector<CompositionEntityOverride> overrides{};
+
+    bool operator==(CompositionInstance const&) const = default;
+};
+
 struct Camera {
     static constexpr float near_clip = 0.05F;
     static constexpr float far_clip = 250.0F;
@@ -107,8 +139,9 @@ struct EntityRecord {
     EntityId            parent = 0; // Zero is the document root.
     DirectX::XMFLOAT4X4 local_basis{1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1};
     // Retains the chosen Euler representation across axis edits and saves.
-    std::optional<DirectX::XMFLOAT3> authored_rotation_degrees{};
-    EntityComponents                 components{};
+    std::optional<DirectX::XMFLOAT3>   authored_rotation_degrees{};
+    EntityComponents                   components{};
+    std::optional<CompositionInstance> composition{};
 };
 
 inline constexpr DirectX::XMFLOAT3 default_directional_color{2.73F, 2.36F, 1.82F};
@@ -120,6 +153,8 @@ constexpr float        local_light_marker_radius = 0.25F;
 struct EntityGraph {
     std::vector<EntityRecord> objects;
     EntityId                  next_entity_id = 1;
+    // Transient expanded data for editing/rendering; never a second authored document.
+    bool composition_projection = false;
 };
 
 // An evaluated snapshot indexed in document order. Object dimensions and imported
@@ -178,6 +213,8 @@ struct GraphReferences {
 
 void validate_components(EntityGraph const& graph);
 std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity);
+std::vector<assets::AssetId> composition_override_references(CompositionInstance const& instance);
+void validate_composition_instance(CompositionInstance const& instance);
 std::vector<assets::AssetId> graph_asset_references(EntityGraph const& graph);
 GraphReferences graph_references(EntityGraph const& graph);
 EntityGraph capture_subgraph(EntityGraph const& graph, EntityId root);

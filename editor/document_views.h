@@ -42,8 +42,10 @@ enum class OutlinerFilter { All, Visible, Hidden };
 
 struct LevelDocumentViewState {
     scene::EntityId                     selected_entity = 0;
+    std::string                         selected_component;
     scene::Camera                       camera{}, bookmark{};
     std::unordered_set<scene::EntityId> hidden;
+    std::unordered_set<scene::EntityId> collapsed_entities;
     TransformTool                       transform_tool = TransformTool::Select;
     renderer::Output                    output = renderer::Output::Lighting;
     bool                                framed = false;
@@ -53,6 +55,8 @@ struct LevelDocumentViewState {
     OutlinerFilter                      outliner_filter = OutlinerFilter::All;
     std::array<bool, 7>                 sections{true, true, true, true, true, false, false};
     scene::EntityId                     inspected_entity = 0;
+    std::string                         inspected_component;
+    bool                                focus_component = false;
 };
 
 struct DocumentView {

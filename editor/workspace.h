@@ -19,6 +19,10 @@ namespace tajs::platform {
 class Window;
 }
 
+namespace tajs::scene {
+struct ResolvedCompositionGraph;
+}
+
 namespace tajs::editor {
 constexpr int no_selection = -1;
 
@@ -85,6 +89,8 @@ public:
     void close_active_document();
     void set_document_tabs(std::vector<DocumentTab> tabs, ViewId active, bool detached = false);
     void set_graph(scene::EntityGraph const& graph, std::span<std::uint8_t const> hidden);
+    void set_composition_context(scene::EntityGraph const& authored, scene::ResolvedCompositionGraph const& resolved);
+    void clear_composition_context();
     void set_scene(scene::LevelDocument const& document, std::span<std::uint8_t const> hidden);
     void set_inspector(scene::EntityGraph const& document, int selection);
     void update_drag(scene::EntityRecord const& object, bool dirty);
@@ -136,6 +142,7 @@ public:
     static constexpr ui::TextureId asset_document_texture = 2;
     void set_live_asset_preview(LiveAssetPreview preview);
     void set_asset_document_input(std::function<bool(ui::InputEvent const&)> input);
+    void set_asset_graph_input(std::function<bool(ui::InputEvent const&, ui::Size)> input);
     void set_asset_document_picker(std::function<std::optional<scene::EntityId>(ui::Point)> pick);
     ui::Rect asset_document_preview_rect();
     void resize(float width_dip, float height_dip);

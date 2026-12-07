@@ -1,4 +1,5 @@
 #include "engine/scene/document_validation.h"
+#include "engine/scene/composition.h"
 
 #include <algorithm>
 #include <format>
@@ -73,7 +74,7 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
            same_component(first.components.static_mesh, second.components.static_mesh, same_mesh) &&
            same_component(first.components.camera, second.components.camera, same_camera) &&
            same_component(first.components.light, second.components.light, same_light) &&
-           first.components.environment == second.components.environment;
+           first.components.environment == second.components.environment && first.composition == second.composition;
 }
 } // namespace
 
@@ -105,6 +106,9 @@ StaticMeshPlacement resolve_static_mesh_placement(EntityRecord const& entity, as
 }
 
 void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDatabase const& database) {
+    if (entity.composition && !is_kind(database, entity.composition->source, assets::AssetKind::Composition)) {
+        throw std::invalid_argument("A linked Composition requires a Composition source asset.");
+    }
     if (auto const& environment = entity.components.environment;
         environment && environment->texture && !is_kind(database, environment->texture, assets::AssetKind::EnvironmentTexture)) {
         throw std::invalid_argument("An environment needs an Environment Texture asset.");
@@ -116,13 +120,16 @@ void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDataba
 }
 
 void validate_authored_graph(EntityGraph const& graph, assets::AssetDatabase const& database) {
-    static_cast<void>(validate_graph(graph));
-    validate_graph_assets(graph, database);
+    auto const resolved = resolve_compositions(graph, database);
+    static_cast<void>(validate_graph(resolved.graph));
+    validate_graph_assets(resolved.graph, database);
 }
 
 void validate_authored_level(LevelDocument const& level, assets::AssetDatabase const& database) {
-    static_cast<void>(validate_level(level));
-    validate_graph_assets(level, database);
+    auto resolved = level;
+    static_cast<EntityGraph&>(resolved) = resolve_compositions(level, database).graph;
+    static_cast<void>(validate_level(resolved));
+    validate_graph_assets(resolved, database);
 }
 
 bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, assets::AssetRecord const& after) {
@@ -152,8 +159,9 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
         }
         case assets::AssetKind::Texture2D:
             return before.texture_compression() != after.texture_compression();
-        case assets::AssetKind::EnvironmentTexture:
         case assets::AssetKind::Composition:
+            return true;
+        case assets::AssetKind::EnvironmentTexture:
             return false;
     }
     return false;

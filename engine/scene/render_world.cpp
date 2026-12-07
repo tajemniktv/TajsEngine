@@ -2,6 +2,7 @@
 
 #include "engine/assets/material_edit.h"
 #include "engine/scene/document_validation.h"
+#include "engine/scene/composition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -118,7 +119,9 @@ void extract_graph(RenderWorldSnapshot& world, EntityGraph const& document, Enti
 }
 } // namespace
 
-RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database) {
+RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database) {
+    auto document = authored;
+    static_cast<EntityGraph&>(document) = resolve_compositions(authored, database).graph;
     auto const          transforms = validate_level(document);
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
@@ -141,7 +144,8 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::
     return world;
 }
 
-RenderWorldSnapshot extract_render_world(EntityGraph const& graph, assets::AssetDatabase const& database) {
+RenderWorldSnapshot extract_render_world(EntityGraph const& authored, assets::AssetDatabase const& database) {
+    auto const          graph = resolve_compositions(authored, database).graph;
     auto const          transforms = validate_graph(graph);
     RenderWorldSnapshot world;
     extract_graph(world, graph, transforms, database);

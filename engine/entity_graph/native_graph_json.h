@@ -8,4 +8,7 @@ namespace tajs::scene::native_graph_json {
 document_json::Json encode(EntityGraph const& graph);
 EntityGraph decode(document_json::Json const& value);
 GraphReferences inspect(document_json::Json const& value);
+// Canonical entity fields are shared with Composition override capture and application.
+document_json::Json encode_entity(EntityRecord const& entity);
+EntityRecord decode_entity(document_json::Json const& value);
 } // namespace tajs::scene::native_graph_json

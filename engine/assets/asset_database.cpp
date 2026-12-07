@@ -172,6 +172,9 @@ void check_payload(AssetPayload const& payload) {
                     throw std::invalid_argument("An environment texture needs HDR image data.");
                 }
             } else if constexpr (std::is_same_v<T, CompositionAsset>) {
+                if (asset.graph.composition_projection) {
+                    throw std::invalid_argument("Store Composition edits as source links and overrides before publishing an asset.");
+                }
                 static_cast<void>(scene::validate_graph(asset.graph));
             }
         },
@@ -209,6 +212,9 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
     }
     if (auto const* composition = record.get<CompositionAsset>()) {
         for (auto const& entity : composition->graph.objects) {
+            if (entity.composition && require_input(entity.composition->source) != AssetKind::Composition) {
+                throw std::invalid_argument("A linked Composition instance needs a Composition source asset.");
+            }
             if (auto const& mesh = entity.components.static_mesh; mesh.has_value()) {
                 if (require_input(mesh->mesh) != AssetKind::StaticMesh) {
                     throw std::invalid_argument("A Composition mesh component needs a Static Mesh asset.");

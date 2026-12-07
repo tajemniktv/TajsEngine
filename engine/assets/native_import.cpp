@@ -35,6 +35,26 @@ std::string hash_text(std::string_view const text) {
 
 std::string graph_fingerprint(scene::EntityGraph const& graph) { return hash_text(scene::encode_native_graph(graph)); }
 
+scene::EntityGraph remap_graph_ids(scene::EntityGraph graph, scene::EntityId first) {
+    std::unordered_map<scene::EntityId, scene::EntityId> ids;
+    graph.next_entity_id = first;
+    for (auto& entity : graph.objects) {
+        auto const id = scene::allocate_entity_id(graph);
+        ids.emplace(entity.id, id);
+        entity.id = id;
+    }
+    for (auto& entity : graph.objects) {
+        if (entity.parent != 0) {
+            entity.parent = ids.at(entity.parent);
+        }
+    }
+    return graph;
+}
+
+bool same_imported_hierarchy(scene::EntityGraph const& current, scene::EntityGraph const& incoming) {
+    return graph_fingerprint(remap_graph_ids(current, 1)) == graph_fingerprint(remap_graph_ids(incoming, 1));
+}
+
 using project::native_files::same_path;
 
 bool imports_from(AssetRecord const& record, fs::path const& source) {
@@ -289,8 +309,16 @@ AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, 
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
-    auto const result = store(staged, run, composition_source_key, utf8_stem(input), L"Compositions",
-                              build_gltf_composition(input, gltf, meshes), reimport);
+    auto       incoming = build_gltf_composition(input, gltf, meshes);
+    if (auto const* previous = staged.find(run.source, composition_source_key); reimport && previous) {
+        auto const* current = previous->get<CompositionAsset>();
+        if (!current || !same_imported_hierarchy(current->graph, incoming.graph)) {
+            throw std::invalid_argument(
+                "Reimport changed the Composition hierarchy. Use native import and explicitly Preserve or Replace it.");
+        }
+        incoming = *current;
+    }
+    auto const result = store(staged, run, composition_source_key, utf8_stem(input), L"Compositions", std::move(incoming), reimport);
     staged.validate();
     database = std::move(staged);
     return result;
@@ -584,24 +612,25 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
             if (current == nullptr) {
                 throw std::runtime_error("The model import group has an invalid Composition.");
             }
-            auto const prior_hash = record->import_provenance ? record->import_provenance->imported_graph : std::string{};
-            auto       next = *run.provenance;
-            next.imported_graph = prior_hash;
+            auto next = *run.provenance;
+            next.imported_graph = record->import_provenance ? record->import_provenance->imported_graph : std::string{};
             result.asset = record->id;
             auto const current_hash = graph_fingerprint(current->graph);
             if (!run.refresh) {
                 // Keep the user-authored definition during repeat placement from an existing source.
                 result.asset = record->id;
-            } else if (incoming_hash == current_hash) {
-                next.imported_graph = incoming_hash;
-            } else if (prior_hash.empty() || prior_hash != current_hash || !run.ambiguous.empty()) {
+            } else if (same_imported_hierarchy(current->graph, incoming.graph)) {
+                next.imported_graph = current_hash;
+            } else {
+                // glTF node array indices and display names are not persistent identities.
+                // Replacing the graph must never reuse a removed member's override target.
+                incoming.graph = remap_graph_ids(std::move(incoming.graph), current->graph.next_entity_id);
                 result.replace_hierarchy = ImportHierarchyReplacement{.asset = record->id,
                                                                       .composition = std::move(incoming),
                                                                       .expected_graph = current_hash,
                                                                       .expected_source = source.fingerprint};
-            } else {
-                staged.replace(record->id, std::move(incoming));
-                next.imported_graph = incoming_hash;
+                result.diagnostics.push_back(
+                    "Imported hierarchy changed. Preserve keeps existing entities; Replace assigns new entity IDs and leaves old instance overrides dormant.");
             }
             if (run.refresh) {
                 staged.set_import_source(result.asset, effective, std::move(next));

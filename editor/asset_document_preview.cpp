@@ -4,6 +4,7 @@
 #include "engine/assets/texture_product.h"
 #include "engine/renderer/materials/texture_product_upload.h"
 #include "engine/scene/document_validation.h"
+#include "engine/scene/composition.h"
 
 #include <algorithm>
 #include <cmath>
@@ -53,11 +54,14 @@ void AssetDocumentPreview::release_inactive_resources() {
     release_image();
     renderer_.reset();
     world_ = {};
+    graph_ = {};
+    staged_graph_.reset();
+    overlay_.clear();
     database_.reset();
     dependencies_.clear();
     asset_ = {};
     image_extent_ = {};
-    has_frame_ = interactive_ = dirty_ = false;
+    has_frame_ = interactive_ = dirty_ = overlay_dirty_ = false;
     diagnostic_.clear();
 }
 
@@ -65,7 +69,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                                    unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected) {
     if (selected_ != selected) {
         selected_ = selected;
-        dirty_ = interactive_;
+        overlay_dirty_ = interactive_;
     }
     bool const changed_visibility = hidden ? *hidden != hidden_ : !hidden_.empty();
     if (changed_visibility) {
@@ -90,7 +94,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         if (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try {
                 auto source = pending_.get();
-                if (running_ == requested_) {
+                if (running_ == requested_ && !staged_graph_) {
                     publish(std::move(source));
                 }
             } catch (...) {
@@ -99,7 +103,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 }
             }
         }
-        if (!pending_.valid() && running_ != requested_) {
+        if (!staged_graph_ && !pending_.valid() && running_ != requested_) {
             running_ = requested_;
             pending_ = std::async(std::launch::async, [database = database_, asset, hidden = hidden_] {
                 return build_asset_preview(*database, asset, 2048U, false, hidden);
@@ -143,15 +147,19 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     auto const  fitted = world.camera;
     auto const* record = database_->find(asset_);
     if (record && record->kind() == assets::AssetKind::Composition) {
+        auto graph = scene::resolve_compositions(record->get<assets::CompositionAsset>()->graph, *database_).graph;
         static_cast<void>(renderer_->set_world(world, false));
         world_ = std::move(world);
+        graph_ = std::move(graph);
     } else {
         static_cast<void>(renderer_->set_world(std::move(world), false));
     }
-    XMStoreFloat3(&center_, center);
-    fitted_ = fitted;
-    distance_ = XMVectorGetX(XMVector3Length(center - XMLoadFloat3(&fitted_.position)));
+    XMStoreFloat3(&latest_center_, center);
+    latest_fit_ = fitted;
     if (!interactive_) {
+        center_ = latest_center_;
+        fitted_ = latest_fit_;
+        distance_ = XMVectorGetX(XMVector3Length(center - XMLoadFloat3(&fitted_.position)));
         image_extent_ = {};
         has_frame_ = false;
     }
@@ -182,12 +190,82 @@ void AssetDocumentPreview::orbit(float dx, float dy) {
     dirty_ = true;
 }
 
-bool AssetDocumentPreview::frame() {
+bool AssetDocumentPreview::frame(scene::EntityId entity) {
+    center_ = latest_center_;
+    fitted_ = latest_fit_;
+    distance_ = XMVectorGetX(XMVector3Length(XMLoadFloat3(&center_) - XMLoadFloat3(&fitted_.position)));
+    if (entity) {
+        auto const selected = std::ranges::find(graph_.objects, entity, &scene::EntityRecord::id);
+        if (selected != graph_.objects.end()) {
+            auto const bounds =
+                entity_bounds(world_, graph_, scene::EntityTransforms(graph_), static_cast<std::size_t>(selected - graph_.objects.begin()));
+            auto const min = XMLoadFloat3(&bounds.min);
+            auto const max = XMLoadFloat3(&bounds.max);
+            auto const center = min * .5F + max * .5F;
+            auto const radius = std::max(.15F, XMVectorGetX(XMVector3Length(max * .5F - min * .5F)));
+            XMStoreFloat3(&center_, center);
+            fitted_.near_distance_m = radius * .05F;
+            fitted_.far_distance_m = radius * 12.F;
+            distance_ = radius * 3.F;
+        }
+    }
     yaw_ = pitch_ = 0.F;
     zoom_ = 1.F;
     pan_ = {};
     dirty_ = interactive_;
     return true;
+}
+
+void AssetDocumentPreview::set_overlay(std::span<renderer::OverlayTriangle const> overlay) {
+    auto const equal = [](renderer::OverlayTriangle const& a, renderer::OverlayTriangle const& b) {
+        if (a.rgba != b.rgba) {
+            return false;
+        }
+        for (std::size_t i = 0; i < a.corners.size(); ++i) {
+            if (a.corners[i].x != b.corners[i].x || a.corners[i].y != b.corners[i].y) {
+                return false;
+            }
+        }
+        return true;
+    };
+    if (!std::ranges::equal(overlay_, overlay, equal)) {
+        overlay_.assign(overlay.begin(), overlay.end());
+        overlay_dirty_ = interactive_;
+    }
+}
+
+void AssetDocumentPreview::stage_composition(scene::LevelDocument const& resolved) {
+    if (!renderer_ || !database_ || !interactive_) {
+        return;
+    }
+    auto world = build_composition_preview(resolved, *database_, hidden_);
+    auto graph = static_cast<scene::EntityGraph const&>(resolved);
+    static_cast<void>(renderer_->set_world(world, false));
+    world_ = std::move(world);
+    graph_ = graph;
+    staged_graph_ = std::move(graph);
+    ++requested_;
+    dirty_ = true;
+}
+
+void AssetDocumentPreview::clear_stage(bool committed) {
+    if (!staged_graph_) {
+        return;
+    }
+    if (!committed && renderer_ && database_) {
+        auto const* record = database_->find(asset_);
+        auto const* source = record ? record->get<assets::CompositionAsset>() : nullptr;
+        if (source) {
+            auto world = build_composition_preview(source->graph, *database_, hidden_);
+            auto graph = scene::resolve_compositions(source->graph, *database_).graph;
+            static_cast<void>(renderer_->set_world(world, false));
+            world_ = std::move(world);
+            graph_ = std::move(graph);
+        }
+    }
+    staged_graph_.reset();
+    ++requested_;
+    dirty_ = true;
 }
 
 bool AssetDocumentPreview::input(ui::InputEvent const& event) {
@@ -223,13 +301,11 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 
 void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        if (dirty_) {
+        if (dirty_ || overlay_dirty_) {
             std::optional<scene::Bounds> selection;
-            if (selected_ && diagnostic_.empty() && !pending_.valid()) {
-                auto const* record = database_->find(asset_);
-                auto const* composition = record ? record->get<assets::CompositionAsset>() : nullptr;
-                if (composition) {
-                    auto const& graph = composition->graph;
+            if (selected_ && diagnostic_.empty()) {
+                if (!graph_.objects.empty()) {
+                    auto const& graph = graph_;
                     auto const  entity = std::ranges::find(graph.objects, selected_, &scene::EntityRecord::id);
                     if (entity != graph.objects.end()) {
                         auto const index = static_cast<std::size_t>(entity - graph.objects.begin());
@@ -240,8 +316,14 @@ void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
                     }
                 }
             }
-            renderer_->record(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false}, selection ? &*selection : nullptr);
+            if (dirty_) {
+                renderer_->record(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false}, selection ? &*selection : nullptr,
+                                  overlay_);
+            } else {
+                renderer_->record_preview_overlay(selection ? &*selection : nullptr, overlay_);
+            }
             dirty_ = false;
+            overlay_dirty_ = false;
             has_frame_ = true;
         }
         if (auto const preview = renderer_->preview_texture(); preview.resource != nullptr) {

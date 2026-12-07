@@ -18,19 +18,23 @@ public:
     void prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width, unsigned height,
                  std::unordered_set<scene::EntityId> const* hidden = nullptr, scene::EntityId selected = {});
     [[nodiscard]] std::optional<scene::EntityId> pick(ui::Point normalized) const;
+    [[nodiscard]] scene::Camera camera() const;
+    [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
+    void set_overlay(std::span<renderer::OverlayTriangle const> overlay);
+    void stage_composition(scene::LevelDocument const& resolved);
+    void clear_stage(bool committed = false);
     bool input(ui::InputEvent const& event);
-    bool frame();
+    bool frame(scene::EntityId entity = 0);
     [[nodiscard]] LiveAssetPreview state() const;
     void record(std::vector<ui::ImageBinding>& images);
     void release_inactive_resources();
     [[nodiscard]] bool has_render_resources() const { return renderer_ || image_.resource; }
-    [[nodiscard]] bool wants_frame() const { return dirty_ || pending_.valid(); }
+    [[nodiscard]] bool wants_frame() const { return dirty_ || overlay_dirty_ || pending_.valid(); }
 
 private:
     void publish(AssetPreviewSource source);
     void release_image() noexcept;
     void orbit(float dx, float dy);
-    [[nodiscard]] scene::Camera camera() const;
 
     std::filesystem::path                        assets_;
     std::shared_ptr<renderer::RenderResources>   resources_;
@@ -42,15 +46,21 @@ private:
     std::uint64_t                                requested_ = 0, running_ = 0;
     std::unique_ptr<renderer::Renderer>          renderer_;
     scene::RenderWorldSnapshot                   world_;
+    scene::EntityGraph                           graph_;
+    std::optional<scene::EntityGraph>            staged_graph_;
+    std::vector<renderer::OverlayTriangle>       overlay_;
     scene::EntityId                              selected_ = 0;
     graphics::SampledTexture                     image_;
     ui::Size                                     image_extent_;
     scene::Camera                                fitted_;
+    scene::Camera                                latest_fit_;
     DirectX::XMFLOAT3                            center_{};
+    DirectX::XMFLOAT3                            latest_center_{};
     float                                        distance_ = 1.F, yaw_ = 0.F, pitch_ = 0.F, zoom_ = 1.F;
     ui::Point                                    pan_{};
     bool                                         interactive_ = false;
     bool                                         dirty_ = false;
+    bool                                         overlay_dirty_ = false;
     bool                                         has_frame_ = false;
     std::string                                  diagnostic_;
 };

@@ -273,20 +273,22 @@ bool Workspace::State::command_available(Action action, bool explicit_entity) co
         case Action::Bookmark:
         case Action::RestoreCamera:
         case Action::ResetCamera:
+            return level;
         case Action::SelectTool:
         case Action::MoveTool:
         case Action::RotateTool:
         case Action::ScaleTool:
         case Action::CombinedTool:
-            return level;
+            return graph;
         case Action::ToggleTransformSpace:
         case Action::ToggleTransformSnap:
-            return level && transform_tool != TransformTool::Select;
+            return graph && transform_tool != TransformTool::Select;
         case Action::FrameSelection:
-            return level && selected;
-        case Action::DeleteObject:
+            return graph && selected;
         case Action::ChooseParent:
         case Action::SetParent:
+            return selected && (explicit_entity || tab->level_state->selected_component.empty());
+        case Action::DeleteObject:
         case Action::ToggleObjectVisibility:
             return selected;
         case Action::SelectObject:
@@ -322,6 +324,10 @@ void Workspace::State::send(Event event) {
         }
         return;
     }
+    if (event.action == Action::DeleteObject && !event.entity && object && !level_view().selected_component.empty()) {
+        send_asset({.action = AssetAction::RemoveComponent, .property = level_view().selected_component, .entity = object->id});
+        return;
+    }
     switch (event.action) {
         case Action::SaveAs:
         case Action::SaveProject:
@@ -330,6 +336,7 @@ void Workspace::State::send(Event event) {
         case Action::OpenFile:
         case Action::Undo:
         case Action::Redo:
+        case Action::SelectObject:
             flush_edit();
             break;
         default:

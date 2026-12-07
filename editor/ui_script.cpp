@@ -194,7 +194,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "perform", .operation = Operation::Perform, .min_fields = 3ULL, .max_fields = 4ULL},
         Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
-        Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 3ULL},
+        Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
@@ -334,12 +334,28 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             };
             bool const drag = command.operation == Operation::Drag;
             bool const right = !drag && fields.size() == 3ULL && fields[2ULL] == "right";
+            if (drag && fields.size() != 3ULL && fields.size() != 5ULL) {
+                fail(command.line, "Drag accepts a source, destination, and optional pending field and text.");
+            }
             if (!drag && fields.size() == 3ULL && !right && fields[2ULL] != "left") {
                 fail(command.line, "Click accepts left or right.");
             }
             auto const start = center(fields[1ULL]);
             auto const finish = drag ? center(fields[2ULL]) : start;
             auto const button = right ? ui::PointerButton::Right : ui::PointerButton::Left;
+            if (drag && fields.size() == 5ULL) {
+                // Type without committing, then press the gizmo in the same event batch.
+                // Pointer focus loss must publish the field before the gesture starts.
+                auto const focused = [&] {
+                    auto const* widget = tree.focused();
+                    return widget && widget->id == fields[3ULL] && widget->role == ui::Role::TextField;
+                };
+                if (!tree.perform(fields[3ULL], ui::Action::Focus, {}) || !focused() ||
+                    !tree.dispatch({.type = ui::InputType::KeyDown, .key = 'A', .control = true}) ||
+                    !tree.dispatch({.type = ui::InputType::Text, .text = wide_text(fields[4ULL])}) || !focused()) {
+                    fail(command.line, "Could not type the pending field before dragging.");
+                }
+            }
             if (!tree.dispatch({.type = ui::InputType::PointerDown, .position = start, .button = button})) {
                 fail(command.line, "The pointer target did not accept a press.");
             }

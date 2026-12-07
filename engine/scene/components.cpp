@@ -62,13 +62,27 @@ auto active_component(Document& document, EntityId id, std::optional<Component> 
 } // namespace
 
 void validate_active_components(LevelDocument const& document) {
-    if (document.active_camera != 0U && !require_entity(document, document.active_camera).components.camera) {
+    auto const deferred = [&](EntityId id) {
+        if (document.composition_projection) {
+            return false;
+        }
+        if (id >= first_composition_entity_id) {
+            return std::ranges::any_of(document.objects, [](auto const& entity) { return entity.composition.has_value(); });
+        }
+        auto const found = std::ranges::find(document.objects, id, &EntityRecord::id);
+        return found != document.objects.end() && found->composition.has_value();
+    };
+    // The native codec has no asset catalog. Membership on linked roots/derived members
+    // is checked by validate_authored_level after expanding the source definitions.
+    if (document.active_camera != 0U && !deferred(document.active_camera) &&
+        !require_entity(document, document.active_camera).components.camera) {
         throw std::invalid_argument("The active camera entity needs a camera component.");
     }
-    if (document.active_environment != 0U && !require_entity(document, document.active_environment).components.environment) {
+    if (document.active_environment != 0U && !deferred(document.active_environment) &&
+        !require_entity(document, document.active_environment).components.environment) {
         throw std::invalid_argument("The active environment entity needs an environment component.");
     }
-    if (document.active_sun != 0U) {
+    if (document.active_sun != 0U && !deferred(document.active_sun)) {
         if (auto const& light = require_entity(document, document.active_sun).components.light;
             !light || light->kind != LightKind::Directional) {
             throw std::invalid_argument("The active sun entity needs a directional light component.");

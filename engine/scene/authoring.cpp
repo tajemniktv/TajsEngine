@@ -1,4 +1,5 @@
 #include "engine/scene/authoring.h"
+#include "engine/scene/composition.h"
 
 #include "engine/scene/components.h"
 #include "engine/scene/document_validation.h"
@@ -231,10 +232,8 @@ EntityId place_asset(EntityGraph& document, assets::AssetDatabase const& databas
     if (record->kind() == assets::AssetKind::StaticMesh) {
         return place_mesh(document, id, record->name, position);
     }
-    if (auto const* composition = record->get<assets::CompositionAsset>()) {
-        if (auto const roots = instantiate_composition(document, *composition, database, 0U, position); !roots.empty()) {
-            return roots.front();
-        }
+    if (record->kind() == assets::AssetKind::Composition) {
+        return place_composition_instance(document, database, id, position);
     }
     throw std::invalid_argument("Select a Static Mesh or Composition to place.");
 }

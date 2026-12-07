@@ -9,6 +9,7 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/scene/authoring.h"
 #include "engine/scene/components.h"
+#include "engine/scene/composition.h"
 #include "engine/assets/material_properties.h"
 #include "engine/project/native_project.h"
 #include "engine/project/project_authoring_session.h"
@@ -24,6 +25,8 @@
 #include <memory>
 #include <optional>
 #include <algorithm>
+#include <span>
+#include <variant>
 
 namespace {
 namespace core = tajs::core;
@@ -42,27 +45,35 @@ void open_application_log(bool const validation) noexcept {
 }
 
 struct Options {
-    tajs::capture::CaptureOptions          capture;
-    std::vector<tajs::scene::PropertyEdit> edits;
-    std::filesystem::path                  save_level;
-    std::filesystem::path                  ui_script;
-    bool                                   help = false;
-    bool                                   list_properties = false;
-    bool                                   list_render_settings = false;
-    bool                                   list_setting_schema = false;
-    std::filesystem::path                  import_asset;
-    std::filesystem::path                  import_destination;
-    std::optional<assets::AssetId>         import_target;
-    bool                                   relink_source = false;
-    bool                                   managed_source = false;
-    bool                                   allow_index_matches = false;
-    bool                                   replace_imported_hierarchy = false;
-    std::filesystem::path                  native_project;
-    std::optional<std::string>             initialize_project;
-    std::vector<std::filesystem::path>     content_roots;
-    std::filesystem::path                  levels_root;
-    std::optional<assets::AssetId>         place_asset;
-    std::optional<assets::AssetId>         find_references;
+    struct CompositionEdit {
+        enum class Kind { Revert, Detach };
+        Kind                  operation;
+        tajs::scene::EntityId entity;
+    };
+    using EntityEdit = std::variant<tajs::scene::PropertyEdit, CompositionEdit>;
+
+    tajs::capture::CaptureOptions      capture;
+    std::vector<EntityEdit>            edits;
+    std::filesystem::path              save_level;
+    std::filesystem::path              ui_script;
+    bool                               help = false;
+    bool                               list_properties = false;
+    bool                               list_entities = false;
+    bool                               list_render_settings = false;
+    bool                               list_setting_schema = false;
+    std::filesystem::path              import_asset;
+    std::filesystem::path              import_destination;
+    std::optional<assets::AssetId>     import_target;
+    bool                               relink_source = false;
+    bool                               managed_source = false;
+    bool                               allow_index_matches = false;
+    bool                               replace_imported_hierarchy = false;
+    std::filesystem::path              native_project;
+    std::optional<std::string>         initialize_project;
+    std::vector<std::filesystem::path> content_roots;
+    std::filesystem::path              levels_root;
+    std::optional<assets::AssetId>     place_asset;
+    std::optional<assets::AssetId>     find_references;
 
     struct AssetPropertyEdit {
         assets::AssetId            id;
@@ -203,7 +214,15 @@ Options parse_options(int argc, wchar_t** argv) {
             auto const entity = entity_id(argv[++index]);
             auto       property = tajs::editor::utf8(argv[++index]);
             auto       value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.edits.push_back({.entity = entity, .property = std::move(property), .value = std::move(value)});
+            options.edits.push_back(
+                tajs::scene::PropertyEdit{.entity = entity, .property = std::move(property), .value = std::move(value)});
+        } else if (flag == L"--revert-composition" || flag == L"--detach-composition") {
+            if (++index == argc) {
+                throw std::runtime_error("Composition operations expect an entity ID.");
+            }
+            auto const operation =
+                flag == L"--revert-composition" ? Options::CompositionEdit::Kind::Revert : Options::CompositionEdit::Kind::Detach;
+            options.edits.push_back(Options::CompositionEdit{operation, entity_id(argv[index])});
         } else if (flag == L"--set-asset-property" || flag == L"--reset-asset-property") {
             bool const set = flag == L"--set-asset-property";
             if (argc - index <= (set ? 3 : 2)) {
@@ -235,6 +254,8 @@ Options parse_options(int argc, wchar_t** argv) {
             options.list_assets = true;
         } else if (flag == L"--list-properties") {
             options.list_properties = true;
+        } else if (flag == L"--list-entities") {
+            options.list_entities = true;
         } else if (flag == L"--list-render-settings") {
             options.list_render_settings = true;
         } else if (flag == L"--list-setting-schema") {
@@ -378,6 +399,89 @@ void write_render_settings_list(std::filesystem::path const& source) {
     }
 }
 
+std::string tsv_text(std::string_view value) {
+    std::string result;
+    for (auto const character : value) {
+        switch (character) {
+            case '\\':
+                result += "\\\\";
+                break;
+            case '\t':
+                result += "\\t";
+                break;
+            case '\n':
+                result += "\\n";
+                break;
+            case '\r':
+                result += "\\r";
+                break;
+            default:
+                result += character;
+                break;
+        }
+    }
+    return result;
+}
+
+void write_entities_list(std::filesystem::path const& source) {
+    namespace scene = tajs::scene;
+    if (!scene::is_native_project(source) && !scene::is_native_level(source)) {
+        throw std::runtime_error("List entities with --open FILE.tproject or FILE.tlevel.");
+    }
+    auto const descriptor = scene::is_native_project(source) ? std::optional(source) : scene::find_native_project(source);
+    if (!descriptor) {
+        throw std::runtime_error("Listing Level entities needs the owning .tproject.");
+    }
+    scene::NativeProject project(*descriptor);
+    auto const           opened = project.read_level(scene::is_native_project(source) ? project.startup_level() : source);
+    auto const           dependencies = scene::graph_asset_references(opened.level.document);
+    auto const           database = assets::AssetDatabase::from_records(project.asset_store().load_closure(dependencies));
+    auto const           resolved = scene::resolve_compositions(opened.level.document, database);
+    std::cout << "id\tparent\tname\tcomponents\torigin\tinstance\tsource\tpath\n";
+    for (auto const& entity : resolved.graph.objects) {
+        std::cout << entity.id << '\t' << entity.parent << '\t' << tsv_text(entity.name) << '\t';
+        std::string_view separator;
+        auto const       component = [&](bool present, std::string_view name) {
+            if (present) {
+                std::cout << separator << name;
+                separator = ",";
+            }
+        };
+        auto const& parts = entity.components;
+        component(parts.static_mesh.has_value(), "static-mesh");
+        if (parts.light) {
+            constexpr std::array light_names{"point-light", "spot-light", "directional-light"};
+            component(true, light_names.at(static_cast<unsigned>(parts.light->kind)));
+        }
+        component(parts.camera.has_value(), "camera");
+        component(parts.environment.has_value(), "environment");
+        component(parts.collider.has_value(), "collider");
+        component(parts.script.has_value(), "script");
+        auto const* origin = scene::composition_origin(resolved, entity.id);
+        auto const  instance = scene::composition_instance(opened.level.document, resolved, entity.id);
+        if (instance != 0) {
+            std::cout << '\t' << (entity.id == instance ? "linked-root" : "linked-member") << '\t' << instance << '\t';
+            if (origin && !origin->path.empty()) {
+                std::cout << assets::asset_id_string(origin->path.back().composition);
+            } else {
+                auto const local = std::ranges::find(opened.level.document.objects, instance, &scene::EntityRecord::id);
+                std::cout << assets::asset_id_string(local->composition->source);
+            }
+            std::cout << '\t';
+            separator = {};
+            if (origin) {
+                for (auto const& key : origin->path) {
+                    std::cout << separator << assets::asset_id_string(key.composition) << ':' << key.entity;
+                    separator = "/";
+                }
+            }
+        } else {
+            std::cout << "\tlocal\t\t\t";
+        }
+        std::cout << '\n';
+    }
+}
+
 void apply_edits(Options const& options) {
     namespace scene = tajs::scene;
     auto const& input = options.capture.input;
@@ -400,7 +504,25 @@ void apply_edits(Options const& options) {
     session.reset(std::move(project), std::make_shared<assets::AssetDatabase const>(std::move(database)));
     auto const level = session.open_level(std::move(opened));
     auto       document = *session.find_level(level)->document;
-    scene::apply_property_edits(document, options.edits);
+    for (auto const& edit : options.edits) {
+        auto const resolved = scene::resolve_compositions(document, *session.database());
+        if (auto const* property = std::get_if<scene::PropertyEdit>(&edit)) {
+            auto changed = resolved.graph;
+            scene::apply_property_edits(changed, std::span(property, 1U));
+            scene::store_composition_edits(document, resolved, changed);
+        } else {
+            auto const& operation = std::get<Options::CompositionEdit>(edit);
+            if (operation.operation == Options::CompositionEdit::Kind::Revert) {
+                scene::revert_composition_overrides(document, *session.database(), operation.entity);
+            } else {
+                auto const instance = scene::composition_instance(document, resolved, operation.entity);
+                if (instance == 0) {
+                    throw std::invalid_argument("Select a linked Composition instance to detach.");
+                }
+                scene::detach_composition_instance(document, *session.database(), instance);
+            }
+        }
+    }
     static_cast<void>(session.commit({.level = level, .document = std::move(document)}));
     static_cast<void>(session.save_level_as(level, output));
 }
@@ -563,6 +685,9 @@ int wmain(int const argc, wchar_t** argv) {
             std::cout
                 << "TajsEngine --open FILE --set-property ENTITY PROPERTY VALUE [--reset-property ENTITY PROPERTY] --save-level FILE\n";
             std::cout << "TajsEngine --list-properties\n";
+            std::cout << "TajsEngine --open FILE.tproject --list-entities\n";
+            std::cout << "TajsEngine --open FILE.tlevel --revert-composition ENTITY --save-level FILE.tlevel\n";
+            std::cout << "TajsEngine --open FILE.tlevel --detach-composition ENTITY --save-level FILE.tlevel\n";
             std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
             std::cout << "TajsEngine --list-setting-schema\n";
             std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
@@ -600,6 +725,13 @@ int wmain(int const argc, wchar_t** argv) {
                 throw std::runtime_error("--list-render-settings requires only --open FILE.tproject or FILE.tlevel.");
             }
             write_render_settings_list(options.capture.input);
+            return 0;
+        }
+        if (options.list_entities) {
+            if (argc != 4 || options.capture.input.empty()) {
+                throw std::runtime_error("--list-entities requires only --open FILE.tproject or FILE.tlevel.");
+            }
+            write_entities_list(options.capture.input);
             return 0;
         }
         open_application_log(capture.validation);
