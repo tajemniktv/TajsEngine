@@ -4,10 +4,15 @@
 #include "engine/assets/texture_product.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/graphics/memory/static_upload.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/renderer/frame/frame_layout.h"
 
 #include <algorithm>
 #include <array>
+#include <cmath>
 #include <format>
+#include <limits>
 #include <stdexcept>
 
 namespace tajs::renderer {
@@ -48,7 +53,7 @@ struct MaterialBinding {
     bool                                              normal;
 };
 
-constexpr std::array<MaterialBinding, 16U> material_bindings{
+constexpr std::array<MaterialBinding, 24U> material_bindings{
     {{&assets::SurfaceMaterial::base_color_texture, TextureColorSpace::SRgb},
      {&assets::SurfaceMaterial::metallic_roughness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::normal_texture, TextureColorSpace::Linear, true},
@@ -64,7 +69,15 @@ constexpr std::array<MaterialBinding, 16U> material_bindings{
      {&assets::SurfaceMaterial::transmission_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::thickness_texture, TextureColorSpace::Linear},
      {&assets::SurfaceMaterial::diffuse_transmission_texture, TextureColorSpace::Linear},
-     {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::SRgb}}};
+     {&assets::SurfaceMaterial::diffuse_transmission_color_texture, TextureColorSpace::SRgb},
+     {&assets::SurfaceMaterial::iridescence_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::iridescence_thickness_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::anisotropy_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::specular_glossiness_texture, TextureColorSpace::SRgb},
+     {&assets::SurfaceMaterial::retroreflection_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::scatter_texture, TextureColorSpace::Linear},
+     {&assets::SurfaceMaterial::multiscatter_color_texture, TextureColorSpace::SRgb},
+     {&assets::SurfaceMaterial::bump_texture, TextureColorSpace::Linear}}};
 
 void validate_sampler(assets::TextureBinding const& binding) {
     using assets::TextureAddress;
@@ -72,8 +85,14 @@ void validate_sampler(assets::TextureBinding const& binding) {
         throw std::invalid_argument("A material texture binding requires texture coordinate set 0 or 1.");
     }
     if (binding.address_u < TextureAddress::Repeat || binding.address_u > TextureAddress::Mirror ||
-        binding.address_v < TextureAddress::Repeat || binding.address_v > TextureAddress::Mirror) {
+        binding.address_v < TextureAddress::Repeat || binding.address_v > TextureAddress::Mirror ||
+        !assets::valid_texture_sampling(binding.sampling)) {
         throw std::invalid_argument("A material texture binding has an invalid address mode.");
+    }
+    if (!std::ranges::all_of(binding.transform.offset, [](float value) { return std::isfinite(value); }) ||
+        !std::ranges::all_of(binding.transform.scale, [](float value) { return std::isfinite(value); }) ||
+        !std::isfinite(binding.transform.rotation)) {
+        throw std::invalid_argument("A material texture transform must be finite.");
     }
 }
 
@@ -83,15 +102,53 @@ struct Request {
 };
 
 RenderTextureKey texture_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
+    if (binding.image && platform::is_hdr_image(binding.image->encoded)) {
+        if (binding.compression != assets::TextureCompression::None) {
+            throw std::invalid_argument("HDR material textures use uncompressed float storage; choose None for compression.");
+        }
+        return {.image = binding.image.get(),
+                .color_space = TextureColorSpace::Linear,
+                .compression = binding.compression,
+                .mipmaps = binding.generate_mips};
+    }
     auto const space = binding.color_space == assets::TextureColorSpace::Automatic ? fallback
                        : binding.color_space == assets::TextureColorSpace::SRgb    ? TextureColorSpace::SRgb
                                                                                    : TextureColorSpace::Linear;
     return {.image = binding.image.get(), .color_space = space, .compression = binding.compression, .mipmaps = binding.generate_mips};
 }
+
+RenderMaterialBindingKey binding_key(assets::TextureBinding const& binding, TextureColorSpace const fallback) {
+    return {.texture = texture_key(binding, fallback),
+            .texcoord = binding.texcoord,
+            .sampler = 3U * static_cast<unsigned>(binding.address_u) + static_cast<unsigned>(binding.address_v),
+            .transform = binding.transform,
+            .sampling = binding.sampling};
+}
 } // namespace
 
+std::size_t RenderMaterialBindingKeyHash::operator()(RenderMaterialBindingKey const& key) const noexcept {
+    auto       result = RenderTextureKeyHash{}(key.texture);
+    auto const combine = [&](std::size_t value) { result ^= value + 0x9e3779b9U + (result << 6U) + (result >> 2U); };
+    combine(std::hash<unsigned>{}(key.texcoord));
+    combine(std::hash<unsigned>{}(key.sampler));
+    for (float value : key.transform.offset) {
+        combine(std::hash<float>{}(value));
+    }
+    for (float value : key.transform.scale) {
+        combine(std::hash<float>{}(value));
+    }
+    combine(std::hash<float>{}(key.transform.rotation));
+    combine(std::hash<unsigned>{}(static_cast<unsigned>(key.sampling.minification)));
+    combine(std::hash<unsigned>{}(static_cast<unsigned>(key.sampling.magnification)));
+    combine(std::hash<unsigned>{}(static_cast<unsigned>(key.sampling.mipmaps)));
+    return result;
+}
+
 graphics::SampledTextureUpload texture_product_upload(assets::TextureProduct const& product, wchar_t const* name) {
-    return {.format = shader_format(product.settings), .mips = product.mips, .bytes = product.bytes, .name = name};
+    return {.format = product.float_pixels ? DXGI_FORMAT_R32G32B32A32_FLOAT : shader_format(product.settings),
+            .mips = product.mips,
+            .bytes = product.bytes,
+            .name = name};
 }
 
 std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding const& binding, TextureColorSpace const color_space) const {
@@ -99,15 +156,11 @@ std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding cons
         return 0U;
     }
     validate_sampler(binding);
-    auto const slot = slots.find(texture_key(binding, color_space));
-    auto const index = slot == slots.end() ? 0U : slot->second;
-    if (index == 0U) {
+    auto const found = bindings.find(binding_key(binding, color_space));
+    if (found == bindings.end()) {
         throw std::logic_error("A material references a texture outside the publication.");
     }
-    auto const              sampler = 3U * static_cast<unsigned>(binding.address_u) + static_cast<unsigned>(binding.address_v);
-    constexpr std::uint32_t normal_xy_flag = std::uint32_t{1U} << 21U;
-    auto const              normal_xy = binding.compression == assets::TextureCompression::BC5 ? normal_xy_flag : 0U;
-    return index | (binding.texcoord << 16U) | (sampler << 17U) | normal_xy;
+    return found->second;
 }
 
 unsigned MaterialTextures::capacity_for(graphics::Device& device) {
@@ -121,6 +174,7 @@ MaterialTextures::MaterialTextures(RenderResources& resources, graphics::Descrip
     for (unsigned index = 0U; index < initial_bindings; ++index) {
         write_descriptor(index, {});
     }
+    frame_layout::structured_view(device_.native(), nullptr, 1U, sizeof(GpuTextureBinding), heap_.cpu(frame_layout::material_bindings_srv));
 }
 
 void MaterialTextures::validate_bindings(std::span<SceneInstance const> const instances) {
@@ -199,9 +253,12 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
     uploads.reserve(pending.size());
     for (auto const& upload : pending) {
         auto const& key = upload.request.key;
-        products.push_back(assets::build_texture_product(
-            assets::decoded_texture(upload.request.image->encoded, 0U, cache),
-            {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
+        if (platform::is_hdr_image(upload.request.image->encoded)) {
+            products.push_back(assets::build_hdr_texture_product(platform::decode_hdr_image(upload.request.image->encoded), key.mipmaps));
+        } else
+            products.push_back(assets::build_texture_product(
+                assets::decoded_texture(upload.request.image->encoded, 0U, cache),
+                {.color_space = key.color_space, .compression = key.compression, .generate_mips = key.mipmaps}, cache));
         uploads.push_back(texture_product_upload(products.back(), L"Scene material texture"));
     }
     auto textures = graphics::upload_sampled_textures(device_, uploads);
@@ -211,6 +268,46 @@ MaterialTextures::Publication MaterialTextures::prepare(std::span<SceneInstance 
             resources_.remember_texture({.source = request.image, .key = request.key, .texture = std::move(textures[index])});
     }
     publication.uploads = static_cast<unsigned>(pending.size());
+    publication.gpu_bindings.emplace_back();
+    for (auto const& instance : instances) {
+        for (auto const& slot : material_bindings) {
+            auto const& binding = instance.material.*slot.member;
+            if (!binding.image) {
+                continue;
+            }
+            auto const key = binding_key(binding, slot.color_space);
+            if (publication.gpu_bindings.size() >= std::numeric_limits<unsigned>::max() / sizeof(GpuTextureBinding)) {
+                throw std::length_error("Material texture bindings exceed the GPU buffer size limit.");
+            }
+            auto const [position, inserted] =
+                publication.bindings.try_emplace(key, static_cast<std::uint32_t>(publication.gpu_bindings.size()));
+            if (!inserted) {
+                continue;
+            }
+            auto const        cosine = std::cos(key.transform.rotation);
+            auto const        sine = std::sin(key.transform.rotation);
+            GpuTextureBinding gpu{
+                .texture = publication.slots.at(key.texture),
+                .sampler = key.sampler,
+                .flags = (binding.texcoord == 1U ? 1U : 0U) | (binding.compression == assets::TextureCompression::BC5 ? 2U : 0U) |
+                         (key.transform != assets::TextureTransform{} ? 4U : 0U),
+                .filtering = static_cast<unsigned>(key.sampling.magnification) | (static_cast<unsigned>(key.sampling.minification) << 1U) |
+                             (static_cast<unsigned>(key.sampling.mipmaps) << 2U)};
+            gpu.uv_row0 = {cosine * key.transform.scale[0], -sine * key.transform.scale[1], key.transform.offset[0]};
+            gpu.uv_row1 = {sine * key.transform.scale[0], cosine * key.transform.scale[1], key.transform.offset[1]};
+            publication.gpu_bindings.push_back(gpu);
+        }
+    }
+    auto const bytes = std::as_bytes(std::span(publication.gpu_bindings));
+    if (std::ranges::equal(bytes, std::as_bytes(std::span(current_.gpu_bindings)))) {
+        publication.binding_buffer = current_.binding_buffer;
+    } else {
+        graphics::StaticBufferUpload const upload{.bytes = bytes,
+                                                  .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE |
+                                                                 D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE,
+                                                  .name = L"Material texture bindings and UV transforms"};
+        publication.binding_buffer = graphics::upload_static_buffers(device_, std::span(&upload, 1U)).front();
+    }
     return publication;
 }
 
@@ -229,6 +326,9 @@ void MaterialTextures::write_descriptor(unsigned const index, RenderTexture cons
 }
 
 void MaterialTextures::retiring_resources(Publication const& publication, std::vector<ID3D12Resource*>& resources) const {
+    if (current_.binding_buffer && current_.binding_buffer != publication.binding_buffer) {
+        resources.push_back(current_.binding_buffer.Get());
+    }
     for (unsigned index = 1U; index < current_.entries.size(); ++index) {
         if (auto const& previous = current_.entries[index]; previous && previous != publication.entries[index]) {
             resources.push_back(previous->texture.resource.Get());
@@ -237,6 +337,11 @@ void MaterialTextures::retiring_resources(Publication const& publication, std::v
 }
 
 void MaterialTextures::publish(Publication publication) {
+    if (current_.binding_buffer != publication.binding_buffer) {
+        frame_layout::structured_view(device_.native(), publication.binding_buffer.Get(),
+                                      static_cast<unsigned>(publication.gpu_bindings.size()), sizeof(GpuTextureBinding),
+                                      heap_.cpu(frame_layout::material_bindings_srv));
+    }
     for (unsigned index = 1U; index < publication.entries.size(); ++index) {
         auto const& entry = publication.entries[index];
         if (auto const* previous = index < current_.entries.size() ? current_.entries[index].get() : nullptr; entry.get() != previous) {

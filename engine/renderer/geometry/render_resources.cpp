@@ -5,6 +5,8 @@
 #include "engine/graphics/memory/static_upload.h"
 #include "engine/platform/hdr_image.h"
 #include "engine/renderer/transport/ray_acceleration.h"
+#include "engine/renderer/visibility/visibility_geometry.h"
+#include "engine/graphics/resources/resource.h"
 
 #include <algorithm>
 #include <stdexcept>
@@ -24,15 +26,22 @@ std::shared_ptr<RenderMesh> RenderResources::find_mesh(assets::MeshAsset const& 
 
 std::shared_ptr<RenderMesh> RenderResources::remember_mesh(std::shared_ptr<assets::MeshAsset const> source,
                                                            Microsoft::WRL::ComPtr<ID3D12Resource>   vertices,
-                                                           Microsoft::WRL::ComPtr<ID3D12Resource>   indices) {
+                                                           Microsoft::WRL::ComPtr<ID3D12Resource>   indices,
+                                                           Microsoft::WRL::ComPtr<ID3D12Resource>   previous_vertices) {
     auto mesh = std::make_shared<RenderMesh>(RenderMesh{
         .source = std::move(source),
         .blas = {},
         .vertices = vertices,
         .indices = indices,
+        .previous_vertices = previous_vertices,
         .vertex_view = {.BufferLocation = vertices->GetGPUVirtualAddress(),
                         .SizeInBytes = static_cast<UINT>(vertices->GetDesc().Width),
                         .StrideInBytes = graphics::d3d_uint<sizeof(assets::MeshVertex)>()},
+        .previous_vertex_view = {.BufferLocation =
+                                     previous_vertices ? previous_vertices->GetGPUVirtualAddress() : vertices->GetGPUVirtualAddress(),
+                                 .SizeInBytes = static_cast<UINT>((previous_vertices ? previous_vertices : vertices)->GetDesc().Width),
+                                 .StrideInBytes = previous_vertices ? graphics::d3d_uint<sizeof(DirectX::XMFLOAT3)>()
+                                                                    : graphics::d3d_uint<sizeof(assets::MeshVertex)>()},
         .index_view = {.BufferLocation = indices->GetGPUVirtualAddress(),
                        .SizeInBytes = static_cast<UINT>(indices->GetDesc().Width),
                        .Format = DXGI_FORMAT_R32_UINT},
@@ -52,29 +61,32 @@ std::shared_ptr<RenderTexture const> RenderResources::remember_texture(RenderTex
     return resident;
 }
 
-std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::shared_ptr<std::vector<std::uint8_t> const> source) {
+std::shared_ptr<RenderEnvironment const> RenderResources::environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
+                                                                      std::shared_ptr<assets::ImageBasedEnvironment const> image_based) {
     if (auto const found = environments_.find(source.get()); found != environments_.end()) {
-        if (auto resident = found->second.lock()) {
+        if (auto resident = found->second.lock(); resident && resident->image_based == image_based) {
             return resident;
         }
     }
-    auto const image = platform::decode_radiance_hdr(*source);
-    auto       resident = std::make_shared<RenderEnvironment const>(
-        RenderEnvironment{.source = std::move(source), .texture = graphics::upload_hdr_texture(device_, image, L"Scene HDR environment")});
+    if (image_based) {
+        assets::validate_image_based_environment(*image_based);
+    }
+    auto texture = image_based ? graphics::upload_hdr_texture_mips(device_, image_based->radiance_mips, L"Authored image-based environment")
+                               : graphics::upload_hdr_texture(device_, platform::decode_hdr_image(*source), L"Scene HDR environment");
+    auto resident = std::make_shared<RenderEnvironment const>(
+        RenderEnvironment{.source = std::move(source), .texture = std::move(texture), .image_based = std::move(image_based)});
     environments_.insert_or_assign(resident->source.get(), resident);
     return resident;
 }
 
 RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput const> const placements) {
-    if (placements.empty()) {
+    if (std::ranges::none_of(placements, [](auto const& input) { return bool(input.blas); })) {
         return {};
     }
-    if (std::ranges::any_of(placements, [](auto const& input) { return !input.blas; })) {
-        throw std::invalid_argument("A ray instance requires a mesh BLAS.");
-    }
     for (auto candidate = ray_geometry_.rbegin(); candidate != ray_geometry_.rend(); ++candidate) {
-        if (auto resident = candidate->lock();
-            resident && std::ranges::all_of(placements, [&](auto const& input) { return resident->atlas->contains(*input.blas); })) {
+        if (auto resident = candidate->lock(); resident && std::ranges::all_of(placements, [&](auto const& input) {
+                                                   return !input.blas || resident->atlas->contains(*input.blas);
+                                               })) {
             return {.buffers = std::move(resident)};
         }
     }
@@ -109,11 +121,40 @@ RayGeometryBinding RenderResources::ray_geometry(std::span<RayInstanceInput cons
     return {.buffers = std::move(resident), .uploaded = true};
 }
 
+std::shared_ptr<RenderVisibilityGeometry const>
+RenderResources::visibility_geometry(ID3D12GraphicsCommandList&                                      list,
+                                     std::span<std::shared_ptr<assets::MeshAsset const> const> const meshes) {
+    if (meshes.empty()) {
+        return {};
+    }
+    for (auto candidate = visibility_geometry_.rbegin(); candidate != visibility_geometry_.rend(); ++candidate) {
+        if (auto resident = candidate->lock();
+            resident && std::ranges::all_of(meshes, [&](auto const& mesh) { return resident->atlas->contains(*mesh); })) {
+            return resident;
+        }
+    }
+    auto atlas = std::make_shared<PackedVisibilityGeometry const>(meshes);
+    auto buffer = graphics::create_buffer(device_.native(), atlas->bytes().size(), D3D12_HEAP_TYPE_DEFAULT, D3D12_RESOURCE_STATE_COMMON,
+                                          L"Shared visibility geometry");
+    // A dedicated staging allocation is safe even when several views prepare new
+    // atlases in one command list. The general staging arena is submission-scoped.
+    auto            staging = device_.upload(atlas->bytes());
+    ID3D12Resource* resources[]{buffer.Get(), staging.Get()};
+    device_.retain_upload_targets(resources);
+    list.CopyBufferRegion(buffer.Get(), 0U, staging.Get(), 0U, atlas->bytes().size());
+    graphics::Device::transition(list, *buffer.Get(), D3D12_RESOURCE_STATE_COPY_DEST, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    auto resident =
+        std::make_shared<RenderVisibilityGeometry const>(RenderVisibilityGeometry{.atlas = std::move(atlas), .buffer = std::move(buffer)});
+    visibility_geometry_.push_back(resident);
+    return resident;
+}
+
 void RenderResources::prune() {
     auto const expired = [](auto const& item) { return item.second.expired(); };
     std::erase_if(meshes_, expired);
     std::erase_if(textures_, expired);
     std::erase_if(environments_, expired);
+    std::erase_if(visibility_geometry_, [](auto const& geometry) { return geometry.expired(); });
     std::erase_if(ray_geometry_, [](auto const& geometry) { return geometry.expired(); });
 }
 } // namespace tajs::renderer

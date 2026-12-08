@@ -48,7 +48,7 @@ std::string available_name(AssetDatabase const& database, std::filesystem::path 
 
 bool same_geometry(MeshAsset const& left, MeshAsset const& right) {
     static_assert(std::is_trivially_copyable_v<MeshVertex>);
-    static_assert(sizeof(MeshVertex) == sizeof(float) * 14U);
+    static_assert(sizeof(MeshVertex) == sizeof(float) * 18U);
     auto const same_point = [](DirectX::XMFLOAT3 const& a, DirectX::XMFLOAT3 const& b) { return a.x == b.x && a.y == b.y && a.z == b.z; };
     return left.texcoord_mask == right.texcoord_mask && left.tangent_texcoord == right.tangent_texcoord &&
            same_point(left.min, right.min) && same_point(left.max, right.max) && left.indices == right.indices &&

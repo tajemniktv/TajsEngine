@@ -5,6 +5,10 @@
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
 #include "engine/assets/material_property_types.h"
+#include "engine/assets/animation_asset.h"
+#include "engine/assets/terrain.h"
+#include "engine/assets/procedural_sky.h"
+#include "engine/assets/image_based_environment.h"
 
 #include <array>
 #include <bitset>
@@ -22,7 +26,7 @@
 #include <variant>
 
 namespace tajs::assets {
-enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition };
+enum class AssetKind { StaticMesh, Material, MaterialInstance, Texture2D, EnvironmentTexture, Composition, AnimationSet };
 
 std::string_view asset_kind_name(AssetKind kind);
 
@@ -44,12 +48,21 @@ struct StaticMeshPrimitive {
 
 enum class SharedCollision { None, Bounds, MeshTriangles };
 
+struct MaterialVariant {
+    std::string                              name, key;
+    std::vector<scene::MaterialSlotOverride> materials;
+};
+
 struct StaticMeshAsset {
     std::vector<StaticMeshPrimitive> primitives;
     std::vector<MaterialSlot>        slots;
     SharedCollision                  collision = SharedCollision::None;
     bool                             weld_vertices = false;
     float                            collision_padding_m = 0;
+    // Authoring source for a generated mesh. Placements keep the ordinary
+    // Static Mesh component and share its material and collision contract.
+    std::optional<TerrainSource> terrain{};
+    std::vector<MaterialVariant> variants{};
 };
 
 struct SharedCollisionGeometry {
@@ -60,10 +73,12 @@ struct SharedCollisionGeometry {
 std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset const& asset);
 
 struct AssetTextureBinding {
-    AssetId        texture;
-    unsigned       texcoord = 0;
-    TextureAddress address_u = TextureAddress::Repeat;
-    TextureAddress address_v = TextureAddress::Repeat;
+    AssetId          texture;
+    unsigned         texcoord = 0;
+    TextureAddress   address_u = TextureAddress::Repeat;
+    TextureAddress   address_v = TextureAddress::Repeat;
+    TextureTransform transform{};
+    TextureSampling  sampling{};
 
     bool operator==(AssetTextureBinding const&) const = default;
 };
@@ -98,14 +113,18 @@ struct Texture2DAsset {
 
 struct EnvironmentTextureAsset {
     std::vector<std::uint8_t> encoded;
+    // Encoded stores the default-sun preview. A Level evaluates this recipe
+    // against its active directional sun and caches the resulting HDR image.
+    std::optional<ProceduralSkyParameters>       sky{};
+    std::shared_ptr<ImageBasedEnvironment const> image_based{};
 };
 
 struct CompositionAsset {
     scene::EntityWorld graph;
 };
 
-using AssetPayload =
-    std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset, EnvironmentTextureAsset, CompositionAsset>;
+using AssetPayload = std::variant<StaticMeshAsset, MaterialAsset, MaterialInstanceAsset, Texture2DAsset, EnvironmentTextureAsset,
+                                  CompositionAsset, AnimationSetAsset>;
 
 enum class ImportSourceMode { Standalone, Managed };
 
@@ -214,8 +233,12 @@ private:
 
     std::vector<AssetRecord>                              records_;
     std::unordered_map<AssetId, std::size_t, AssetIdHash> indices_;
+    // Import keys and display names are scoped by source/folder. Index the
+    // string first, then compare only its candidates instead of the full catalog.
+    std::unordered_multimap<std::string, AssetId> source_keys_;
+    std::unordered_multimap<std::string, AssetId> names_;
 };
 
 void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset);
-std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size);
+std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t size, unsigned version = 3U);
 } // namespace tajs::assets

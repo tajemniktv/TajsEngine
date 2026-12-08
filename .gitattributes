@@ -1,0 +1,6 @@
+# Keep pinned codec snapshots byte-identical to asset-codecs.lock.json on Windows.
+thirdparty/meshoptimizer/** -text
+thirdparty/draco/** -text
+thirdparty/basis_universal/** -text
+thirdparty/libwebp/** -text
+thirdparty/tinyexr/** -text

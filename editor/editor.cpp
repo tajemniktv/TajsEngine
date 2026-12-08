@@ -25,6 +25,7 @@
 #include "engine/platform/window.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/scene/authoring.h"
+#include "engine/scene/material_variants.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/components.h"
 #include "engine/scene/composition.h"
@@ -138,8 +139,12 @@ public:
             }
             reclaim_inactive_render_views(tick);
             record_secondary_frames(elapsed);
-            auto const  input = update_frame_input(elapsed);
+            auto const input = update_frame_input(elapsed);
+            tick_level_animation(elapsed);
             auto* const preview = prepare_asset_document(main_window().workspace, {}, input.extent.dpi);
+            if (preview) {
+                preview->tick_animation(elapsed);
+            }
             main_window().dirty |= preview && preview->wants_frame();
             std::chrono::milliseconds script_delay{};
             if (script && step_script(*script, script_state, tick, script_delay)) {
@@ -495,10 +500,10 @@ private:
                 };
                 if (assets::is_model_source(source)) {
                     begin_native_import(source, assets::AssetKind::StaticMesh, {}, false, false, import.destination);
-                } else if (ext(L".hdr")) {
+                } else if (ext(L".hdr") || ext(L".pfm") || ext(L".exr")) {
                     begin_native_import(source, assets::AssetKind::EnvironmentTexture, {}, false, false, import.destination);
                 } else if (ext(L".png") || ext(L".jpg") || ext(L".jpeg") || ext(L".tif") || ext(L".tiff") || ext(L".bmp") || ext(L".tga") ||
-                           ext(L".dds")) {
+                           ext(L".dds") || ext(L".webp") || ext(L".ktx2")) {
                     begin_native_import(source, assets::AssetKind::Texture2D, {}, false, false, import.destination);
                 } else {
                     context_workspace().set_status(L"No native importer for " + source.filename().wstring());
@@ -531,6 +536,15 @@ private:
         state.path_samples = viewport.path_samples();
         state.probes_pending = viewport.probes_pending();
         state.temporal_pending = viewport.temporal_pending();
+        auto const generation = main_window().surface->frame_generation_status();
+        state.generated_frames = generation.generated_frames;
+        state.frame_generation_active = generation.active;
+        auto const playback = viewport.animation_playback();
+        state.animation_players = playback.size();
+        state.animations_playing =
+            static_cast<std::uint64_t>(std::ranges::count_if(playback, [](auto const& player) { return player.playing; }));
+        state.animation_time_ms =
+            playback.empty() ? 0U : static_cast<std::uint64_t>(std::max(0.F, playback.front().time_seconds) * 1000.F + .5F);
         state.resident_render_views = static_cast<std::uint64_t>(
             std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
         state.resident_render_views += static_cast<std::uint64_t>(
@@ -551,7 +565,18 @@ private:
             content_imports_.push_back({main_document_host, source, workspace.import_destination()});
             return true;
         };
-        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file)) {
+        auto const camera_step = [this](float forward, float right, float up, float yaw, float pitch) {
+            if (!active_level_id() || !level_runtime().viewport.available() || actions_.transition()) {
+                return false;
+            }
+            auto camera = level_view().camera;
+            camera.turn(yaw, pitch);
+            camera.move(forward, right, up);
+            set_viewport_camera(camera, false);
+            return true;
+        };
+        auto const input_dispatch = [this](ui::InputEvent const& event) { return main_window().workspace.input(event); };
+        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file, camera_step, input_dispatch)) {
             return true;
         }
 
@@ -671,9 +696,21 @@ private:
             preview->record(images);
             host.workspace.set_live_asset_preview(preview->state());
         }
-        host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start);
+        std::optional<FrameGenerationPresentation> generation;
+        if (work.render) {
+            auto const& viewport = level_runtime().viewport;
+            if (auto input = viewport.frame_generation_inputs()) {
+                generation = FrameGenerationPresentation{
+                    .input = *input, .scene = viewport.hudless_preview().resource, .overlay = viewport.overlay_preview().resource};
+            }
+        }
+        host.present(graphics_, compositor_, thumbnails_, commands, extent, images, preferences_.vsync, work.render, start,
+                     generation ? &*generation : nullptr);
         if (work.render || work.refresh_overlay) {
             level_runtime().viewport.submitted(host.submission);
+        }
+        if (preview) {
+            preview->submitted(host.submission);
         }
     }
 
@@ -868,11 +905,15 @@ private:
             HostScope const scope(context_host_, host->host);
             host->workspace.poll();
             auto const input = measure_host(*host, elapsed);
+            tick_level_animation(elapsed);
             auto const [client, viewport, dpi] = input.extent;
             if (client.cx <= 0 || client.cy <= 0) {
                 continue;
             }
             auto* const preview = prepare_asset_document(host->workspace, host->host, dpi);
+            if (preview) {
+                preview->tick_animation(elapsed);
+            }
             host->dirty |= preview && preview->wants_frame();
             auto&      level = level_runtime().viewport;
             bool const prioritize_ui = preferences_.frame_limit == 0U && host->dirty;
@@ -893,6 +934,19 @@ private:
             if (auto* commands = begin_host_frame(viewport, work)) {
                 record_host_frame(*host, *commands, input.extent, work, preview, start);
             }
+        }
+    }
+
+    void tick_level_animation(float elapsed) {
+        if (!active_level_id() || level_runtime().gesture) {
+            return;
+        }
+        auto& viewport = level_runtime().viewport;
+        try {
+            viewport.tick_animation(graphics_, level_document(), *project_.session().database(), level_view(), elapsed);
+        } catch (std::exception const& error) {
+            viewport.publication_failed();
+            context_workspace().set_status(L"Animation: " + wide(error.what()));
         }
     }
 
@@ -1526,7 +1580,8 @@ private:
                     }
                     auto       position = level && !event.entity ? placement_position(5.0F) : XMFLOAT3{};
                     auto const kind = descriptor->kind;
-                    if (level && !event.entity && (descriptor->primitive || kind == scene::EntityTemplate::Group)) {
+                    if (level && !event.entity &&
+                        (descriptor->primitive || kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Terrain)) {
                         position.y = std::max(descriptor->ground_clearance_m, position.y);
                     }
                     auto const created = scene::create_entity(graph, assets.write(), kind, position);
@@ -1548,6 +1603,9 @@ private:
                     }
                     return scene::place_asset(graph, assets.read(), event.asset,
                                               level ? placement_position(3.0F, event.viewport_drop) : XMFLOAT3{});
+                case ApplyMaterialVariant:
+                    return scene::apply_material_variant(graph, assets.read(), event.entity, event.property) ? std::optional(event.entity)
+                                                                                                             : std::nullopt;
                 case AssignMaterial:
                 case CreateSlotInstance: {
                     auto const result =
@@ -1622,6 +1680,37 @@ private:
         }
         finish_open_gestures();
         switch (event.action) {
+            case PreviewAnimation: {
+                auto const* view = views_.find(views_.active(context_host_));
+                if (!view || !view->level_state) {
+                    throw std::invalid_argument("Open a Level or Composition to preview animation.");
+                }
+                auto const apply = [&](auto& preview) {
+                    if (event.property == "play") {
+                        preview.animation_play(event.entity, true);
+                    } else if (event.property == "pause") {
+                        preview.animation_play(event.entity, false);
+                    } else if (event.property == "seek" && event.value) {
+                        preview.animation_play(event.entity, false);
+                        preview.animation_seek(event.entity, scene::parse_finite_number(utf8(*event.value)));
+                    } else {
+                        throw std::invalid_argument("Unknown animation preview control.");
+                    }
+                };
+                if (view->document.kind == DocumentKind::Level) {
+                    apply(level_runtime().viewport);
+                } else {
+                    auto const preview = document_previews_.find(view->id);
+                    if (preview == document_previews_.end()) {
+                        throw std::invalid_argument("Wait for the Composition preview to load.");
+                    }
+                    apply(*preview->second);
+                }
+                context_workspace().set_status(event.property == "play"    ? L"Playing animation preview."
+                                               : event.property == "pause" ? L"Animation preview paused."
+                                                                           : L"Animation preview scrubbed.");
+                break;
+            }
             case RevertCompositionOverrides:
             case DetachComposition:
                 edit_composition_instance(event);
@@ -1634,6 +1723,7 @@ private:
             case AssignMesh:
             case Place:
             case AssignMaterial:
+            case ApplyMaterialVariant:
             case CreateSlotInstance:
                 dispatch_graph_edit(event);
                 break;
@@ -1646,6 +1736,18 @@ private:
             case Import:
                 choose_native_import(event);
                 break;
+            case ImportTerrainHeightmap: {
+                auto next = event;
+                if (!next.value) {
+                    auto const source = context_window().select_heightmap();
+                    if (source.empty()) {
+                        break;
+                    }
+                    next.value = source.wstring();
+                }
+                apply_native_asset_edit(next);
+                break;
+            }
             case RelocateLevel:
             case DuplicateLevel:
             case DeleteLevel:
@@ -1837,7 +1939,8 @@ private:
         auto       source = record->source;
         if (relink) {
             bool const model_source = kind == assets::AssetKind::StaticMesh || kind == assets::AssetKind::Material ||
-                                      kind == assets::AssetKind::Composition || record->source_key.starts_with("texture:");
+                                      kind == assets::AssetKind::Composition || kind == assets::AssetKind::AnimationSet ||
+                                      record->source_key.starts_with("texture:");
             if (event.value) {
                 source = std::filesystem::path(*event.value);
             } else if (model_source) {
@@ -1882,6 +1985,14 @@ private:
                     return scene::AssetOperation::SetMeshCollision;
                 case SetMeshBuildSetting:
                     return scene::AssetOperation::SetMeshBuildSetting;
+                case SetTerrainParameter:
+                    return scene::AssetOperation::SetTerrainParameter;
+                case SculptTerrain:
+                    return scene::AssetOperation::SculptTerrain;
+                case ImportTerrainHeightmap:
+                    return scene::AssetOperation::ImportTerrainHeightmap;
+                case SetSkyParameter:
+                    return scene::AssetOperation::SetSkyParameter;
                 case UpdateComposition:
                     return scene::AssetOperation::UpdateComposition;
                 default:
@@ -1901,7 +2012,8 @@ private:
                                                .value = std::move(value),
                                                .collision = event.collision,
                                                .entity = event.entity,
-                                               .texture = event.texture_binding};
+                                               .texture = event.texture_binding,
+                                               .terrain_brush = event.terrain_brush};
         std::optional<scene::EntityWorld> document;
         if (scene::asset_edit_requires_graph(edit)) {
             auto const* view = views_.find(views_.active(context_host_));
@@ -2291,9 +2403,9 @@ private:
         sync_active_document();
     }
 
-    void set_viewport_camera(Camera next) {
+    void set_viewport_camera(Camera next, bool camera_cut = true) {
         if (active_level_id() && level_runtime().viewport.available() && !level_runtime().viewport.failed()) {
-            level_runtime().viewport.set_camera(level_view(), next);
+            level_runtime().viewport.set_camera(level_view(), next, camera_cut);
             context_window().focus_scene();
         }
     }

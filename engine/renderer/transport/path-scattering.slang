@@ -76,7 +76,7 @@ float3 path_interface_tint(PbrSurface material, PathBoundary boundary)
 float path_remaining_dielectric(PbrSurface material, PathBoundary boundary)
 {
     // The conductor keeps its whole reflective share even at transmission=1.
-    return boundary.fraction > 0.0 ? 1.0 - material.transmission : 1.0;
+    return boundary.fraction > 0.0 ? 1.0 - pbr_specular_transmission(material) : 1.0;
 }
 
 void path_lobe_probabilities(PbrSurface material, PathBoundary boundary, float3 view,
@@ -86,17 +86,23 @@ void path_lobe_probabilities(PbrSurface material, PathBoundary boundary, float3 
     const float4 dielectric = pbr_dielectric(material);
     const float dielectric_share =(1.0 - material.metallic) * path_remaining_dielectric(material,
             boundary);
-    const float diffuse_share = dielectric_share * pbr_dielectric_transmittance(dielectric, nv);
+    const float diffuse_share = dielectric_share * pbr_diffuse_transmittance(material, nv);
     probabilities[path_diffuse_reflection] = boundary.optical_only ? 0.0 :
     diffuse_share *(1.0 - material.diffuse_transmission) * path_luminance(material.base_color);
     probabilities[path_diffuse_transmission] = boundary.optical_only ? 0.0 :
     diffuse_share * material.diffuse_transmission * path_luminance(
             material.diffuse_transmission_color);
-    const float3 reflective = dielectric_share * pbr_fresnel(dielectric, nv) +
-    material.metallic * pbr_fresnel(float4(material.base_color, 1.0), nv);
+    if (!boundary.optical_only && pbr_thin_scatter(material) > 0.0)
+    {
+        const float crossing = pbr_diffuse_transmittance(material, nv);
+        probabilities[path_diffuse_reflection] += crossing * path_luminance(pbr_scatter_albedo(material, false));
+        probabilities[path_diffuse_transmission] += crossing * path_luminance(pbr_scatter_albedo(material, true));
+    }
+    const float3 reflective = dielectric_share * pbr_surface_fresnel(material, dielectric, nv) +
+    material.metallic * pbr_surface_fresnel(material, float4(material.base_color, 1.0), nv);
     // All nonzero lobes must retain positive proposal density even when the
     // normal-incidence term happens to be zero at this view direction.
-    const float dielectric_proposal =(dielectric_share > 0.0 && dielectric.a > 0.0) ? 0.01 : 0.0;
+    const float dielectric_proposal =(dielectric_share > 0.0 && (dielectric.a > 0.0 || material.iridescence > 0.0)) ? 0.01 : 0.0;
     const float metallic_proposal = material.metallic > 0.0 ? 0.01 : 0.0;
     probabilities[path_gloss_reflection] = boundary.optical_only ? 0.0 :
     max(path_luminance(reflective), dielectric_proposal + metallic_proposal);
@@ -139,8 +145,7 @@ public float3 path_evaluate_direct(PbrSurface material, PathBoundary boundary,
     if (boundary.fraction > 0.0 && same_side)
     {
         const PathInterfaceEvaluation optical = path_evaluate_interface(boundary.interface_data,
-                pbr_dielectric(material), pbr_roughness_alpha(material.roughness), material.normal,
-                view, outgoing);
+                material, view, outgoing);
         const float3 tint = dot(material.normal, outgoing) < 0.0 ?
         path_interface_tint(material, boundary) : float3(1.0);
         value += optical.scattering * tint * boundary.fraction * pbr_substrate_transmittance(
@@ -190,7 +195,14 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
                     path_cosine_sample(xi));
             break;
         case path_gloss_reflection:
-            direction = reflect(-view, path_visible_normal(material.normal, view, alpha, xi));
+            direction = reflect(-view, pbr_sample_surface_normal(material, view, xi));
+            if (material.retroreflection > 0.0 &&
+                    choice - (cdf - probabilities[selected]) < probabilities[selected] * material.retroreflection)
+            {
+                // Reflection-symmetric GGX maps the ordinary VNDF sample to
+                // the MRM lobe by reversing its tangent-plane coordinates.
+                direction = pbr_retro_view(material.normal, direction);
+            }
             break;
         case path_coat_reflection:
             direction = reflect(-view, path_visible_normal(material.coat_normal, view, coat_alpha,
@@ -210,9 +222,9 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
             }
             else
             {
-                const float3 half_vector = path_visible_normal(material.normal, view, alpha, xi);
-                back = path_transmit_interface(boundary.interface_data, pbr_dielectric(material),
-                        material.normal, view, half_vector, interface_event, direction);
+                const float3 half_vector = pbr_sample_surface_normal(material, view, xi);
+                back = path_transmit_interface(boundary.interface_data, material,
+                        view, half_vector, interface_event, direction);
             }
             refracts = back;
             break;
@@ -241,8 +253,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
     {};
     if (boundary.fraction > 0.0 &&(nl > 0.0 || refracts))
     {
-        optical = path_evaluate_interface(boundary.interface_data, pbr_dielectric(material), alpha,
-                material.normal, view, direction);
+        optical = path_evaluate_interface(boundary.interface_data, material, view, direction);
     }
     float density;
     float3 contribution;
@@ -267,8 +278,7 @@ public bool path_scatter_surface(PbrSurface material, PathBoundary boundary,
         if (nl > 0.0)
         {
             density += probabilities[path_diffuse_reflection] *(nl / pbr_pi) +
-            probabilities[path_gloss_reflection] * pbr_ggx_reflection_pdf(material.normal, view,
-                    direction, alpha) +
+            probabilities[path_gloss_reflection] * pbr_base_reflection_pdf(material, view, direction) +
             probabilities[path_sheen_reflection] * pbr_charlie_reflection_pdf(material.normal, view,
                     direction,
                     material.sheen_roughness);

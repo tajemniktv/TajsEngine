@@ -7,6 +7,7 @@
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/shadows/shadow_system.h"
 #include "engine/renderer/emitters/light_tree.h"
+#include "engine/renderer/visibility/visibility_geometry.h"
 
 #include <algorithm>
 #include <bit>
@@ -35,10 +36,17 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
 
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) { return left.mesh == right.mesh; }
 
+bool continuous_pose(std::shared_ptr<assets::MeshAsset const> const& previous, std::shared_ptr<assets::MeshAsset const> const& current) {
+    return previous == current ||
+           (current->deformation_active && current->previous_pose_valid && current->previous_pose_source.lock() == previous);
+}
+
 bool refractive(SceneInstance const& instance) {
     auto const& material = instance.material;
-    bool const  constant_metal = material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
-    return !material.unlit && !constant_metal && material.transmission > 0.0F && material.index_of_refraction >= 1.0F;
+    bool const  constant_metal =
+        !material.specular_glossiness && material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
+    return instance.mesh->shading != assets::MeshShading::Unlit && !material.unlit && !constant_metal && material.transmission > 0.0F &&
+           material.index_of_refraction >= 1.0F;
 }
 
 bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
@@ -98,7 +106,7 @@ bool same_instance_data(InstanceData const& left, InstanceData const& right) {
 }
 
 bool same_surface(SceneInstance const& left, SceneInstance const& right) {
-    return left.id == right.id && left.primitive == right.primitive && same_mesh(left, right);
+    return left.id == right.id && left.primitive == right.primitive && continuous_pose(left.mesh, right.mesh);
 }
 
 bool same_gpu_material(InstanceData const& left, InstanceData const& right) {
@@ -110,10 +118,11 @@ struct GpuSurfaceInstance {
     XMFLOAT4X4                    previous_transform;
     std::array<std::uint32_t, 2U> entity_id;
     std::uint32_t                 has_previous;
-    std::uint32_t                 padding = 0U;
+    std::uint32_t                 geometry_offset = 0U;
 };
 
 static_assert(sizeof(GpuSurfaceInstance) == 80U);
+static_assert(offsetof(GpuSurfaceInstance, geometry_offset) == 76U);
 static_assert(offsetof(InstanceData, color_opacity) == 88U);
 
 InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publication const& textures, unsigned row) {
@@ -130,17 +139,21 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         XMStoreFloat3(&data.normal_axes[i], inverse_transpose.r[i]);
     }
     auto const& m = instance.material;
+    bool const  mesh_unlit = instance.mesh->shading == assets::MeshShading::Unlit;
+    bool const  normal_maps = instance.mesh->shading == assets::MeshShading::Surface;
     data.origin = {instance.transform._41, instance.transform._42, instance.transform._43};
     data.source_row_orientation = row | (determinant < 0.0F ? 0x8000'0000U : 0U);
     data.color_opacity = {m.base_color.x, m.base_color.y, m.base_color.z, m.opacity};
-    data.material_factors = {m.roughness, m.metallic, m.normal_scale, m.occlusion_strength};
-    data.emission_cutoff = {m.emission.x, m.emission.y, m.emission.z, m.alpha_cutoff};
+    data.material_factors = {m.specular_glossiness ? 1.0F - m.glossiness : m.roughness, m.specular_glossiness ? 0.0F : m.metallic,
+                             m.normal_scale, m.occlusion_strength};
+    data.emission_cutoff = {m.emission.x * m.emission_strength, m.emission.y * m.emission_strength, m.emission.z * m.emission_strength,
+                            m.alpha_cutoff};
     data.textures = {textures.binding(m.base_color_texture, TextureColorSpace::SRgb),
                      textures.binding(m.metallic_roughness_texture, TextureColorSpace::Linear),
-                     textures.binding(m.normal_texture, TextureColorSpace::Linear),
+                     normal_maps ? textures.binding(m.normal_texture, TextureColorSpace::Linear) : 0U,
                      textures.binding(m.occlusion_texture, TextureColorSpace::Linear),
                      textures.binding(m.emissive_texture, TextureColorSpace::SRgb)};
-    data.double_sided = sidedness(instance);
+    data.double_sided = instance.mesh->topology == assets::MeshTopology::Triangles ? sidedness(instance) : 2U;
     auto const dielectric = m.specular_color;
     auto const sheen = m.sheen_color;
     auto const attenuation = m.attenuation_color;
@@ -151,12 +164,14 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .sheen = {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
         .transmission = {m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
-        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>((m.unlit ? 1U : 0U) | (m.alpha_blend ? 2U : 0U))},
+        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z,
+                                 static_cast<float>((m.unlit || mesh_unlit ? 1U : 0U) | (m.alpha_blend ? 2U : 0U) |
+                                                    (mesh_unlit && !m.unlit ? 4U : 0U))},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
                  textures.binding(m.coat_roughness_texture, TextureColorSpace::Linear),
-                 textures.binding(m.coat_normal_texture, TextureColorSpace::Linear),
+                 normal_maps ? textures.binding(m.coat_normal_texture, TextureColorSpace::Linear) : 0U,
                  textures.binding(m.sheen_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.sheen_roughness_texture, TextureColorSpace::Linear),
                  textures.binding(m.transmission_texture, TextureColorSpace::Linear),
@@ -166,6 +181,28 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
                  std::bit_cast<std::uint32_t>(m.thickness_m > 0.0F ? std::cbrt(std::abs(determinant)) : 1.0F)},
     };
     return data;
+}
+
+GpuAdvancedMaterial gpu_advanced_material(SceneInstance const& instance, MaterialTextures::Publication const& textures) {
+    using assets::TextureColorSpace;
+    auto const& material = instance.material;
+    return {.iridescence = {material.iridescence, material.iridescence_ior, material.iridescence_thickness_min_nm,
+                            material.iridescence_thickness_max_nm},
+            .anisotropy_glossiness = {material.anisotropy, material.anisotropy_rotation, material.glossiness,
+                                      material.specular_glossiness ? 1.0F : 0.0F},
+            .maps = {textures.binding(material.iridescence_texture, TextureColorSpace::Linear),
+                     textures.binding(material.iridescence_thickness_texture, TextureColorSpace::Linear),
+                     textures.binding(material.anisotropy_texture, TextureColorSpace::Linear),
+                     textures.binding(material.specular_glossiness_texture, TextureColorSpace::SRgb)},
+            .scatter_retroreflection = {material.scatter, material.scatter_anisotropy, material.retroreflection, material.bump_scale},
+            .multiscatter_color = {material.multiscatter_color.x, material.multiscatter_color.y, material.multiscatter_color.z, 0},
+            .scatter_maps = {textures.binding(material.scatter_texture, TextureColorSpace::Linear),
+                             textures.binding(material.multiscatter_color_texture, TextureColorSpace::SRgb),
+                             textures.binding(material.retroreflection_texture, TextureColorSpace::Linear),
+                             instance.mesh->shading == assets::MeshShading::Surface &&
+                                     instance.mesh->topology == assets::MeshTopology::Triangles
+                                 ? textures.binding(material.bump_texture, TextureColorSpace::Linear)
+                                 : 0U}};
 }
 } // namespace
 
@@ -184,11 +221,44 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(AnalyticLight)>(), srvs_.cpu(lights_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));
+    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
 
-void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection) {
-    culling_.record(list, view_projection, *instance_buffer_.Get());
+void RenderScene::prepare_visibility(ID3D12GraphicsCommandList& list) {
+    if (std::ranges::none_of(instances_, [](auto const& instance) { return instance.mesh->topology == assets::MeshTopology::Triangles; }) ||
+        (visibility_geometry_ && std::ranges::all_of(instances_, [&](auto const& instance) {
+             return instance.mesh->topology != assets::MeshTopology::Triangles || visibility_geometry_->atlas->contains(*instance.mesh);
+         }))) {
+        return;
+    }
+    std::vector<std::shared_ptr<assets::MeshAsset const>> sources;
+    sources.reserve(meshes_.size());
+    for (auto const& [source, mesh] : meshes_) {
+        if (source->topology == assets::MeshTopology::Triangles)
+            sources.push_back(mesh->source);
+    }
+    auto next = resources_.visibility_geometry(list, sources);
+    if (visibility_geometry_) {
+        ID3D12Resource* resources[]{visibility_geometry_->buffer.Get()};
+        graphics_.defer_release(resources);
+    }
+    D3D12_SHADER_RESOURCE_VIEW_DESC const view{.Format = DXGI_FORMAT_R32_TYPELESS,
+                                               .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+                                               .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+                                               .Buffer = {.FirstElement = 0U,
+                                                          .NumElements = static_cast<unsigned>(next->atlas->bytes().size() / 4U),
+                                                          .StructureByteStride = 0U,
+                                                          .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+    graphics_.native().CreateShaderResourceView(next->buffer.Get(), &view, srvs_.cpu(visibility_geometry_srv));
+    visibility_geometry_ = std::move(next);
+    ++surface_revision_;
+}
+
+void RenderScene::cull(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, DepthPyramid const* depth, bool frustum) {
+    if (instance_buffer_) {
+        culling_.record(list, view_projection, *instance_buffer_.Get(), depth, frustum);
+    }
 }
 
 ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows) {
@@ -203,25 +273,30 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto       pending_environment = std::move(world.environment);
     scene::validate_environment(
         {.strength = pending_environment.strength, .yaw_degrees = pending_environment.yaw_degrees, .texture = pending_environment.texture});
-    bool const environment_changed = environment_ != pending_environment;
-    bool const environment_source_changed =
-        environment_.texture != pending_environment.texture || environment_.encoded != pending_environment.encoded;
+    bool const                               environment_changed = environment_ != pending_environment;
+    bool const                               environment_source_changed = environment_.texture != pending_environment.texture ||
+                                                                          environment_.encoded != pending_environment.encoded ||
+                                                                          environment_.image_based != pending_environment.image_based;
     std::shared_ptr<RenderEnvironment const> next_environment;
     if (pending_environment.texture && pending_environment.encoded == nullptr) {
         throw std::invalid_argument("Resolve the native environment texture before publishing the scene.");
     }
     if (environment_source_changed && pending_environment.encoded) {
-        next_environment = resources_.environment(pending_environment.encoded);
+        next_environment = resources_.environment(pending_environment.encoded, pending_environment.image_based);
     }
-    auto              local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
-    auto&             local_shadows = shadows.local_maps();
+    lights.front().shadow_slice = no_local_shadow_slice; // The selected sun has dedicated cascades.
+    auto       local_shadow_views = plan_local_shadow_matrices(std::span(lights).subspan(1), shadows.layer_budget(), &world.bounds);
+    auto&      local_shadows = shadows.local_maps();
+    bool const local_views_changed =
+        !std::ranges::equal(std::as_bytes(std::span(local_shadow_views)), std::as_bytes(local_shadows.matrices()));
     auto const        light_bytes = std::as_bytes(std::span(lights));
     auto const        current_light_bytes = std::as_bytes(std::span(lights_));
-    bool const        lights_changed = !std::ranges::equal(light_bytes, current_light_bytes);
+    bool const        lights_changed = local_views_changed || !std::ranges::equal(light_bytes, current_light_bytes);
     auto const        light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
     SceneUploadStats  stats;
     decltype(meshes_) new_meshes;
     std::vector<std::shared_ptr<assets::MeshAsset const>> new_mesh_sources;
+    std::vector<std::size_t>                              mesh_buffer_offsets;
     std::vector<graphics::StaticBufferUpload>             mesh_requests;
     for (auto const& instance : sections) {
         auto const* source = instance.mesh.get();
@@ -235,20 +310,40 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
             static_cast<void>(new_meshes.emplace(source, std::move(shared)));
             continue;
         }
-        if (source->indices.size() % 3U != 0U ||
+        auto const primitive_size = assets::vertices_per_primitive(source->topology);
+        if (primitive_size == 0 || source->indices.size() % primitive_size != 0U ||
             std::ranges::any_of(source->indices, [&](auto index) { return index >= source->vertices.size(); })) {
-            throw std::invalid_argument("An evaluated mesh section has invalid triangle indices.");
+            throw std::invalid_argument("An evaluated mesh section has invalid topology or primitive indices.");
         }
         static_cast<void>(new_meshes.try_emplace(source));
         new_mesh_sources.push_back(instance.mesh);
+        mesh_buffer_offsets.push_back(mesh_requests.size());
         auto const requests = mesh_uploads(source->vertices, source->indices);
         static_cast<void>(mesh_requests.insert(mesh_requests.end(), requests.begin(), requests.end()));
+        if (source->deformation_active && source->previous_pose_valid) {
+            if (source->previous_positions.size() != source->vertices.size() ||
+                !std::ranges::all_of(source->previous_positions, [](auto const& position) {
+                    return std::isfinite(position.x) && std::isfinite(position.y) && std::isfinite(position.z);
+                })) {
+                throw std::invalid_argument("An evaluated previous pose must contain one finite position per mesh vertex.");
+            }
+            mesh_requests.push_back({.bytes = std::as_bytes(std::span(source->previous_positions)),
+                                     .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER,
+                                     .name = L"Previous mesh positions"});
+        }
     }
     auto mesh_buffers = graphics::upload_static_buffers(graphics_, mesh_requests);
     for (std::size_t index = 0U; index < new_mesh_sources.size(); ++index) {
-        new_meshes.at(new_mesh_sources[index].get()) = resources_.remember_mesh(
-            new_mesh_sources[index], std::move(mesh_buffers[2U * index]), std::move(mesh_buffers[2U * index + 1U]));
+        auto const& source = new_mesh_sources[index];
+        auto const  offset = mesh_buffer_offsets[index];
+        auto        previous =
+            source->deformation_active && source->previous_pose_valid ? std::move(mesh_buffers[offset + 2U]) : ComPtr<ID3D12Resource>{};
+        new_meshes.at(source.get()) =
+            resources_.remember_mesh(source, std::move(mesh_buffers[offset]), std::move(mesh_buffers[offset + 1U]), std::move(previous));
     }
+    bool const visibility_sources_changed =
+        visibility_geometry_ && (new_meshes.size() != meshes_.size() ||
+                                 std::ranges::any_of(meshes_, [&](auto const& item) { return !new_meshes.contains(item.first); }));
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     bool const geometry_changed = !std::ranges::equal(instances_, sections, same_geometry);
@@ -295,13 +390,19 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     auto textures = material_textures_.prepare(sections);
     stats.texture_uploads = textures.uploads;
-    std::vector<InstanceData> new_data;
+    std::vector<InstanceData>        new_data;
+    std::vector<GpuAdvancedMaterial> new_advanced;
     new_data.reserve(sections.size());
+    new_advanced.reserve(sections.size());
     for (unsigned i = 0U; i < sections.size(); ++i) {
         new_data.push_back(gpu_instance(sections[i], textures, i));
+        new_advanced.push_back(gpu_advanced_material(sections[i], textures));
     }
+    auto const advanced_bytes = std::as_bytes(std::span(new_advanced));
+    bool const advanced_changed = !std::ranges::equal(advanced_bytes, std::as_bytes(std::span(advanced_materials_)));
     bool const surfaces_changed = !std::ranges::equal(instances_, sections, same_surface);
-    bool const materials_changed = !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
+    bool const materials_changed =
+        advanced_changed || !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
 
     bool probes_full_invalidation = materials_changed || lights_changed || environment_changed || caster_flags_changed;
@@ -356,8 +457,12 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         placements.reserve(sections.size());
         for (auto const& instance : sections) {
             auto& mesh = new_meshes.at(instance.mesh.get());
-            if (mesh->blas == nullptr) {
-                mesh->blas = build_ray_blas(instance.mesh->vertices, instance.mesh->indices);
+            if (mesh->blas == nullptr && instance.mesh->topology == assets::MeshTopology::Triangles) {
+                auto const& source = *instance.mesh;
+                mesh->blas = build_ray_blas(source.vertices, source.indices,
+                                            source.deformation_active && source.previous_pose_valid
+                                                ? std::span<XMFLOAT3 const>(source.previous_positions)
+                                                : std::span<XMFLOAT3 const>{});
             }
             placements.push_back(
                 {.blas = mesh->blas, .local_to_world = instance.transform, .key = instance.id, .casts_shadows = instance.casts_shadows});
@@ -388,13 +493,18 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     auto const instance_bytes = instance_count_changed ? std::as_bytes(std::span(new_data)) : std::as_bytes(std::span(dirty_data));
     std::vector<graphics::StaticBufferUpload> uploads;
     if (instance_count_changed && !instance_bytes.empty()) {
+        uploads.push_back({.bytes = instance_bytes,
+                           .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .name = L"Scene instances"});
+    }
+    auto const advanced_buffer_index = uploads.size();
+    if (advanced_changed && !advanced_bytes.empty()) {
         uploads.push_back(
-            {.bytes = instance_bytes, .final_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER, .name = L"Scene instances"});
+            {.bytes = advanced_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Advanced material source rows"});
     }
     auto const light_buffer_index = uploads.size();
     auto const local_shadow_bytes = std::as_bytes(std::span(local_shadow_views));
     bool const has_local_views = !local_shadow_views.empty();
-    bool const local_views_changed = !std::ranges::equal(local_shadow_bytes, std::as_bytes(local_shadows.matrices()));
     if (lights_changed) {
         uploads.push_back({.bytes = light_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Scene lights"});
         uploads.push_back({.bytes = std::as_bytes(std::span(light_tree)),
@@ -422,18 +532,26 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     std::optional<decltype(previous_surfaces_)> still_present;
     if (surfaces_changed && !previous_surfaces_.empty()) {
-        // A removal or mesh replacement between draws breaks correspondence even if the old ID returns.
+        // Preserve an exact deformation predecessor. Unrelated mesh replacement
+        // or a skipped pose breaks correspondence even if the durable ID stays.
         static_cast<void>(still_present.emplace());
         for (auto const& instance : sections) {
             SurfaceKey const key{.entity = instance.id, .primitive = instance.primitive};
-            if (auto const found = previous_surfaces_.find(key); found != previous_surfaces_.end() && found->second.mesh == instance.mesh) {
+            if (auto const found = previous_surfaces_.find(key);
+                found != previous_surfaces_.end() && continuous_pose(found->second.mesh, instance.mesh)) {
                 static_cast<void>(still_present->emplace(key, found->second));
             }
         }
     }
     std::vector<ID3D12Resource*> retiring;
+    if (visibility_sources_changed) {
+        retiring.push_back(visibility_geometry_->buffer.Get());
+    }
     if (instance_count_changed && instance_buffer_ != nullptr) {
         retiring.push_back(instance_buffer_.Get());
+    }
+    if (advanced_changed && advanced_material_buffer_ != nullptr) {
+        retiring.push_back(advanced_material_buffer_.Get());
     }
     if (environment_source_changed && environment_texture_ != nullptr) {
         retiring.push_back(environment_texture_->texture.resource.Get());
@@ -442,6 +560,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         if (!new_meshes.contains(source)) {
             retiring.push_back(mesh->vertices.Get());
             retiring.push_back(mesh->indices.Get());
+            if (mesh->previous_vertices) {
+                retiring.push_back(mesh->previous_vertices.Get());
+            }
         }
     }
     if (lights_changed) {
@@ -461,6 +582,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         rays_.retiring_resources(*ray_publication, retiring);
     }
     graphics_.defer_release(retiring);
+    if (visibility_sources_changed) {
+        visibility_geometry_.reset();
+        D3D12_SHADER_RESOURCE_VIEW_DESC const view{
+            .Format = DXGI_FORMAT_R32_TYPELESS,
+            .ViewDimension = D3D12_SRV_DIMENSION_BUFFER,
+            .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+            .Buffer = {.FirstElement = 0U, .NumElements = 1U, .StructureByteStride = 0U, .Flags = D3D12_BUFFER_SRV_FLAG_RAW}};
+        graphics_.native().CreateShaderResourceView(nullptr, &view, srvs_.cpu(visibility_geometry_srv));
+    }
 
     if (!updates.empty()) {
         auto                  dirty_upload = graphics_.stage_upload(instance_bytes.size());
@@ -473,7 +603,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         ID3D12Resource* references[] = {dirty_upload.Get(), instance_buffer_.Get()};
         graphics_.retain_upload_targets(references);
         auto&          list = graphics_.begin();
-        constexpr auto vertex_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+        constexpr auto vertex_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
         constexpr auto copy_state = D3D12_RESOURCE_STATE_COPY_DEST;
         Device::transition(list, *instance_buffer_.Get(), vertex_state, copy_state);
         std::size_t source_offset = 0U;
@@ -487,6 +617,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     if (instance_count_changed) {
         instance_buffer_ = instance_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers.front());
+    }
+    if (instance_count_changed) {
+        structured_view(graphics_.native(), instance_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
+                        graphics::d3d_uint<sizeof(InstanceData)>(), srvs_.cpu(visibility_instances_srv));
+    }
+    if (advanced_changed) {
+        advanced_material_buffer_ = advanced_bytes.empty() ? ComPtr<ID3D12Resource>{} : std::move(buffers[advanced_buffer_index]);
+        structured_view(graphics_.native(), advanced_material_buffer_.Get(), std::max(1U, static_cast<unsigned>(sections.size())),
+                        graphics::d3d_uint<sizeof(GpuAdvancedMaterial)>(), srvs_.cpu(advanced_materials_srv));
     }
     if (culling_publication) {
         culling_.publish(std::move(*culling_publication));
@@ -506,8 +645,8 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     environment_ = std::move(pending_environment);
-    bool const radiance_changed = geometry_changed || stats.instance_bytes != 0U || stats.texture_uploads != 0U || lights_changed ||
-                                  environment_changed || caster_flags_changed;
+    bool const radiance_changed = geometry_changed || advanced_changed || stats.instance_bytes != 0U || stats.texture_uploads != 0U ||
+                                  lights_changed || environment_changed || caster_flags_changed;
     if (!ray_queries && (geometry_changed || surfaces_changed || stats.instance_bytes != 0U || caster_flags_changed)) {
         rays_.invalidate();
     }
@@ -551,6 +690,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     instances_ = std::move(sections);
     instance_data_ = std::move(new_data);
+    advanced_materials_ = std::move(new_advanced);
     if (ray_publication) {
         rays_.publish(std::move(*ray_publication), std::span(buffers).subspan(ray_buffer_start));
     }
@@ -596,10 +736,14 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     for (std::size_t i = 0U; i < instances_.size(); ++i) {
         auto const& instance = instances_[i];
         auto const  previous = previous_surfaces_.find({.entity = instance.id, .primitive = instance.primitive});
-        bool const  has_previous = previous != previous_surfaces_.end();
+        bool const  has_previous = previous != previous_surfaces_.end() && continuous_pose(previous->second.mesh, instance.mesh);
+        bool const  previous_pose = has_previous && previous->second.mesh != instance.mesh;
         records[i] = {.previous_transform = has_previous ? previous->second.transform : instance.transform,
                       .entity_id = {static_cast<std::uint32_t>(instance.id), static_cast<std::uint32_t>(instance.id >> 32)},
-                      .has_previous = has_previous ? 1U : 0U};
+                      .has_previous = has_previous ? (previous_pose ? 3U : 1U) : 0U,
+                      .geometry_offset = visibility_geometry_ && visibility_geometry_->atlas->contains(*instance.mesh)
+                                             ? visibility_geometry_->atlas->offset(*instance.mesh)
+                                             : 0U};
     }
     D3D12_RANGE const written{.Begin = 0U, .End = bytes};
     slot.buffer->Unmap(0U, &written);
@@ -633,6 +777,15 @@ void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, 
     draw_batches(list, batches_, use_culling, !include_view_layers);
 }
 
+void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, PrimitivePipelines const& pipelines,
+                       bool const include_view_layers, bool const nontriangles_only) const {
+    draw_batches(list, batches_, use_culling, !include_view_layers, &pipelines, nontriangles_only);
+}
+
+bool RenderScene::has_nontriangles() const {
+    return std::ranges::any_of(instances_, [](auto const& instance) { return instance.mesh->topology != assets::MeshTopology::Triangles; });
+}
+
 std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view) const {
     std::vector<ViewLayerDraw> layers;
     layers.reserve(view_layers_.size());
@@ -651,7 +804,7 @@ std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view)
     return layers;
 }
 
-void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned const row) const {
+void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned const row, PrimitivePipelines const& pipelines) const {
     auto const&                    instance = instances_.at(row);
     auto const&                    mesh = meshes_.at(instance.mesh.get());
     D3D12_VERTEX_BUFFER_VIEW const instance_view{.BufferLocation = instance_buffer_->GetGPUVirtualAddress(),
@@ -659,14 +812,18 @@ void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned cons
                                                  .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
     list.IASetVertexBuffers(1U, 1U, &instance_view);
     list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
+    list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
     list.IASetIndexBuffer(&mesh->index_view);
+    list.SetPipelineState(pipelines[static_cast<unsigned>(instance.mesh->topology)]);
+    list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
     list.DrawIndexedInstanced(static_cast<UINT>(mesh->index_view.SizeInBytes / sizeof(std::uint32_t)), 1U, 0U, 0, row);
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 
 void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list) const { draw_batches(list, shadow_batches_, false); }
 
 void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, bool const use_culling,
-                               bool const opaque_only) const {
+                               bool const opaque_only, PrimitivePipelines const* pipelines, bool const nontriangles_only) const {
     if (batches.empty()) {
         return;
     }
@@ -679,17 +836,25 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
     for (unsigned index = 0U; index < batches.size(); ++index) {
         auto const& batch = batches[index];
         auto const& instance = instances_[batch.first];
+        bool const  triangles = instance.mesh->topology == assets::MeshTopology::Triangles;
+        if ((!pipelines && !triangles) || (nontriangles_only && triangles))
+            continue;
         if (opaque_only && view_layer(instance)) {
             continue;
         }
         auto const& mesh = meshes_.at(instance.mesh.get());
         list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
+        list.IASetVertexBuffers(2U, 1U, &mesh->previous_vertex_view);
         list.IASetIndexBuffer(&mesh->index_view);
+        if (pipelines)
+            list.SetPipelineState((*pipelines)[static_cast<unsigned>(instance.mesh->topology)]);
+        list.IASetPrimitiveTopology(primitive_topology(instance.mesh->topology));
         if (use_culling) {
             culling_.draw(list, index);
         } else {
             list.DrawIndexedInstanced(batch.index_count, batch.count, 0U, 0, batch.first);
         }
     }
+    list.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
 }
 } // namespace tajs::renderer

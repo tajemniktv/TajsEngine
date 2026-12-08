@@ -3,6 +3,7 @@
 #include "engine/platform/image.h"
 #include "engine/project/project_authoring.h"
 #include "engine/scene/composition.h"
+#include "engine/scene/animation.h"
 #include "engine/scene/render_world.h"
 
 #include <algorithm>
@@ -114,7 +115,7 @@ void workflow(Path const& directory, Path const& fixtures) {
     auto const clay_slot = slot(*database.find(mesh_id)->get<assets::StaticMeshAsset>(), "name:Clay").id;
     require(database.find(composition)->import_provenance->importer == "fbx" && group && !imported.diagnostics.empty() &&
                 std::filesystem::is_regular_file(snapshot.parent_path() / "Textures/Colors.tga"),
-            "Managed FBX must retain importer identity, dependencies, and static-pose/material conversion diagnostics.");
+            "Managed FBX must retain importer identity, dependencies, and animation/material conversion diagnostics.");
     auto       shared = *database.find(material_id)->get<assets::MaterialAsset>();
     auto const texture_id = shared.textures[0].texture;
     shared.surface.roughness = 0.22F;
@@ -301,6 +302,65 @@ void recovery_workflow(Path const& directory, Path const& fixtures) {
     require(failed && same_database(database, before),
             "A policy mismatch between source preparation and publication must reject without changing native assets.");
 }
+
+void animation_workflow(Path const& directory, Path const& fixtures) {
+    auto const root = directory / "fbx-animation-project";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root / "Original");
+    std::filesystem::copy_file(fixtures / "Rig.fbx", root / "Original/Rig.fbx");
+    auto const project_file = root / "Project/Rig.tproject";
+    create_native_project(project_file, "FBX native animation");
+    NativeProject project(project_file);
+    auto          database = project.asset_store().load_catalog();
+    auto const    baseline = database;
+    auto const    imported =
+        assets::apply_native_import(database, assets::read_native_import(root / "Original/Rig.fbx", assets::AssetKind::Composition, true),
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    auto const composition = imported.asset;
+    auto const snapshot = database.find(composition)->source;
+    auto const graph = encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph);
+    auto const animation = std::ranges::find_if(
+        database.records(), [](auto const& record) { return record.template get<assets::AnimationSetAsset>() != nullptr; });
+    require(animation != database.records().end() && animation->get<assets::AnimationSetAsset>()->clips.size() == 2,
+            "Managed FBX import must create a durable AnimationSet with every source clip.");
+    auto const animation_id = animation->id;
+    auto       evaluate = [](LevelDocument const& level, assets::AssetDatabase const& assets) {
+        AnimationSystem system;
+        auto const      initial = extract_render_world(level, assets, &system);
+        require(initial.sections.size() == 1 && system.playback().size() == 1,
+                "A placed FBX rig must bind one player and one deformed mesh.");
+        require(system.advance(.5F), "Imported FBX clips must play through the native animation system.");
+        auto const posed = extract_render_world(level, assets, &system);
+        require(posed.sections[0].mesh != initial.sections[0].mesh && posed.sections[0].mesh->previous_pose_valid,
+                "Playing an imported FBX clip must publish changed geometry with previous-pose motion.");
+        std::vector<DirectX::XMFLOAT3> positions;
+        for (auto const& vertex : posed.sections[0].mesh->vertices) {
+            DirectX::XMFLOAT3 position;
+            DirectX::XMStoreFloat3(&position, DirectX::XMVector3TransformCoord(DirectX::XMLoadFloat3(&vertex.position),
+                                                                               DirectX::XMLoadFloat4x4(&posed.sections[0].transform)));
+            positions.push_back(position);
+        }
+        return positions;
+    };
+    LevelDocument level;
+    place_composition_instance(level, database, composition);
+    auto const expected = evaluate(level, database);
+    auto const level_path = project.levels_directory() / "Rig.tlevel";
+    auto       revisions = project_asset_revisions(project);
+    static_cast<void>(save_project_level(project, level_path, level, nullptr, baseline, database, revisions));
+    std::filesystem::rename(root / "Original", root / "Original offline");
+    auto const reopened = open_level(level_path);
+    auto const actual = evaluate(reopened.document, reopened.assets);
+    require(actual.size() == expected.size() &&
+                std::equal(actual.begin(), actual.end(), expected.begin(),
+                           [](auto const& a, auto const& b) { return a.x == b.x && a.y == b.y && a.z == b.z; }),
+            "FBX clips, skin weights, inverse binds and progressive morphs must play identically with source files offline.");
+    auto const repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+                                                    {.project_root = project_file.parent_path(), .existing = composition});
+    require(repeat.asset == composition && !repeat.replace_hierarchy && database.find(animation_id) &&
+                encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph) == graph,
+            "Managed FBX rig reimport must preserve AnimationSet, player and node identities.");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -308,6 +368,7 @@ int wmain(int argc, wchar_t** argv) {
         require(argc == 3, "Expected FBX project output and fixture directories.");
         workflow(std::filesystem::absolute(argv[1]).lexically_normal(), std::filesystem::absolute(argv[2]).lexically_normal());
         recovery_workflow(std::filesystem::absolute(argv[1]).lexically_normal(), std::filesystem::absolute(argv[2]).lexically_normal());
+        animation_workflow(std::filesystem::absolute(argv[1]).lexically_normal(), std::filesystem::absolute(argv[2]).lexically_normal());
         return 0;
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';

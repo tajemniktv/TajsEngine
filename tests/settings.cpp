@@ -1,10 +1,12 @@
 #include "editor/render_preferences.h"
 #include "engine/assets/derived_data_preferences.h"
+#include "engine/project/native_project.h"
 #include "engine/scene/render_settings.h"
 #include "engine/scene/native_level.h"
 #include "engine/renderer/frame/frame_options.h"
 
 #include <algorithm>
+#include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
@@ -132,6 +134,103 @@ void check_render() {
            "Resetting the profile's continuous setting must restore project inheritance.");
 }
 
+void check_render_pipeline_settings(std::filesystem::path const& root) {
+    using Group = scene::RenderSettingGroup;
+    using Scope = scene::RenderSettingScope;
+    constexpr std::array fields{
+        std::pair{"visibility_buffer", Group::Geometry}, std::pair{"gpu_occlusion_culling", Group::Geometry},
+        std::pair{"fsr_quality", Group::Reconstruction}, std::pair{"fsr_sharpness", Group::Reconstruction},
+        std::pair{"frame_generation", Group::Display},
+    };
+    auto const& schema = scene::render_setting_schema();
+    auto const  check_scopes = [&](scene::EffectiveRenderSettings const& effective, Scope scope) {
+        for (auto const& [key, group] : fields) {
+            auto const field = std::ranges::find(schema, key, &scene::RenderSettingDefinition::key);
+            expect(field != schema.end() && field->group == group,
+                   "Pipeline settings must be discoverable in their Project Settings categories.");
+            auto const authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile;
+            expect((field->scopes & authored_scopes) == authored_scopes,
+                   "Pipeline settings must support both project defaults and quality profiles.");
+            expect(effective.scopes[static_cast<std::size_t>(field - schema.begin())] == scope,
+                   "Effective pipeline settings must report the layer that supplies their value.");
+        }
+    };
+
+    scene::ProjectRenderSettings settings;
+    settings.defaults = scene::decode_render_settings(
+        R"({"visibility_buffer":true,"gpu_occlusion_culling":true,"fsr_quality":3,"fsr_sharpness":0.75,"frame_generation":true})");
+    auto const project_values = settings.defaults.values;
+    expect(settings.defaults.fields.count() == fields.size() &&
+               scene::decode_render_settings(scene::encode_render_settings(settings.defaults)) == settings.defaults,
+           "Visibility, culling, upscaling and frame generation must retain all explicitly authored fields through serialization.");
+    auto const frame = renderer::frame_options(scene::resolve_render_settings(settings).values);
+    expect(frame.visibility_buffer && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
+               frame.frame_generation,
+           "The renderer must receive nondefault project visibility and reconstruction controls without dropping a field.");
+    check_scopes(scene::resolve_render_settings(settings), Scope::Project);
+
+    settings.selected_profile = "Native";
+    auto& profile = settings.profiles[settings.selected_profile];
+    profile = scene::decode_render_settings(
+        R"({"visibility_buffer":false,"gpu_occlusion_culling":false,"fsr_quality":0,"fsr_sharpness":0.25,"frame_generation":false})");
+    auto const profile_values = profile.values;
+    scene::validate_project_render_settings(settings);
+    check_scopes(scene::resolve_render_settings(settings), Scope::QualityProfile);
+
+    auto const path = root / "pipeline" / assets::asset_id_string(assets::new_asset_id()) / "Pipeline.tproject";
+    scene::create_native_project(path, "Pipeline settings");
+    scene::NativeProject project(path);
+    auto const           write = project.settings_write(settings);
+    project.write({}, std::span(&write, 1U));
+    scene::NativeProject const reopened(path);
+    expect(reopened.descriptor().render_settings == settings,
+           "A saved project must preserve pipeline defaults, explicit disabled profile values and the selected profile.");
+    auto const opened = scene::open_level(path);
+    auto const profile_frame = renderer::frame_options(opened.render_settings);
+    expect(!profile_frame.visibility_buffer && !profile_frame.gpu_occlusion_culling && profile_frame.fsr_quality == 0U &&
+               profile_frame.fsr_sharpness == 0.25F && !profile_frame.frame_generation,
+           "Opening a project's startup Level must apply explicit false and zero profile values over enabled project defaults.");
+
+    for (auto const& [key, group] : fields) {
+        static_cast<void>(group);
+        expect(scene::edit_render_setting(profile, key, std::nullopt), "Reset must remove each explicitly authored profile field.");
+    }
+    expect(profile.fields.none() && scene::resolve_render_settings(settings).values == project_values,
+           "Resetting every pipeline profile field must restore project inheritance without losing the profile itself.");
+    check_scopes(scene::resolve_render_settings(settings), Scope::Project);
+
+    profile = settings.defaults;
+    settings.defaults.values = profile_values;
+    expect(scene::resolve_render_settings(settings).values == project_values,
+           "Explicit overrides equal to inherited values must stay pinned when project defaults change later.");
+    for (auto const& [key, group] : fields) {
+        static_cast<void>(group);
+        scene::edit_render_setting(profile, key, std::nullopt);
+        scene::edit_render_setting(settings.defaults, key, std::nullopt);
+    }
+    expect(settings.defaults.fields.none() && scene::resolve_render_settings(settings).values == scene::RenderSettings{} &&
+               scene::decode_render_settings("{}").values == scene::RenderSettings{},
+           "An unconfigured or fully reset project must retain engine defaults instead of enabling new rendering features implicitly.");
+    check_scopes(scene::resolve_render_settings(settings), Scope::EngineDefault);
+
+    constexpr std::array invalid_values{
+        std::pair{"fsr_quality", "6"},       std::pair{"fsr_quality", "-1"},     std::pair{"fsr_quality", "1.5"},
+        std::pair{"fsr_sharpness", "-0.01"}, std::pair{"fsr_sharpness", "1.01"}, std::pair{"fsr_sharpness", "nan"},
+        std::pair{"fsr_sharpness", "inf"},
+    };
+    profile = scene::decode_render_settings(R"({"fsr_quality":5,"fsr_sharpness":1})");
+    auto const before = profile;
+    for (auto const& [key, value] : invalid_values) {
+        expect_invalid([&] { scene::edit_render_setting(profile, key, value); },
+                       "Invalid FSR modes and nonfinite or out-of-range sharpness must be rejected before editing a profile.");
+        expect(profile == before && profile.values == before.values, "Rejected pipeline edits must preserve values and override bits.");
+    }
+    expect_invalid([&] { static_cast<void>(scene::decode_render_settings(R"({"fsr_quality":6})")); },
+                   "Project loading must reject an unsupported FSR mode even when it bypasses interactive editing.");
+    expect_invalid([&] { static_cast<void>(scene::decode_render_settings(R"({"fsr_sharpness":1.01})")); },
+                   "Project loading must enforce the same sharpness bounds as interactive editing.");
+}
+
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -142,6 +241,7 @@ int wmain(int argc, wchar_t** argv) {
         check_editor(root);
         check_cache(root);
         check_render();
+        check_render_pipeline_settings(root);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

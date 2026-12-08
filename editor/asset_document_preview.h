@@ -4,6 +4,7 @@
 #include "editor/workspace.h"
 #include "engine/renderer/frame/renderer.h"
 #include "engine/ui/d3d12_compositor.h"
+#include "engine/scene/animation.h"
 
 #include <future>
 
@@ -27,9 +28,13 @@ public:
     bool frame(scene::EntityId entity = 0);
     [[nodiscard]] LiveAssetPreview state() const;
     void record(std::vector<ui::ImageBinding>& images);
+    void tick_animation(float elapsed);
+    void animation_play(scene::EntityId player, bool playing);
+    void animation_seek(scene::EntityId player, float seconds);
+    void submitted(std::uint64_t submission) { submission_ = submission; }
     void release_inactive_resources();
     [[nodiscard]] bool has_render_resources() const { return renderer_ || image_.resource; }
-    [[nodiscard]] bool wants_frame() const { return dirty_ || overlay_dirty_ || pending_.valid(); }
+    [[nodiscard]] bool wants_frame() const { return dirty_ || overlay_dirty_ || pending_.valid() || animation_pending_; }
 
 private:
     void publish(AssetPreviewSource source);
@@ -47,6 +52,9 @@ private:
     std::unique_ptr<renderer::Renderer>          renderer_;
     scene::RenderWorldSnapshot                   world_;
     scene::EntityWorld                           graph_;
+    scene::AnimationSystem                       animation_;
+    std::uint64_t                                submission_ = 0;
+    bool                                         animation_pending_ = false;
     std::optional<scene::EntityWorld>            staged_graph_;
     std::vector<renderer::OverlayTriangle>       overlay_;
     scene::EntityId                              selected_ = 0;

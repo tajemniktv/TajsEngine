@@ -1,11 +1,70 @@
 module material_sampling;
 
+import frame.frame_data;
+
+#ifndef TAJS_DIRECT_MATERIAL_BINDINGS
 #ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
 Texture2D<float4> material_textures[] : register(t0, space1);
 #else
-Texture2D<float4> material_textures[96] : register(t0, space1);
+Texture2D<float4> material_textures[93] : register(t0, space1);
 #endif
 SamplerState material_samplers[9] : register(s1);
+#endif
+
+struct GpuTextureBinding
+{
+    uint texture;
+    uint sampler;
+    uint flags;
+    uint filtering;
+    float3 uv_row0;
+    float3 uv_row1;
+};
+
+StructuredBuffer<GpuTextureBinding> material_bindings : register(t144);
+
+Texture2D<float4> material_texture_resource(GpuTextureBinding parameters)
+{
+#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
+    return ResourceDescriptorHeap[NonUniformResourceIndex(material_descriptor_base + parameters.texture)];
+#else
+    return material_textures[NonUniformResourceIndex(parameters.texture)];
+#endif
+}
+
+SamplerState material_sampler_resource(GpuTextureBinding parameters)
+{
+#ifdef TAJS_DIRECT_MATERIAL_BINDINGS
+    return SamplerDescriptorHeap[NonUniformResourceIndex(material_sampler_base + parameters.sampler)];
+#else
+    return material_samplers[NonUniformResourceIndex(parameters.sampler)];
+#endif
+}
+
+
+public bool texture_uses_second_uv(uint binding)
+{
+    return binding != 0u && (material_bindings[binding].flags & 1u) != 0u;
+}
+
+public bool texture_has_transform(uint binding)
+{
+    return binding != 0u && (material_bindings[binding].flags & 4u) != 0u;
+}
+
+public float2 transform_texture_uv(uint binding, float2 uv)
+{
+    if (binding == 0u) { return uv; }
+    const GpuTextureBinding parameters = material_bindings[binding];
+    return float2(dot(parameters.uv_row0, float3(uv, 1.0)), dot(parameters.uv_row1, float3(uv, 1.0)));
+}
+
+public float2 texture_uv_gradient(uint binding, float2 gradient)
+{
+    if (binding == 0u) { return gradient; }
+    const GpuTextureBinding parameters = material_bindings[binding];
+    return float2(dot(parameters.uv_row0.xy, gradient), dot(parameters.uv_row1.xy, gradient));
+}
 
 public uint coverage_hash(uint value)
 {
@@ -23,32 +82,145 @@ public float coverage_sample(uint key)
 
 public float2 texture_uv(uint binding, float4 uv)
 {
-    return(binding & 65536u) == 0 ? uv.xy : uv.zw;
+    return texture_uses_second_uv(binding) ? uv.zw : uv.xy;
+}
+
+float4 material_sample_level(GpuTextureBinding parameters, float2 uv, uint level, bool nearest)
+{
+    Texture2D<float4> texture = material_texture_resource(parameters);
+    if (nearest)
+    {
+        uint width, height, levels;
+        texture.GetDimensions(level, width, height, levels);
+        const float2 size = float2(width, height);
+        // A linear sample at a texel center is an exact nearest fetch. Keeping
+        // address handling in the original sampler preserves Repeat/Clamp/Mirror.
+        uv = (floor(uv * size) + 0.5) / size;
+    }
+    return texture.SampleLevel(material_sampler_resource(parameters), uv, float(level));
+}
+
+float4 material_sample_filtered_impl(GpuTextureBinding parameters, float2 uv, float2 dx, float2 dy)
+{
+    Texture2D<float4> texture = material_texture_resource(parameters);
+    uint width, height, levels;
+    texture.GetDimensions(0u, width, height, levels);
+    const float2 size = float2(width, height);
+    const float footprint_squared = max(dot(dx * size, dx * size), dot(dy * size, dy * size));
+    const float lod = 0.5 * log2(max(footprint_squared, 1.0e-20));
+    const bool nearest_mag = (parameters.filtering & 1u) != 0u;
+    const bool nearest_min = (parameters.filtering & 2u) != 0u;
+    const uint mip_filter = (parameters.filtering >> 2u) & 3u; // Linear, nearest, none.
+    // Khronos texture magnification crossover for linear MAG and nearest MIN
+    // with mipmaps. Other filter pairs switch at a one-texel footprint.
+    const float crossover = !nearest_mag && nearest_min && mip_filter != 2u ? 0.5 : 0.0;
+    if (lod <= crossover)
+    {
+        return material_sample_level(parameters, uv, 0u, nearest_mag);
+    }
+    if (mip_filter == 2u)
+    {
+        return material_sample_level(parameters, uv, 0u, nearest_min);
+    }
+    const float level = clamp(lod, 0.0, float(max(levels, 1u) - 1u));
+    if (mip_filter == 1u)
+    {
+        return material_sample_level(parameters, uv, uint(floor(level + 0.5)), nearest_min);
+    }
+    if (!nearest_min)
+    {
+        return texture.SampleLevel(material_sampler_resource(parameters), uv, level);
+    }
+    // Nearest texels in adjacent mips have different centers. Sampling twice
+    // is necessary; snapping only at the base mip changes the requested filter.
+    const uint low = uint(floor(level));
+    const uint high = min(low + 1u, levels - 1u);
+    return lerp(material_sample_level(parameters, uv, low, true),
+            material_sample_level(parameters, uv, high, true), frac(level));
+}
+
+// Keep the explicit-gradient filtering implementation shared across material
+// slots. SM 6.8 callable DXIL needs scalar arguments/results; an inline vector
+// wrapper preserves convenient callers without a vector function-call ABI.
+// Derivatives are evaluated by the caller, outside this callable helper.
+[noinline]
+void material_sample_filtered_shared(uint texture_index, uint sampler_index, uint filtering,
+        float u, float v, float dx_u, float dx_v, float dy_u, float dy_v,
+        out float r, out float g, out float b, out float a)
+{
+    GpuTextureBinding parameters = {};
+    parameters.texture = texture_index;
+    parameters.sampler = sampler_index;
+    parameters.filtering = filtering;
+    const float4 result = material_sample_filtered_impl(parameters, float2(u, v), float2(dx_u, dx_v), float2(dy_u, dy_v));
+    r = result.r;
+    g = result.g;
+    b = result.b;
+    a = result.a;
+}
+
+float4 material_sample_filtered(GpuTextureBinding parameters, float2 uv, float2 dx, float2 dy)
+{
+    float r, g, b, a;
+    material_sample_filtered_shared(parameters.texture, parameters.sampler, parameters.filtering,
+            uv.x, uv.y, dx.x, dx.y, dy.x, dy.y, r, g, b, a);
+    return float4(r, g, b, a);
 }
 
 public float4 sample_material_texture(uint binding, float2 uv)
 {
-    const uint texture = binding & 65535u;
-    if (texture == 0)
+    if (binding == 0u)
     {
         return 1.0;
     }
-    const uint sampler =(binding >> 17u) & 15u;
-    return material_textures[NonUniformResourceIndex(texture)].Sample(
-            material_samplers[NonUniformResourceIndex(sampler)], uv);
+    const GpuTextureBinding parameters = material_bindings[binding];
+    if (parameters.filtering != 0u)
+    {
+        return material_sample_filtered(parameters, transform_texture_uv(binding, uv),
+                texture_uv_gradient(binding, ddx(uv)), texture_uv_gradient(binding, ddy(uv)));
+    }
+    return material_texture_resource(parameters).Sample(
+            material_sampler_resource(parameters), transform_texture_uv(binding, uv));
+}
+
+public float4 sample_material_texture_grad(uint binding, float2 uv, float2 dx, float2 dy)
+{
+    if (binding == 0u) { return 1.0; }
+    const GpuTextureBinding parameters = material_bindings[binding];
+    if (parameters.filtering != 0u)
+    {
+        return material_sample_filtered(parameters, transform_texture_uv(binding, uv),
+                texture_uv_gradient(binding, dx), texture_uv_gradient(binding, dy));
+    }
+    return material_texture_resource(parameters).SampleGrad(
+            material_sampler_resource(parameters), transform_texture_uv(binding, uv),
+            texture_uv_gradient(binding, dx), texture_uv_gradient(binding, dy));
 }
 
 public float4 sample_material_texture_base_level(uint binding, float2 uv)
 {
-    const uint texture = binding & 65535u;
-    if (texture == 0)
+    if (binding == 0u)
     {
         return 1.0;
     }
-    const uint sampler =(binding >> 17u) & 15u;
+    const GpuTextureBinding parameters = material_bindings[binding];
     // Base-level reads give raster cutouts and rays the same texture lookup.
-    return material_textures[NonUniformResourceIndex(texture)].SampleLevel(
-            material_samplers[NonUniformResourceIndex(sampler)], uv, 0);
+    return material_sample_level(parameters, transform_texture_uv(binding, uv), 0u, (parameters.filtering & 1u) != 0u);
+}
+
+public float2 material_texture_texel_size(uint binding)
+{
+    uint width, height, levels;
+    material_texture_resource(material_bindings[binding]).GetDimensions(0u, width, height, levels);
+    return 1.0 / float2(max(width, 1u), max(height, 1u));
+}
+
+// Bump derivatives operate in the transformed image coordinates. Applying the
+// transform here a second time would change their physical height and direction.
+public float sample_material_height(uint binding, float2 transformed_uv)
+{
+    const GpuTextureBinding parameters = material_bindings[binding];
+    return material_sample_level(parameters, transformed_uv, 0u, (parameters.filtering & 1u) != 0u).r;
 }
 
 public float sample_alpha(uint binding, float2 uv)
@@ -59,8 +231,8 @@ public float sample_alpha(uint binding, float2 uv)
 public float3 decode_material_normal(uint binding, float3 texel)
 {
     float3 normal = texel * 2.0 - 1.0;
-    // Bit 21 denotes an effective BC5 view. Its two channels store tangent-space XY.
-    if ((binding &(1u << 21u)) != 0u)
+    // BC5 stores tangent-space XY; reconstruct the positive normal hemisphere.
+    if (binding != 0u && (material_bindings[binding].flags & 2u) != 0u)
     {
         normal.z = sqrt(saturate(1.0 - dot(normal.xy, normal.xy)));
     }

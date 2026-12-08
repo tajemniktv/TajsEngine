@@ -47,6 +47,10 @@ bool has_component(EntityComponents const& parts, ComponentFamily family) {
             return parts.collider.has_value();
         case ComponentFamily::Script:
             return parts.script.has_value();
+        case ComponentFamily::AnimationPlayer:
+            return parts.animation_player.has_value();
+        case ComponentFamily::AnimationNode:
+            return parts.animation_node.has_value();
     }
     throw std::invalid_argument("Unknown component family.");
 }
@@ -87,6 +91,15 @@ void attach_component(EntityComponents& parts, ComponentKind kind, assets::Asset
             }
             parts.script = ScriptComponent{std::filesystem::absolute(source).lexically_normal()};
             break;
+        case ComponentFamily::AnimationPlayer:
+            if (!reference) {
+                throw std::invalid_argument("An Animation Player requires an Animation Set asset.");
+            }
+            parts.animation_player = AnimationPlayerComponent{.source = reference};
+            break;
+        case ComponentFamily::AnimationNode:
+            parts.animation_node.emplace();
+            break;
     }
 }
 
@@ -122,6 +135,12 @@ void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId 
             case ComponentFamily::Script:
                 document.set<ScriptComponent>(entity, std::move(*parts.script));
                 break;
+            case ComponentFamily::AnimationPlayer:
+                document.set<AnimationPlayerComponent>(entity, std::move(*parts.animation_player));
+                break;
+            case ComponentFamily::AnimationNode:
+                document.set<AnimationNodeComponent>(entity, std::move(*parts.animation_node));
+                break;
         }
         return;
     }
@@ -150,6 +169,12 @@ void edit_graph_component(EntityWorld& document, LevelDocument* level, EntityId 
             break;
         case ComponentFamily::Script:
             edit_slot<ScriptComponent>(document, nullptr, entity, operation);
+            break;
+        case ComponentFamily::AnimationPlayer:
+            edit_slot<AnimationPlayerComponent>(document, nullptr, entity, operation);
+            break;
+        case ComponentFamily::AnimationNode:
+            edit_slot<AnimationNodeComponent>(document, nullptr, entity, operation);
             break;
     }
 }

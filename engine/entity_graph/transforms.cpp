@@ -163,10 +163,13 @@ std::shared_ptr<TransformSnapshot const> TransformSystem::evaluate(EntityWorld c
     return snapshot_;
 }
 
-EntityTransforms::EntityTransforms(EntityWorld const& document) : snapshot_(document.transforms_.evaluate(document)) {}
+EntityTransforms::EntityTransforms(EntityWorld const& document, TransformValidation const validation)
+    : snapshot_(validation == TransformValidation::Invertible
+                    ? document.transforms_.evaluate(document)
+                    : EntityTransforms(document, 0, TransformComponent{}, 0, validation).snapshot_) {}
 
 EntityTransforms::EntityTransforms(EntityWorld const& document, EntityId const edited, TransformComponent const& proposed,
-                                   EntityId const proposed_parent) {
+                                   EntityId const proposed_parent, TransformValidation const validation) {
     auto snapshot = std::make_shared<TransformSnapshot>();
     snapshot->world.resize(document.size());
     snapshot_ = snapshot;
@@ -214,8 +217,10 @@ EntityTransforms::EntityTransforms(EntityWorld const& document, EntityId const e
             if (parents[cursor] != root_node) {
                 transform *= world(parents[cursor]);
             }
-            if (!invertible(transform)) {
-                throw std::invalid_argument(std::format("Entity {} must have a finite, invertible transform.", id));
+            if (XMMatrixIsNaN(transform) || XMMatrixIsInfinite(transform) ||
+                (validation == TransformValidation::Invertible && !invertible(transform))) {
+                throw std::invalid_argument(std::format("Entity {} must have a finite{} transform.", id,
+                                                        validation == TransformValidation::Invertible ? ", invertible" : " affine"));
             }
             XMStoreFloat4x4(&snapshot->world[cursor], transform);
             states[cursor] = State::Evaluated;
@@ -313,7 +318,8 @@ void set_world_view(EntityWorld& document, EntityId const entity, Camera const& 
     auto const             row = entity_index(transforms, entity);
     auto const             parent = document.get<ParentComponent>(entity).entity;
     auto const             current = transforms.world(row);
-    auto next = without_position(current) * XMMatrixTranspose(forward_rotation(current.r[2])) * forward_rotation(view.forward());
+    auto const             desired = without_position(XMMatrixInverse(nullptr, view.view()));
+    auto                   next = without_position(current) * XMMatrixTranspose(transform_orientation(current)) * desired;
     next.r[3] = XMVectorSetW(XMLoadFloat3(&view.position), 1.0F);
     auto const local = next * XMMatrixInverse(nullptr, parent_world(transforms, parent));
     auto       component = document.get<TransformComponent>(entity);
@@ -400,6 +406,40 @@ void scale_entity(EntityWorld& document, EntityId const entity, XMFLOAT3 factors
 }
 
 XMMATRIX transform_orientation(FXMMATRIX affine) { return orientation(affine); }
+
+XMMATRIX direction_orientation(FXMMATRIX affine) {
+    if (XMMatrixIsNaN(affine) || XMMatrixIsInfinite(affine)) {
+        throw std::invalid_argument("An optical orientation needs a finite transform.");
+    }
+    auto const normalized = [](FXMVECTOR vector) {
+        auto const  absolute = XMVectorAbs(vector);
+        float const maximum = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
+        return maximum == 0 ? XMVectorZero() : XMVector3Normalize(vector / maximum);
+    };
+    auto const nonzero = [](FXMVECTOR vector) { return XMVectorGetX(XMVector3LengthSq(vector)) > 0; };
+    auto const perpendicular = [&](FXMVECTOR vector) {
+        auto const axis = std::abs(XMVectorGetZ(vector)) < .9F ? XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
+        return normalized(axis - vector * XMVector3Dot(axis, vector));
+    };
+    auto const original_x = normalized(affine.r[0]);
+    auto const original_y = normalized(affine.r[1]);
+    auto       z = normalized(affine.r[2]);
+    if (!nonzero(z)) {
+        z = normalized(XMVector3Cross(original_x, original_y));
+        if (!nonzero(z)) {
+            z = nonzero(original_x) ? perpendicular(original_x) : nonzero(original_y) ? perpendicular(original_y) : XMVectorSet(0, 0, 1, 0);
+        }
+    }
+    auto x = normalized(original_x - z * XMVector3Dot(original_x, z));
+    if (!nonzero(x)) {
+        x = normalized(XMVector3Cross(original_y, z));
+        if (!nonzero(x)) {
+            auto const up = std::abs(XMVectorGetY(z)) < .9F ? XMVectorSet(0, 1, 0, 0) : XMVectorSet(1, 0, 0, 0);
+            x = normalized(XMVector3Cross(up, z));
+        }
+    }
+    return {x, XMVector3Cross(z, x), z, XMVectorSet(0, 0, 0, 1)};
+}
 
 XMMATRIX forward_rotation(FXMVECTOR forward) {
     XMFLOAT3 direction{};

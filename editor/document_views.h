@@ -4,6 +4,7 @@
 #include "engine/renderer/frame/frame_options.h"
 #include "engine/scene/document.h"
 #include "engine/project/document_key.h"
+#include "engine/assets/terrain.h"
 
 #include <algorithm>
 #include <array>
@@ -27,8 +28,9 @@ using HostId = std::uint64_t;
 inline constexpr HostId main_document_host = 0;
 
 struct AssetDocumentViewState {
-    float               y = 0.F;
-    std::array<bool, 3> sections{true, false, true};
+    float                y = 0.F;
+    std::array<bool, 3>  sections{true, false, true};
+    assets::TerrainBrush terrain_brush{};
 };
 
 struct ProjectSettingsViewState {
@@ -53,7 +55,7 @@ struct LevelDocumentViewState {
     std::wstring                        outliner_search;
     bool                                expand_objects = true;
     OutlinerFilter                      outliner_filter = OutlinerFilter::All;
-    std::array<bool, 7>                 sections{true, true, true, true, true, false, false};
+    std::array<bool, 9>                 sections{true, true, true, true, true, false, false, true, false};
     scene::EntityId                     inspected_entity = 0;
     std::string                         inspected_component;
     bool                                focus_component = false;

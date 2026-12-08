@@ -18,6 +18,17 @@ struct ImageBinding {
     std::uint64_t   id;
     ID3D12Resource* resource;
     DXGI_FORMAT     format;
+    bool            premultiplied = false;
+};
+
+enum class CompositionLayer { Complete, Scene, Overlay };
+
+struct CompositionOptions {
+    CompositionLayer layer = CompositionLayer::Complete;
+    // Scene draws just this image. Overlay erases its clipped/rounded coverage
+    // at the original painter-order position, then adds its premultiplied overlay.
+    // The resulting transparent target contains premultiplied display RGB.
+    std::uint64_t scene_texture = 0;
 };
 
 struct CompositionStats {
@@ -40,7 +51,7 @@ public:
     D3D12Compositor& operator=(D3D12Compositor const&) = delete;
 
     void record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE destination, unsigned width, unsigned height,
-                float dpi_scale, DrawList const& draw_list, std::span<ImageBinding const> images);
+                float dpi_scale, DrawList const& draw_list, std::span<ImageBinding const> images, CompositionOptions options = {});
     void enable_profiling();
     [[nodiscard]] CompositionStats stats() const;
 

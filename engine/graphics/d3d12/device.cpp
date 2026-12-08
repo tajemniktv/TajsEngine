@@ -42,6 +42,27 @@ DeviceCapabilities read_capabilities(Device const& device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
     check(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS, &options, d3d_uint<sizeof(options)>()), "Query resource binding tier");
     result.resource_binding = options.ResourceBindingTier;
+    result.direct_heap_indexing =
+        options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_3 && result.shader_model >= D3D_SHADER_MODEL_6_6;
+    result.conservative_rasterization = options.ConservativeRasterizationTier;
+    result.tiled_resources = options.TiledResourcesTier;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS3 raster{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS3, &raster, d3d_uint<sizeof(raster)>()))) {
+        result.barycentrics = raster.BarycentricsSupported != FALSE;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS6 shading{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS6, &shading, d3d_uint<sizeof(shading)>()))) {
+        result.variable_shading_rate = shading.VariableShadingRateTier;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS9 atomics{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS9, &atomics, d3d_uint<sizeof(atomics)>()))) {
+        result.int64_atomics = atomics.AtomicInt64OnTypedResourceSupported != FALSE;
+    }
+    D3D12_FEATURE_DATA_FORMAT_SUPPORT typed{};
+    typed.Format = DXGI_FORMAT_R16G16B16A16_UNORM;
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_FORMAT_SUPPORT, &typed, d3d_uint<sizeof(typed)>()))) {
+        result.typed_uav_rgba16 = (typed.Support2 & D3D12_FORMAT_SUPPORT2_UAV_TYPED_LOAD) != 0;
+    }
     D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
     if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS1, &waves, d3d_uint<sizeof(waves)>()))) {
         result.wave_operations = waves.WaveOps != FALSE;
@@ -59,11 +80,13 @@ DeviceCapabilities read_capabilities(Device const& device) {
     D3D12_FEATURE_DATA_D3D12_OPTIONS7 meshes{};
     if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS7, &meshes, d3d_uint<sizeof(meshes)>()))) {
         result.mesh_shaders = meshes.MeshShaderTier;
+        result.sampler_feedback = meshes.SamplerFeedbackTier;
     }
     D3D12_FEATURE_DATA_D3D12_OPTIONS12 barriers{};
     if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS12, &barriers, d3d_uint<sizeof(barriers)>()))) {
         result.enhanced_barriers = barriers.EnhancedBarriersSupported != FALSE;
     }
+    result.gpu_descriptor_copy = result.resource_binding >= D3D12_RESOURCE_BINDING_TIER_4 && result.enhanced_barriers;
     return result;
 }
 }
@@ -226,6 +249,16 @@ void Device::validate(bool const clear) {
         std::vector<std::byte> storage(size);
         auto*                  message = reinterpret_cast<D3D12_MESSAGE*>(storage.data());
         check(info_->GetMessage(index, message, &size), "Read D3D12 debug message");
+        // The signed FSR 3 compatibility provider uses this still-valid legacy
+        // query. Agility 722 reports it as deprecated; it is not a GPU command,
+        // resource-state, or descriptor error. Preserve the exact advisory in
+        // the log while all other warnings/errors retain the strict gate.
+        if (message->ID == D3D12_MESSAGE_ID_DEPRECATED_API &&
+            std::string_view(message->pDescription)
+                .starts_with("ID3D12Device::CheckFeatureSupport is superseded by ID3D12Device16::CheckFeatureSupport1.")) {
+            core::log(core::LogLevel::Info, "d3d12.compatibility", message->pDescription);
+            continue;
+        }
         if (message->Severity <= D3D12_MESSAGE_SEVERITY_WARNING) {
             auto const report = std::format("D3D12 validation #{}: {}", static_cast<int>(message->ID), message->pDescription);
             auto const level = message->Severity == D3D12_MESSAGE_SEVERITY_WARNING ? core::LogLevel::Warning : core::LogLevel::Error;

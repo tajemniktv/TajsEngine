@@ -8,8 +8,11 @@ namespace tajs::renderer {
 using namespace frame_layout;
 using graphics::create_texture_2d;
 
-bool FrameTargets::resize(unsigned width, unsigned height) {
-    if (width == 0U || height == 0U || (width == width_ && height == height_)) {
+bool FrameTargets::resize(unsigned width, unsigned height, unsigned display_width, unsigned display_height) {
+    display_width = display_width == 0U ? width : display_width;
+    display_height = display_height == 0U ? height : display_height;
+    if (width == 0U || height == 0U ||
+        (width == width_ && height == height_ && display_width == display_width_ && display_height == display_height_)) {
         return false;
     }
     auto&                       device = graphics_.native();
@@ -26,7 +29,7 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
                                         D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &visibility_clear, L"Light visibility");
     auto lighting = create_texture_2d(device, width, height, lighting_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                       D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &lighting_clear, L"Scene-linear lighting");
-    auto preview = create_texture_2d(device, width, height, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+    auto preview = create_texture_2d(device, display_width, display_height, PreviewTexture::format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                      PreviewTexture::state, &preview_clear, L"Display preview");
     auto occlusion = create_texture_2d(device, width, height, visibility_format, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
                                        D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &occlusion_clear, L"Ambient occlusion");
@@ -63,8 +66,12 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
                                      primary_material_.Get(),
                                      primary_uv_.Get(),
                                      primary_coat_.Get(),
+                                     primary_vertex_modulation_.Get(),
                                      view_layer_depth_.Get(),
-                                     blended_refraction_depth_.Get()};
+                                     blended_refraction_depth_.Get(),
+                                     visibility_buffer_.Get(),
+                                     hudless_preview_.Get(),
+                                     overlay_preview_.Get()};
         graphics_.defer_release(retired);
     }
     view_depth_ = std::move(view_depth);
@@ -80,9 +87,13 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     surface_id_ = std::move(surface_id);
     opaque_radiance_.Reset();
     composited_radiance_.Reset();
+    visibility_buffer_.Reset();
+    hudless_preview_.Reset();
+    overlay_preview_.Reset();
     primary_material_.Reset();
     primary_uv_.Reset();
     primary_coat_.Reset();
+    primary_vertex_modulation_.Reset();
     view_layer_depth_.Reset();
     blended_refraction_depth_.Reset();
     D3D12_SHADER_RESOURCE_VIEW_DESC null_primary{
@@ -91,10 +102,12 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
         .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
         .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_material_srv));
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(visibility_buffer_srv));
     null_primary.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_uv_srv));
     null_primary.Format = scene_color_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_coat_srv));
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_vertex_modulation_srv));
     null_primary.Format = lighting_format;
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
     device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
@@ -134,7 +147,38 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     shader_view(device, *reflections_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Reflections)));
     width_ = width;
     height_ = height;
+    display_width_ = display_width;
+    display_height_ = display_height;
     return true;
+}
+
+void FrameTargets::prepare_presentation() {
+    if (hudless_preview_)
+        return;
+    constexpr auto clear = color_clear(PreviewTexture::format, empty_background);
+    constexpr auto scene_clear = color_clear(PreviewTexture::format, preview_background);
+    auto           scene =
+        create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
+                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &scene_clear, L"Scene-only presentation");
+    auto overlay =
+        create_texture_2d(graphics_.native(), display_width_, display_height_, PreviewTexture::format,
+                          D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, PreviewTexture::state, &clear, L"Premultiplied viewport overlays");
+    graphics_.native().CreateRenderTargetView(scene.Get(), nullptr, rtvs_.cpu(hudless_preview_rtv));
+    graphics_.native().CreateRenderTargetView(overlay.Get(), nullptr, rtvs_.cpu(overlay_preview_rtv));
+    hudless_preview_ = std::move(scene);
+    overlay_preview_ = std::move(overlay);
+}
+
+void FrameTargets::prepare_visibility() {
+    if (visibility_buffer_) {
+        return;
+    }
+    constexpr auto clear = color_clear(DXGI_FORMAT_R32G32_UINT, empty_background);
+    auto buffer = create_texture_2d(graphics_.native(), width_, height_, DXGI_FORMAT_R32G32_UINT, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET,
+                                    D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, &clear, L"Visibility primitive identity");
+    graphics_.native().CreateRenderTargetView(buffer.Get(), nullptr, rtvs_.cpu(visibility_buffer_rtv));
+    shader_view(graphics_.native(), *buffer.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(visibility_buffer_srv));
+    visibility_buffer_ = std::move(buffer);
 }
 
 void FrameTargets::prepare_primary() {
@@ -155,12 +199,17 @@ void FrameTargets::prepare_primary() {
     device.CreateRenderTargetView(material.Get(), nullptr, rtvs_.cpu(primary_material_rtv));
     device.CreateRenderTargetView(uv.Get(), nullptr, rtvs_.cpu(primary_uv_rtv));
     device.CreateRenderTargetView(coat.Get(), nullptr, rtvs_.cpu(primary_coat_rtv));
+    auto vertex_modulation =
+        create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear, L"Primary vertex modulation");
+    device.CreateRenderTargetView(vertex_modulation.Get(), nullptr, rtvs_.cpu(primary_vertex_modulation_rtv));
+    shader_view(device, *vertex_modulation.Get(), scene_color_format, srvs_.cpu(primary_vertex_modulation_srv));
     shader_view(device, *material.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(primary_material_srv));
     shader_view(device, *uv.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, srvs_.cpu(primary_uv_srv));
     shader_view(device, *coat.Get(), scene_color_format, srvs_.cpu(primary_coat_srv));
     primary_material_ = std::move(material);
     primary_uv_ = std::move(uv);
     primary_coat_ = std::move(coat);
+    primary_vertex_modulation_ = std::move(vertex_modulation);
 }
 
 void FrameTargets::prepare_composition(bool const view_layers, bool const refractive_layers, bool const blended_refraction) {

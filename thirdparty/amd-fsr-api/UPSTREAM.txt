@@ -1,0 +1,7 @@
+AMD FSR SDK v2.4.0
+https://github.com/GPUOpen-LibrariesAndSDKs/FidelityFX-SDK
+Commit: 7539ae8b6568ad29ed78a753404351daf3b5cca7
+Unmodified public D3D12 API, upscaling and frame-generation headers.
+Individual header files carry MIT licenses. Signed providers are separately licensed
+for binary redistribution; see docs/license.md. Runtime DLLs are pinned and fetched by
+cmake/TajsFsr.cmake, not reimplemented or committed as source.

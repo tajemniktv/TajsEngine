@@ -36,9 +36,11 @@ std::vector<AnalyticLight> build_lights(scene::RenderWorldSnapshot const& world)
         light.range = source.range;
         light.radiance = photometric_rgb(source.color, source.intensity);
         light.shadows = source.shadows ? 1U : 0U;
-        light.kind = evaluated.kind == scene::LightKind::Spot ? 2U : 1U;
-        if (light.kind == 2U) {
+        light.kind = evaluated.kind == scene::LightKind::Directional ? 0U : evaluated.kind == scene::LightKind::Spot ? 2U : 1U;
+        if (light.kind == 0U || light.kind == 2U) {
             light.direction = source.direction;
+        }
+        if (light.kind == 2U) {
             light.outer_cosine = std::cos(XMConvertToRadians(source.outer_degrees));
             light.inner_cosine = std::cos(XMConvertToRadians(source.inner_degrees));
         }

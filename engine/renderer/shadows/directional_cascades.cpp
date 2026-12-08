@@ -26,9 +26,10 @@ bool finite(XMFLOAT3 value) { return std::isfinite(value.x) && std::isfinite(val
 
 DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, float aspect, scene::Bounds const& bounds,
                                                  XMFLOAT3 direction) {
+    scene::validate_camera_clip(camera);
     if (!std::isfinite(aspect) || aspect <= 0.0F || !finite(camera.position) || !std::isfinite(camera.yaw) ||
         !std::isfinite(camera.pitch) || !std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
-        camera.near_distance_m <= 0.0F || camera.far_distance_m <= camera.near_distance_m || !std::isfinite(camera.vertical_fov_degrees) ||
+        (camera.far_distance_m != 0.0F && camera.far_distance_m <= camera.near_distance_m) || !std::isfinite(camera.vertical_fov_degrees) ||
         camera.vertical_fov_degrees <= 0.0F || camera.vertical_fov_degrees >= 179.0F || !finite(bounds.min) || !finite(bounds.max) ||
         bounds.min.x > bounds.max.x || bounds.min.y > bounds.max.y || bounds.min.z > bounds.max.z || !finite(direction)) {
         throw std::invalid_argument("Directional cascades require a finite camera, light, and ordered scene bounds.");
@@ -53,22 +54,34 @@ DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, fl
     XMFLOAT4   view_direction{};
     XMStoreFloat4(&view_direction, forward);
     view_direction.w = 1.0F / directional_cascade_extent;
-    double const           near_distance = camera.near_distance_m;
-    double const           far_distance = camera.far_distance_m;
+    double const near_distance = camera.near_distance_m;
+    double       far_distance = camera.far_distance_m;
+    if (far_distance == 0.0) {
+        far_distance = std::max(1.0, static_cast<double>(camera.near_distance_m) * 2.0);
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            auto const point = XMVectorSet((corner & 1U) ? bounds.max.x : bounds.min.x, (corner & 2U) ? bounds.max.y : bounds.min.y,
+                                           (corner & 4U) ? bounds.max.z : bounds.min.z, 1);
+            far_distance =
+                std::max(far_distance, static_cast<double>(XMVectorGetX(XMVector3Dot(point - XMLoadFloat3(&camera.position), forward))));
+        }
+    }
+    bool const orthographic = camera.projection_kind == scene::CameraProjection::Orthographic;
+    aspect = camera.aspect_ratio > 0.0F ? camera.aspect_ratio : aspect;
     double const           slope = std::tan(static_cast<double>(camera.vertical_fov_degrees) * XM_PI / 360.0);
     double                 previous = near_distance;
     DirectionalCascadePlan result{};
     for (unsigned index = 0; index < result.size(); ++index) {
         double const fraction = static_cast<double>(index + 1U) / result.size();
-        double const logarithmic = near_distance * std::pow(far_distance / near_distance, fraction);
+        double const logarithmic = near_distance > 0.0 ? near_distance * std::pow(far_distance / near_distance, fraction) : 0.0;
         double const linear = near_distance + (far_distance - near_distance) * fraction;
-        double const split = index + 1U == result.size() ? far_distance : logarithmic * 0.8 + linear * 0.2;
+        double const split = index + 1U == result.size() ? far_distance : orthographic ? linear : logarithmic * 0.8 + linear * 0.2;
         // Include the previous cascade's blend interval so cross-fading never samples outside its successor.
         double const begin = index == 0 ? near_distance : previous - (previous - result[index - 1U].distances.x) * 0.1;
         double const center_distance = (begin + split) * 0.5;
         double const half_depth = (split - begin) * 0.5;
-        double const half_height = slope * split;
-        double const radius = std::sqrt(half_depth * half_depth + half_height * half_height * (1.0 + aspect * aspect)) *
+        double const half_height = orthographic ? camera.orthographic_height_m * 0.5 : slope * split;
+        double const half_width = orthographic ? camera.orthographic_width_m * 0.5 : half_height * aspect;
+        double const radius = std::sqrt(half_depth * half_depth + half_height * half_height + half_width * half_width) *
                               directional_cascade_extent / (directional_cascade_extent - 8.0);
         auto const   center =
             XMVector3TransformCoord(XMLoadFloat3(&camera.position) + forward * static_cast<float>(center_distance), light_view);

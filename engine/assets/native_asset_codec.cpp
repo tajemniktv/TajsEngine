@@ -5,6 +5,7 @@
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/image.h"
 #include "engine/assets/material_edit.h"
+#include "engine/assets/animation_codec.h"
 #include "engine/entity_graph/native_graph_json.h"
 
 #include <nlohmann/json.hpp>
@@ -13,6 +14,7 @@
 
 #include <algorithm>
 #include <array>
+#include <bit>
 #include <fstream>
 #include <limits>
 #include <spanstream>
@@ -27,14 +29,16 @@ using Json = nlohmann::json;
 using MaterialMask = std::bitset<material_property_count>;
 
 constexpr std::uint64_t                    schema_version = 2U;
-constexpr std::uint64_t                    mesh_bulk_version = 1U;
+constexpr std::uint64_t                    mesh_bulk_version = 3U;
 constexpr std::size_t                      first_texture = static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
 constexpr auto                             all_material_properties = ~MaterialMask{};
-constexpr std::array<std::string_view, 6U> asset_kinds{"static_mesh",         "material",   "material_instance", "texture_2d",
-                                                       "environment_texture", "composition"};
+constexpr std::array<std::string_view, 7U> asset_kinds{"static_mesh",         "material",    "material_instance", "texture_2d",
+                                                       "environment_texture", "composition", "animation_set"};
 constexpr std::array<std::string_view, 3U> color_spaces{"automatic", "srgb", "linear"};
 constexpr std::array<std::string_view, 5U> compressions{"none", "bc1", "bc3", "bc5", "bc7"};
 constexpr std::array<std::string_view, 3U> addresses{"repeat", "clamp", "mirror"};
+constexpr std::array<std::string_view, 2U> texture_filters{"linear", "nearest"};
+constexpr std::array<std::string_view, 3U> mip_filters{"linear", "nearest", "none"};
 constexpr std::array<std::string_view, 3U> collisions{"none", "bounds", "mesh_triangles"};
 constexpr std::array<std::string_view, 2U> import_source_modes{"standalone", "managed"};
 constexpr std::string_view                 hex_digits = "0123456789abcdef";
@@ -281,20 +285,43 @@ Json write_binding(AssetTextureBinding const& binding) {
     if (!binding.texture) {
         return nullptr;
     }
-    return {{"texture", asset_id_string(binding.texture)},
-            {"texcoord", binding.texcoord},
-            {"address_u", addresses.at(static_cast<std::size_t>(binding.address_u))},
-            {"address_v", addresses.at(static_cast<std::size_t>(binding.address_v))}};
+    Json result{{"texture", asset_id_string(binding.texture)},
+                {"texcoord", binding.texcoord},
+                {"address_u", addresses.at(static_cast<std::size_t>(binding.address_u))},
+                {"address_v", addresses.at(static_cast<std::size_t>(binding.address_v))}};
+    if (binding.transform != TextureTransform{}) {
+        result["transform"] = {
+            {"offset", binding.transform.offset}, {"scale", binding.transform.scale}, {"rotation", binding.transform.rotation}};
+    }
+    if (binding.sampling != TextureSampling{}) {
+        result["sampling"] = {{"minification", texture_filters.at(static_cast<std::size_t>(binding.sampling.minification))},
+                              {"magnification", texture_filters.at(static_cast<std::size_t>(binding.sampling.magnification))},
+                              {"mipmaps", mip_filters.at(static_cast<std::size_t>(binding.sampling.mipmaps))}};
+    }
+    return result;
 }
 
 AssetTextureBinding read_binding(Json const& serialized) {
     if (serialized.is_null()) {
         return {};
     }
-    return {.texture = read_id(serialized.at("texture")),
-            .texcoord = static_cast<unsigned>(read_unsigned(serialized.at("texcoord"), 1U)),
-            .address_u = read_enum<TextureAddress>(serialized.at("address_u"), addresses),
-            .address_v = read_enum<TextureAddress>(serialized.at("address_v"), addresses)};
+    AssetTextureBinding binding{.texture = read_id(serialized.at("texture")),
+                                .texcoord = static_cast<unsigned>(read_unsigned(serialized.at("texcoord"), 1U)),
+                                .address_u = read_enum<TextureAddress>(serialized.at("address_u"), addresses),
+                                .address_v = read_enum<TextureAddress>(serialized.at("address_v"), addresses)};
+    if (auto const transform = serialized.find("transform"); transform != serialized.end()) {
+        read_object(*transform);
+        binding.transform.offset = transform->value("offset", std::array<float, 2U>{0, 0});
+        binding.transform.scale = transform->value("scale", std::array<float, 2U>{1, 1});
+        binding.transform.rotation = transform->value("rotation", 0.0F);
+    }
+    if (auto const sampling = serialized.find("sampling"); sampling != serialized.end()) {
+        read_object(*sampling);
+        binding.sampling.minification = read_enum<TextureFilter>(sampling->at("minification"), texture_filters);
+        binding.sampling.magnification = read_enum<TextureFilter>(sampling->at("magnification"), texture_filters);
+        binding.sampling.mipmaps = read_enum<TextureMipFilter>(sampling->at("mipmaps"), mip_filters);
+    }
+    return binding;
 }
 
 Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool const include_cleared_bindings) {
@@ -305,7 +332,7 @@ Json write_material(MaterialAsset const& asset, MaterialMask const& active, bool
         }
         auto const property = static_cast<MaterialProperty>(index);
         auto const key = material_properties[index].name;
-        if (index >= first_texture) {
+        if (is_material_texture(property)) {
             if (auto const& binding = asset.textures[index - first_texture]; binding.texture || include_cleared_bindings) {
                 result[key] = write_binding(binding);
             }
@@ -379,6 +406,31 @@ std::vector<MaterialSlot> read_material_slots(Json const& payload) {
     return result;
 }
 
+std::vector<MaterialVariant> read_material_variants(Json const& payload, std::span<MaterialSlot const> slots) {
+    std::vector<MaterialVariant> result;
+    auto const                   source = payload.find("material_variants");
+    if (source == payload.end()) {
+        return result;
+    }
+    std::unordered_set<std::string> identities;
+    for (auto const& entry : read_array(*source)) {
+        MaterialVariant variant{.name = entry.at("name").get<std::string>(), .key = entry.at("key").get<std::string>(), .materials = {}};
+        if (variant.name.empty() || variant.key.empty() || !identities.insert(variant.key).second) {
+            throw std::runtime_error("Native material variants need names and distinct source identities.");
+        }
+        std::unordered_set<std::string> mapped;
+        for (auto const& mapping : read_array(entry.at("materials"))) {
+            auto const slot = mapping.at("slot").get<std::string>();
+            if (!std::ranges::contains(slots, slot, &MaterialSlot::identifier) || !mapped.insert(slot).second) {
+                throw std::runtime_error("A native material variant references an unknown or duplicate slot.");
+            }
+            variant.materials.push_back({.slot = slot, .material = read_id(mapping.at("material"))});
+        }
+        result.push_back(std::move(variant));
+    }
+    return result;
+}
+
 void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
     auto&      dependencies = metadata.dependencies;
     auto const include_textures = [&](Json const& parameters) {
@@ -388,12 +440,19 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
         }
     };
     switch (metadata.kind) {
-        case AssetKind::StaticMesh:
-            for (auto const& slot : read_material_slots(payload)) {
+        case AssetKind::StaticMesh: {
+            auto const slots = read_material_slots(payload);
+            for (auto const& slot : slots) {
                 dependencies.push_back(slot.material);
                 metadata.mesh_slots.push_back(slot.identifier());
             }
+            for (auto const& variant : read_material_variants(payload, slots)) {
+                for (auto const& binding : variant.materials) {
+                    dependencies.push_back(binding.material);
+                }
+            }
             break;
+        }
         case AssetKind::Material:
             include_textures(payload.at("parameters"));
             break;
@@ -407,6 +466,11 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
             metadata.slot_references = std::move(graph.mesh_slots);
             return;
         }
+        case AssetKind::AnimationSet:
+            for (auto const& material : payload.at("materials")) {
+                dependencies.push_back(read_optional_id(material));
+            }
+            break;
         case AssetKind::Texture2D:
         case AssetKind::EnvironmentTexture:
             break;
@@ -415,6 +479,86 @@ void inspect_dependencies(NativeAssetMetadata& metadata, Json const& payload) {
     std::ranges::sort(dependencies);
     auto const duplicate = std::ranges::unique(dependencies);
     static_cast<void>(dependencies.erase(duplicate.begin(), duplicate.end()));
+}
+
+Json write_terrain(TerrainSource const& source, std::filesystem::path const& project_root) {
+    validate_terrain(source);
+    Json result{{"version", 1U},
+                {"columns", source.columns},
+                {"rows", source.rows},
+                {"width_m", source.width_m},
+                {"depth_m", source.depth_m},
+                {"height_scale_m", source.height_scale_m},
+                {"uv_tile_m", source.uv_tile_m}};
+    if (!source.heights.empty()) {
+        std::vector<std::uint8_t> bytes(source.heights.size() * sizeof(float));
+        for (std::size_t index = 0U; index < source.heights.size(); ++index) {
+            auto const bits = std::bit_cast<std::uint32_t>(source.heights[index]);
+            for (unsigned byte = 0U; byte < sizeof(float); ++byte) {
+                bytes[index * sizeof(float) + byte] = static_cast<std::uint8_t>(bits >> (byte * 8U));
+            }
+        }
+        result["heights_f32le"] = publish_bulk(project_root, bytes);
+    }
+    return result;
+}
+
+TerrainSource read_terrain(Json const& recipe, std::filesystem::path const& project_root) {
+    if (read_unsigned(recipe.at("version"), 1U) != 1U) {
+        throw std::runtime_error("Unsupported native terrain recipe version.");
+    }
+    TerrainSource source{.columns = static_cast<unsigned>(read_unsigned(recipe.at("columns"), 1025U)),
+                         .rows = static_cast<unsigned>(read_unsigned(recipe.at("rows"), 1025U)),
+                         .width_m = read_number(recipe.at("width_m")),
+                         .depth_m = read_number(recipe.at("depth_m")),
+                         .height_scale_m = read_number(recipe.at("height_scale_m")),
+                         .uv_tile_m = read_number(recipe.at("uv_tile_m")),
+                         .heights = {}};
+    validate_terrain(source);
+    if (auto const data = recipe.find("heights_f32le"); data != recipe.end()) {
+        auto const bytes = load_bulk(project_root, *data);
+        auto const count = static_cast<std::size_t>(source.columns) * source.rows;
+        if (bytes.size() != count * sizeof(float)) {
+            throw std::runtime_error("Native terrain height samples and grid dimensions disagree.");
+        }
+        source.heights.resize(count);
+        for (std::size_t index = 0U; index < count; ++index) {
+            std::uint32_t bits = 0U;
+            for (unsigned byte = 0U; byte < sizeof(float); ++byte) {
+                bits |= static_cast<std::uint32_t>(bytes[index * sizeof(float) + byte]) << (byte * 8U);
+            }
+            source.heights[index] = std::bit_cast<float>(bits);
+        }
+        validate_terrain(source);
+    }
+    return source;
+}
+
+Json write_sky(ProceduralSkyParameters const& sky) {
+    validate_procedural_sky(sky);
+    return {{"version", 1U},
+            {"rayleigh_density", sky.rayleigh_density},
+            {"mie_density", sky.mie_density},
+            {"mie_anisotropy", sky.mie_anisotropy},
+            {"observer_altitude_m", sky.observer_altitude_m},
+            {"ground_albedo", sky.ground_albedo},
+            {"width", sky.width},
+            {"height", sky.height}};
+}
+
+ProceduralSkyParameters read_sky(Json const& recipe) {
+    if (read_unsigned(recipe.at("version"), 1U) != 1U) {
+        throw std::runtime_error("Unsupported native sky recipe version.");
+    }
+    ProceduralSkyParameters result{.rayleigh_density = read_number(recipe.at("rayleigh_density")),
+                                   .mie_density = read_number(recipe.at("mie_density")),
+                                   .mie_anisotropy = read_number(recipe.at("mie_anisotropy")),
+                                   .observer_altitude_m = read_number(recipe.at("observer_altitude_m")),
+                                   .ground_albedo = recipe.at("ground_albedo").get<std::array<float, 3U>>(),
+                                   .width = static_cast<unsigned>(read_unsigned(recipe.at("width"), 1024U)),
+                                   .height = static_cast<unsigned>(read_unsigned(recipe.at("height"), 512U))};
+    validate_procedural_sky(result);
+    return result;
 }
 
 Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& project_root) {
@@ -452,11 +596,26 @@ Json write_mesh(StaticMeshAsset const& asset, std::filesystem::path const& proje
     if (asset.collision_padding_m != 0.0F) {
         payload["collision_settings"] = {{"bounds_padding_m", asset.collision_padding_m}};
     }
+    if (asset.terrain) {
+        payload["terrain"] = write_terrain(*asset.terrain, project_root);
+    }
+    if (!asset.variants.empty()) {
+        auto variants = Json::array();
+        for (auto const& variant : asset.variants) {
+            auto mappings = Json::array();
+            for (auto const& binding : variant.materials) {
+                mappings.push_back({{"slot", binding.slot}, {"material", asset_id_string(binding.material)}});
+            }
+            variants.push_back({{"name", variant.name}, {"key", variant.key}, {"materials", std::move(mappings)}});
+        }
+        payload["material_variants"] = std::move(variants);
+    }
     return payload;
 }
 
 StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& project_root) {
-    if (read_unsigned(payload.at("geometry_version")) != mesh_bulk_version) {
+    auto const version = read_unsigned(payload.at("geometry_version"), mesh_bulk_version);
+    if (version == 0U) {
         throw std::runtime_error("Unsupported native mesh geometry version.");
     }
     StaticMeshAsset asset;
@@ -470,6 +629,7 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
         asset.collision_padding_m = settings->value("bounds_padding_m", 0.F);
     }
     asset.slots = read_material_slots(payload);
+    asset.variants = read_material_variants(payload, asset.slots);
     auto const  sections = payload.find("sections");
     auto const& section_data = read_array(sections == payload.end() ? payload.at("primitive_slots") : *sections);
     if (asset.slots.empty() || section_data.empty()) {
@@ -477,7 +637,7 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
     }
     auto             bytes = load_bulk(project_root, payload.at("geometry"));
     std::ispanstream input(std::span(reinterpret_cast<char*>(bytes.data()), bytes.size()), std::ios::binary);
-    auto             geometry = read_static_mesh_bulk(input, bytes.size());
+    auto             geometry = read_static_mesh_bulk(input, bytes.size(), static_cast<unsigned>(version));
     if (geometry.size() != section_data.size()) {
         throw std::runtime_error("Native mesh geometry and section counts disagree.");
     }
@@ -498,7 +658,86 @@ StaticMeshAsset read_mesh(Json const& payload, std::filesystem::path const& proj
                                         .cylindrical_bounds = section.value("unit_cylinder_bounds", false)});
         }
     }
+    if (auto const recipe = payload.find("terrain"); recipe != payload.end()) {
+        asset.terrain = read_terrain(*recipe, project_root);
+        if (asset.primitives.size() != 1U || asset.slots.size() != 1U) {
+            throw std::runtime_error("A native terrain must contain exactly one section and one material slot.");
+        }
+        // The recipe is authoritative. Regeneration prevents stale cached mesh
+        // data from silently disagreeing with the editable heightfield.
+        asset.primitives.front().mesh = build_terrain_mesh(*asset.terrain);
+        asset.primitives.front().authored_outward_normals = false;
+        asset.primitives.front().cylindrical_bounds = false;
+    }
     return asset;
+}
+
+Json write_image_based_environment(ImageBasedEnvironment const& environment, std::filesystem::path const& root) {
+    validate_image_based_environment(environment);
+    Json result{{"version", 1U},
+                {"source_face_size", environment.source_face_size},
+                {"irradiance_coefficients", Json::array()},
+                {"radiance_mips", Json::array()}};
+    for (auto const value : environment.irradiance) {
+        result["irradiance_coefficients"].push_back({value.x, value.y, value.z});
+    }
+    for (auto const& image : environment.radiance_mips) {
+        std::vector<std::uint8_t> bytes(image.pixels.size() * sizeof(float));
+        for (std::size_t index = 0; index < image.pixels.size(); ++index) {
+            auto const bits = std::bit_cast<std::uint32_t>(image.pixels[index]);
+            for (unsigned byte = 0; byte < 4; ++byte) {
+                bytes[index * 4U + byte] = static_cast<std::uint8_t>(bits >> (8U * byte));
+            }
+        }
+        result["radiance_mips"].push_back({{"width", image.width}, {"height", image.height}, {"rgba_f32le", publish_bulk(root, bytes)}});
+    }
+    return result;
+}
+
+std::shared_ptr<ImageBasedEnvironment const> read_image_based_environment(Json const& value, std::filesystem::path const& root) {
+    if (read_unsigned(value.at("version"), 1U) != 1U) {
+        throw std::runtime_error("Unsupported native image-based lighting layout.");
+    }
+    auto result = std::make_shared<ImageBasedEnvironment>();
+    result->source_face_size = static_cast<unsigned>(read_unsigned(value.at("source_face_size"), 4096U));
+    auto const& rows = value.at("irradiance_coefficients");
+    if (!rows.is_array() || rows.size() != 9 ||
+        std::ranges::any_of(rows, [](auto const& row) { return !row.is_array() || row.size() != 3; })) {
+        throw std::runtime_error("Native image-based irradiance needs exactly nine RGB coefficients.");
+    }
+    auto const coefficients = rows.get<std::array<std::array<float, 3>, 9>>();
+    for (std::size_t index = 0; index < coefficients.size(); ++index) {
+        result->irradiance[index] = {coefficients[index][0], coefficients[index][1], coefficients[index][2]};
+    }
+    auto const& mips = read_array(value.at("radiance_mips"));
+    if (!std::has_single_bit(result->source_face_size) || mips.empty() || mips.size() > std::bit_width(result->source_face_size)) {
+        throw std::runtime_error("Invalid native image-based roughness mip chain.");
+    }
+    for (std::size_t mip = 0; mip < mips.size(); ++mip) {
+        auto const&    entry = mips[mip];
+        unsigned const face = result->source_face_size >> mip;
+        unsigned const width = static_cast<unsigned>(read_unsigned(entry.at("width"), 16384U));
+        unsigned const height = static_cast<unsigned>(read_unsigned(entry.at("height"), 16384U));
+        if (width != 4U * face || height != 2U * face) {
+            throw std::runtime_error("Native environment mip dimensions disagree with the source face size.");
+        }
+        auto const bytes = load_bulk(root, entry.at("rgba_f32le"));
+        auto const samples = std::size_t(width) * height * 4U;
+        if (bytes.size() != samples * sizeof(float)) {
+            throw std::runtime_error("Native environment float storage is truncated or oversized.");
+        }
+        core::LinearImage image{.width = width, .height = height, .pixels = std::vector<float>(samples)};
+        for (std::size_t sample = 0; sample < samples; ++sample) {
+            std::uint32_t bits = 0;
+            for (unsigned byte = 0; byte < 4; ++byte) {
+                bits |= static_cast<std::uint32_t>(bytes[sample * 4U + byte]) << (8U * byte);
+            }
+            image.pixels[sample] = std::bit_cast<float>(bits);
+        }
+        result->radiance_mips.push_back(std::move(image));
+    }
+    validate_image_based_environment(*result);
+    return result;
 }
 
 AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metadata, std::filesystem::path const& root) {
@@ -532,10 +771,24 @@ AssetPayload read_payload(Json const& payload, NativeAssetMetadata const& metada
                                   .generate_mips = payload.at("generate_mips").get<bool>(),
                                   .extent = extent};
         }
-        case AssetKind::EnvironmentTexture:
-            return EnvironmentTextureAsset{load_bulk(root, payload.at("image"))};
+        case AssetKind::EnvironmentTexture: {
+            EnvironmentTextureAsset result{.encoded = load_bulk(root, payload.at("image"))};
+            if (auto const recipe = payload.find("sky"); recipe != payload.end()) {
+                result.sky = read_sky(*recipe);
+                result.encoded = *procedural_sky_environment(*result.sky);
+            }
+            if (auto const image_based = payload.find("image_based"); image_based != payload.end()) {
+                if (result.sky) {
+                    throw std::runtime_error("An environment has conflicting sky and image-based lighting sources.");
+                }
+                result.image_based = read_image_based_environment(*image_based, root);
+            }
+            return result;
+        }
         case AssetKind::Composition:
             return CompositionAsset{.graph = scene::native_graph_json::decode(payload.at("graph"))};
+        case AssetKind::AnimationSet:
+            return decode_animation_asset(payload);
     }
     throw std::runtime_error("Unknown native asset kind.");
 }
@@ -563,9 +816,18 @@ Json write_payload(AssetPayload const& payload, std::filesystem::path const& pro
                         {"generate_mips", asset.generate_mips},
                         {"image", publish_bulk(project_root, asset.image->encoded)}};
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
-                return {{"image", publish_bulk(project_root, asset.encoded)}};
+                Json result{{"image", publish_bulk(project_root, asset.encoded)}};
+                if (asset.sky) {
+                    result["sky"] = write_sky(*asset.sky);
+                }
+                if (asset.image_based) {
+                    result["image_based"] = write_image_based_environment(*asset.image_based, project_root);
+                }
+                return result;
             } else if constexpr (std::is_same_v<T, CompositionAsset>) {
                 return {{"graph", scene::native_graph_json::encode(asset.graph)}};
+            } else if constexpr (std::is_same_v<T, AnimationSetAsset>) {
+                return encode_animation_asset(asset);
             } else {
                 throw std::runtime_error("A level is an independent .tlevel document.");
             }

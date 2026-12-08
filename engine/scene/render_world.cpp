@@ -3,6 +3,7 @@
 #include "engine/assets/material_edit.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/composition.h"
+#include "engine/scene/animation.h"
 
 #include <algorithm>
 #include <cmath>
@@ -17,6 +18,7 @@ using namespace DirectX;
 struct ResolvedPrimitive {
     assets::StaticMeshPrimitive const* primitive = nullptr;
     assets::SurfaceMaterial const*     material = nullptr;
+    assets::AssetId                    material_id;
 };
 
 using ResolvedMaterials = std::unordered_map<assets::AssetId, assets::SurfaceMaterial, assets::AssetIdHash>;
@@ -33,7 +35,7 @@ std::vector<ResolvedPrimitive> resolve_scene_mesh(EntityId entity, StaticMeshCom
             material->second = database.resolve_material(id);
         }
         assets::validate_material_geometry(*primitive.mesh, material->second);
-        result.push_back({.primitive = &primitive, .material = &material->second});
+        result.push_back({.primitive = &primitive, .material = &material->second, .material_id = id});
     }
     return result;
 }
@@ -52,20 +54,24 @@ void add_section(RenderWorldSnapshot& world, EvaluatedStaticMeshSection section)
 }
 
 void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshComponent const& component, FXMMATRIX node_transform,
-                      std::vector<ResolvedPrimitive> const& primitives) {
+                      std::vector<ResolvedPrimitive> const& primitives, EntityTransforms const& transforms, AnimationSystem* animation) {
     if (!component.visible) {
         return;
     }
-    auto const transform = node_transform;
+    auto const determinant = XMVectorGetX(XMMatrixDeterminant(node_transform));
+    bool const world_space = animation && (determinant == 0 || !std::isfinite(determinant));
+    auto const transform = world_space ? XMMatrixIdentity() : node_transform;
     XMFLOAT4X4 placement{};
     XMStoreFloat4x4(&placement, transform);
     unsigned section = 0U;
     for (auto const& resolved : primitives) {
         auto const& primitive = *resolved.primitive;
-        add_section(world, {.mesh = primitive.mesh,
+        auto        mesh = animation ? animation->mesh(entity, section, primitive.mesh, transforms, world_space) : primitive.mesh;
+        auto const& material = animation ? animation->material(entity, resolved.material_id, *resolved.material) : *resolved.material;
+        add_section(world, {.mesh = mesh,
                             .transform = placement,
-                            .material = *resolved.material,
-                            .bounds = mesh_bounds(*primitive.mesh, transform, primitive.cylindrical_bounds),
+                            .material = material,
+                            .bounds = mesh_bounds(*mesh, transform, mesh == primitive.mesh && primitive.cylindrical_bounds),
                             .id = entity,
                             .primitive = section++,
                             .authored_outward_normals = primitive.authored_outward_normals,
@@ -75,19 +81,11 @@ void extract_geometry(RenderWorldSnapshot& world, EntityId entity, StaticMeshCom
 
 void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent const& component, EntityTransforms const& transforms,
                    std::size_t const index) {
-    if (component.kind == LightKind::Directional) {
-        return;
-    }
     auto const kind = component.kind;
     LocalLight light{component.properties};
-    if (kind == LightKind::Spot) {
-        auto const  transformed = transforms.world(index).r[2];
-        auto const  absolute = XMVectorAbs(transformed);
-        float const maximum = std::max({XMVectorGetX(absolute), XMVectorGetY(absolute), XMVectorGetZ(absolute)});
-        if (!std::isfinite(maximum) || maximum == 0.0F) {
-            throw std::invalid_argument("A spotlight's world direction must be finite and nonzero.");
-        }
-        XMStoreFloat3(&light.direction, XMVector3Normalize(transformed / maximum));
+    if (kind == LightKind::Spot || kind == LightKind::Directional) {
+        auto const direction = direction_orientation(transforms.world(index)).r[2];
+        XMStoreFloat3(&light.direction, direction * (kind == LightKind::Directional ? -1.0F : 1.0F));
     }
     world.local_lights.push_back({.entity = entity, .kind = kind, .position = transforms.position(index), .properties = light});
 }
@@ -95,24 +93,31 @@ void extract_light(RenderWorldSnapshot& world, EntityId entity, LightComponent c
 
 namespace {
 void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
-                   assets::AssetDatabase const& database) {
+                   assets::AssetDatabase const& database, EntityId const selected_sun = 0, AnimationSystem* animation = nullptr) {
     world.sections.reserve(document.registry().count<StaticMeshComponent>());
     world.local_lights.reserve(document.registry().count<LightComponent>());
     ResolvedMaterials                                                                        materials;
     std::unordered_map<assets::AssetId, std::vector<ResolvedPrimitive>, assets::AssetIdHash> shared_meshes;
     document.each<StaticMeshComponent>([&](EntityId entity, StaticMeshComponent const& component) {
+        if (!entity_visible(document, entity)) {
+            return;
+        }
         auto const index = transforms.index(entity).value();
         if (component.materials.empty()) {
             auto [entry, fresh] = shared_meshes.try_emplace(component.mesh);
             if (fresh) {
                 entry->second = resolve_scene_mesh(entity, component, database, materials);
             }
-            extract_geometry(world, entity, component, transforms.world(index), entry->second);
+            extract_geometry(world, entity, component, transforms.world(index), entry->second, transforms, animation);
         } else {
-            extract_geometry(world, entity, component, transforms.world(index), resolve_scene_mesh(entity, component, database, materials));
+            extract_geometry(world, entity, component, transforms.world(index), resolve_scene_mesh(entity, component, database, materials),
+                             transforms, animation);
         }
     });
     document.each<LightComponent>([&](EntityId entity, LightComponent const& component) {
+        if (entity == selected_sun || !entity_visible(document, entity)) {
+            return;
+        }
         extract_light(world, entity, component, transforms, transforms.index(entity).value());
     });
     // Sparse pools swap rows on removal. Publication order must remain independent
@@ -134,12 +139,55 @@ void extract_graph(RenderWorldSnapshot& world, EntityWorld const& document, Enti
 } // namespace
 
 namespace {
+void extract_environment(RenderWorldSnapshot& world, EntityWorld const& document, EntityTransforms const& transforms,
+                         Environment const& active_environment, EntityId active_entity, assets::AssetDatabase const& database,
+                         DirectionalLight const& atmosphere_sun) {
+    world.environment = {.strength = active_environment.strength,
+                         .yaw_degrees = active_environment.yaw_degrees,
+                         .texture = active_environment.texture,
+                         .encoded = {}};
+    auto rotation = XMMatrixRotationRollPitchYaw(XMConvertToRadians(active_environment.pitch_degrees), 0,
+                                                 XMConvertToRadians(active_environment.roll_degrees));
+    if (active_entity != 0U) {
+        rotation *= direction_orientation(transforms.world(*transforms.index(active_entity)));
+    }
+    XMFLOAT4 orientation{};
+    XMStoreFloat4(&orientation, XMQuaternionConjugate(XMQuaternionRotationMatrix(rotation)));
+    world.environment.world_to_environment = {orientation.x, orientation.y, orientation.z, orientation.w};
+    if (active_entity != 0U && !entity_visible(document, active_entity)) {
+        world.environment.strength = 0;
+    }
+    if (active_environment.texture) {
+        auto const* record = database.find(active_environment.texture);
+        auto const* texture = record != nullptr ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
+        if (texture == nullptr) {
+            throw std::invalid_argument("An environment needs an Environment Texture asset.");
+        }
+        if (texture->sky) {
+            // Use the same orientation and yaw as environment_uv so the sky's
+            // forward-scattering lobe stays aligned with the active world sun.
+            XMFLOAT3 direction{};
+            XMStoreFloat3(&direction, XMVector3Rotate(XMLoadFloat3(&atmosphere_sun.direction_to_light), XMLoadFloat4(&orientation)));
+            float const                    angle = XMConvertToRadians(active_environment.yaw_degrees);
+            float const                    cosine = std::cos(angle), sine = std::sin(angle);
+            assets::ProceduralSkySun const sun{
+                .direction = {cosine * direction.x - sine * direction.z, direction.y, sine * direction.x + cosine * direction.z},
+                .color = {atmosphere_sun.color.x, atmosphere_sun.color.y, atmosphere_sun.color.z},
+                .illuminance = atmosphere_sun.illuminance};
+            world.environment.encoded = assets::procedural_sky_environment(*texture->sky, sun);
+        } else {
+            world.environment.encoded = {record->payload_data(), &texture->encoded};
+            world.environment.image_based = texture->image_based;
+        }
+    }
+}
+
 bool needs_resolution(EntityWorld const& world) {
     return !world.composition_projection && world.registry().count<CompositionInstance>() != 0;
 }
 }
 
-RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database) {
+RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
     std::optional<LevelDocument> resolved;
     if (needs_resolution(authored)) {
         resolved.emplace();
@@ -148,38 +196,77 @@ RenderWorldSnapshot extract_render_world(LevelDocument const& authored, assets::
         resolved->active_environment = authored.active_environment;
         resolved->active_sun = authored.active_sun;
     }
-    auto const&         document = resolved ? *resolved : authored;
-    auto const          transforms = validate_level(document);
+    AnimationSystem local_animation;
+    if ((resolved ? *resolved : authored).registry().count<AnimationPlayerComponent>() != 0U) {
+        if (!resolved) {
+            resolved = authored;
+        }
+        if (!animation) {
+            animation = &local_animation;
+        }
+        animation->evaluate(*resolved, database);
+    } else if (animation) {
+        animation->reset();
+        animation = nullptr;
+    }
+    auto const& document = resolved ? *resolved : authored;
+    auto const  transforms = validate_level(document, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
     world.camera = evaluate_scene_camera(document, transforms);
     auto const& active_environment = scene_environment(document);
-    world.environment = {.strength = active_environment.strength,
-                         .yaw_degrees = active_environment.yaw_degrees,
-                         .texture = active_environment.texture,
-                         .encoded = {}};
-    if (active_environment.texture) {
-        auto const* record = database.find(active_environment.texture);
-        auto const* texture = record != nullptr ? record->get<assets::EnvironmentTextureAsset>() : nullptr;
-        if (texture == nullptr) {
-            throw std::invalid_argument("An environment needs an Environment Texture asset.");
-        }
-        world.environment.encoded = {record->payload_data(), &texture->encoded};
-    }
     world.sun = evaluate_scene_sun(document, transforms);
     XMStoreFloat3(&world.sun.direction_to_light, XMVector3Normalize(XMLoadFloat3(&world.sun.direction_to_light)));
-    extract_graph(world, document, transforms, database);
+    if (document.active_sun != 0U && !entity_visible(document, document.active_sun)) {
+        world.sun.illuminance = 0;
+        world.sun.shadows = false;
+    }
+    extract_environment(world, document, transforms, active_environment, document.active_environment, database, world.sun);
+    extract_graph(world, document, transforms, database, document.active_sun, animation);
     return world;
 }
 
-RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::AssetDatabase const& database) {
-    std::optional<ResolvedCompositionGraph> resolved;
+RenderWorldSnapshot extract_render_world(EntityWorld const& authored, assets::AssetDatabase const& database, AnimationSystem* animation) {
+    std::optional<EntityWorld> resolved;
     if (needs_resolution(authored)) {
-        resolved = resolve_compositions(authored, database);
+        resolved = resolve_compositions(authored, database).graph;
     }
-    auto const&         graph = resolved ? resolved->graph : authored;
-    auto const          transforms = validate_graph(graph);
+    AnimationSystem local_animation;
+    if ((resolved ? *resolved : authored).registry().count<AnimationPlayerComponent>() != 0U) {
+        if (!resolved) {
+            resolved = authored;
+        }
+        if (!animation) {
+            animation = &local_animation;
+        }
+        animation->evaluate(*resolved, database);
+    } else if (animation) {
+        animation->reset();
+        animation = nullptr;
+    }
+    auto const&         graph = resolved ? *resolved : authored;
+    auto const          transforms = validate_graph(graph, animation ? TransformValidation::FiniteAffine : TransformValidation::Invertible);
     RenderWorldSnapshot world;
-    extract_graph(world, graph, transforms, database);
+    // A reusable world has no active-sun selector. Its first visible directional
+    // light drives the atmosphere; direct illumination stays in local_lights.
+    // Document order remains stable when sparse component pools relocate rows.
+    auto atmosphere_sun = world.sun;
+    for (auto const entity : graph.entities()) {
+        auto const* light = graph.try_get<LightComponent>(entity);
+        if (light && light->kind == LightKind::Directional && entity_visible(graph, entity)) {
+            auto const direction = -direction_orientation(transforms.world(*transforms.index(entity))).r[2];
+            XMStoreFloat3(&atmosphere_sun.direction_to_light, XMVector3Normalize(direction));
+            atmosphere_sun.color = light->properties.color;
+            atmosphere_sun.illuminance = light->properties.intensity;
+            break;
+        }
+    }
+    for (auto const entity : graph.entities()) {
+        if (auto const* environment = graph.try_get<Environment>(entity)) {
+            extract_environment(world, graph, transforms, *environment, entity, database, atmosphere_sun);
+            break;
+        }
+    }
+    extract_graph(world, graph, transforms, database, 0, animation);
     return world;
 }
 

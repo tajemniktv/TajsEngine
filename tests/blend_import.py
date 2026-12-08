@@ -1,0 +1,150 @@
+"""Blender bridge: evaluated geometry, managed dependencies, native save and offline reimport.
+
+This optional integration gate requires an installed Blender. It only creates an
+isolated fixture; existing authoring files and Blender preferences are untouched.
+"""
+from __future__ import annotations
+
+import argparse
+import json
+import os
+from pathlib import Path
+import subprocess
+import tempfile
+
+
+FIXTURE = r'''
+import bpy
+from pathlib import Path
+import sys
+import wave
+root = Path(sys.argv[sys.argv.index("--") + 1]).resolve()
+root.mkdir(parents=True, exist_ok=True)
+bpy.ops.wm.read_factory_settings(use_empty=True)
+with wave.open(str(root / "Tone.wav"), "wb") as audio:
+    audio.setnchannels(1)
+    audio.setsampwidth(2)
+    audio.setframerate(8000)
+    audio.writeframes(b"\0\0" * 64)
+sound = bpy.data.sounds.load(str(root / "Tone.wav"))
+sound.filepath = "//Tone.wav"
+sound.use_fake_user = True
+image = bpy.data.images.new("Paint", width=4, height=4)
+image.pixels[:] = [0.5, 0.125, 0.025, 1.0] * 16
+image.filepath_raw = str(root / "AbsolutePaint.png")
+image.file_format = "PNG"
+image.save()
+material = bpy.data.materials.new("Paint")
+material.use_nodes = True
+texture = material.node_tree.nodes.new("ShaderNodeTexImage")
+texture.image = image
+material.node_tree.links.new(texture.outputs["Color"], material.node_tree.nodes.get("Principled BSDF").inputs["Base Color"])
+bpy.ops.mesh.primitive_cube_add(size=2, location=(0, 0, 1))
+cube = bpy.context.object
+cube.name = "EvaluatedCube"
+cube.data.name = "CubeGeometry"
+cube.data.materials.append(material)
+bevel = cube.modifiers.new("Authored bevel", "BEVEL")
+bevel.width = 0.1
+bevel.segments = 3
+parent = bpy.data.objects.new("HiddenParent", None)
+bpy.context.scene.collection.objects.link(parent)
+parent.hide_render = True
+hidden = cube.copy()
+hidden.data = cube.data
+hidden.name = "HiddenChild"
+hidden.parent = parent
+hidden.location.x = 4
+bpy.context.scene.collection.objects.link(hidden)
+mesh = bpy.data.meshes.new("LibraryGeometry")
+mesh.from_pydata([(0,0,0), (1,0,0), (0,1,0)], [], [(0,1,2)])
+mesh.uv_layers.new()
+obj = bpy.data.objects.new("LinkedTriangle", mesh)
+obj.data.materials.append(material)
+library = root / "LinkedGeometry.blend"
+bpy.data.libraries.write(str(library), {obj}, fake_user=True)
+bpy.data.objects.remove(obj)
+with bpy.data.libraries.load(str(library), link=True) as (source, target):
+    target.objects = ["LinkedTriangle"]
+bpy.context.scene.collection.objects.link(target.objects[0])
+light = bpy.data.objects.new("KeyLight", bpy.data.lights.new("KeyLight", "POINT"))
+light.data.energy = 100
+light.location = (2, -2, 4)
+bpy.context.scene.collection.objects.link(light)
+camera = bpy.data.objects.new("Camera", bpy.data.cameras.new("Camera"))
+camera.location = (0,-6,3)
+bpy.context.scene.collection.objects.link(camera)
+bpy.context.scene.camera = camera
+world = bpy.data.worlds.new("StudioWorld")
+world.use_nodes = True
+world.node_tree.nodes.get("Background").inputs["Color"].default_value = (0.2,0.3,0.4,1)
+bpy.context.scene.world = world
+bpy.ops.wm.save_as_mainfile(filepath=str(root / "Workshop.blend"))
+'''
+
+
+def run(command, *, environment, name, root):
+    result = subprocess.run([str(value) for value in command], env=environment,
+                            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, timeout=330)
+    text = result.stdout.decode("utf-8", errors="replace")
+    (root / f"{name}.log").write_text(text, encoding="utf-8")
+    if result.returncode:
+        raise RuntimeError(f"{name} exited {result.returncode}:\n{text[-12000:]}")
+    return text
+
+
+def catalog(project):
+    return {record["id"]: record for file in project.parent.rglob("*.tasset")
+            if (record := json.loads(file.read_bytes()))}
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("exe", type=Path)
+    parser.add_argument("--blender", required=True, type=Path)
+    parser.add_argument("--artifacts", type=Path)
+    args = parser.parse_args()
+    root = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-blend-test-"))
+    root.mkdir(parents=True, exist_ok=True)
+    environment = dict(os.environ, TAJS_BLENDER_EXECUTABLE=str(args.blender.resolve()), LOCALAPPDATA=str(root / "Profile"))
+    script = root / "create_fixture.py"
+    script.write_text(FIXTURE, encoding="utf-8")
+    source = root / "Source"
+    run([args.blender, "--background", "--factory-startup", "--disable-autoexec", "--python-exit-code", "13",
+         "--python", script, "--", source], environment=environment, name="fixture", root=root)
+    # Managed UUID/fingerprint/dependency paths must remain usable even when the
+    # external Blender executable has not opted into Windows long-path support.
+    project = root / ("Project-" + "Nested-" * 12) / "Workshop.tproject"
+    run([args.exe, "--project", project, "--init-project", "Blender import"], environment=environment, name="init", root=root)
+    run([args.exe, "--project", project, "--import-asset", source / "Workshop.blend", "--managed-source"],
+        environment=environment, name="import", root=root)
+    initial = catalog(project)
+    imported = [record for record in initial.values() if record.get("source", {}).get("importer") == "blend"]
+    compositions = [record for record in imported if record["source"]["object"] == "prefab"]
+    assert len(compositions) == 1 and any(record["source"]["object"].startswith("environment:") for record in imported), imported
+    composition = compositions[0]
+    manifest_files = list(project.parent.rglob("Workshop.blend.tajs-source.json"))
+    assert len(manifest_files) == 1, manifest_files
+    manifest = json.loads(manifest_files[0].read_bytes())
+    assert {item["kind"] for item in manifest["dependencies"]} >= {"image", "library", "evaluation"}, manifest
+    for item in manifest["dependencies"]:
+        assert (manifest_files[0].parent / item["snapshot"]).is_file(), item
+    assert any(len(str(manifest_files[0].parent / item["snapshot"])) > 260 for item in manifest["dependencies"])
+    # All original .blend, library and image locators become unavailable together.
+    source.rename(root / "SourceOffline")
+    run([args.exe, "--project", project, "--reimport-asset", composition["id"]], environment=environment,
+        name="offline-reimport", root=root)
+    reopened = catalog(project)
+    assert set(initial) == set(reopened), "A stable Blender reimport changed native asset identities."
+    assert initial[composition["id"]]["payload"] == reopened[composition["id"]]["payload"], "Offline reimport changed the scene hierarchy."
+    assert {record["source"]["fingerprint"] for record in imported} == {
+        record["source"]["fingerprint"] for record in reopened.values() if record.get("source", {}).get("importer") == "blend"
+    }, "Moving a managed source must not change its snapshot fingerprint."
+    # Catalog/native closure reads must not invoke Blender after import.
+    offline = dict(environment, TAJS_BLENDER_EXECUTABLE=str(root / "NoBlender.exe"))
+    run([args.exe, "--project", project, "--list-assets"], environment=offline, name="native-reopen", root=root)
+    print(f"Blender evaluated import, managed offline reimport, native IDs and reopen passed: {root}")
+
+
+if __name__ == "__main__":
+    main()

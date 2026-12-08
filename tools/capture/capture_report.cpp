@@ -49,6 +49,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "contact_hardening_shadows";
         case FrameProvider::RayTracedShadows:
             return "ray_traced_shadows";
+        case FrameProvider::VisibilityBufferSurfaces:
+            return "visibility_buffer";
         case FrameProvider::CameraSurfaces:
             return "camera_surfaces";
         case FrameProvider::ScreenSpaceOcclusion:
@@ -57,6 +59,8 @@ std::string_view provider_id(FrameProvider provider) {
             return "ray_traced_occlusion";
         case FrameProvider::RasterLighting:
             return "raster_lighting";
+        case FrameProvider::FsrUpscaling:
+            return "fsr_upscaling";
         case FrameProvider::TemporalLighting:
             return "temporal_lighting";
         case FrameProvider::ScreenSpaceReflections:
@@ -85,6 +89,14 @@ std::string_view fallback_id(FrameFallback fallback) {
             return {};
         case FrameFallback::RaySceneUnavailable:
             return "ray_scene_unavailable";
+        case FrameFallback::NonTriangleRasterPrimary:
+            return "non_triangle_raster_primary";
+        case FrameFallback::UpscalerUnavailable:
+            return "upscaler_unavailable";
+        case FrameFallback::OrthographicUpscaling:
+            return "orthographic_upscaling";
+        case FrameFallback::ProgressiveUpscaling:
+            return "progressive_upscaling";
         case FrameFallback::InvalidProbeGrid:
             return "invalid_probe_grid";
     }
@@ -107,7 +119,8 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                        "         \"requested_samples_per_pixel\": {}, \"samples_per_pixel\": {}, \"reference_bounces\": {},\n"
                        "         \"exposure_ev\": {}, \"path_samples_per_frame\": {}, \"path_denoising\": {},\n"
                        "         \"camera\": {{\"position_m\": [{}, {}, {}], \"yaw_rad\": {}, \"pitch_rad\": {},\n"
-                       "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}}},\n"
+                       "                    \"vertical_fov_degrees\": {}, \"near_m\": {}, \"far_m\": {}, \"roll_rad\": {},\n"
+                       "                    \"projection\": {}, \"aspect_ratio\": {}, \"orthographic_size_m\": [{}, {}]}},\n"
                        "         \"linear_product\": {}, \"path_sequence\": {},\n"
                        "         \"artifacts\": {{\"display\": {}, \"linear\": {}}},\n"
                        "         \"providers\": {{\"output\": {}, \"visibility\": {}, \"occlusion\": {},\n"
@@ -119,7 +132,9 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                        samples ? std::to_string(plan.effective.reference_bounces) : "null", plan.effective.exposure_ev,
                        plan.effective.reference_samples_per_frame, plan.executes(Stage::Denoise), camera.position.x, camera.position.y,
                        camera.position.z, camera.yaw, camera.pitch, camera.vertical_fov_degrees, camera.near_distance_m,
-                       camera.far_distance_m,
+                       camera.far_distance_m, camera.roll,
+                       json_string(camera.projection_kind == scene::CameraProjection::Orthographic ? "orthographic" : "perspective"),
+                       camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m,
                        report.linear.empty() ? "null" : json_string(samples ? "raw_path_radiance" : "composited_scene_radiance"),
                        samples ? json_string("pixel_sample_hash_v1") : "null", json_path(report.display), json_path(report.linear),
                        json_provider(plan.output_producer), json_provider(plan.visibility), json_provider(plan.occlusion),
@@ -133,7 +148,13 @@ void write_frame(std::ostream& out, const FrameReport& report) {
                            stages[index].key, pass.required, pass.execute, pass.required && !pass.execute,
                            measured ? std::format("{}", ms) : "null", index + 1 == stages.size() ? "" : ",");
     }
-    out << "         }}";
+    auto const& scaling = report.upscaling;
+    out << std::format("         }},\n         \"upscaling\": {{\"requested_quality\": {}, \"effective_quality\": {}, "
+                       "\"render_size\": [{}, {}], \"display_size\": [{}, {}], \"provider\": {}, \"unavailable_reason\": {}, "
+                       "\"jitter_phases\": {}, \"frames\": {}, \"resets\": {}}}}}",
+                       scaling.requested_quality, scaling.effective_quality, scaling.render_width, scaling.render_height,
+                       scaling.display_width, scaling.display_height, json_string(scaling.provider),
+                       json_string(scaling.unavailable_reason), scaling.jitter_phases, scaling.frames, scaling.resets);
 }
 
 void write_scene(std::ostream& out, const SceneReport& report) {

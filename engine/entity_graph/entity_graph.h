@@ -54,6 +54,8 @@ struct CompositionInstance {
     bool operator==(CompositionInstance const&) const = default;
 };
 
+enum class CameraProjection { Perspective, Orthographic };
+
 struct Camera {
     static constexpr float near_clip = 0.05F;
     static constexpr float far_clip = 250.0F;
@@ -65,6 +67,11 @@ struct Camera {
     float                  far_distance_m = far_clip;
     static constexpr float default_vertical_fov_degrees = 56.25F;
     float                  vertical_fov_degrees = default_vertical_fov_degrees;
+    CameraProjection       projection_kind = CameraProjection::Perspective;
+    float                  aspect_ratio = 0; // Zero follows the viewport.
+    float                  orthographic_width_m = 2;
+    float                  orthographic_height_m = 2;
+    float                  roll = 0;
 
     [[nodiscard]] DirectX::XMVECTOR forward() const;
     [[nodiscard]] DirectX::XMMATRIX view() const;
@@ -74,15 +81,21 @@ struct Camera {
 };
 
 struct CameraComponent {
-    float near_distance_m = Camera::near_clip;
-    float far_distance_m = Camera::far_clip;
-    float vertical_fov_degrees = Camera::default_vertical_fov_degrees;
+    float            near_distance_m = Camera::near_clip;
+    float            far_distance_m = Camera::far_clip;
+    float            vertical_fov_degrees = Camera::default_vertical_fov_degrees;
+    CameraProjection projection_kind = CameraProjection::Perspective;
+    float            aspect_ratio = 0;
+    float            orthographic_width_m = 2;
+    float            orthographic_height_m = 2;
+
+    bool operator==(CameraComponent const&) const = default;
 };
 
 struct LightProperties {
     DirectX::XMFLOAT3 color{1, 1, 1};
     float             intensity = 120; // Candela.
-    float             range = 12;      // Meters.
+    float             range = 12;      // Meters; zero has no distance cutoff.
     float             inner_degrees = 18;
     float             outer_degrees = 32;
     bool              shadows = true;
@@ -92,6 +105,8 @@ struct Environment {
     float           strength = 1; // cd/m² per source unit.
     float           yaw_degrees = 0;
     assets::AssetId texture;
+    float           pitch_degrees = 0;
+    float           roll_degrees = 0;
 
     bool operator==(Environment const&) const = default;
 };
@@ -130,14 +145,41 @@ struct ScriptComponent {
     std::filesystem::path source;
 };
 
+struct VisibilityComponent {
+    bool visible = true;
+    bool operator==(VisibilityComponent const&) const = default;
+};
+
+struct AnimationPlayerComponent {
+    assets::AssetId source;
+    std::uint32_t   clip = 0;
+    float           time_seconds = 0;
+    float           speed = 1;
+    bool            playing = true;
+    bool            loop = true;
+    bool operator==(AnimationPlayerComponent const&) const = default;
+};
+
+struct AnimationNodeComponent {
+    std::uint32_t index = 0;
+    // Mesh-instance children can share morph state without inheriting the
+    // source node's animated transform a second time.
+    bool                              apply_transform = true;
+    std::optional<std::vector<float>> morph_weights{};
+    bool operator==(AnimationNodeComponent const&) const = default;
+};
+
 // Aggregate values used only at serialization and transaction boundaries.
 struct EntityComponents {
-    std::optional<StaticMeshComponent> static_mesh;
-    std::optional<LightComponent>      light;
-    std::optional<CameraComponent>     camera;
-    std::optional<Environment>         environment;
-    std::optional<ColliderComponent>   collider;
-    std::optional<ScriptComponent>     script;
+    std::optional<StaticMeshComponent>      static_mesh;
+    std::optional<LightComponent>           light;
+    std::optional<CameraComponent>          camera;
+    std::optional<Environment>              environment;
+    std::optional<ColliderComponent>        collider;
+    std::optional<ScriptComponent>          script;
+    std::optional<VisibilityComponent>      visibility;
+    std::optional<AnimationPlayerComponent> animation_player;
+    std::optional<AnimationNodeComponent>   animation_node;
 };
 
 struct EntityRecord {
@@ -287,11 +329,14 @@ private:
 
 // An evaluated snapshot indexed in document order. Object dimensions and imported
 // mesh geometry are separate from the transforms inherited by child nodes.
+enum class TransformValidation { Invertible, FiniteAffine };
+
 class EntityTransforms {
 public:
-    explicit EntityTransforms(EntityWorld const& document);
+    explicit EntityTransforms(EntityWorld const& document, TransformValidation validation = TransformValidation::Invertible);
     // Evaluate a proposed hierarchy edit without publishing it.
-    EntityTransforms(EntityWorld const& document, EntityId edited, TransformComponent const& transform, EntityId parent);
+    EntityTransforms(EntityWorld const& document, EntityId edited, TransformComponent const& transform, EntityId parent,
+                     TransformValidation validation = TransformValidation::Invertible);
     [[nodiscard]] std::optional<std::size_t> index(EntityId id) const;
     [[nodiscard]] DirectX::XMMATRIX world(std::size_t index) const;
     [[nodiscard]] DirectX::XMFLOAT3 position(std::size_t index) const;
@@ -302,6 +347,8 @@ private:
 };
 
 EntityId allocate_entity_id(EntityWorld& document);
+// Local visibility is inherited by visual descendants. Camera selection remains usable.
+bool entity_visible(EntityWorld const& document, EntityId entity);
 void reparent(EntityWorld& document, EntityId entity, EntityId parent);
 void remove_entity(EntityWorld& document, EntityId entity);
 void set_world_position(EntityWorld& document, EntityId entity, DirectX::XMFLOAT3 position);
@@ -322,13 +369,16 @@ bool set_local_scale_axis(EntityWorld& document, EntityId entity, unsigned axis,
 void rotate_entity(EntityWorld& document, EntityId entity, unsigned axis, float degrees, TransformSpace space);
 void scale_entity(EntityWorld& document, EntityId entity, DirectX::XMFLOAT3 factors, TransformSpace space);
 DirectX::XMMATRIX transform_orientation(DirectX::FXMMATRIX affine);
+// Optical components ignore scale. Missing axes in a collapsed evaluated pose
+// use surviving axes, then a deterministic orthonormal frame if none survive.
+DirectX::XMMATRIX direction_orientation(DirectX::FXMMATRIX affine);
 // Camera, spot and directional components use the entity's local +Z axis.
 DirectX::XMMATRIX forward_rotation(DirectX::FXMVECTOR forward);
 void validate_camera_clip(Camera const& camera);
 void validate_camera_clip(CameraComponent const& camera);
 void validate_light(LightKind kind, LightProperties const& light);
 void validate_environment(Environment const& environment);
-EntityTransforms validate_graph(EntityWorld const& document);
+EntityTransforms validate_graph(EntityWorld const& document, TransformValidation validation = TransformValidation::Invertible);
 
 struct MeshSlotReference {
     assets::AssetId mesh;

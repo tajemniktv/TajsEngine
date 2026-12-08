@@ -18,8 +18,18 @@ bool is_kind(AssetDatabase const& database, AssetId const id, AssetKind const ki
 void validate_graph_assets(EntityWorld const& graph, AssetDatabase const& database) {
     std::unordered_set<AssetId, AssetIdHash>                checked_meshes;
     std::unordered_map<AssetId, MaterialAsset, AssetIdHash> materials;
+    std::unordered_set<std::string>                         animation_nodes;
     for (auto const id : graph.entities()) {
         validate_entity_asset_types(graph, id, database);
+        if (auto const* node = graph.try_get<AnimationNodeComponent>(id); node && node->apply_transform) {
+            auto parent = id;
+            while (parent != 0 && !graph.has<AnimationPlayerComponent>(parent)) {
+                parent = graph.get<ParentComponent>(parent).entity;
+            }
+            if (!animation_nodes.insert(std::to_string(parent) + "/" + std::to_string(node->index)).second) {
+                throw std::invalid_argument("An Animation Player cannot bind a source transform to more than one entity.");
+            }
+        }
         auto const* component = graph.try_get<StaticMeshComponent>(id);
         if (!component || (component->materials.empty() && !checked_meshes.insert(component->mesh).second)) {
             continue;
@@ -55,10 +65,7 @@ bool same_mesh(StaticMeshComponent const& first, StaticMeshComponent const& seco
                               [](auto const& a, auto const& b) { return a.slot == b.slot && a.material == b.material; });
 }
 
-bool same_camera(CameraComponent const& first, CameraComponent const& second) {
-    return first.near_distance_m == second.near_distance_m && first.far_distance_m == second.far_distance_m &&
-           first.vertical_fov_degrees == second.vertical_fov_degrees;
-}
+bool same_camera(CameraComponent const& first, CameraComponent const& second) { return first == second; }
 
 bool same_light(LightComponent const& first, LightComponent const& second) {
     auto const& a = first.properties;
@@ -74,7 +81,9 @@ bool same_entity_inputs(EntityRecord const& first, EntityRecord const& second) {
            same_component(first.components.static_mesh, second.components.static_mesh, same_mesh) &&
            same_component(first.components.camera, second.components.camera, same_camera) &&
            same_component(first.components.light, second.components.light, same_light) &&
-           first.components.environment == second.components.environment && first.composition == second.composition;
+           first.components.environment == second.components.environment && first.components.visibility == second.components.visibility &&
+           first.components.animation_player == second.components.animation_player &&
+           first.components.animation_node == second.components.animation_node && first.composition == second.composition;
 }
 } // namespace
 
@@ -109,6 +118,17 @@ StaticMeshPlacement resolve_static_mesh_placement(EntityId entity, StaticMeshCom
 }
 
 void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDatabase const& database) {
+    if (entity.components.animation_player &&
+        !is_kind(database, entity.components.animation_player->source, assets::AssetKind::AnimationSet)) {
+        throw std::invalid_argument("An animation player needs an Animation Set asset.");
+    }
+    if (entity.components.animation_player) {
+        auto const& player = *entity.components.animation_player;
+        auto const& clips = database.find(player.source)->get<assets::AnimationSetAsset>()->clips;
+        if ((!clips.empty() && player.clip >= clips.size()) || (clips.empty() && player.clip != 0U)) {
+            throw std::invalid_argument("An animation player references a nonexistent clip.");
+        }
+    }
     if (entity.composition && !is_kind(database, entity.composition->source, assets::AssetKind::Composition)) {
         throw std::invalid_argument("A linked Composition requires a Composition source asset.");
     }
@@ -123,6 +143,33 @@ void validate_entity_asset_types(EntityRecord const& entity, assets::AssetDataba
 }
 
 void validate_entity_asset_types(EntityWorld const& world, EntityId entity, assets::AssetDatabase const& database) {
+    if (auto const* player = world.try_get<AnimationPlayerComponent>(entity);
+        player && !is_kind(database, player->source, assets::AssetKind::AnimationSet)) {
+        throw std::invalid_argument("An animation player needs an Animation Set asset.");
+    }
+    if (auto const* player = world.try_get<AnimationPlayerComponent>(entity)) {
+        auto const& clips = database.find(player->source)->get<assets::AnimationSetAsset>()->clips;
+        if ((!clips.empty() && player->clip >= clips.size()) || (clips.empty() && player->clip != 0U)) {
+            throw std::invalid_argument("An animation player references a nonexistent clip.");
+        }
+    }
+    if (auto const* node = world.try_get<AnimationNodeComponent>(entity)) {
+        auto        parent = entity;
+        std::size_t remaining = world.size();
+        while (parent != 0 && !world.has<AnimationPlayerComponent>(parent) && remaining != 0U) {
+            parent = world.get<ParentComponent>(parent).entity;
+            --remaining;
+        }
+        if (parent == 0 || !world.has<AnimationPlayerComponent>(parent)) {
+            throw std::invalid_argument("An Animation Node needs an ancestor Animation Player.");
+        }
+        auto const* record = database.find(world.get<AnimationPlayerComponent>(parent).source);
+        auto const* source = record ? record->get<assets::AnimationSetAsset>() : nullptr;
+        if (!source || node->index >= source->nodes.size() ||
+            (node->morph_weights && node->morph_weights->size() != source->nodes[node->index].morph_weights.size())) {
+            throw std::invalid_argument("An Animation Node needs a valid source index and matching morph weight count.");
+        }
+    }
     if (auto const* instance = world.try_get<CompositionInstance>(entity);
         instance && !is_kind(database, instance->source, assets::AssetKind::Composition)) {
         throw std::invalid_argument("A linked Composition requires a Composition source asset.");
@@ -178,6 +225,7 @@ bool asset_edit_affects_graph_validation(assets::AssetRecord const& before, asse
         case assets::AssetKind::Texture2D:
             return before.texture_compression() != after.texture_compression();
         case assets::AssetKind::Composition:
+        case assets::AssetKind::AnimationSet:
             return true;
         case assets::AssetKind::EnvironmentTexture:
             return false;

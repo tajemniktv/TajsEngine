@@ -24,6 +24,7 @@ float4 ShadePrimary(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
         discard;
     }
     Surface surface = {};
+    surface.source_row = primary.hit.instance;
     surface.position = position;
     surface.world = primary.hit.position;
     const float visibility = pass_input.Load(int3(pixel, 0)).r;

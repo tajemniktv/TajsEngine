@@ -143,6 +143,21 @@ std::optional<std::uint64_t> counter(UiScriptState const& state, std::string_vie
     if (name == "temporal_pending") {
         return state.temporal_pending ? 1ULL : 0ULL;
     }
+    if (name == "generated_frames") {
+        return state.generated_frames;
+    }
+    if (name == "frame_generation_active") {
+        return state.frame_generation_active ? 1ULL : 0ULL;
+    }
+    if (name == "animation_players") {
+        return state.animation_players;
+    }
+    if (name == "animations_playing") {
+        return state.animations_playing;
+    }
+    if (name == "animation_time_ms") {
+        return state.animation_time_ms;
+    }
     if (name == "resident_render_views") {
         return state.resident_render_views;
     }
@@ -223,6 +238,7 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
         Syntax{.name = "drop-file", .operation = Operation::DropFile, .min_fields = 3ULL, .max_fields = 3ULL},
+        Syntax{.name = "camera-step", .operation = Operation::CameraStep, .min_fields = 6ULL, .max_fields = 6ULL},
         Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
@@ -295,7 +311,7 @@ UiScript::StateCondition UiScript::state_condition(Command const& command, UiScr
 }
 
 bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now,
-                    FileDrop const& file_drop) {
+                    FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch) {
     if (done() || waiting_for_frame(state.presented) || now < resume_at_) {
         return false;
     }
@@ -345,7 +361,7 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTre
         }
         condition_deadline_.reset();
     }
-    execute(command, tree, state, detached_asset, file_drop, now);
+    execute(command, tree, state, detached_asset, file_drop, camera_step, input_dispatch, now);
     last_presented_ = state.presented;
     ++position_;
     if (done()) {
@@ -355,9 +371,25 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTre
 }
 
 void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
-                       FileDrop const& file_drop, Clock::time_point now) {
+                       FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch,
+                       Clock::time_point now) {
     auto const& fields = command.fields;
     switch (command.operation) {
+        case Operation::CameraStep: {
+            std::array<float, 5> values{};
+            for (std::size_t index = 0; index < values.size(); ++index) {
+                auto const& text = fields[index + 1];
+                auto const  parsed = std::from_chars(text.data(), text.data() + text.size(), values[index]);
+                if (parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !std::isfinite(values[index])) {
+                    fail(command.line, "Camera step requires finite forward/right/up distances and yaw/pitch radians.");
+                }
+            }
+            if (!camera_step || !camera_step(values[0], values[1], values[2], values[3], values[4])) {
+                fail(command.line, "A live Level viewport is required for a camera step.");
+            }
+            report("camera-step", command, state);
+            break;
+        }
         case Operation::DropFile: {
             auto const nodes = tree.semantics();
             auto const target = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
@@ -512,13 +544,15 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
                 fail(command.line, "Key handling expectation must be handled or unhandled.");
             }
             bool const expected = fields.size() != 4 || fields[3] == "handled";
-            bool const handled = tree.dispatch(event);
+            // Route through the host so menus and modal shortcuts receive the
+            // same keys as native input before falling back to widget dispatch.
+            bool const handled = input_dispatch ? input_dispatch(event) : tree.dispatch(event);
             if (handled != expected) {
                 fail(command.line,
                      expected ? "The focused widget did not accept the key." : "The focused widget unexpectedly accepted the key.");
             }
             event.type = ui::InputType::KeyUp;
-            static_cast<void>(tree.dispatch(event));
+            static_cast<void>(input_dispatch ? input_dispatch(event) : tree.dispatch(event));
             report("key", command, state,
                    std::format(R"(,"key":{},"modifiers":{},"handled":{})", json_quote(fields[1]),
                                json_quote(fields.size() >= 3 ? fields[2] : ""), json_bool(handled)));
@@ -591,10 +625,11 @@ void UiScript::report(std::string_view const operation, Command const& command, 
     auto const& composition = state.composition;
     output_
         << std::format(
-               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
+               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"generated_frames":{},"frame_generation_active":{},"animation_players":{},"animations_playing":{},"animation_time_ms":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
                json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, state.probes_pending,
-               state.temporal_pending, state.resident_render_views, workspace.rebuilds, workspace.rebuild_ms, workspace.draws,
-               workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
+               state.temporal_pending, state.generated_frames, state.frame_generation_active, state.animation_players,
+               state.animations_playing, state.animation_time_ms, state.resident_render_views, workspace.rebuilds, workspace.rebuild_ms,
+               workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
                composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, extra)
         << '\n'
         << std::flush;

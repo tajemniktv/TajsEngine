@@ -4,6 +4,8 @@ import transport.ray_query;
 import transport.ray_surface;
 import transport.path_dielectric;
 import transport.path_scattering;
+import transport.path_volume;
+import transport.path_medium;
 import emitters.environment;
 import emitters.lights;
 import materials.pbr;
@@ -16,17 +18,6 @@ cbuffer ReferenceCamera : register(b1)
 
 static const float path_infinity = 3.402823e38;
 static const uint path_max_bounces = 16;
-static const uint path_medium_capacity = 4u;
-
-struct PathMedium
-{
-    float3 attenuation_color;
-    float attenuation_distance;
-    float ior;
-    uint instance;
-    bool entered_optically;
-};
-
 uint path_hash(uint input)
 {
     const uint state = input * 747796405u + 2891336453u;
@@ -47,22 +38,6 @@ float reference_ray_bias(RayHit hit, float3 normal, float3 incoming)
     const float position_scale = dot(abs(hit.position), abs(normal));
     const float travel_scale = hit.distance * abs(dot(incoming, normal));
     return max(1.0e-7,(position_scale + travel_scale) * 4.76837158e-7);
-}
-
-PathMedium path_air()
-{
-    return
-    {
-        float3(1.0), 0.0, 1.0, 0u, false
-    };
-}
-
-PathMedium path_material_medium(PbrSurface material, uint instance, float ior)
-{
-    return
-    {
-        material.attenuation_color, material.attenuation_distance_m, ior, instance, false
-    };
 }
 
 float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
@@ -155,7 +130,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         const float material_ior = material.pbr.ior;
         const bool optical_valid =
         material_ior >= 1.0; // Zero is glTF's infinite-IOR compatibility sentinel.
-        const float specular_share = optical_valid ? material.pbr.transmission : 0.0;
+        const float specular_share = optical_valid ? pbr_specular_transmission(material.pbr) : 0.0;
         const float dielectric_share = 1.0 - material.pbr.metallic;
         const float optical_fraction = dielectric_share * specular_share;
         const float diffuse_fraction =
@@ -192,8 +167,53 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         }
         const PathMedium incident_medium =
         medium_count > 0u ? media[medium_count - 1u] : path_air();
-        throughput *= path_beer_filter(incident_medium.attenuation_color,
-                incident_medium.attenuation_distance, hit.distance);
+        const float3 extinction = any(incident_medium.scattering_albedo > 0.0) ?
+                path_volume_extinction(incident_medium.attenuation_color, incident_medium.attenuation_distance) : float3(0.0);
+        if (any(incident_medium.scattering_albedo * extinction > 0.0))
+        {
+            const float channel_choice = color_channel < 0 ? path_random(random_state) : 0.0;
+            const PathVolumeSample flight = path_sample_volume(extinction, incident_medium.scattering_albedo,
+                    hit.distance, channel_choice, path_random(random_state), color_channel);
+            throughput *= flight.weight;
+            if (flight.scattered)
+            {
+                const float strength = pbr_max_component(throughput);
+                if (!(strength > 0.0) || !all(isfinite(throughput)))
+                {
+                    break;
+                }
+                const float3 collision = origin + direction * flight.distance;
+                radiance += throughput * path_volume_direct(collision, direction, media, medium_count, random_state);
+                if (bounce + 1u == bounce_limit)
+                {
+                    break;
+                }
+                const float phase_x = path_random(random_state);
+                const float phase_y = path_random(random_state);
+                const float3 continuation = path_sample_hg(direction, incident_medium.phase_g, float2(phase_x, phase_y));
+                // HG is sampled from its own normalized phase density, so its
+                // phase / PDF factor is one. A collision does not cross a boundary.
+                if (bounce >= 2u)
+                {
+                    const float survival = clamp(strength, 0.05, 0.95);
+                    if (path_random(random_state) >= survival)
+                    {
+                        break;
+                    }
+                    throughput /= survival;
+                }
+                origin = collision;
+                direction = continuation;
+                continue;
+            }
+        }
+        else
+        {
+            // Preserve the existing deterministic Beer path for disabled
+            // scattering, zero extinction, and exactly black scatter albedo.
+            throughput *= path_beer_filter(incident_medium.attenuation_color,
+                    incident_medium.attenuation_distance, hit.distance);
+        }
         radiance += throughput * material.emission;
         if (material.pbr.unlit)
         {
@@ -214,7 +234,7 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         {
             incident_medium.ior, inside ? opposite_medium.ior : interface_ior, material_ior, !closed
         };
-        if (boundary.fraction == 0.0)
+        if (boundary.fraction == 0.0 && pbr_thin_scatter(material.pbr) == 0.0)
         {
             material.pbr.transmission = 0.0;
         }
@@ -299,14 +319,11 @@ float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV
         const float jitter_y = path_random(random_state);
         const float2 jitter = float2(jitter_x, jitter_y) - 0.5;
         const float2 sample_uv = raster_primary ? uv : uv + jitter / float2(width, height);
-        const float2 ndc = sample_uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-        // Camera-centered inverse projection remains stable when the far plane rounds to one.
-        const float3 ray = mul(float4(ndc, 0.0, 1.0), inverse_view_projection).xyz;
-        const float ray_length = length(ray);
-        const float3 direction = ray / ray_length;
-        sum += path_sample(camera_position.xyz, direction,
-                camera_clip_distances.x * ray_length,
-                camera_clip_distances.y * ray_length, bounce_limit, random_state, raster_primary, int2(pixel));
+        float3 origin, direction;
+        float near_distance, far_distance;
+        camera_primary_ray(sample_uv, inverse_view_projection, origin, direction, near_distance, far_distance);
+        sum += path_sample(origin, direction, near_distance, far_distance,
+                bounce_limit, random_state, raster_primary, int2(pixel));
     }
     const float3 batch = sum / float(sample_count);
     if (first_sample == 0u)

@@ -96,8 +96,8 @@ XMMATRIX ViewHistory::begin_temporal(XMMATRIX const& view, XMMATRIX const& proje
     auto const phase = temporal_frames_ % temporal_phases + 1U;
     XMFLOAT4X4 matrix{};
     XMStoreFloat4x4(&matrix, projection);
-    matrix._31 += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
-    matrix._32 += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
+    (matrix._44 == 0.0F ? matrix._31 : matrix._41) += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
+    (matrix._44 == 0.0F ? matrix._32 : matrix._42) += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
     return XMLoadFloat4x4(&matrix);
 }
 
@@ -120,8 +120,8 @@ XMMATRIX ViewHistory::jitter_path_projection(XMMATRIX const& projection, bool co
     auto const phase = (accumulate ? path_samples_ : path_previous_samples_) + 1U;
     XMFLOAT4X4 matrix{};
     XMStoreFloat4x4(&matrix, projection);
-    matrix._31 += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
-    matrix._32 += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
+    (matrix._44 == 0.0F ? matrix._31 : matrix._41) += 2.0F * (radical_inverse(phase, 2U) - 0.5F) / static_cast<float>(width_);
+    (matrix._44 == 0.0F ? matrix._32 : matrix._42) += 2.0F * (radical_inverse(phase, 3U) - 0.5F) / static_cast<float>(height_);
     return XMLoadFloat4x4(&matrix);
 }
 

@@ -34,12 +34,13 @@ struct CaptureOptions {
 };
 
 struct FrameReport {
-    renderer::FramePlan     plan;
-    renderer::PassTimings   timings;
-    std::optional<unsigned> samples_per_pixel;
-    std::filesystem::path   display;
-    std::filesystem::path   linear{};
-    scene::Camera           camera;
+    renderer::FramePlan       plan;
+    renderer::PassTimings     timings;
+    std::optional<unsigned>   samples_per_pixel;
+    std::filesystem::path     display;
+    std::filesystem::path     linear{};
+    scene::Camera             camera;
+    renderer::UpscalingStatus upscaling;
 };
 
 struct SceneReport {

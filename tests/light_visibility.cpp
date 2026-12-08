@@ -307,6 +307,58 @@ void require_receiver_shadow(platform::LinearImage const& lit, platform::LinearI
     }
 }
 
+void verify_imported_light_boundaries(graphics::Device& device, std::filesystem::path const& shaders) {
+    auto world = cascade_world();
+    world.sections.front().mesh = assets::primitive_mesh(assets::PrimitiveKind::Plane);
+    test::set_translation(world.sections.front(), {0, 0, 1});
+    world.sections.front().casts_shadows = false;
+    scene::EvaluatedLocalLight emitter;
+    emitter.entity = 20;
+    emitter.kind = scene::LightKind::Directional;
+    emitter.properties.direction = world.sun.direction_to_light;
+    emitter.properties.intensity = world.sun.illuminance;
+    world.sun.illuminance = 0;
+    world.sun.shadows = false;
+    world.local_lights = {emitter};
+    renderer::Renderer warm(device, shaders);
+    warm.resize(width, height);
+    for (bool software : {false, true}) {
+        renderer::FrameOptions frame;
+        frame.ambient_occlusion = false;
+        frame.software_primary = software;
+        for (auto kind : {scene::LightKind::Directional, scene::LightKind::Spot}) {
+            auto& light = world.local_lights.front();
+            light.kind = kind;
+            light.properties.shadows = true;
+            if (kind == scene::LightKind::Spot) {
+                light.position = {1, 4, -1};
+                light.properties.direction = {0, -1, 0};
+                light.properties.intensity = 60;
+                light.properties.range = 0;
+                light.properties.inner_degrees = 0;
+                light.properties.outer_degrees = 90;
+            } else {
+                light.properties.direction = emitter.properties.direction;
+                light.properties.intensity = emitter.properties.intensity;
+            }
+            auto const shadowed = lighting_image(warm, world, frame);
+            auto const ids = warm.capture_surface_ids().pixels;
+            light.properties.shadows = false;
+            auto const lit = lighting_image(warm, world, frame);
+            require_receiver_shadow(lit, shadowed, ids,
+                                    kind == scene::LightKind::Spot ? "Unbounded hemispherical spotlight"
+                                                                   : "Additional directional emitter");
+            light.properties.shadows = true;
+            test::set_translation(world.sections[1], {.7F, 1.4F, 1});
+            auto const         moved = lighting_image(warm, world, frame);
+            renderer::Renderer fresh(device, shaders);
+            fresh.resize(width, height);
+            require_same_radiance(moved, lighting_image(fresh, world, frame), "Updated bounds and cached imported-light shadows");
+            test::set_translation(world.sections[1], {.7F, .65F, 1});
+        }
+    }
+}
+
 void verify_sun_shadow_case(graphics::Device& device, std::filesystem::path const& asset_directory, renderer::Renderer& warm,
                             scene::RenderWorldSnapshot world, renderer::FrameOptions frame, std::string const& context, bool diagnostic) {
     world.sun.shadows = true;
@@ -461,6 +513,7 @@ int wmain(int argc, wchar_t** argv) {
         }
         verify_directional_cascades(device, argv[1]);
         verify_sun_shadow_flag(device, argv[1]);
+        verify_imported_light_boundaries(device, argv[1]);
         device.wait_idle();
         return 0;
     } catch (std::exception const& error) {

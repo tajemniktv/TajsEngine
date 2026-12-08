@@ -2,6 +2,7 @@
 
 #include "editor/asset_thumbnails.h"
 #include "editor/editor_shortcuts.h"
+#include "engine/core/log.h"
 #include "engine/graphics/d3d12/device.h"
 #include "engine/ui/d3d12_compositor.h"
 
@@ -109,13 +110,72 @@ void EditorWindow::set_frame_limit(unsigned limit) {
 
 void EditorWindow::present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,
                            ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images,
-                           bool vsync, bool rendered_scene, Clock::time_point start) {
+                           bool vsync, bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation) {
     workspace.set_presentation_rate(present_seconds > 0.0 ? 1.0 / present_seconds : 0.0);
     auto const& draw = workspace.draw_list();
     thumbnails.append(device, commands, draw, workspace, images);
+    bool generate = false;
+    if (rendered_scene && generation && generation->scene) {
+        auto const image = std::ranges::find_if(draw.commands(), [](ui::DrawCommand const& command) {
+            return command.type == ui::DrawType::Image && command.texture == Workspace::viewport_texture;
+        });
+        if (image != draw.commands().end() && image->uv.x == 0.F && image->uv.y == 0.F && image->uv.width == 1.F &&
+            image->uv.height == 1.F) {
+            auto const bounds = ui::intersect(image->bounds, image->clip);
+            RECT const viewport{.left = std::lround(bounds.x * extent.dpi),
+                                .top = std::lround(bounds.y * extent.dpi),
+                                .right = std::lround(bounds.right() * extent.dpi),
+                                .bottom = std::lround(bounds.bottom() * extent.dpi)};
+            generate = surface->prepare_frame_generation(commands, generation->input, viewport);
+        }
+    }
+    if (!generate) {
+        surface->disable_frame_generation();
+        auto const diagnostic = generation ? surface->frame_generation_status().message : std::string{};
+        if (!diagnostic.empty() && diagnostic != frame_generation_diagnostic_) {
+            core::log(core::LogLevel::Warning, "fsr", diagnostic);
+        }
+        frame_generation_diagnostic_ = diagnostic;
+    } else {
+        frame_generation_diagnostic_.clear();
+    }
     auto const destination = device.begin_back_buffer(*surface);
-    compositor.record(commands, destination, static_cast<unsigned>(extent.client.cx), static_cast<unsigned>(extent.client.cy), extent.dpi,
-                      draw, images);
+    auto const width = static_cast<unsigned>(extent.client.cx), height = static_cast<unsigned>(extent.client.cy);
+    if (generate) {
+        auto scene_images = images;
+        auto scene = std::ranges::find(scene_images, Workspace::viewport_texture, &ui::ImageBinding::id);
+        if (scene == scene_images.end()) {
+            scene_images.push_back(
+                {.id = Workspace::viewport_texture, .resource = generation->scene, .format = graphics::Device::color_format});
+        } else {
+            scene->resource = generation->scene;
+            scene->format = graphics::Device::color_format;
+            scene->premultiplied = false;
+        }
+        compositor.record(commands, destination, width, height, extent.dpi, draw, scene_images,
+                          {.layer = ui::CompositionLayer::Scene, .scene_texture = Workspace::viewport_texture});
+        auto const ui_target = surface->begin_frame_generation_ui(commands);
+        auto       overlay_images = images;
+        auto       overlay = std::ranges::find(overlay_images, Workspace::viewport_texture, &ui::ImageBinding::id);
+        if (overlay == overlay_images.end()) {
+            overlay_images.push_back({.id = Workspace::viewport_texture,
+                                      .resource = generation->overlay,
+                                      .format = graphics::Device::color_format,
+                                      .premultiplied = true});
+        } else {
+            overlay->resource = generation->overlay;
+            overlay->format = graphics::Device::color_format;
+            overlay->premultiplied = true;
+        }
+        compositor.record(commands, ui_target, width, height, extent.dpi, draw, overlay_images,
+                          {.layer = ui::CompositionLayer::Overlay, .scene_texture = Workspace::viewport_texture});
+        if (!surface->end_frame_generation_ui(commands)) {
+            surface->disable_frame_generation();
+            compositor.record(commands, destination, width, height, extent.dpi, draw, images);
+        }
+    } else {
+        compositor.record(commands, destination, width, height, extent.dpi, draw, images);
+    }
     device.end_back_buffer();
     device.submit(*surface, vsync, false);
     submission = device.last_submission();

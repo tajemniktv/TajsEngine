@@ -3,6 +3,7 @@
 #include "editor/document_views.h"
 #include "editor/scene_tools.h"
 #include "engine/renderer/frame/renderer.h"
+#include "engine/scene/animation.h"
 
 namespace tajs::editor {
 struct ViewportWork {
@@ -26,9 +27,15 @@ public:
                bool ray_queries);
     void set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                         std::unordered_set<scene::EntityId> hidden);
-    void set_camera(LevelDocumentViewState& view, scene::Camera next);
+    void set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut = true);
     void set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                     renderer::Output output);
+    void tick_animation(graphics::Device const& device, scene::LevelDocument const& document, assets::AssetDatabase const& database,
+                        LevelDocumentViewState const& view, float elapsed);
+    void animation_play(scene::EntityId player, bool playing);
+    void animation_seek(scene::EntityId player, float seconds);
+    void animation_clip(scene::EntityId player, std::uint32_t clip);
+    [[nodiscard]] std::vector<scene::AnimationPlayback> animation_playback() const { return animation_.playback(); }
 
     void invalidate_publication() { publication_pending_ = true; }
     [[nodiscard]] bool publication_pending() const { return publication_pending_; }
@@ -49,6 +56,15 @@ public:
     void record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
                 std::span<renderer::OverlayTriangle const> overlay);
     [[nodiscard]] renderer::PreviewTexture preview() const { return renderer_ ? renderer_->preview_texture() : renderer::PreviewTexture{}; }
+    [[nodiscard]] renderer::PreviewTexture hudless_preview() const {
+        return renderer_ ? renderer_->hudless_texture() : renderer::PreviewTexture{};
+    }
+    [[nodiscard]] renderer::PreviewTexture overlay_preview() const {
+        return renderer_ ? renderer_->overlay_texture() : renderer::PreviewTexture{};
+    }
+    [[nodiscard]] std::optional<graphics::FrameGenerationInput> frame_generation_inputs() const {
+        return renderer_ ? renderer_->frame_generation_inputs() : std::nullopt;
+    }
     [[nodiscard]] renderer::PassTimings const& timings() const { return renderer_->timings(); }
     [[nodiscard]] renderer::FramePlan const& frame_plan() const { return renderer_->frame_plan(); }
     void submitted(std::uint64_t submission) { submission_ = submission; }
@@ -63,6 +79,8 @@ private:
     ViewportScene                       visibility_;
     scene::RenderWorldSnapshot          world_;
     renderer::FrameOptions              frame_;
+    scene::AnimationSystem              animation_;
+    bool                                animation_pending_ = false;
     bool                                dirty_ = true;
     SIZE                                extent_{};
     std::uint64_t                       submission_ = 0;

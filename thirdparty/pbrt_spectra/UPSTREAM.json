@@ -1,0 +1,21 @@
+{
+  "repository": "https://github.com/mmp/pbrt-v4",
+  "commit": "20e41fd83789f12550e2c31b2047898c9e20e46c",
+  "source": "src/pbrt/util/spectrum.cpp",
+  "source_sha256": "4c907c7655ad5431bd2797692b963ac34bc6a533c7a053a16e6988aea03c750b",
+  "license": "Apache-2.0",
+  "registered_spectra": 88,
+  "modifications": "Extracted data tables and alias/normalization registry only; Float changed to constexpr double; original decimal table values retained.",
+  "generated_table_sha256": "503096d840514d0ebb7f28733c88e853a17985c089bea0db4dcf8a9ad27d719f",
+  "data_tables": 92,
+  "integration": {
+    "wavelength_min_nm": 360,
+    "wavelength_max_nm": 830,
+    "step_nm": 1,
+    "observer": "CIE 1931 2-degree XYZ",
+    "reflectance_illuminant": "stdillum-D65",
+    "radiance_normalization": "PBRT CIE Y integral 106.856895",
+    "rgb_primaries": "sRGB, matrix derived from integrated D65 white",
+    "conductor": "Evaluate spectral Fresnel F0 before XYZ/RGB integration"
+  }
+}

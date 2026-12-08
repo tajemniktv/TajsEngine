@@ -34,7 +34,7 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
     publication_pending_ = false;
     frame.output = view.output;
     auto staged = viewport_scene(document, view.hidden);
-    auto world = scene::extract_render_world(staged.document(document), database);
+    auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     if (!view.framed) {
         view.camera = view.bookmark = frame_level_bounds(world.bounds);
         view.framed = true;
@@ -56,12 +56,13 @@ void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot wor
     world_ = std::move(world);
     visibility_ = std::move(staged);
     dirty_ = true;
+    animation_pending_ = false;
 }
 
 void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState const& view,
                           bool ray_queries) {
     auto staged = viewport_scene(document, view.hidden);
-    auto world = scene::extract_render_world(staged.document(document), database);
+    auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     world.camera = view.camera;
     publish(std::move(staged), std::move(world), ray_queries);
 }
@@ -69,14 +70,14 @@ void LevelViewport::stage(scene::LevelDocument const& document, assets::AssetDat
 void LevelViewport::set_visibility(scene::LevelDocument const& document, assets::AssetDatabase const& database,
                                    LevelDocumentViewState& view, std::unordered_set<scene::EntityId> hidden) {
     auto staged = viewport_scene(document, hidden);
-    auto world = scene::extract_render_world(staged.document(document), database);
+    auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     world.camera = view.camera;
     publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame_));
     view.hidden = std::move(hidden);
     camera_moved();
 }
 
-void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next) {
+void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next, bool camera_cut) {
     if (next.near_distance_m != view.camera.near_distance_m) {
         auto world = world_;
         world.camera = next;
@@ -84,7 +85,42 @@ void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next)
     }
     view.camera = next;
     world_.camera = next;
+    if (camera_cut) {
+        renderer_->reset_surface_history();
+    }
     camera_moved();
+}
+
+void LevelViewport::tick_animation(graphics::Device const& device, scene::LevelDocument const& document,
+                                   assets::AssetDatabase const& database, LevelDocumentViewState const& view, float elapsed) {
+    if (!renderer_ || failed_ || publication_pending_) {
+        return;
+    }
+    animation_pending_ |= animation_.advance(elapsed);
+    if (animation_pending_ && device.submission_complete(submission_)) {
+        stage(document, database, view, renderer::frame_needs_ray_scene(frame_));
+    }
+}
+
+void LevelViewport::animation_play(scene::EntityId player, bool playing) {
+    animation_.play(player, playing);
+    animation_pending_ = true;
+}
+
+void LevelViewport::animation_seek(scene::EntityId player, float seconds) {
+    animation_.seek(player, seconds);
+    animation_pending_ = true;
+    if (renderer_) {
+        renderer_->reset_surface_history();
+    }
+}
+
+void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
+    animation_.select_clip(player, clip);
+    animation_pending_ = true;
+    if (renderer_) {
+        renderer_->reset_surface_history();
+    }
 }
 
 void LevelViewport::set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
@@ -115,9 +151,10 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     bool const     path = renderer::frame_uses_path_transport(frame_);
     unsigned const limit = frame_.continuous_reference ? std::numeric_limits<unsigned>::max() : std::max(1U, frame_.reference_samples);
     bool const     path_pending = available && path && renderer_->path_samples() < limit;
-    bool const     temporal_pending =
-        available && !path && frame_.output == renderer::Output::Lighting && frame_.temporal_antialiasing && renderer_->temporal_pending();
-    bool const scene_pending = !ready || changed || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
+    bool const     temporal_pending = available && !path && frame_.output == renderer::Output::Lighting &&
+                                      (frame_.temporal_antialiasing || frame_.fsr_quality != 0U) && renderer_->temporal_pending();
+    bool const     scene_pending =
+        !ready || changed || animation_pending_ || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
     return {.render = can_record && scene_pending && (!ready || urgent || !ui_pending),
@@ -126,7 +163,10 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
             .pending = scene_pending || overlay_dirty_};
 }
 
-void LevelViewport::resize(SIZE viewport) { renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy)); }
+void LevelViewport::resize(SIZE viewport) {
+    renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy));
+    renderer_->prepare(world_.camera, frame_);
+}
 
 void LevelViewport::record(SIZE viewport, ViewportWork work, scene::Camera const& camera, scene::Bounds const* selection,
                            std::span<renderer::OverlayTriangle const> overlay) {
@@ -141,7 +181,7 @@ void LevelViewport::record(SIZE viewport, ViewportWork work, scene::Camera const
 }
 
 void LevelViewport::camera_moved() {
-    renderer_->reset_surface_history();
+    renderer_->camera_moved();
     dirty_ = true;
 }
 

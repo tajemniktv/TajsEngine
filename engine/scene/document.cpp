@@ -40,8 +40,12 @@ LevelDocument create_default_level(Camera camera) {
     camera_entity.id = allocate_entity_id(document);
     camera_entity.name = "Camera";
     camera_entity.position = camera.position;
-    XMStoreFloat4x4(&camera_entity.local_basis, forward_rotation(camera.forward()));
-    camera_entity.components.camera = CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees};
+    auto camera_basis = XMMatrixInverse(nullptr, camera.view());
+    camera_basis.r[3] = XMVectorSet(0, 0, 0, 1);
+    XMStoreFloat4x4(&camera_entity.local_basis, camera_basis);
+    camera_entity.components.camera =
+        CameraComponent{camera.near_distance_m, camera.far_distance_m,       camera.vertical_fov_degrees, camera.projection_kind,
+                        camera.aspect_ratio,    camera.orthographic_width_m, camera.orthographic_height_m};
     document.active_camera = camera_entity.id;
     document.insert(std::move(camera_entity));
 
@@ -69,8 +73,8 @@ void remove_entity(LevelDocument& document, EntityId const entity) {
     }
 }
 
-EntityTransforms validate_level(LevelDocument const& document) {
-    auto transforms = validate_graph(document);
+EntityTransforms validate_level(LevelDocument const& document, TransformValidation const validation) {
+    auto transforms = validate_graph(document, validation);
     validate_active_components(document);
     return transforms;
 }

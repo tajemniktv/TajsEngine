@@ -61,8 +61,9 @@ std::optional<scene::LightKind> light_kind(scene::EntityRecord const& object) {
     return object.components.light ? std::optional(object.components.light->kind) : std::nullopt;
 }
 
-constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Path tracing"};
-static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Reference) + 1U);
+constexpr std::array category_names{L"Geometry",          L"Shadows",        L"Global illumination", L"Reflections",
+                                    L"Ambient occlusion", L"Path transport", L"Reconstruction",      L"Display"};
+static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Display) + 1U);
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
                                  L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y",     L"Scale Z"};
@@ -699,6 +700,8 @@ void Workspace::set_inspector(scene::EntityWorld const& document, int const sele
     }
     s.selection = selected;
     s.object = object ? std::optional(*object) : std::nullopt;
+    s.material_variants =
+        object ? scene::material_variant_options(document, s.native_assets(), object->id) : scene::MaterialVariantOptions{};
     s.fields.fill({});
     auto const     put = [&s](Field field, std::wstring value) { s.fields[static_cast<unsigned>(field)] = std::move(value); };
     auto const     distance = [&s](float const value) { return scene::format_distance_meters(value, s.meters); };
@@ -797,6 +800,19 @@ void Workspace::State::build_details(Item& root, Box b) {
         label(list, "details.component_selection", {1.F, y, w - 2.F, 25.F}, wide(object->name) + L" / " + wide(descriptor->label), muted);
     }
     y += identity;
+    bool const authored_visible = !parts.visibility || parts.visibility->visible;
+    auto&      visible = button(
+        list, "details.visibility.visible", {.x = 3.F, .y = y, .width = w - 6.F, .height = 24.F}, L"Visible",
+        [this, entity, authored_visible] {
+            send_asset({.action = AssetAction::SetEntityProperty,
+                        .property = "visibility.visible",
+                        .value = authored_visible ? L"false" : L"true",
+                        .entity = entity});
+        },
+        true, false, Role::Toggle, authored_visible ? L"On" : L"Off");
+    style_button(visible, Icon::None, false, false, true);
+    tooltips["details.visibility.visible"] = L"Saved visibility. Children inherit a hidden parent's visibility.";
+    y += row;
     build_add_component(list, {1.0F, y, w - 2.0F, add_component_height}, *object);
     y += add_component_height + 4.F;
     if (auto const linked = composition_context.find(entity); linked != composition_context.end()) {
@@ -823,6 +839,38 @@ void Workspace::State::build_details(Item& root, Box b) {
         tooltips["details.composition.detach"] = L"Detach " + context.instance_name + L" and all of its inherited entities.";
         tooltips["details.composition.revert"] = entity == context.instance ? L"Revert all overrides in " + context.instance_name + L"."
                                                                             : L"Revert overrides on " + wide(object->name) + L".";
+        y += row + 4.F;
+    }
+    if (!material_variants.choices.empty()) {
+        auto         title = material_variants.selected_key ? L"Default" : L"Custom";
+        std::wstring selected_name = title;
+        if (material_variants.selected_key && !material_variants.selected_key->empty()) {
+            auto const choice =
+                std::ranges::find(material_variants.choices, *material_variants.selected_key, &scene::MaterialVariantChoice::key);
+            if (choice != material_variants.choices.end()) {
+                selected_name = wide(choice->name);
+            }
+        }
+        auto& picker = button(
+            list, "details.material_variant", {.x = 3.F, .y = y, .width = w - 6.F, .height = 25.F}, L"Material variant: " + selected_name,
+            [this, entity, choices = material_variants.choices] {
+                std::vector<MenuItem> items{{.id = "material_variant.default", .label = L"Default", .choose = [this, entity] {
+                                                 send_asset({.action = AssetAction::ApplyMaterialVariant, .entity = entity});
+                                             }}};
+                for (std::size_t index = 0; index < choices.size(); ++index) {
+                    auto const& choice = choices[index];
+                    items.push_back({.id = "material_variant." + std::to_string(index),
+                                     .label = wide(choice.name),
+                                     .choose = [this, entity, key = choice.key] {
+                                         send_asset({.action = AssetAction::ApplyMaterialVariant, .property = key, .entity = entity});
+                                     }});
+                }
+                if (auto const* widget = tree.find("details.material_variant")) {
+                    open_menu("menu.material_variants", widget->bounds, std::move(items));
+                }
+            });
+        style_button(picker, Icon::Material);
+        tooltips["details.material_variant"] = L"Apply a material preset to this entity and its children. Changes can be undone.";
         y += row + 4.F;
     }
     Item*      section_background = nullptr;
@@ -973,9 +1021,18 @@ void Workspace::State::build_details(Item& root, Box b) {
         }
     }
     if (parts.camera && section(3U, L"Camera", "camera")) {
-        setting_field("camera.fov", L"Vertical FOV (°)", number(parts.camera->vertical_fov_degrees));
+        bool const orthographic = parts.camera->projection_kind == scene::CameraProjection::Orthographic;
+        setting_field("camera.projection", L"Projection", orthographic ? L"orthographic" : L"perspective");
+        if (orthographic) {
+            setting_field("camera.width", L"Width", scene::format_distance_meters(parts.camera->orthographic_width_m, meters));
+            setting_field("camera.height", L"Height", scene::format_distance_meters(parts.camera->orthographic_height_m, meters));
+        } else {
+            setting_field("camera.fov", L"Vertical FOV (°)", number(parts.camera->vertical_fov_degrees));
+            setting_field("camera.aspect", L"Aspect · 0 = viewport", number(parts.camera->aspect_ratio));
+        }
         setting_field("camera.near", L"Near clip", scene::format_distance_meters(parts.camera->near_distance_m, meters));
-        setting_field("camera.far", L"Far clip", scene::format_distance_meters(parts.camera->far_distance_m, meters));
+        setting_field("camera.far", orthographic ? L"Far clip" : L"Far clip · 0 = infinity",
+                      scene::format_distance_meters(parts.camera->far_distance_m, meters));
         if (level) {
             activation("camera", L"Active Level camera", L"Set as Level camera", active_camera_entity == entity);
             component_button("details.camera.view", L"Look through camera",
@@ -999,7 +1056,9 @@ void Workspace::State::build_details(Item& root, Box b) {
                 {{.id = "details.environment.clear", .label = L"Clear environment texture", .choose = [assign] { assign({}); }}});
         });
         setting_field("environment.strength", L"Intensity (cd/m²)", number(parts.environment->strength));
-        setting_field("environment.yaw", L"Rotation (°)", number(parts.environment->yaw_degrees));
+        setting_field("environment.yaw", L"Yaw (°)", number(parts.environment->yaw_degrees));
+        setting_field("environment.pitch", L"Pitch (°)", number(parts.environment->pitch_degrees));
+        setting_field("environment.roll", L"Roll (°)", number(parts.environment->roll_degrees));
         if (level) {
             activation("environment", L"Active Level environment", L"Set as Level environment", active_environment_entity == entity);
         }
@@ -1014,6 +1073,93 @@ void Workspace::State::build_details(Item& root, Box b) {
         label(list, "details.script.source", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 24.0F},
               parts.script->source.generic_wstring());
         y += row;
+    }
+    if (parts.animation_player && section(7U, L"Animation Player", "animation-player")) {
+        auto const  player = *parts.animation_player;
+        auto const* record = native_assets().find(player.source);
+        auto const* animation = record ? record->get<assets::AnimationSetAsset>() : nullptr;
+        component_button("details.animation.source", record ? wide(record->name) : L"Choose Animation Set…", [this, entity] {
+            open_asset_choices(
+                "menu.details.animation_source", "details.animation.source",
+                [](assets::AssetRecord const& asset) { return asset.kind() == assets::AssetKind::AnimationSet; },
+                [this, entity](assets::AssetId id) {
+                    send_asset({.action = AssetAction::SetEntityProperty,
+                                .property = "animation.source",
+                                .value = wide(assets::asset_id_string(id)),
+                                .entity = entity});
+                });
+        });
+        if (animation && !animation->clips.empty()) {
+            auto const clip = std::min<std::size_t>(player.clip, animation->clips.size() - 1U);
+            component_button("details.animation.clip", L"Default clip: " + wide(animation->clips[clip].name),
+                             [this, entity, source = player.source] {
+                                 auto const* record = native_assets().find(source);
+                                 auto const* animation = record ? record->get<assets::AnimationSetAsset>() : nullptr;
+                                 if (!animation) {
+                                     return;
+                                 }
+                                 std::vector<MenuItem> items;
+                                 for (std::size_t index = 0; index < animation->clips.size(); ++index) {
+                                     auto const& clip = animation->clips[index];
+                                     items.push_back({.id = "animation.clip." + std::to_string(index),
+                                                      .label = wide(clip.name) + L" · " + number(clip.duration_seconds) + L" s",
+                                                      .choose = [this, entity, index] {
+                                                          send_asset({.action = AssetAction::SetEntityProperty,
+                                                                      .property = "animation.clip",
+                                                                      .value = std::to_wstring(index),
+                                                                      .entity = entity});
+                                                      }});
+                                 }
+                                 if (auto const* widget = tree.find("details.animation.clip")) {
+                                     open_menu("menu.animation.clip", widget->bounds, std::move(items));
+                                 }
+                             });
+            auto const half = (w - 12.F) * .5F;
+            button(list, "details.animation.play", {4.F, y, half, 24.F}, L"Play preview",
+                   [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "play", .entity = entity}); });
+            button(list, "details.animation.pause", {8.F + half, y, half, 24.F}, L"Pause",
+                   [this, entity] { send_asset({.action = AssetAction::PreviewAnimation, .property = "pause", .entity = entity}); });
+            y += row;
+            component_button("details.animation.seek", L"Preview time…", [this, entity, time = player.time_seconds] {
+                ask_asset_text(L"Preview time (seconds)", number(time), [this, entity](std::wstring value) {
+                    send_asset({.action = AssetAction::PreviewAnimation, .property = "seek", .value = std::move(value), .entity = entity});
+                });
+            });
+            setting_field("animation.time", L"Start time (s)", number(player.time_seconds));
+            setting_field("animation.speed", L"Speed", number(player.speed));
+            auto const toggle = [&](std::string property, std::wstring title, bool value) {
+                auto& control = button(
+                    list, "details." + property, {4.F, y, w - 8.F, 24.F}, std::move(title),
+                    [this, entity, property, value] {
+                        send_asset({.action = AssetAction::SetEntityProperty,
+                                    .property = property,
+                                    .value = value ? L"false" : L"true",
+                                    .entity = entity});
+                    },
+                    true, false, Role::Toggle, value ? L"On" : L"Off");
+                style_button(control, Icon::None, false, false, true);
+                y += row;
+            };
+            toggle("animation.playing", L"Play on load", player.playing);
+            toggle("animation.loop", L"Loop", player.loop);
+        } else {
+            label(list, "details.animation.rest_pose", {4.F, y, w - 8.F, 24.F}, L"Rest pose · no animation clips", muted);
+            y += row;
+        }
+    }
+    if (parts.animation_node && section(8U, L"Animation Node", "animation-node")) {
+        setting_field("animation_node.index", L"Source node", std::to_wstring(parts.animation_node->index));
+        std::wstring weights;
+        if (parts.animation_node->morph_weights) {
+            for (float weight : *parts.animation_node->morph_weights) {
+                if (!weights.empty()) {
+                    weights += L", ";
+                }
+                weights += number(weight);
+            }
+        }
+        setting_field("animation_node.weights", L"Morph override", weights);
+        tooltips["details.animation_node.weights"] = L"Comma-separated weights. Leave empty to use the source or animation.";
     }
     finish_section();
     controls.layout_scroll_content(list, level_view().details_y, y);
@@ -1255,6 +1401,21 @@ void Workspace::State::render_setting_row(Item& list, std::string const& id, flo
         button(
             list, id + ".value", control, title, [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle,
             *toggle ? L"On" : L"Off");
+    } else if (definition.key == "fsr_quality") {
+        auto const quality = std::get<unsigned>(scalar);
+        auto&      picker = button(list, id + ".value", control, renderer::fsr_quality_labels.at(quality), [this, id, commit] {
+            auto const* widget = tree.find(id + ".value");
+            if (!widget)
+                return;
+            std::vector<MenuItem> choices;
+            for (std::size_t i = 0; i < renderer::fsr_quality_labels.size(); ++i) {
+                choices.push_back({.id = id + ".quality." + std::to_string(i),
+                                   .label = renderer::fsr_quality_labels[i],
+                                   .choose = [commit, i] { commit(std::to_wstring(i)); }});
+            }
+            open_menu("menu.render.upscaling", widget->bounds, std::move(choices));
+        });
+        style_button(picker, Icon::None, false, false, false, true);
     } else if (definition.key == "shadow_technique") {
         auto const technique = std::get<unsigned>(scalar);
         auto&      picker = button(list, id + ".value", control, renderer::techniques[technique].label, [this, id, commit] {

@@ -8,16 +8,29 @@ endif()
 
 add_library(tajs_engine STATIC
         assets/asset_database.cpp
+        assets/animation_asset.cpp
+        assets/animation_codec.cpp
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
+        assets/blend.cpp
         assets/gltf.cpp
+        assets/gltf_codecs.cpp
+        assets/image_based_environment.cpp
         assets/fbx.cpp
+        assets/fbx_animation.cpp
         assets/material_edit.cpp
+        assets/material_animation.cpp
+        assets/mesh_deformation.cpp
         assets/native_import.cpp
         assets/obj.cpp
+        assets/pbrt.cpp
+        assets/pbrt_spectrum.cpp
+        assets/ply.cpp
         assets/native_asset_codec.cpp
         assets/native_asset_store.cpp
         assets/primitive_mesh.cpp
+        assets/procedural_sky.cpp
+        assets/terrain.cpp
         assets/texture_product.cpp
         core/asset_id.cpp
         core/log.cpp
@@ -34,15 +47,22 @@ add_library(tajs_engine STATIC
         graphics/memory/static_upload.cpp
         graphics/memory/texture_upload.cpp
         graphics/presentation/swap_chain.cpp
+        graphics/presentation/fsr_frame_generation.cpp
         graphics/resources/resource.cpp
         graphics/shaders/bytecode.cpp
+        graphics/shaders/fsr_api.cpp
         graphics/synchronization/fence.cpp
         platform/atomic_file.cpp
         platform/clipboard.cpp
         platform/hdr_image.cpp
+        platform/heightmap_image.cpp
+        platform/exr_image.cpp
+        platform/pfm_image.cpp
         platform/image.cpp
         platform/dds_image.cpp
         platform/tga_image.cpp
+        platform/subprocess.cpp
+        platform/texture_container.cpp
         platform/png.cpp
         platform/system_utilization.cpp
         ui/windows_automation.cpp
@@ -61,12 +81,15 @@ add_library(tajs_engine STATIC
         renderer/geometry/render_scene.cpp
         renderer/materials/material_textures.cpp
         renderer/reconstruction/view_history.cpp
+        renderer/reconstruction/fsr_upscaler.cpp
         renderer/shadows/local_shadow_maps.cpp
         renderer/shadows/directional_cascades.cpp
         renderer/shadows/shadow_system.cpp
         renderer/transport/ray_acceleration.cpp
         renderer/transport/ray_scene.cpp
         renderer/visibility/frustum_culling.cpp
+        renderer/visibility/visibility_geometry.cpp
+        renderer/visibility/depth_pyramid.cpp
         scene/authoring.cpp
         scene/component_edit.cpp
         scene/components.cpp
@@ -74,7 +97,10 @@ add_library(tajs_engine STATIC
         scene/document.cpp
         scene/document_validation.cpp
         scene/render_world.cpp
+        scene/animation.cpp
+        scene/material_variants.cpp
         scene/primitive_authoring.cpp
+        scene/procedural_authoring.cpp
         scene/native_level.cpp
         project/native_project.cpp
         project/content_files.cpp
@@ -94,7 +120,7 @@ add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
 target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)
-target_link_libraries(tajs_engine PRIVATE tajs_ufbx)
+target_link_libraries(tajs_engine PRIVATE tajs_ufbx tajs_meshopt_decoder tajs_draco_decoder tajs_basis_decoder tajs_webp_decoder tajs_exr_decoder)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

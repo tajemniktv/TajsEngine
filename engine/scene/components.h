@@ -9,6 +9,7 @@ void validate_active_components(LevelDocument const& document);
 Camera evaluate_scene_camera(LevelDocument const& document);
 Camera evaluate_scene_camera(LevelDocument const& document, EntityTransforms const& transforms);
 Camera evaluate_entity_camera(EntityWorld const& document, EntityId entity);
+Camera evaluate_entity_camera(EntityWorld const& document, EntityId entity, EntityTransforms const& transforms);
 CameraComponent const* authored_camera(LevelDocument const& document);
 LightComponent const* authored_sun(LevelDocument const& document);
 Environment const* authored_environment(LevelDocument const& document);

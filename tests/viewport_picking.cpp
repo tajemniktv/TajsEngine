@@ -92,11 +92,46 @@ void coverage() {
     DirectX::XMStoreFloat4x4(&front.transform, DirectX::XMMatrixScaling(-1.5F, 0.7F, 2.0F));
     require(pick(world) == 20, "Mirrored nonuniform placements must preserve covered-hit selection.");
 }
+
+void point_and_line_coverage() {
+    scene::RenderWorldSnapshot world;
+    auto                       background = section(10, 2);
+    auto                       points = std::make_shared<assets::MeshAsset>();
+    points->topology = assets::MeshTopology::Points;
+    points->vertices = {{.position = {0, 0, 0}}};
+    points->indices = {0};
+    auto front = section(20, 0);
+    front.mesh = points;
+    world.sections = {background, front};
+    require(pick(world) == 20, "An authored point covers one viewport pixel and must remain selectable without triangle conversion.");
+    front.material.alpha_blend = true;
+    front.material.opacity = 0;
+    world.sections.back() = front;
+    require(pick(world) == 10, "A transparent point must not intercept surface selection.");
+    auto lines = std::make_shared<assets::MeshAsset>();
+    lines->topology = assets::MeshTopology::Lines;
+    lines->vertices = {{.position = {-1, 0, 0}}, {.position = {1, 0, 0}}};
+    lines->indices = {0, 1};
+    front.mesh = lines;
+    front.material.opacity = 1;
+    world.sections.back() = front;
+    require(pick(world) == 20, "Indexed line segments must participate in depth-ordered viewport selection.");
+    front.transform._43 = 3;
+    world.sections.back() = front;
+    require(pick(world) == 10, "A point/line behind an opaque triangle must not override its depth.");
+    scene::Camera camera;
+    camera.position = {0, 0, -6};
+    front.transform._43 = 0;
+    world.sections.back() = front;
+    require(editor::pick_object(world, camera, 32, 25, 65, 49) == 10,
+            "A one-pixel line must not acquire world-space thickness during picking.");
+}
 } // namespace
 
 int main() {
     try {
         coverage();
+        point_and_line_coverage();
         return 0;
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';

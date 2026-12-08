@@ -33,6 +33,19 @@ enum class MaterialProperty {
     Dispersion,
     Unlit,
     AlphaBlend,
+    EmissionStrength,
+    Iridescence,
+    IridescenceIor,
+    IridescenceThicknessMinimum,
+    IridescenceThicknessMaximum,
+    Anisotropy,
+    AnisotropyRotation,
+    SpecularGlossiness,
+    Glossiness,
+    Retroreflection,
+    Scatter,
+    MultiscatterColor,
+    ScatterAnisotropy,
     BaseColorTexture,
     MetallicRoughnessTexture,
     NormalTexture,
@@ -49,10 +62,25 @@ enum class MaterialProperty {
     ThicknessTexture,
     DiffuseTransmissionTexture,
     DiffuseTransmissionColorTexture,
+    IridescenceTexture,
+    IridescenceThicknessTexture,
+    AnisotropyTexture,
+    SpecularGlossinessTexture,
+    RetroreflectionTexture,
+    ScatterTexture,
+    MultiscatterColorTexture,
+    // Append properties to preserve existing animation and override-mask indices.
+    BumpTexture,
+    BumpScale,
     Count
 };
 
 using MaterialValue = std::variant<float, DirectX::XMFLOAT3, bool>;
 inline constexpr auto material_property_count = static_cast<std::size_t>(MaterialProperty::Count);
-inline constexpr auto material_texture_count = material_property_count - static_cast<std::size_t>(MaterialProperty::BaseColorTexture);
+inline constexpr auto material_texture_count =
+    static_cast<std::size_t>(MaterialProperty::BumpTexture) - static_cast<std::size_t>(MaterialProperty::BaseColorTexture) + 1U;
+
+constexpr bool is_material_texture(MaterialProperty property) {
+    return property >= MaterialProperty::BaseColorTexture && property <= MaterialProperty::BumpTexture;
+}
 } // namespace tajs::assets

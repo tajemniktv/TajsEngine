@@ -101,7 +101,7 @@ public bool local_light_incident(AnalyticLight light, float3 world, out float3 d
     direction_to_emitter = 0;
     incident = 0;
     distance = 0;
-    if (distance_squared <= 1e-12 || distance_squared >= range_squared)
+    if (distance_squared <= 1e-12 || (light.range > 0.0 && distance_squared >= range_squared))
     {
         return false;
     }

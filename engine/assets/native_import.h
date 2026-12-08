@@ -7,6 +7,12 @@ namespace tajs::assets {
 struct ImportSourceFile {
     std::filesystem::path path; // Relative to the source document's parent.
     std::string           fingerprint;
+    std::filesystem::path source{}; // Adapter source locator, when different from the relative snapshot path.
+};
+
+struct ImportGeneratedFile {
+    std::filesystem::path     path;
+    std::vector<std::uint8_t> bytes;
 };
 
 struct NativeImportSource {
@@ -14,6 +20,7 @@ struct NativeImportSource {
     std::variant<ModelSource, AssetPayload> payload;
     std::vector<ImportSourceFile>           files;
     std::string                             fingerprint;
+    std::vector<ImportGeneratedFile>        generated_files{};
 };
 
 struct NativeImportOptions {

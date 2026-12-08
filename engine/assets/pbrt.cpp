@@ -1,0 +1,1711 @@
+#include "engine/assets/pbrt.h"
+#include "engine/assets/pbrt_spectrum.h"
+#include "engine/assets/ply.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/platform/image.h"
+#include "engine/platform/pfm_image.h"
+
+#include <algorithm>
+#include <array>
+#include <charconv>
+#include <cmath>
+#include <fstream>
+#include <functional>
+#include <limits>
+#include <map>
+#include <numbers>
+#include <set>
+#include <sstream>
+#include <string_view>
+#include <utility>
+
+namespace tajs::assets {
+namespace {
+using Path = std::filesystem::path;
+using Bytes = std::vector<std::uint8_t>;
+using Point = DirectX::XMFLOAT3;
+using Matrix = DirectX::XMFLOAT4X4;
+constexpr float       pi = std::numbers::pi_v<float>;
+constexpr std::size_t maximum_payload = 1ULL << 30;
+constexpr std::size_t maximum_vertices = maximum_payload / sizeof(MeshVertex);
+
+std::string path_text(Path const& path) {
+    auto const value = path.generic_u8string();
+    return {reinterpret_cast<char const*>(value.data()), value.size()};
+}
+
+Matrix identity() { return {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1}; }
+Matrix multiply(Matrix const& a, Matrix const& b) {
+    Matrix result{};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j) {
+            double value = 0;
+            for (unsigned k = 0; k < 4; ++k)
+                value += double(a.m[i][k]) * b.m[k][j];
+            if (!std::isfinite(value) || std::abs(value) > std::numeric_limits<float>::max()) {
+                throw std::invalid_argument("PBRT: transform overflow.");
+            }
+            result.m[i][j] = static_cast<float>(value);
+        }
+    return result;
+}
+Matrix inverse(Matrix const& matrix) {
+    double m[4][8]{};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j) {
+            m[i][j] = matrix.m[i][j];
+            m[i][j + 4] = i == j ? 1 : 0;
+        }
+    for (unsigned i = 0; i < 4; ++i) {
+        unsigned pivot = i;
+        for (unsigned j = i + 1; j < 4; ++j)
+            if (std::abs(m[j][i]) > std::abs(m[pivot][i]))
+                pivot = j;
+        if (m[pivot][i] == 0)
+            throw std::invalid_argument("PBRT: singular transform.");
+        if (pivot != i)
+            for (unsigned j = 0; j < 8; ++j)
+                std::swap(m[i][j], m[pivot][j]);
+        double const scale = m[i][i];
+        for (auto& value : m[i])
+            value /= scale;
+        for (unsigned row = 0; row < 4; ++row)
+            if (row != i) {
+                double const factor = m[row][i];
+                for (unsigned j = 0; j < 8; ++j)
+                    m[row][j] -= factor * m[i][j];
+            }
+    }
+    Matrix result{};
+    for (unsigned i = 0; i < 4; ++i)
+        for (unsigned j = 0; j < 4; ++j) {
+            if (!std::isfinite(m[i][j + 4]) || std::abs(m[i][j + 4]) > std::numeric_limits<float>::max()) {
+                throw std::invalid_argument("PBRT: unrepresentable inverse transform.");
+            }
+            result.m[i][j] = static_cast<float>(m[i][j + 4]);
+        }
+    return result;
+}
+Point add(Point a, Point b) { return {a.x + b.x, a.y + b.y, a.z + b.z}; }
+Point subtract(Point a, Point b) { return {a.x - b.x, a.y - b.y, a.z - b.z}; }
+Point scale(Point a, float s) { return {a.x * s, a.y * s, a.z * s}; }
+float dot(Point a, Point b) { return a.x * b.x + a.y * b.y + a.z * b.z; }
+Point cross(Point a, Point b) { return {a.y * b.z - a.z * b.y, a.z * b.x - a.x * b.z, a.x * b.y - a.y * b.x}; }
+Point normalized(Point v) {
+    auto const extent = std::max({std::abs(v.x), std::abs(v.y), std::abs(v.z)});
+    if (!(extent > 0) || !std::isfinite(extent))
+        throw std::invalid_argument("PBRT: zero or invalid normal/direction.");
+    v = scale(v, 1 / extent);
+    return scale(v, 1 / std::sqrt(dot(v, v)));
+}
+Matrix frame(Point position, Point forward, Point up = {0, 1, 0}) {
+    auto const z = normalized(forward);
+    if (std::abs(dot(z, normalized(up))) > .9999F)
+        up = {1, 0, 0};
+    auto const x = normalized(cross(up, z)), y = cross(z, x);
+    return {x.x, x.y, x.z, 0, y.x, y.y, y.z, 0, z.x, z.y, z.z, 0, position.x, position.y, position.z, 1};
+}
+
+struct Token {
+    std::string text;
+    std::size_t line = 1;
+    bool        quoted = false;
+};
+class Lexer {
+public:
+    Lexer(Bytes const& bytes, Path path) : text_(reinterpret_cast<char const*>(bytes.data()), bytes.size()), path_(std::move(path)) {
+        if (text_.starts_with("\xef\xbb\xbf"))
+            offset_ = 3;
+        next();
+    }
+    Token const& peek() const { return token_; }
+    bool done() const { return ended_; }
+    Token take() {
+        auto result = token_;
+        if (ended_)
+            fail("unexpected end of file");
+        next();
+        return result;
+    }
+    [[noreturn]] void fail(std::string const& message) const {
+        throw std::invalid_argument("PBRT " + path_text(path_) + ":" + std::to_string(token_.line) + ": " + message + ".");
+    }
+
+private:
+    void next() {
+        for (;;) {
+            while (offset_ < text_.size() &&
+                   (text_[offset_] == ' ' || text_[offset_] == '\t' || text_[offset_] == '\r' || text_[offset_] == '\n')) {
+                if (text_[offset_++] == '\n')
+                    ++line_;
+            }
+            if (offset_ == text_.size()) {
+                token_ = {{}, line_, false};
+                ended_ = true;
+                return;
+            }
+            if (text_[offset_] != '#')
+                break;
+            while (offset_ < text_.size() && text_[offset_] != '\n')
+                ++offset_;
+        }
+        token_ = {{}, line_, false};
+        char const first = text_[offset_++];
+        if (first == '"') {
+            token_.quoted = true;
+            bool closed = false;
+            while (offset_ < text_.size()) {
+                char c = text_[offset_++];
+                if (c == '"') {
+                    closed = true;
+                    break;
+                }
+                if (c == '\n' || c == '\0')
+                    fail("newline or NUL in a quoted string");
+                if (c == '\\') {
+                    if (offset_ == text_.size())
+                        fail("incomplete quoted escape");
+                    c = text_[offset_++];
+                    if (c == 'n')
+                        c = '\n';
+                    else if (c == 'r')
+                        c = '\r';
+                    else if (c == 't')
+                        c = '\t';
+                    else if (c != '\\' && c != '"')
+                        fail("unsupported quoted escape");
+                }
+                token_.text += c;
+            }
+            if (!closed)
+                fail("unterminated string");
+        } else if (first == '[' || first == ']') {
+            token_.text = first;
+        } else {
+            token_.text = first;
+            while (offset_ < text_.size()) {
+                char const c = text_[offset_];
+                if (c == ' ' || c == '\t' || c == '\r' || c == '\n' || c == '#' || c == '[' || c == ']' || c == '"')
+                    break;
+                if (c == '\0')
+                    fail("NUL in scene text");
+                token_.text += c;
+                ++offset_;
+            }
+        }
+        if (token_.text.size() > 1'048'576)
+            fail("excessive token size");
+    }
+    std::string_view text_;
+    Path             path_;
+    std::size_t      offset_ = 0, line_ = 1;
+    bool             ended_ = false;
+    Token            token_;
+};
+
+float number(Token const& token) {
+    float            value = 0;
+    std::string_view text = token.text;
+    if (text.starts_with('+'))
+        text.remove_prefix(1);
+    auto const parsed = std::from_chars(text.data(), text.data() + text.size(), value);
+    if (token.quoted || parsed.ec != std::errc{} || parsed.ptr != text.data() + text.size() || !std::isfinite(value)) {
+        throw std::invalid_argument("PBRT: invalid finite number '" + token.text + "'.");
+    }
+    return value;
+}
+
+struct Parameter {
+    std::string        type;
+    std::vector<Token> values;
+};
+using Parameters = std::map<std::string, Parameter>;
+std::string string(Lexer& lexer) {
+    auto token = lexer.take();
+    if (!token.quoted || token.text.empty())
+        lexer.fail("expected a nonempty quoted name");
+    return std::move(token.text);
+}
+Parameters parameters(Lexer& lexer) {
+    Parameters result;
+    while (!lexer.done() && lexer.peek().quoted) {
+        auto const descriptor = lexer.take().text;
+        auto const split = descriptor.find_first_of(" \t");
+        if (split == std::string::npos)
+            lexer.fail("parameter declaration needs a type and name");
+        auto const name_start = descriptor.find_first_not_of(" \t", split);
+        if (name_start == std::string::npos)
+            lexer.fail("empty parameter name");
+        auto name = descriptor.substr(name_start);
+        if (name.find_first_of(" \t\r\n") != std::string::npos)
+            lexer.fail("invalid parameter name");
+        Parameter p{descriptor.substr(0, split), {}};
+        if (!lexer.peek().quoted && lexer.peek().text == "[") {
+            lexer.take();
+            while (!lexer.done() && (lexer.peek().quoted || lexer.peek().text != "]")) {
+                if (!lexer.peek().quoted && lexer.peek().text == "[")
+                    lexer.fail("nested parameter arrays are invalid");
+                p.values.push_back(lexer.take());
+                if (p.values.size() > maximum_vertices * 3)
+                    lexer.fail("excessive parameter array");
+            }
+            if (lexer.done())
+                lexer.fail("unterminated parameter array");
+            lexer.take();
+        } else {
+            p.values.push_back(lexer.take());
+        }
+        if (p.values.empty())
+            lexer.fail("empty parameter array");
+        if (!result.emplace(std::move(name), std::move(p)).second)
+            lexer.fail("duplicate parameter name");
+    }
+    return result;
+}
+Parameter const* find(Parameters const& p, std::string const& name) {
+    auto const entry = p.find(name);
+    return entry == p.end() ? nullptr : &entry->second;
+}
+float scalar(Parameters const& p, std::string const& name, float fallback) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    if ((entry->type != "float" && entry->type != "integer") || entry->values.size() != 1) {
+        throw std::invalid_argument("PBRT: '" + name + "' requires one numeric value.");
+    }
+    return number(entry->values[0]);
+}
+std::string string(Parameters const& p, std::string const& name, std::string fallback = {}) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    if ((entry->type != "string" && entry->type != "texture") || entry->values.size() != 1 || !entry->values[0].quoted) {
+        throw std::invalid_argument("PBRT: '" + name + "' requires one string value.");
+    }
+    return entry->values[0].text;
+}
+bool boolean(Parameters const& p, std::string const& name, bool fallback) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    if (entry->type != "bool" || entry->values.size() != 1 || (entry->values[0].text != "true" && entry->values[0].text != "false")) {
+        throw std::invalid_argument("PBRT: '" + name + "' requires true or false.");
+    }
+    return entry->values[0].text == "true";
+}
+Point point(Parameters const& p, std::string const& name, Point fallback) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    if (entry->values.size() != 3)
+        throw std::invalid_argument("PBRT: '" + name + "' requires three numbers.");
+    return {number(entry->values[0]), number(entry->values[1]), number(entry->values[2])};
+}
+float bounded(float value, float low, float high, std::string_view name) {
+    if (!(value >= low && value <= high))
+        throw std::invalid_argument("PBRT: " + std::string(name) + " is outside its supported range.");
+    return value;
+}
+
+struct Mapping {
+    float u = 1, v = 1, du = 0, dv = 0;
+    bool operator==(Mapping const&) const = default;
+};
+struct Texture {
+    Point          factor{1, 1, 1};
+    TextureBinding binding{};
+    Mapping        mapping{};
+    bool           scalar = false;
+};
+struct Material {
+    std::string            name, key;
+    SurfaceMaterial        surface;
+    std::optional<Mapping> mapping;
+};
+struct State {
+    Matrix                          transform = identity();
+    std::shared_ptr<Material const> material;
+    Point                           emission{};
+    TextureBinding                  emission_texture;
+    bool                            emitter = false, two_sided = false, reversed = false;
+};
+struct Shape {
+    std::size_t mesh;
+    Matrix      transform;
+    std::string name;
+};
+
+class Reader {
+public:
+    Reader(Path path, ModelSourceFile const& observer, ModelImportOptions options) : path_(std::move(path)), observer_(observer) {
+        result_.format = ModelFormat::Pbrt;
+        result_.import_options = options;
+        auto initial = std::make_shared<Material>();
+        initial->name = "Default diffuse";
+        initial->key = "default";
+        initial->surface.specular_factor = 0;
+        initial->surface.roughness = 1;
+        state_.material = std::move(initial);
+    }
+    ModelSource read(bool include_unused_images);
+
+private:
+    void diagnostic(std::string message) {
+        if (messages_.insert(message).second)
+            result_.diagnostics.push_back(std::move(message));
+    }
+    Bytes bytes(Path const& relative, bool image = false) {
+        auto const actual = path_.parent_path() / relative;
+        if (image && !std::filesystem::is_regular_file(actual)) {
+            throw MissingTextureDependency("PBRT image dependency is missing: " + path_text(relative));
+        }
+        std::ifstream file(actual, std::ios::binary | std::ios::ate);
+        auto const    size = file.tellg();
+        if (size < 0 || static_cast<std::uint64_t>(size) > maximum_payload - read_bytes_) {
+            throw std::runtime_error("PBRT dependency is missing or exceeds the 1 GiB source limit: " + path_text(relative));
+        }
+        Bytes data(static_cast<std::size_t>(size));
+        if (file.seekg(0).fail() || file.read(reinterpret_cast<char*>(data.data()), static_cast<std::streamsize>(data.size())).fail() ||
+            file.peek() != std::char_traits<char>::eof() || file.bad()) {
+            throw std::runtime_error("Could not read PBRT dependency: " + path_text(relative));
+        }
+        if (observed_.insert(relative).second) {
+            read_bytes_ += data.size();
+            if (observer_)
+                observer_(relative, data);
+        }
+        return data;
+    }
+    Path relative(std::string value) {
+        if (value.find('\0') != std::string::npos)
+            throw std::invalid_argument("PBRT dependency contains a NUL byte.");
+        std::replace(value.begin(), value.end(), '\\', '/');
+        Path candidate(std::u8string(value.begin(), value.end()));
+        candidate = candidate.lexically_normal();
+        if (candidate.is_absolute())
+            candidate = candidate.lexically_relative(path_.parent_path());
+        if (candidate.empty() || candidate.has_root_path())
+            throw std::invalid_argument("PBRT dependency is on a different volume.");
+        return candidate;
+    }
+    pbrt_spectrum::Distribution spectrum(Parameter const& parameter, std::string const& name);
+    Point spectral_rgb(std::array<float, 3> rgb, pbrt_spectrum::Use use);
+    Point color(Parameters const& p, std::string const& name, Point fallback, pbrt_spectrum::Use use = pbrt_spectrum::Use::Reflectance);
+    float index_of_refraction(Parameters const& p, std::string const& name, float fallback);
+    Point conductor_reflectance(Parameters const& p, std::string const& prefix);
+    Texture texture(Parameters const& p, std::string const& name, Point fallback, bool scalar = false);
+    Texture image_texture(Path const& path, bool linear, Mapping mapping = {});
+    Texture bake_texture(std::string const& name, std::string const& key, std::span<Texture const> inputs,
+                         std::function<Point(std::span<Point const>)> const& evaluate, bool scalar = false, bool normalize = false,
+                         std::function<float(std::span<Point const>)> const& coverage = {});
+    void define_texture(std::string const& name, std::string const& category, std::string const& type, Parameters const& p);
+    std::shared_ptr<Material const> material(std::string const& name, std::string const& key, std::string const& type, Parameters const& p);
+    void parse(Path const& file);
+    void camera(std::string const& type, Parameters const& p);
+    void light(std::string const& type, Parameters const& p);
+    void shape(std::string const& type, Parameters const& p, std::string const& key);
+    MeshAsset mesh(std::string const& type, Parameters const& p);
+    void finish_mesh(MeshAsset& mesh, std::optional<Mapping> const& mapping, bool reversed);
+    void instance(Shape shape);
+
+    Path                                                               path_;
+    ModelSourceFile const&                                             observer_;
+    ModelSource                                                        result_;
+    State                                                              state_;
+    std::vector<State>                                                 states_;
+    std::vector<char>                                                  scopes_;
+    std::map<std::string, Matrix>                                      coordinates_;
+    std::map<std::pair<std::string, bool>, Texture>                    textures_;
+    std::map<std::string, std::shared_ptr<Material const>>             materials_;
+    std::map<std::string, std::vector<Shape>>                          objects_;
+    std::map<std::pair<Path, bool>, std::shared_ptr<ImageAsset const>> images_;
+    std::map<std::string, pbrt_spectrum::Distribution>                 spectra_;
+    std::set<Path>                                                     observed_, active_files_;
+    std::set<std::string>                                              messages_;
+    std::optional<std::string>                                         object_;
+    std::size_t                                                        read_bytes_ = 0, geometry_vertices_ = 0, baked_pixels_ = 0;
+    unsigned                                                           film_width_ = 1280, film_height_ = 720;
+    bool                                                               world_ = false;
+};
+
+pbrt_spectrum::Distribution Reader::spectrum(Parameter const& parameter, std::string const& name) {
+    auto const& values = parameter.values;
+    if (parameter.type == "blackbody") {
+        if (values.size() != 1)
+            throw std::invalid_argument("PBRT-v4 blackbody '" + name + "' requires one temperature; set light scale separately.");
+        return pbrt_spectrum::blackbody(number(values.front()));
+    }
+    if (parameter.type != "spectrum" && parameter.type != "float") {
+        throw std::invalid_argument("PBRT: '" + name + "' requires a spectrum or a constant scalar.");
+    }
+    if (values.size() == 1 && !values.front().quoted) {
+        return pbrt_spectrum::constant(number(values.front()));
+    }
+    if (parameter.type == "float")
+        throw std::invalid_argument("PBRT: scalar spectrum '" + name + "' needs one value.");
+    std::vector<pbrt_spectrum::Sample> samples;
+    auto const                         append = [&](Token const& wavelength, Token const& value) {
+        if (samples.size() >= 65'536)
+            throw std::invalid_argument("PBRT spectrum exceeds 65536 wavelength samples.");
+        samples.push_back({number(wavelength), number(value)});
+    };
+    if (values.front().quoted) {
+        if (values.size() != 1)
+            throw std::invalid_argument("PBRT: spectrum '" + name + "' requires one named distribution or file.");
+        auto const& source = values.front().text;
+        if (auto const found = spectra_.find(source); found != spectra_.end())
+            return found->second;
+        if (auto named = pbrt_spectrum::named(source)) {
+            diagnostic(
+                "PBRT named spectral data are integrated from the pinned upstream tables; native materials and lights retain RGB approximations.");
+            return spectra_.emplace(source, std::move(*named)).first->second;
+        }
+        auto const file = relative(source);
+        if (!std::filesystem::is_regular_file(path_.parent_path() / file)) {
+            throw std::invalid_argument("PBRT: unknown named spectrum or missing spectral file '" + source + "'.");
+        }
+        auto const data = bytes(file);
+        Lexer      lexer(data, file);
+        while (!lexer.done()) {
+            auto const wavelength = lexer.take();
+            if (lexer.done())
+                lexer.fail("spectral file needs wavelength/value pairs");
+            append(wavelength, lexer.take());
+        }
+        auto result = pbrt_spectrum::sampled(samples);
+        spectra_.emplace(source, result);
+        return result;
+    }
+    if (values.size() % 2 != 0)
+        throw std::invalid_argument("PBRT: sampled spectrum '" + name + "' needs wavelength/value pairs.");
+    for (std::size_t i = 0; i < values.size(); i += 2)
+        append(values[i], values[i + 1]);
+    return pbrt_spectrum::sampled(samples);
+}
+
+Point Reader::spectral_rgb(std::array<float, 3> rgb, pbrt_spectrum::Use use) {
+    bool clipped = false;
+    for (auto& value : rgb) {
+        float const maximum = use == pbrt_spectrum::Use::Reflectance ? 1.F : std::numeric_limits<float>::max();
+        if (value < -.00001F || value > maximum + .00001F)
+            clipped = true;
+        value = std::clamp(value, 0.F, maximum);
+    }
+    if (clipped)
+        diagnostic(
+            "PBRT spectral colors outside the native linear-sRGB gamut are clipped; the managed source retains the original spectrum.");
+    return {rgb[0], rgb[1], rgb[2]};
+}
+
+Point Reader::color(Parameters const& p, std::string const& name, Point fallback, pbrt_spectrum::Use use) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    Point result{};
+    if (entry->type == "rgb" || entry->type == "color") {
+        result = point(p, name, fallback);
+    } else if (entry->type == "float" && entry->values.size() == 1 && !entry->values[0].quoted) {
+        float const value = number(entry->values[0]);
+        result = {value, value, value};
+    } else if (entry->type == "spectrum" || entry->type == "blackbody") {
+        auto const distribution = spectrum(*entry, name);
+        result = spectral_rgb(pbrt_spectrum::to_rgb(distribution, use), use);
+        diagnostic(
+            "PBRT spectra use 1 nm CIE 1931 integration over 360-830 nm: D65-weighted reflectance and direct emitted radiance. Spectral transport and metamerism are reduced to linear sRGB.");
+    } else {
+        throw std::invalid_argument("PBRT: '" + name + "' requires RGB, scalar, sampled, named, file or blackbody spectral values.");
+    }
+    if (std::min({result.x, result.y, result.z}) < 0)
+        throw std::invalid_argument("PBRT: negative RGB radiance/reflectance.");
+    return result;
+}
+
+float Reader::index_of_refraction(Parameters const& p, std::string const& name, float fallback) {
+    auto const* entry = find(p, name);
+    if (!entry)
+        return fallback;
+    if (entry->type == "float" || entry->type == "integer")
+        return bounded(scalar(p, name, fallback), 1, 3, "dielectric IOR");
+    auto const distribution = spectrum(*entry, name);
+    auto const value = pbrt_spectrum::photopic_mean(distribution);
+    diagnostic(
+        "PBRT wavelength-dependent dielectric IOR is reduced to a D65/photopic mean; the native material does not retain dispersion.");
+    return bounded(static_cast<float>(value), 1, 3, "dielectric IOR");
+}
+
+Point Reader::conductor_reflectance(Parameters const& p, std::string const& prefix) {
+    auto const* eta = find(p, prefix + "eta");
+    auto const* k = find(p, prefix + "k");
+    auto const  is_rgb = [](Parameter const* value) { return value && (value->type == "rgb" || value->type == "color"); };
+    if (is_rgb(eta) && is_rgb(k)) {
+        auto const n = color(p, prefix + "eta", {}), extinction = color(p, prefix + "k", {});
+        auto const fresnel = [](double e, double k) {
+            return static_cast<float>(((e - 1) * (e - 1) + k * k) / ((e + 1) * (e + 1) + k * k));
+        };
+        diagnostic(
+            "PBRT RGB conductor eta/k use per-channel normal-incidence reflectance; PBRT's RGB-to-spectral reconstruction is not reproduced.");
+        return {fresnel(n.x, extinction.x), fresnel(n.y, extinction.y), fresnel(n.z, extinction.z)};
+    }
+    auto const resolve = [&](Parameter const* parameter, std::string const& name, std::string_view fallback) {
+        if (!parameter)
+            return *pbrt_spectrum::named(fallback);
+        if (is_rgb(parameter)) {
+            auto const rgb = color(p, name, {});
+            if (rgb.x != rgb.y || rgb.x != rgb.z) {
+                throw std::invalid_argument(
+                    "PBRT: mixed spectral and chromatic RGB conductor eta/k require matching spectral data; independently averaging eta/k would give incorrect Fresnel reflectance.");
+            }
+            return pbrt_spectrum::constant(rgb.x);
+        }
+        return spectrum(*parameter, name);
+    };
+    auto const n = resolve(eta, prefix + "eta", "metal-Cu-eta");
+    auto const extinction = resolve(k, prefix + "k", "metal-Cu-k");
+    diagnostic(
+        "PBRT conductor eta/k Fresnel reflectance is evaluated per wavelength before D65/CIE integration to native metallic F0; angular spectral behavior is approximated by the native RGB BSDF.");
+    return spectral_rgb(pbrt_spectrum::conductor_reflectance(n, extinction), pbrt_spectrum::Use::Reflectance);
+}
+
+Texture Reader::texture(Parameters const& p, std::string const& name, Point fallback, bool is_scalar) {
+    auto const* entry = find(p, name);
+    if (entry && entry->type == "texture") {
+        auto const key = string(p, name);
+        auto const found = textures_.find({key, is_scalar});
+        if (found == textures_.end())
+            throw std::invalid_argument("PBRT: undefined " + std::string(is_scalar ? "float" : "spectrum") + " texture '" + key + "'.");
+        return found->second;
+    }
+    if (is_scalar && entry && (entry->type == "float" || entry->type == "integer")) {
+        float const value = scalar(p, name, fallback.x);
+        return {.factor = {value, value, value}, .scalar = true};
+    }
+    return {.factor = color(p, name, fallback), .scalar = is_scalar};
+}
+
+Texture Reader::image_texture(Path const& path, bool linear, Mapping mapping) {
+    std::shared_ptr<ImageAsset const> image;
+    auto const                        key = std::pair{path, linear};
+    if (auto const found = images_.find(key); found != images_.end()) {
+        image = found->second;
+    } else {
+        Bytes data;
+        try {
+            data = bytes(path, true);
+        } catch (MissingTextureDependency const& error) {
+            if (!result_.import_options.allow_missing_textures)
+                throw;
+            diagnostic(std::string(error.what()) + ". Imported without the texture; repair its native material or relink the source.");
+            return {};
+        }
+        static_cast<void>(platform::decode_texture_image(data, 1));
+        image = std::make_shared<ImageAsset const>(ImageAsset{std::move(data)});
+        images_.emplace(key, image);
+        result_.images.push_back({image, path_text(path.stem()), "path:" + path_text(path) + (linear ? ":linear" : ":srgb"),
+                                  linear ? TextureColorSpace::Linear : TextureColorSpace::SRgb});
+    }
+    Texture result{.binding = {.image = std::move(image), .color_space = linear ? TextureColorSpace::Linear : TextureColorSpace::SRgb},
+                   .mapping = mapping};
+    result.binding.transform.scale = {mapping.u, mapping.v};
+    result.binding.transform.offset = {mapping.du, 1.F - mapping.v - mapping.dv};
+    return result;
+}
+
+Texture Reader::bake_texture(std::string const& name, std::string const& key, std::span<Texture const> inputs,
+                             std::function<Point(std::span<Point const>)> const& evaluate, bool scalar, bool normalize,
+                             std::function<float(std::span<Point const>)> const& coverage) {
+    auto const         first = std::ranges::find_if(inputs, [](Texture const& input) { return bool(input.binding.image); });
+    std::vector<Point> values(inputs.size());
+    if (first == inputs.end() && !coverage) {
+        std::ranges::transform(inputs, values.begin(), [](Texture const& input) { return input.factor; });
+        return {.factor = evaluate(values), .scalar = scalar};
+    }
+    struct Image {
+        std::shared_ptr<core::LinearImage const> pixels;
+        bool                                     alpha = false;
+    };
+    std::vector<Image>                 decoded(inputs.size());
+    std::map<ImageAsset const*, Image> cache;
+    unsigned                           width = 1, height = 1;
+    for (std::size_t i = 0; i < inputs.size(); ++i) {
+        auto const& binding = inputs[i].binding;
+        if (!binding.image)
+            continue;
+        if (binding.transform != first->binding.transform || binding.texcoord != first->binding.texcoord ||
+            binding.address_u != first->binding.address_u || binding.address_v != first->binding.address_v) {
+            throw std::invalid_argument(
+                "PBRT: nested texture images with different UV mappings or wrap modes need baking to a common map before import.");
+        }
+        auto [entry, inserted] = cache.try_emplace(binding.image.get());
+        if (inserted) {
+            auto pixels = platform::is_hdr_image(binding.image->encoded) ? platform::decode_hdr_image(binding.image->encoded, false)
+                                                                         : platform::decode_texture_unorm(binding.image->encoded);
+            bool alpha = false;
+            for (std::size_t c = 3; c < pixels.pixels.size(); c += 4)
+                alpha |= pixels.pixels[c] != 1;
+            entry->second = {std::make_shared<core::LinearImage const>(std::move(pixels)), alpha};
+        }
+        decoded[i] = entry->second;
+        float const resize = std::min(1.F, 4096.F / float(std::max(decoded[i].pixels->width, decoded[i].pixels->height)));
+        width = std::max(width, std::max(1U, static_cast<unsigned>(std::lround(float(decoded[i].pixels->width) * resize))));
+        height = std::max(height, std::max(1U, static_cast<unsigned>(std::lround(float(decoded[i].pixels->height) * resize))));
+    }
+    auto const            count = std::size_t(width) * height;
+    constexpr std::size_t maximum_baked_pixels = 64U * 1024U * 1024U;
+    if (count > maximum_baked_pixels - baked_pixels_)
+        throw std::invalid_argument("PBRT derived textures exceed the 64-million-pixel import budget.");
+    baked_pixels_ += count;
+    auto const address = [](int coordinate, unsigned extent, TextureAddress mode) {
+        int const n = static_cast<int>(extent);
+        if (mode == TextureAddress::Clamp)
+            return std::clamp(coordinate, 0, n - 1);
+        int const period = mode == TextureAddress::Mirror ? n * 2 : n;
+        coordinate %= period;
+        if (coordinate < 0)
+            coordinate += period;
+        return coordinate < n ? coordinate : period - coordinate - 1;
+    };
+    auto const decode = [](float f, TextureColorSpace encoding) {
+        return encoding != TextureColorSpace::SRgb ? f : f <= .04045F ? f / 12.92F : std::pow((f + .055F) / 1.055F, 2.4F);
+    };
+    auto const sample = [&](std::size_t i, unsigned x, unsigned y) {
+        auto const& input = inputs[i];
+        if (!decoded[i].pixels)
+            return input.factor;
+        auto const& image = *decoded[i].pixels;
+        float const sx = (float(x) + .5F) * float(image.width) / float(width) - .5F;
+        float const sy = (float(y) + .5F) * float(image.height) / float(height) - .5F;
+        int const   ix = static_cast<int>(std::floor(sx)), iy = static_cast<int>(std::floor(sy));
+        auto const  texel = [&](int px, int py) {
+            auto const offset = (std::size_t(address(py, image.height, input.binding.address_v)) * image.width +
+                                 std::size_t(address(px, image.width, input.binding.address_u))) *
+                                4;
+            auto const channel = [&](unsigned c) { return decode(image.pixels[offset + c], input.binding.color_space); };
+            Point      value{channel(0), channel(1), channel(2)};
+            if (input.scalar) {
+                float const f = decoded[i].alpha ? channel(3) : (value.x + value.y + value.z) / 3.F;
+                value = {f, f, f};
+            }
+            return value;
+        };
+        float const tx = sx - float(ix), ty = sy - float(iy);
+        auto const  a = add(scale(texel(ix, iy), 1 - tx), scale(texel(ix + 1, iy), tx));
+        auto const  b = add(scale(texel(ix, iy + 1), 1 - tx), scale(texel(ix + 1, iy + 1), tx));
+        auto const  value = add(scale(a, 1 - ty), scale(b, ty));
+        return Point{value.x * input.factor.x, value.y * input.factor.y, value.z * input.factor.z};
+    };
+    auto const pixel = [&](unsigned x, unsigned y) {
+        for (std::size_t i = 0; i < inputs.size(); ++i)
+            values[i] = sample(i, x, y);
+        auto const value = evaluate(values);
+        for (float f : {value.x, value.y, value.z}) {
+            if (!std::isfinite(f) || (!scalar && f < 0))
+                throw std::invalid_argument("PBRT: derived texture produced a negative or nonfinite value.");
+        }
+        return value;
+    };
+    if (scalar) {
+        core::LinearImage output{width, height, std::vector<float>(count * 4U, 1.F)};
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) {
+                float const value = pixel(x, y).x;
+                auto const  i = (std::size_t(y) * width + x) * 4U;
+                output.pixels[i] = output.pixels[i + 1U] = output.pixels[i + 2U] = value;
+            }
+        Texture result{.binding = first->binding, .mapping = first->mapping, .scalar = true};
+        result.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_pfm(output)});
+        result.binding.color_space = TextureColorSpace::Linear;
+        result_.images.push_back({result.binding.image, name, key, TextureColorSpace::Linear});
+        diagnostic(
+            "PBRT float texture expressions are baked to linear float maps up to 4096 pixels per edge; subsequent filtering follows native texture settings.");
+        return result;
+    }
+    Point factor = normalize ? Point{} : Point{1, 1, 1};
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            auto const value = pixel(x, y);
+            factor = {std::max(factor.x, value.x), std::max(factor.y, value.y), std::max(factor.z, value.z)};
+        }
+    platform::RgbaImage output{width, height, std::vector<std::uint8_t>(count * 4)};
+    auto const          encode = [](float f) { return static_cast<std::uint8_t>(std::lround(std::clamp(f, 0.F, 1.F) * 255.F)); };
+    for (unsigned y = 0; y < height; ++y)
+        for (unsigned x = 0; x < width; ++x) {
+            auto const value = pixel(x, y);
+            auto const i = (std::size_t(y) * width + x) * 4;
+            output.pixels[i] = encode(factor.x > 0 ? value.x / factor.x : 0);
+            output.pixels[i + 1] = encode(factor.y > 0 ? value.y / factor.y : 0);
+            output.pixels[i + 2] = encode(factor.z > 0 ? value.z / factor.z : 0);
+            output.pixels[i + 3] = encode(coverage ? bounded(coverage(values), 0, 1, "derived texture alpha") : 1.F);
+        }
+    Texture result{.factor = factor,
+                   .binding = first != inputs.end() ? first->binding : TextureBinding{},
+                   .mapping = first != inputs.end() ? first->mapping : Mapping{},
+                   .scalar = scalar};
+    result.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_texture_png(output)});
+    result.binding.color_space = TextureColorSpace::Linear;
+    result_.images.push_back({result.binding.image, name, key, TextureColorSpace::Linear});
+    diagnostic(
+        "PBRT derived material textures are baked to linear 8-bit native maps up to 4096 pixels per edge; nonlinear operations and mip filtering are approximate.");
+    return result;
+}
+
+void Reader::define_texture(std::string const& name, std::string const& category, std::string const& type, Parameters const& p) {
+    if (category != "float" && category != "spectrum")
+        throw std::invalid_argument("PBRT: invalid texture value type.");
+    bool const    is_scalar = category == "float";
+    auto const    texture_key = "texture:" + name + ":" + category;
+    Mapping const mapping{scalar(p, "uscale", 1), scalar(p, "vscale", 1), scalar(p, "udelta", 0), scalar(p, "vdelta", 0)};
+    if (string(p, "mapping", "uv") != "uv")
+        throw std::invalid_argument("PBRT: non-UV procedural texture mapping must be baked before import.");
+    Texture result;
+    if (type == "constant") {
+        result = texture(p, "value", {1, 1, 1}, is_scalar);
+    } else if (type == "imagemap") {
+        auto const path = relative(string(p, "filename"));
+        auto       extension = path_text(path.extension());
+        std::ranges::transform(extension, extension.begin(),
+                               [](unsigned char c) { return static_cast<char>(c >= 'A' && c <= 'Z' ? c - 'A' + 'a' : c); });
+        // Match PBRT-v4's ImageTexture::Create for both float and spectrum:
+        // PNG defaults to sRGB; all other source formats default to linear.
+        auto const encoding = string(p, "encoding", extension == ".png" ? "sRGB" : "linear");
+        if (encoding != "linear" && encoding != "sRGB") {
+            throw std::invalid_argument("PBRT: custom texture encoding must be converted to sRGB or linear before import.");
+        }
+        bool const linear = encoding == "linear";
+        result = image_texture(path, linear, mapping);
+        float const factor = scalar(p, "scale", 1);
+        if (factor < 0 && !is_scalar)
+            throw std::invalid_argument("PBRT: negative image texture scale.");
+        result.factor = {factor, factor, factor};
+        auto const wrap = string(p, "wrap", "repeat");
+        if (wrap == "clamp")
+            result.binding.address_u = result.binding.address_v = TextureAddress::Clamp;
+        else if (wrap != "repeat")
+            throw std::invalid_argument("PBRT: unsupported imagemap wrapping '" + wrap + "'.");
+        auto const filter = string(p, "filter", "bilinear");
+        if (filter != "bilinear" && filter != "trilinear" && filter != "ewa" && filter != "point") {
+            throw std::invalid_argument("PBRT: unknown image filter '" + filter + "'.");
+        }
+        if (filter != "bilinear" || find(p, "maxanisotropy")) {
+            diagnostic(
+                "PBRT imagemap filter/anisotropy settings use native texture filtering; float image conversion follows PBRT's bilinear RGB-average or varying-alpha convention.");
+        }
+        result.scalar = is_scalar;
+        if (boolean(p, "invert", false) && result.binding.image) {
+            std::array const inputs{result};
+            result = bake_texture(
+                name, texture_key + ":invert", inputs,
+                [](std::span<Point const> values) {
+                    return Point{std::max(0.F, 1.F - values[0].x), std::max(0.F, 1.F - values[0].y), std::max(0.F, 1.F - values[0].z)};
+                },
+                is_scalar);
+        }
+    } else if (type == "checkerboard") {
+        if (scalar(p, "dimension", 2) != 2)
+            throw std::invalid_argument("PBRT: 3D checkerboard textures must be baked before import.");
+        auto const a = texture(p, "tex1", {}, is_scalar), b = texture(p, "tex2", {1, 1, 1}, is_scalar);
+        if (a.binding.image || b.binding.image)
+            throw std::invalid_argument("PBRT: nested checkerboard texture images must be baked before import.");
+        platform::RgbaImage pixels{128, 128, {}};
+        core::LinearImage   numeric{128, 128, {}};
+        if (is_scalar)
+            numeric.pixels.resize(128U * 128U * 4U, 1.F);
+        else
+            pixels.pixels.resize(128U * 128U * 4U);
+        auto const encode = [](float value) {
+            bounded(value, 0, 1, "checkerboard reflectance");
+            // An sRGB texture preserves linear scene RGB through native sampling.
+            float const srgb = value <= .0031308F ? 12.92F * value : 1.055F * std::pow(value, 1.F / 2.4F) - .055F;
+            return static_cast<std::uint8_t>(std::lround(std::clamp(srgb, 0.F, 1.F) * 255.F));
+        };
+        for (unsigned y = 0; y < pixels.height; ++y)
+            for (unsigned x = 0; x < pixels.width; ++x) {
+                auto const c = ((x / 64U + (127U - y) / 64U) % 2U) == 0U ? a.factor : b.factor;
+                auto const i = (std::size_t(y) * pixels.width + x) * 4U;
+                if (is_scalar) {
+                    numeric.pixels[i] = c.x;
+                    numeric.pixels[i + 1] = c.y;
+                    numeric.pixels[i + 2] = c.z;
+                } else {
+                    pixels.pixels[i] = encode(c.x);
+                    pixels.pixels[i + 1] = encode(c.y);
+                    pixels.pixels[i + 2] = encode(c.z);
+                    pixels.pixels[i + 3] = 255;
+                }
+            }
+        auto image = std::make_shared<ImageAsset const>(
+            ImageAsset{is_scalar ? platform::encode_pfm(numeric) : platform::encode_texture_png(pixels)});
+        auto const color_space = is_scalar ? TextureColorSpace::Linear : TextureColorSpace::SRgb;
+        result_.images.push_back({image, name, texture_key, color_space});
+        result.binding.image = std::move(image);
+        result.binding.color_space = color_space;
+        result.binding.transform.scale = {mapping.u * .5F, mapping.v * .5F};
+        result.binding.transform.offset = {mapping.du * .5F, 1.F - mapping.v * .5F - mapping.dv * .5F};
+        diagnostic("PBRT 2D checkerboards are rasterized to native 128x128 periodic textures; filtering follows native texture settings.");
+    } else if (type == "scale") {
+        auto const a = texture(p, "tex", {1, 1, 1}, is_scalar), b = texture(p, "scale", {1, 1, 1}, true);
+        if (!b.binding.image) {
+            result = a;
+            result.factor =
+                scale(a.factor, is_scalar ? b.factor.x : bounded(b.factor.x, 0, std::numeric_limits<float>::max(), "texture scale"));
+        } else {
+            std::array const inputs{a, b};
+            result = bake_texture(
+                name, texture_key + ":scale", inputs, [](std::span<Point const> values) { return scale(values[0], values[1].x); },
+                is_scalar);
+        }
+    } else if (type == "mix") {
+        std::array const inputs{texture(p, "tex1", {}, is_scalar), texture(p, "tex2", {1, 1, 1}, is_scalar),
+                                texture(p, "amount", {.5F, .5F, .5F}, true)};
+        result = bake_texture(
+            name, texture_key + ":mix", inputs,
+            [](std::span<Point const> values) {
+                float const amount = bounded(values[2].x, 0, 1, "texture mix amount");
+                return add(scale(values[0], 1 - amount), scale(values[1], amount));
+            },
+            is_scalar);
+    } else {
+        throw std::invalid_argument("PBRT: procedural texture '" + type + "' is unsupported; bake it to an imagemap.");
+    }
+    result.scalar = is_scalar;
+    if (!textures_.emplace(std::pair{name, is_scalar}, std::move(result)).second)
+        throw std::invalid_argument("PBRT: duplicate texture name '" + name + "'.");
+}
+
+std::shared_ptr<Material const> Reader::material(std::string const& name, std::string const& key, std::string const& type,
+                                                 Parameters const& p) {
+    auto result = std::make_shared<Material>();
+    result->name = name;
+    result->key = key;
+    auto&       surface = result->surface;
+    float const default_reflectance = type == "diffusetransmission" ? .25F : .5F;
+    auto const  reflectance = texture(p, "reflectance", {default_reflectance, default_reflectance, default_reflectance});
+    surface.base_color = reflectance.factor;
+    surface.base_color_texture = reflectance.binding;
+    surface.double_sided = true;
+    auto const rough = [&](TextureBinding& target, std::string const& prefix = "") {
+        auto const common = texture(p, prefix + "roughness", {}, true);
+        auto const u = find(p, prefix + "uroughness") ? texture(p, prefix + "uroughness", {}, true) : common;
+        auto const v = find(p, prefix + "vroughness") ? texture(p, prefix + "vroughness", {}, true) : common;
+        if (u.binding != v.binding || u.factor.x != v.factor.x || u.factor.y != v.factor.y || u.factor.z != v.factor.z) {
+            diagnostic("PBRT anisotropic roughness is reduced to an isotropic geometric mean in the native material.");
+        }
+        // PBRT-v4 maps perceptual roughness to alpha with sqrt(r); native GGX
+        // uses alpha=r*r. Preserve the distribution width, not the UI number.
+        float const      exponent = boolean(p, "remaproughness", true) ? .25F : .5F;
+        std::array const inputs{u, v};
+        auto const       mapped = bake_texture(
+            name + " roughness", "material:" + key + ":" + prefix + "roughness", inputs, [exponent](std::span<Point const> values) {
+                float const a = bounded(values[0].x, 0, 1, "roughness"), b = bounded(values[1].x, 0, 1, "roughness");
+                return Point{1, std::pow(std::sqrt(a * b), exponent), 1};
+            });
+        target = mapped.binding;
+        return mapped.factor.y;
+    };
+    if (type == "diffuse") {
+        surface.roughness = 1;
+        surface.specular_factor = 0;
+    } else if (type == "coateddiffuse") {
+        surface.roughness = 1;
+        surface.specular_factor = 0;
+        surface.coat = 1;
+        surface.coat_roughness = rough(surface.coat_roughness_texture);
+        surface.index_of_refraction = index_of_refraction(p, "eta", 1.5F);
+        diagnostic(
+            "PBRT coated materials use the native clearcoat BSDF; PBRT layered multiple scattering and participating coating media are not reproduced.");
+    } else if (type == "conductor" || type == "coatedconductor") {
+        surface.metallic = 1;
+        surface.roughness = rough(surface.metallic_roughness_texture, type == "coatedconductor" ? "conductor." : "");
+        std::string const prefix = type == "coatedconductor" ? "conductor." : "";
+        if (!find(p, prefix + "reflectance")) {
+            surface.base_color = conductor_reflectance(p, prefix);
+            surface.base_color_texture = {};
+        } else if (!prefix.empty()) {
+            auto const conductor = texture(p, prefix + "reflectance", {.5F, .5F, .5F});
+            surface.base_color = conductor.factor;
+            surface.base_color_texture = conductor.binding;
+        }
+        if (type == "coatedconductor") {
+            surface.coat = 1;
+            surface.coat_roughness = rough(surface.coat_roughness_texture, "interface.");
+            diagnostic(
+                "PBRT coated materials use the native clearcoat BSDF; PBRT layered multiple scattering and participating coating media are not reproduced.");
+        }
+    } else if (type == "dielectric" || type == "thindielectric") {
+        surface.base_color = {1, 1, 1};
+        surface.roughness = type == "thindielectric" ? 0 : rough(surface.metallic_roughness_texture);
+        surface.transmission = 1;
+        surface.index_of_refraction = index_of_refraction(p, "eta", 1.5F);
+        diagnostic(
+            "PBRT dielectrics use the native transmission model; nested media and spectral dispersion require native transport support.");
+    } else if (type == "diffusetransmission") {
+        surface.roughness = 1;
+        surface.specular_factor = 0;
+        auto const  transmission = texture(p, "transmittance", {.25F, .25F, .25F});
+        float const factor = scalar(p, "scale", 1);
+        auto const  convert = [&](Texture const& input, std::string const& suffix) {
+            std::array const inputs{input};
+            return bake_texture(
+                name + suffix, "material:" + key + suffix, inputs,
+                [factor](std::span<Point const> values) {
+                    auto const value = scale(values[0], factor);
+                    return Point{std::clamp(value.x, 0.F, 1.F), std::clamp(value.y, 0.F, 1.F), std::clamp(value.z, 0.F, 1.F)};
+                },
+                false, true);
+        };
+        auto const  reflection = convert(reflectance, ":diffuse-reflection");
+        auto const  transmitted = convert(transmission, ":diffuse-transmission");
+        float const r = std::max({reflection.factor.x, reflection.factor.y, reflection.factor.z});
+        float const t = std::max({transmitted.factor.x, transmitted.factor.y, transmitted.factor.z});
+        // PBRT supplies independent R and T. The native material mixes two
+        // bounded colors, so both effective lobes must be recovered after that mix.
+        // Some spectrally complementary pairs cannot fit one scalar mix weight.
+        if (r + t > 1.000001F) {
+            throw std::invalid_argument(
+                "PBRT: independent diffuse reflectance/transmittance require a native lobe representation beyond its bounded scalar mixture.");
+        }
+        float const total = std::min(r + t, 1.F);
+        float const share = r + t > 0 ? t / (r + t) : 0;
+        auto const  color = [total](Point value, float peak) {
+            return peak > 0 ? Point{value.x / peak * total, value.y / peak * total, value.z / peak * total} : Point{};
+        };
+        surface.diffuse_transmission = share;
+        surface.base_color = color(reflection.factor, r);
+        surface.base_color_texture = reflection.binding;
+        surface.diffuse_transmission_color = color(transmitted.factor, t);
+        surface.diffuse_transmission_color_texture = transmitted.binding;
+    } else if (type == "interface") {
+        throw std::invalid_argument(
+            "PBRT: interface materials mark participating-medium boundaries; importing them as visible surfaces would be incorrect.");
+    } else {
+        throw std::invalid_argument("PBRT: material '" + type + "' has no native surface translation.");
+    }
+    for (float c : {surface.base_color.x, surface.base_color.y, surface.base_color.z})
+        bounded(c, 0, 1, "reflectance");
+    if (find(p, "normalmap"))
+        surface.normal_texture = image_texture(relative(string(p, "normalmap")), true).binding;
+    if (find(p, "displacement")) {
+        if (find(p, "normalmap"))
+            throw std::invalid_argument("PBRT materials must choose either a normal map or a displacement bump texture, not both.");
+        std::array const inputs{texture(p, "displacement", {}, true)};
+        auto             height = bake_texture(
+            name + " bump height", "material:" + key + ":bump-height", inputs, [](std::span<Point const> values) { return values[0]; },
+            true);
+        if (!height.binding.image) {
+            core::LinearImage constant{1U, 1U, {height.factor.x, height.factor.x, height.factor.x, 1.F}};
+            height.binding.image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_pfm(constant)});
+            height.binding.color_space = TextureColorSpace::Linear;
+            height.factor = {1, 1, 1};
+            result_.images.push_back(
+                {height.binding.image, name + " bump height", "material:" + key + ":bump-height", TextureColorSpace::Linear});
+        }
+        surface.bump_scale = height.factor.x;
+        surface.bump_texture = height.binding;
+        diagnostic(
+            "PBRT material displacement is retained as a signed linear float bump height field in meters; native shading uses the surface UV metric and leaves mesh geometry unchanged.");
+    }
+    return result;
+}
+
+void Reader::finish_mesh(MeshAsset& mesh, std::optional<Mapping> const&, bool reversed) {
+    if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3 != 0) {
+        throw std::invalid_argument("PBRT: a shape needs complete nonempty triangles.");
+    }
+    if (mesh.vertices.size() > maximum_vertices - geometry_vertices_)
+        throw std::invalid_argument("PBRT geometry exceeds the native import budget.");
+    bool const flat = std::ranges::any_of(mesh.vertices, [](auto const& v) { return dot(v.normal, v.normal) == 0; });
+    if (flat) {
+        if (mesh.indices.size() > maximum_vertices - geometry_vertices_)
+            throw std::invalid_argument("PBRT flat geometry exceeds the import budget.");
+        std::vector<MeshVertex> expanded;
+        expanded.reserve(mesh.indices.size());
+        for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+            auto const a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
+                       c = mesh.vertices.at(mesh.indices[i + 2]);
+            auto const area = cross(subtract(b.position, a.position), subtract(c.position, a.position));
+            // A collapsed triangle has no coverage, but source meshes may retain
+            // it alongside ordinary faces. Only its unused shading frame needs
+            // a deterministic finite direction; camera/light directions remain strict.
+            auto const normal = area.x == 0 && area.y == 0 && area.z == 0 ? Point{0, 1, 0} : normalized(area);
+            for (auto value : {a, b, c}) {
+                if (dot(value.normal, value.normal) == 0)
+                    value.normal = normal;
+                mesh.indices[expanded.size()] = static_cast<std::uint32_t>(expanded.size());
+                expanded.push_back(value);
+            }
+        }
+        mesh.vertices = std::move(expanded);
+    }
+    geometry_vertices_ += mesh.vertices.size();
+    std::vector<Point> tangents(mesh.vertices.size()), bitangents(mesh.vertices.size());
+    for (auto& vertex : mesh.vertices)
+        vertex.uv.y = 1 - vertex.uv.y;
+    for (std::size_t i = 0; i < mesh.indices.size(); i += 3) {
+        if (reversed)
+            std::swap(mesh.indices[i + 1], mesh.indices[i + 2]);
+        auto const  a = mesh.vertices.at(mesh.indices[i]), b = mesh.vertices.at(mesh.indices[i + 1]),
+                    c = mesh.vertices.at(mesh.indices[i + 2]);
+        auto const  e1 = subtract(b.position, a.position), e2 = subtract(c.position, a.position);
+        float const u1 = b.uv.x - a.uv.x, v1 = b.uv.y - a.uv.y, u2 = c.uv.x - a.uv.x, v2 = c.uv.y - a.uv.y;
+        float const determinant = u1 * v2 - u2 * v1;
+        if (std::abs(determinant) > 1e-20F) {
+            auto const t = scale(subtract(scale(e1, v2), scale(e2, v1)), 1 / determinant);
+            auto const bitangent = scale(subtract(scale(e2, u1), scale(e1, u2)), 1 / determinant);
+            for (unsigned j = 0; j < 3; ++j) {
+                auto const index = mesh.indices[i + j];
+                tangents[index] = add(tangents[index], t);
+                bitangents[index] = add(bitangents[index], bitangent);
+            }
+        }
+    }
+    mesh.min = mesh.max = mesh.vertices.front().position;
+    for (std::size_t i = 0; i < mesh.vertices.size(); ++i) {
+        auto& vertex = mesh.vertices[i];
+        vertex.normal = normalized(reversed ? scale(vertex.normal, -1) : vertex.normal);
+        auto tangent = subtract(tangents[i], scale(vertex.normal, dot(tangents[i], vertex.normal)));
+        if (dot(tangent, tangent) < 1e-20F)
+            tangent = cross(std::abs(vertex.normal.y) < .9F ? Point{0, 1, 0} : Point{1, 0, 0}, vertex.normal);
+        tangent = normalized(tangent);
+        vertex.tangent = {tangent.x, tangent.y, tangent.z, dot(cross(vertex.normal, tangent), bitangents[i]) < 0 ? -1.F : 1.F};
+        auto const p = vertex.position;
+        mesh.min = {std::min(mesh.min.x, p.x), std::min(mesh.min.y, p.y), std::min(mesh.min.z, p.z)};
+        mesh.max = {std::max(mesh.max.x, p.x), std::max(mesh.max.y, p.y), std::max(mesh.max.z, p.z)};
+    }
+}
+
+MeshAsset Reader::mesh(std::string const& type, Parameters const& p) {
+    if (type == "plymesh")
+        return decode_ply(bytes(relative(string(p, "filename"))));
+    MeshAsset result;
+    if (type == "trianglemesh" || type == "bilinearmesh") {
+        auto const* positions = find(p, "P");
+        if (!positions || positions->type != "point3" || positions->values.size() % 3 || positions->values.size() < 9 ||
+            positions->values.size() / 3 > maximum_vertices)
+            throw std::invalid_argument("PBRT mesh needs valid point3 P vertices.");
+        result.vertices.resize(positions->values.size() / 3);
+        for (std::size_t i = 0; i < result.vertices.size(); ++i) {
+            result.vertices[i].position = {number(positions->values[i * 3]), number(positions->values[i * 3 + 1]),
+                                           number(positions->values[i * 3 + 2])};
+        }
+        if (auto const* normals = find(p, "N")) {
+            if (normals->type != "normal" || normals->values.size() != positions->values.size())
+                throw std::invalid_argument("PBRT mesh normal count/type differs from its vertices.");
+            for (std::size_t i = 0; i < result.vertices.size(); ++i) {
+                Point const normal{number(normals->values[i * 3]), number(normals->values[i * 3 + 1]), number(normals->values[i * 3 + 2])};
+                result.vertices[i].normal = normal.x == 0 && normal.y == 0 && normal.z == 0 ? Point{} : normalized(normal);
+                if (normal.x == 0 && normal.y == 0 && normal.z == 0)
+                    diagnostic("PBRT zero-length authored mesh normals are reconstructed from their triangle geometry.");
+            }
+        }
+        if (auto const* uv = find(p, "uv")) {
+            if ((uv->type != "point2" && uv->type != "float") || uv->values.size() != result.vertices.size() * 2)
+                throw std::invalid_argument("PBRT mesh UV count/type differs from its vertices.");
+            result.texcoord_mask = 1;
+            for (std::size_t i = 0; i < result.vertices.size(); ++i)
+                result.vertices[i].uv = {number(uv->values[i * 2]), number(uv->values[i * 2 + 1])};
+        }
+        if (auto const* indices = find(p, "indices")) {
+            std::size_t const arity = type == "bilinearmesh" ? 4 : 3;
+            if (indices->type != "integer" || indices->values.size() % arity)
+                throw std::invalid_argument("PBRT shape indices have the wrong type or arity.");
+            std::vector<std::uint32_t> source;
+            source.reserve(indices->values.size());
+            for (auto const& token : indices->values) {
+                std::uint32_t index = 0;
+                auto const    parsed = std::from_chars(token.text.data(), token.text.data() + token.text.size(), index);
+                if (token.quoted || parsed.ec != std::errc{} || parsed.ptr != token.text.data() + token.text.size() ||
+                    index >= result.vertices.size()) {
+                    throw std::invalid_argument("PBRT mesh index is invalid or out of range.");
+                }
+                source.push_back(index);
+            }
+            if (arity == 3)
+                result.indices = std::move(source);
+            else {
+                for (std::size_t i = 0; i < source.size(); i += 4)
+                    result.indices.insert(result.indices.end(),
+                                          {source[i], source[i + 1], source[i + 3], source[i], source[i + 3], source[i + 2]});
+                diagnostic(
+                    "PBRT bilinear patches are triangulated; curved nonplanar patches are approximated by their two corner triangles.");
+            }
+        } else if (result.vertices.size() == 3 && type == "trianglemesh")
+            result.indices = {0, 1, 2};
+        else if (result.vertices.size() == 4 && type == "bilinearmesh")
+            result.indices = {0, 1, 3, 0, 3, 2};
+        else
+            throw std::invalid_argument("PBRT mesh is missing its index list.");
+        return result;
+    }
+    if (type != "sphere" && type != "cylinder" && type != "disk") {
+        throw std::invalid_argument("PBRT: shape '" + type + "' needs a supported triangle/PLY conversion before import.");
+    }
+    float const    radius = bounded(scalar(p, "radius", 1), .000001F, 1e12F, "shape radius");
+    float const    phi_max = bounded(scalar(p, "phimax", 360), .000001F, 360, "shape phimax") * pi / 180;
+    unsigned const columns = 64, rows = type == "sphere" ? 32U : 1U;
+    float          z_min = type == "sphere" ? -radius : -1, z_max = type == "sphere" ? radius : 1;
+    if (type != "disk") {
+        z_min = scalar(p, "zmin", z_min);
+        z_max = scalar(p, "zmax", z_max);
+        if (z_min >= z_max || (type == "sphere" && (z_min < -radius || z_max > radius)))
+            throw std::invalid_argument("PBRT clipped shape has invalid z bounds.");
+    }
+    float const inner = bounded(scalar(p, "innerradius", 0), 0, radius, "disk inner radius");
+    if (type == "disk" && inner == radius)
+        throw std::invalid_argument("PBRT disk has zero area.");
+    float const theta_min = type == "sphere" ? std::acos(z_max / radius) : 0;
+    float const theta_max = type == "sphere" ? std::acos(z_min / radius) : 0;
+    for (unsigned y = 0; y <= rows; ++y)
+        for (unsigned x = 0; x <= columns; ++x) {
+            float const u = float(x) / columns, v = float(y) / rows, phi = u * phi_max;
+            float       r = radius, z = z_min + v * (z_max - z_min);
+            Point       normal{std::cos(phi), std::sin(phi), 0};
+            if (type == "sphere") {
+                float const theta = theta_min + v * (theta_max - theta_min);
+                r = radius * std::sin(theta);
+                z = radius * std::cos(theta);
+                if ((y == 0 && z_max == radius) || (y == rows && z_min == -radius))
+                    r = 0;
+                normal = {std::cos(phi) * r / radius, std::sin(phi) * r / radius, z / radius};
+            } else if (type == "disk") {
+                r = radius + v * (inner - radius);
+                z = scalar(p, "height", 0);
+                normal = {0, 0, 1};
+            }
+            result.vertices.push_back({.position = {r * std::cos(phi), r * std::sin(phi), z}, .normal = normal, .uv = {u, v}});
+        }
+    auto const triangle = [&](std::uint32_t a, std::uint32_t b, std::uint32_t c) {
+        auto const& va = result.vertices[a];
+        auto const& vb = result.vertices[b];
+        auto const& vc = result.vertices[c];
+        auto const  n = cross(subtract(vb.position, va.position), subtract(vc.position, va.position));
+        if (dot(n, n) == 0)
+            return;
+        if (dot(n, add(add(va.normal, vb.normal), vc.normal)) < 0)
+            std::swap(b, c);
+        result.indices.insert(result.indices.end(), {a, b, c});
+    };
+    for (unsigned y = 0; y < rows; ++y)
+        for (unsigned x = 0; x < columns; ++x) {
+            auto const a = y * (columns + 1) + x, b = a + 1, c = a + columns + 1, d = c + 1;
+            triangle(a, b, d);
+            triangle(a, d, c);
+        }
+    result.texcoord_mask = 1;
+    diagnostic("PBRT analytic spheres/cylinders/disks are tessellated to native meshes (64 radial segments, 32 sphere rings).");
+    return result;
+}
+
+void Reader::instance(Shape shape) {
+    if (object_) {
+        objects_.at(*object_).push_back(std::move(shape));
+        return;
+    }
+    result_.nodes.push_back({.name = shape.name, .parent = {}, .mesh = shape.mesh, .transform = shape.transform});
+    auto const& source = result_.mesh_sources.at(shape.mesh);
+    for (auto primitive : source.primitives)
+        result_.instances.push_back({shape.name, primitive, shape.transform});
+}
+
+void Reader::shape(std::string const& type, Parameters const& p, std::string const& key) {
+    if (find(p, "displacement")) {
+        throw std::invalid_argument(
+            "PBRT: shape displacement changes mesh geometry and requires adaptive tessellation; bake displaced geometry before import.");
+    }
+    auto       geometry = std::make_shared<MeshAsset>(mesh(type, p));
+    auto const material = state_.material;
+    finish_mesh(*geometry, material->mapping, state_.reversed);
+    auto surface = std::make_shared<SurfaceMaterial>(material->surface);
+    if (state_.emitter) {
+        surface->emission = state_.emission;
+        surface->emissive_texture = state_.emission_texture;
+        surface->double_sided = state_.two_sided;
+    }
+    std::string material_key = state_.emitter ? material->key + ":emitter:" + key : material->key;
+    if (find(p, "alpha")) {
+        auto const coverage = texture(p, "alpha", {1, 1, 1}, true);
+        if (!coverage.binding.image && !surface->base_color_texture.image) {
+            surface->opacity = bounded(coverage.factor.x, 0, 1, "shape alpha");
+            surface->alpha_blend = surface->opacity < 1;
+        } else {
+            std::array const inputs{Texture{.factor = surface->base_color, .binding = surface->base_color_texture}, coverage};
+            bool             partial = false;
+            auto const       packed = bake_texture(
+                material->name + " coverage", "shape:" + key + ":base-color-alpha", inputs,
+                [](std::span<Point const> values) { return values[0]; }, false, false,
+                [&](std::span<Point const> values) {
+                    float const value = bounded(values[1].x, 0, 1, "shape alpha");
+                    partial |= value < 1;
+                    return value;
+                });
+            surface->base_color = packed.factor;
+            surface->base_color_texture = packed.binding;
+            surface->opacity = 1;
+            surface->alpha_blend = partial;
+            diagnostic(
+                "PBRT shape alpha is packed with base color in a native RGBA coverage map; RGB-image alpha does not alter the source's separate shape coverage.");
+        }
+        // Shape coverage does not belong to a shared named material. Give each
+        // authored alpha scope its own durable import key, including constants.
+        material_key += ":alpha:" + key;
+    }
+    std::string const name = type == "plymesh" ? path_text(relative(string(p, "filename")).stem()) : material->name + " " + type;
+    geometry->source_mesh_name = name;
+    geometry->source_name_unique = false;
+    std::size_t const primitive = result_.meshes.size(), source = result_.mesh_sources.size();
+    result_.meshes.push_back(std::move(geometry));
+    result_.material_sources.push_back({material->name, std::move(material_key), std::move(surface)});
+    result_.mesh_sources.push_back({name, key, {primitive}});
+    instance({source, state_.transform, name});
+}
+
+void Reader::camera(std::string const& type, Parameters const& p) {
+    if (type != "perspective" && type != "orthographic")
+        throw std::invalid_argument("PBRT: camera '" + type + "' is unsupported.");
+    ModelCameraSource camera;
+    camera.name = "PBRT Camera";
+    camera.key = "camera";
+    float const aspect = scalar(p, "frameaspectratio", float(film_width_) / float(film_height_));
+    if (!(aspect > 0))
+        throw std::invalid_argument("PBRT camera aspect ratio must be positive.");
+    camera.aspect_ratio = aspect;
+    camera.near_distance_m = .01F;
+    camera.projection = type == "orthographic" ? ModelCameraSource::Projection::Orthographic : ModelCameraSource::Projection::Perspective;
+    float const fov = bounded(scalar(p, "fov", 90), .01F, 179.9F, "camera FOV") * pi / 180;
+    camera.vertical_fov_radians = aspect >= 1 ? fov : 2 * std::atan(std::tan(fov / 2) / aspect);
+    camera.orthographic_magnification = aspect >= 1 ? DirectX::XMFLOAT2{aspect, 1} : DirectX::XMFLOAT2{1, 1 / aspect};
+    if (type == "orthographic")
+        camera.far_distance_m = 1e6F;
+    if (auto const* window = find(p, "screenwindow")) {
+        if (window->values.size() != 4)
+            throw std::invalid_argument("PBRT camera screenwindow needs four bounds.");
+        float const x0 = number(window->values[0]), x1 = number(window->values[1]), y0 = number(window->values[2]),
+                    y1 = number(window->values[3]);
+        if (x0 != -x1 || y0 != -y1 || x1 <= 0 || y1 <= 0)
+            throw std::invalid_argument("PBRT asymmetric screenwindows need an off-axis native camera.");
+        if (type == "orthographic")
+            camera.orthographic_magnification = {x1, y1};
+        else
+            camera.vertical_fov_radians = 2 * std::atan(std::tan(fov / 2) * y1);
+        camera.aspect_ratio = x1 / y1;
+    }
+    if (scalar(p, "lensradius", 0) != 0)
+        diagnostic("PBRT lens aperture is retained as a pinhole camera; depth of field is not imported.");
+    auto const index = result_.cameras.size();
+    result_.cameras.push_back(std::move(camera));
+    auto const pose = inverse(state_.transform);
+    coordinates_["camera"] = pose;
+    result_.nodes.push_back({.name = "PBRT Camera", .parent = {}, .mesh = {}, .transform = pose, .camera = index});
+}
+
+void Reader::light(std::string const& type, Parameters const& p) {
+    float const factor = bounded(scalar(p, "scale", 1), 0, std::numeric_limits<float>::max(), "light scale");
+    if (type == "infinite") {
+        core::LinearImage image;
+        auto const        filename = string(p, "filename");
+        if (filename.empty()) {
+            auto const value = color(p, "L", {1, 1, 1}, pbrt_spectrum::Use::Radiance);
+            image = {1, 1, {value.x, value.y, value.z, 1}};
+        } else {
+            auto const file = relative(filename);
+            auto       data = bytes(file, true);
+            image = platform::decode_hdr_image(data);
+            bool negative = false;
+            for (std::size_t offset = 0; offset < image.pixels.size(); offset += 4)
+                for (unsigned c = 0; c < 3; ++c) {
+                    negative |= image.pixels[offset + c] < 0;
+                    image.pixels[offset + c] = std::max(0.F, image.pixels[offset + c]);
+                }
+            if (negative)
+                diagnostic("Negative environment RGB samples were clamped to zero radiance after source color conversion.");
+            // PBRT-v4 uses Clarberg's equal-area square. Resample to the native
+            // equirectangular map by evaluating the analytic inverse mapping.
+            unsigned const    width = std::clamp(image.width * 2U, 32U, 4096U), height = width / 2U;
+            core::LinearImage converted{width, height, std::vector<float>(std::size_t(width) * height * 4U)};
+            for (unsigned y = 0; y < height; ++y)
+                for (unsigned x = 0; x < width; ++x) {
+                    float const theta = pi * (float(y) + .5F) / float(height), longitude = 2 * pi * ((float(x) + .5F) / float(width) - .5F);
+                    Point const d{std::sin(theta) * std::sin(longitude), std::cos(theta), -std::sin(theta) * std::cos(longitude)};
+                    float const radius = std::sqrt(std::max(0.F, 1 - std::abs(d.z)));
+                    float const angle = std::atan2(std::abs(d.y), std::abs(d.x)) * 2 / pi;
+                    float       a = radius * (1 - angle), b = radius * angle;
+                    if (d.z < 0) {
+                        float const previous = a;
+                        a = 1 - b;
+                        b = 1 - previous;
+                    }
+                    float const u = .5F * (std::copysign(a, d.x) + 1), v = .5F * (std::copysign(b, d.y) + 1);
+                    float const px = u * float(image.width) - .5F, py = v * float(image.height) - .5F;
+                    int const   ix = static_cast<int>(std::floor(px)), iy = static_cast<int>(std::floor(py));
+                    float const tx = px - float(ix), ty = py - float(iy);
+                    auto const  sample = [&](int sx, int sy, unsigned c) {
+                        sx = std::clamp(sx, 0, static_cast<int>(image.width) - 1);
+                        sy = std::clamp(sy, 0, static_cast<int>(image.height) - 1);
+                        return image.pixels[(std::size_t(sy) * image.width + static_cast<unsigned>(sx)) * 4U + c];
+                    };
+                    auto const at = (std::size_t(y) * width + x) * 4U;
+                    for (unsigned c = 0; c < 3; ++c)
+                        converted.pixels[at + c] = std::lerp(std::lerp(sample(ix, iy, c), sample(ix + 1, iy, c), tx),
+                                                             std::lerp(sample(ix, iy + 1, c), sample(ix + 1, iy + 1, c), tx), ty);
+                    converted.pixels[at + 3] = 1;
+                }
+            image = std::move(converted);
+            diagnostic(
+                "PBRT-v4 infinite maps are resampled from equal-area square to native equirectangular RGBE environments (up to 4096x2048).");
+        }
+        if (find(p, "illuminance")) {
+            double sum = 0, weights = 0;
+            for (unsigned y = 0; y < image.height; ++y) {
+                double const weight = std::sin(pi * (double(y) + .5) / image.height);
+                for (unsigned x = 0; x < image.width; ++x) {
+                    auto const at = (std::size_t(y) * image.width + x) * 4U;
+                    sum += (.2126 * image.pixels[at] + .7152 * image.pixels[at + 1] + .0722 * image.pixels[at + 2]) * weight;
+                    weights += weight;
+                }
+            }
+            double const average = sum / weights;
+            if (!(average > 0))
+                throw std::invalid_argument("PBRT cannot normalize a black environment to illuminance.");
+            float const multiplier = bounded(scalar(p, "illuminance", 1), 0, std::numeric_limits<float>::max(), "environment illuminance") /
+                                     static_cast<float>(average * pi);
+            for (std::size_t i = 0; i < image.pixels.size(); i += 4)
+                for (unsigned c = 0; c < 3; ++c)
+                    image.pixels[i + c] *= multiplier;
+        }
+        auto const index = result_.environments.size();
+        auto       payload = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_radiance_hdr(image)});
+        result_.environments.push_back({.name = "PBRT Environment",
+                                        .key = "index:" + std::to_string(index),
+                                        .image = std::move(payload),
+                                        .strength = factor,
+                                        .transform = state_.transform});
+        result_.nodes.push_back({.name = "PBRT Environment", .parent = {}, .mesh = {}, .transform = identity(), .environment = index});
+        if (find(p, "portal"))
+            diagnostic("PBRT environment portals affect sampling only; the native renderer uses its environment importance sampler.");
+        return;
+    }
+    if (type != "point" && type != "spot" && type != "distant")
+        throw std::invalid_argument("PBRT: light '" + type + "' requires a native photometric/projection light implementation.");
+    ModelLightSource light;
+    light.name = "PBRT " + type;
+    light.key = "index:" + std::to_string(result_.lights.size());
+    light.kind = type == "point"  ? ModelLightSource::Kind::Point
+                 : type == "spot" ? ModelLightSource::Kind::Spot
+                                  : ModelLightSource::Kind::Directional;
+    light.color = color(p, type == "distant" ? "L" : "I", {1, 1, 1}, pbrt_spectrum::Use::Radiance);
+    light.intensity = factor;
+    Point const from = point(p, "from", {}), to = point(p, "to", {0, 0, 1});
+    auto const  pose = multiply(frame(from, subtract(to, from)), state_.transform);
+    if (type == "spot") {
+        float const cone = bounded(scalar(p, "coneangle", 30), 0, 89.9F, "spot cone");
+        float const delta = bounded(scalar(p, "conedeltaangle", 5), 0, cone, "spot falloff");
+        light.outer_cone_radians = cone * pi / 180;
+        light.inner_cone_radians = (cone - delta) * pi / 180;
+    }
+    auto const power_name = type == "distant" ? "illuminance" : "power";
+    if (find(p, power_name)) {
+        float const luminance = .2126F * light.color.x + .7152F * light.color.y + .0722F * light.color.z;
+        if (!(luminance > 0))
+            throw std::invalid_argument("PBRT cannot normalize a black light to luminous power.");
+        float const angle = type == "point" ? 4 * pi
+                            : type == "spot"
+                                ? 2 * pi * (1 - .5F * (std::cos(light.inner_cone_radians) + std::cos(light.outer_cone_radians)))
+                                : 1;
+        light.intensity *= bounded(scalar(p, power_name, 1), 0, std::numeric_limits<float>::max(), "light power") / (luminance * angle);
+        if (type == "spot")
+            diagnostic("PBRT spotlight power uses the native cone falloff; its transition profile differs from PBRT's quartic falloff.");
+    }
+    auto const index = result_.lights.size();
+    result_.lights.push_back(std::move(light));
+    result_.nodes.push_back({.name = "PBRT " + type, .parent = {}, .mesh = {}, .transform = pose, .light = index});
+}
+
+void Reader::parse(Path const& file) {
+    auto const canonical = std::filesystem::weakly_canonical(path_.parent_path() / file);
+    if (active_files_.size() >= 64 || !active_files_.insert(canonical).second)
+        throw std::invalid_argument("PBRT: Include/Import recursion or nesting limit reached.");
+    if (file.extension() == ".gz")
+        throw std::invalid_argument("PBRT: decompress .pbrt.gz sources before import.");
+    auto const data = bytes(file);
+    Lexer      lexer(data, file);
+    while (!lexer.done()) {
+        auto const command = lexer.take();
+        if (command.quoted)
+            lexer.fail("expected a directive, found a quoted string");
+        auto const& op = command.text;
+        auto const  num = [&] { return number(lexer.take()); };
+        auto const  vec = [&] {
+            float const x = num(), y = num(), z = num();
+            return Point{x, y, z};
+        };
+        auto const push = [&](char kind) {
+            if (states_.size() >= 1024)
+                lexer.fail("attribute nesting limit reached");
+            states_.push_back(state_);
+            scopes_.push_back(kind);
+        };
+        auto const pop = [&](char kind) {
+            if (scopes_.empty() || scopes_.back() != kind)
+                lexer.fail("mismatched attribute/object/transform scope");
+            if (kind == 't')
+                state_.transform = states_.back().transform;
+            else
+                state_ = states_.back();
+            states_.pop_back();
+            scopes_.pop_back();
+        };
+        if (op == "Include" || op == "Import") {
+            auto const include = relative(string(lexer));
+            if (op == "Include")
+                parse(include);
+            else {
+                // Imports inherit the caller state but keep their new named
+                // definitions private, as in PBRT-v4's parallel parsing model.
+                auto       saved_textures = textures_;
+                auto       saved_materials = materials_;
+                auto       saved_objects = objects_;
+                auto const saved_state = state_;
+                auto const depth = states_.size();
+                parse(include);
+                if (states_.size() != depth || object_)
+                    lexer.fail("Import must leave its scopes balanced");
+                textures_ = std::move(saved_textures);
+                materials_ = std::move(saved_materials);
+                objects_ = std::move(saved_objects);
+                state_ = saved_state;
+            }
+        } else if (op == "WorldBegin") {
+            if (world_ || !states_.empty())
+                lexer.fail("duplicate or nested WorldBegin");
+            world_ = true;
+            state_.transform = identity();
+            coordinates_["world"] = state_.transform;
+        } else if (op == "WorldEnd") {
+            if (!world_ || !states_.empty())
+                lexer.fail("unbalanced WorldEnd");
+            diagnostic("PBRT legacy WorldEnd is accepted; v4 scenes end at end of file.");
+        } else if (op == "Identity") {
+            state_.transform = identity();
+        } else if (op == "Translate" || op == "Scale") {
+            auto const value = vec();
+            auto       matrix = identity();
+            if (op == "Translate") {
+                matrix.m[3][0] = value.x;
+                matrix.m[3][1] = value.y;
+                matrix.m[3][2] = value.z;
+            } else {
+                if (value.x == 0 || value.y == 0 || value.z == 0)
+                    lexer.fail("zero scale produces a singular transform");
+                matrix.m[0][0] = value.x;
+                matrix.m[1][1] = value.y;
+                matrix.m[2][2] = value.z;
+            }
+            state_.transform = multiply(matrix, state_.transform);
+        } else if (op == "Rotate") {
+            float const  angle = num() * pi / 180;
+            auto const   axis = normalized(vec());
+            float const  c = std::cos(angle), s = std::sin(angle), t = 1 - c;
+            Matrix const matrix{t * axis.x * axis.x + c,
+                                t * axis.x * axis.y + s * axis.z,
+                                t * axis.x * axis.z - s * axis.y,
+                                0,
+                                t * axis.x * axis.y - s * axis.z,
+                                t * axis.y * axis.y + c,
+                                t * axis.y * axis.z + s * axis.x,
+                                0,
+                                t * axis.x * axis.z + s * axis.y,
+                                t * axis.y * axis.z - s * axis.x,
+                                t * axis.z * axis.z + c,
+                                0,
+                                0,
+                                0,
+                                0,
+                                1};
+            state_.transform = multiply(matrix, state_.transform);
+        } else if (op == "LookAt") {
+            auto const eye = vec(), target = vec(), up = vec();
+            state_.transform = multiply(inverse(frame(eye, subtract(target, eye), up)), state_.transform);
+        } else if (op == "Transform" || op == "ConcatTransform") {
+            bool const bracket = !lexer.peek().quoted && lexer.peek().text == "[";
+            if (bracket)
+                lexer.take();
+            Matrix matrix{};
+            // PBRT's textual matrix is column-major; DirectX uses row vectors.
+            // Its 16 consecutive values therefore already form our row matrix.
+            for (auto& row : matrix.m)
+                for (auto& value : row)
+                    value = num();
+            if (bracket && lexer.take().text != "]")
+                lexer.fail("transform needs exactly 16 numbers");
+            if (matrix.m[0][3] != 0 || matrix.m[1][3] != 0 || matrix.m[2][3] != 0 || matrix.m[3][3] != 1)
+                lexer.fail("non-affine shape transform");
+            static_cast<void>(inverse(matrix));
+            state_.transform = op == "Transform" ? matrix : multiply(matrix, state_.transform);
+        } else if (op == "CoordinateSystem") {
+            coordinates_[string(lexer)] = state_.transform;
+        } else if (op == "CoordSysTransform") {
+            auto const name = string(lexer);
+            auto const found = coordinates_.find(name);
+            if (found == coordinates_.end())
+                lexer.fail("undefined coordinate system " + name);
+            state_.transform = found->second;
+        } else if (op == "TransformTimes") {
+            static_cast<void>(num());
+            static_cast<void>(num());
+        } else if (op == "ActiveTransform") {
+            if (lexer.take().text != "All")
+                lexer.fail("animated transforms need native motion support; bake a static pose before import");
+        } else if (op == "AttributeBegin") {
+            if (!world_)
+                lexer.fail("AttributeBegin must be inside WorldBegin");
+            push('a');
+        } else if (op == "AttributeEnd") {
+            pop('a');
+        } else if (op == "TransformBegin") {
+            push('t');
+            diagnostic("PBRT legacy transform scopes are accepted; v4 sources should use AttributeBegin/AttributeEnd.");
+        } else if (op == "TransformEnd") {
+            pop('t');
+        } else if (op == "ObjectBegin") {
+            if (!world_ || object_)
+                lexer.fail("nested or out-of-world ObjectBegin");
+            auto name = string(lexer);
+            if (!objects_.emplace(name, std::vector<Shape>{}).second)
+                lexer.fail("duplicate object name " + name);
+            push('o');
+            object_ = std::move(name);
+        } else if (op == "ObjectEnd") {
+            if (!object_)
+                lexer.fail("ObjectEnd has no ObjectBegin");
+            pop('o');
+            object_.reset();
+        } else if (op == "ObjectInstance") {
+            if (!world_ || object_)
+                lexer.fail("nested or out-of-world object instance");
+            auto const name = string(lexer);
+            auto const found = objects_.find(name);
+            if (found == objects_.end())
+                lexer.fail("undefined object " + name);
+            auto const parent = result_.nodes.size();
+            result_.nodes.push_back({.name = name, .parent = {}, .mesh = {}, .transform = state_.transform});
+            for (auto const& shape : found->second) {
+                result_.nodes.push_back({.name = shape.name, .parent = parent, .mesh = shape.mesh, .transform = shape.transform});
+                for (auto primitive : result_.mesh_sources.at(shape.mesh).primitives) {
+                    result_.instances.push_back({shape.name, primitive, multiply(shape.transform, state_.transform)});
+                }
+            }
+        } else if (op == "ReverseOrientation") {
+            state_.reversed = !state_.reversed;
+        } else if (op == "Texture") {
+            if (!world_)
+                lexer.fail("Texture must be inside WorldBegin");
+            auto const name = string(lexer), category = string(lexer), type = string(lexer);
+            define_texture(name, category, type, parameters(lexer));
+        } else if (op == "Material") {
+            if (!world_)
+                lexer.fail("Material must be inside WorldBegin");
+            auto const type = string(lexer);
+            auto const key = "inline:" + path_text(file) + ":index:" + std::to_string(command.line);
+            state_.material = material(type, key, type, parameters(lexer));
+        } else if (op == "MakeNamedMaterial") {
+            if (!world_)
+                lexer.fail("MakeNamedMaterial must be inside WorldBegin");
+            auto const name = string(lexer);
+            auto const p = parameters(lexer);
+            auto const type = string(p, "type");
+            if (type.empty())
+                lexer.fail("named material needs string type");
+            if (!materials_.emplace(name, material(name, "name:" + path_text(file) + ":" + name, type, p)).second)
+                lexer.fail("duplicate material name " + name);
+        } else if (op == "NamedMaterial") {
+            auto const name = string(lexer);
+            auto const found = materials_.find(name);
+            if (found == materials_.end())
+                lexer.fail("undefined material " + name);
+            state_.material = found->second;
+        } else if (op == "Shape") {
+            if (!world_)
+                lexer.fail("Shape must be inside WorldBegin");
+            auto const type = string(lexer);
+            auto const p = parameters(lexer);
+            auto const key = type == "plymesh" ? "path:" + path_text(relative(string(p, "filename"))) +
+                                                     ":material:" + state_.material->key + (state_.reversed ? ":reversed" : "") +
+                                                     (state_.emitter ? ":emitter:index:" + std::to_string(command.line) : "")
+                                               : path_text(file) + ":shape:index:" + std::to_string(command.line);
+            shape(type, p, key);
+        } else if (op == "AreaLightSource") {
+            auto const type = string(lexer);
+            auto const p = parameters(lexer);
+            if (type != "diffuse")
+                lexer.fail("only diffuse area emission is supported");
+            state_.emitter = true;
+            state_.emission = scale(color(p, "L", {1, 1, 1}, pbrt_spectrum::Use::Radiance),
+                                    bounded(scalar(p, "scale", 1), 0, std::numeric_limits<float>::max(), "emission scale"));
+            state_.two_sided = boolean(p, "twosided", false);
+            state_.emission_texture = {};
+            if (find(p, "filename"))
+                state_.emission_texture = image_texture(relative(string(p, "filename")), false).binding;
+            if (find(p, "power"))
+                lexer.fail("area-light luminous power requires source surface integration; provide emitted radiance L instead");
+        } else if (op == "LightSource") {
+            if (!world_ || object_)
+                lexer.fail("lights must be outside object definitions and inside WorldBegin");
+            auto const type = string(lexer);
+            light(type, parameters(lexer));
+        } else if (op == "Camera") {
+            if (world_)
+                lexer.fail("Camera must precede WorldBegin");
+            auto const type = string(lexer);
+            camera(type, parameters(lexer));
+        } else if (op == "Film") {
+            if (world_)
+                lexer.fail("Film must precede WorldBegin");
+            static_cast<void>(string(lexer));
+            auto const p = parameters(lexer);
+            auto const width = bounded(scalar(p, "xresolution", 1280), 1, 65536, "film width");
+            auto const height = bounded(scalar(p, "yresolution", 720), 1, 65536, "film height");
+            if (std::floor(width) != width || std::floor(height) != height)
+                lexer.fail("film dimensions must be integers");
+            film_width_ = static_cast<unsigned>(width);
+            film_height_ = static_cast<unsigned>(height);
+            diagnostic(
+                "PBRT film output/exposure and integrator/sampler/filter settings are not applied to the project; configure native Project Settings separately.");
+        } else if (op == "Integrator" || op == "Sampler" || op == "PixelFilter" || op == "Accelerator") {
+            if (world_)
+                lexer.fail("rendering options must precede WorldBegin");
+            static_cast<void>(string(lexer));
+            static_cast<void>(parameters(lexer));
+            diagnostic(
+                "PBRT film output/exposure and integrator/sampler/filter settings are not applied to the project; configure native Project Settings separately.");
+        } else if (op == "Option") {
+            static_cast<void>(parameters(lexer));
+            diagnostic("PBRT global rendering options are not imported into native Project Settings.");
+        } else if (op == "ColorSpace") {
+            if (string(lexer) != "srgb")
+                lexer.fail("wide-gamut PBRT RGB values require conversion to native linear sRGB");
+        } else if (op == "MakeNamedMedium" || op == "MediumInterface") {
+            lexer.fail("participating media require native volume assets and transport; this importer cannot preserve the medium boundary");
+        } else {
+            lexer.fail("unsupported directive " + op);
+        }
+    }
+    active_files_.erase(canonical);
+}
+
+ModelSource Reader::read(bool) {
+    parse(path_.filename());
+    if (!world_)
+        throw std::invalid_argument("PBRT scene has no WorldBegin.");
+    if (!states_.empty() || object_)
+        throw std::invalid_argument("PBRT scene ends with an unclosed attribute/object scope.");
+    if (result_.nodes.empty())
+        throw std::invalid_argument("PBRT scene contains no imported shapes, cameras, or lights.");
+    diagnostic(
+        "PBRT is imported as native RGB scene assets. Spectral equivalence, PBRT integrator behavior, and nested media are not implied.");
+    return std::move(result_);
+}
+
+} // namespace
+
+ModelSource load_pbrt(Path const& path, ModelSourceFile const& observe, bool include_unused_images, ModelImportOptions options) {
+    return Reader(std::filesystem::weakly_canonical(std::filesystem::absolute(path)), observe, options).read(include_unused_images);
+}
+} // namespace tajs::assets

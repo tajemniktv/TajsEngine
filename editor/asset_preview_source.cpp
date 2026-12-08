@@ -87,7 +87,7 @@ platform::RgbaImage preview_texture(assets::Texture2DAsset const& texture, unsig
 }
 
 platform::RgbaImage preview_environment(assets::EnvironmentTextureAsset const& texture, unsigned extent, bool square) {
-    auto const hdr = platform::decode_radiance_hdr(texture.encoded);
+    auto const hdr = platform::decode_hdr_image(texture.encoded);
     return fit(hdr.width, hdr.height, extent, square, [&](std::size_t offset, unsigned, unsigned) {
         std::array<std::uint8_t, 4U> pixel{};
         for (std::size_t channel = 0U; channel < 3U; ++channel) {
@@ -154,7 +154,9 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
                     .far_distance_m = radius * 6.0F};
     XMStoreFloat3(&world.camera.position, center - direction * (radius * 2.65F));
     scene::validate_camera_clip(world.camera);
-    world.sun = {.direction_to_light = {.35F, .8F, -.48F}, .color = {1.F, 1.F, 1.F}, .illuminance = 4.F, .shadows = false};
+    if (!world.environment.texture && world.local_lights.empty()) {
+        world.sun = {.direction_to_light = {.35F, .8F, -.48F}, .color = {1.F, 1.F, 1.F}, .illuminance = 4.F, .shadows = false};
+    }
     for (auto& light : world.local_lights) {
         light.properties.shadows = false;
     }
@@ -163,7 +165,7 @@ void stage_preview_view(scene::RenderWorldSnapshot& world, bool allow_empty = fa
 } // namespace
 
 scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& authored, assets::AssetDatabase const& database,
-                                                     std::unordered_set<scene::EntityId> const& hidden) {
+                                                     std::unordered_set<scene::EntityId> const& hidden, scene::AnimationSystem* animation) {
     auto graph = scene::resolve_compositions(authored, database).graph;
     if (!hidden.empty()) {
         auto const mask = hidden_graph_entities(graph, hidden);
@@ -174,7 +176,7 @@ scene::RenderWorldSnapshot build_composition_preview(scene::EntityWorld const& a
             }
         }
     }
-    auto world = scene::extract_render_world(graph, database);
+    auto world = scene::extract_render_world(graph, database, animation);
     if (world.sections.empty()) {
         world.bounds = {{-1.F, -1.F, -1.F}, {1.F, 1.F, 1.F}};
         scene::EntityTransforms const transforms(graph);

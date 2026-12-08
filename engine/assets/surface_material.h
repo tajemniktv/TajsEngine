@@ -3,6 +3,7 @@
 #include <DirectXMath.h>
 
 #include <cstdint>
+#include <array>
 #include <memory>
 #include <vector>
 
@@ -13,9 +14,34 @@ struct ImageAsset {
 
 enum class TextureAddress { Repeat, Clamp, Mirror };
 
+enum class TextureFilter { Linear, Nearest };
+enum class TextureMipFilter { Linear, Nearest, None };
+
+struct TextureSampling {
+    TextureFilter    minification = TextureFilter::Linear;
+    TextureFilter    magnification = TextureFilter::Linear;
+    TextureMipFilter mipmaps = TextureMipFilter::Linear;
+
+    bool operator==(TextureSampling const&) const = default;
+};
+
+constexpr bool valid_texture_sampling(TextureSampling const& sampling) {
+    return sampling.minification >= TextureFilter::Linear && sampling.minification <= TextureFilter::Nearest &&
+           sampling.magnification >= TextureFilter::Linear && sampling.magnification <= TextureFilter::Nearest &&
+           sampling.mipmaps >= TextureMipFilter::Linear && sampling.mipmaps <= TextureMipFilter::None;
+}
+
 enum class TextureColorSpace { Automatic, SRgb, Linear };
 
 enum class TextureCompression { None, BC1, BC3, BC5, BC7 };
+
+struct TextureTransform {
+    std::array<float, 2U> offset{0, 0};
+    std::array<float, 2U> scale{1, 1};
+    float                 rotation = 0; // Radians, counterclockwise around the UV origin.
+
+    bool operator==(TextureTransform const&) const = default;
+};
 
 struct TextureBinding {
     std::shared_ptr<ImageAsset const> image;
@@ -25,6 +51,8 @@ struct TextureBinding {
     TextureColorSpace                 color_space = TextureColorSpace::Automatic;
     TextureCompression                compression = TextureCompression::None;
     bool                              generate_mips = true;
+    TextureTransform                  transform{};
+    TextureSampling                   sampling{};
 
     bool operator==(TextureBinding const&) const = default;
 };
@@ -59,10 +87,35 @@ struct SurfaceMaterial {
     bool              unlit = false;
     bool              alpha_blend = false;
 
+    // Keep the source factor separate so animation can address emissiveFactor
+    // and KHR_materials_emissive_strength independently, including from zero.
+    float emission_strength = 1;
+    float iridescence = 0;
+    float iridescence_ior = 1.3F;
+    float iridescence_thickness_min_nm = 100;
+    float iridescence_thickness_max_nm = 400;
+    float anisotropy = 0;
+    float anisotropy_rotation = 0; // Radians counterclockwise from the surface tangent.
+    // In this workflow base_color is diffuse, specular_color is measured RGB F0,
+    // and roughness is derived from glossiness. No metalness conversion occurs.
+    bool              specular_glossiness = false;
+    float             glossiness = 1;
+    float             retroreflection = 0;
+    float             scatter = 0;
+    DirectX::XMFLOAT3 multiscatter_color{1, 1, 1};
+    float             scatter_anisotropy = 0;
+    // Signed metres per unit of the linear height map's red channel. This changes
+    // shading normals only; it does not move vertices or change silhouettes.
+    float bump_scale = 1;
+
     TextureBinding specular_texture, specular_color_texture;
     TextureBinding coat_texture, coat_roughness_texture, coat_normal_texture;
     TextureBinding sheen_color_texture, sheen_roughness_texture;
     TextureBinding transmission_texture, thickness_texture;
     TextureBinding diffuse_transmission_texture, diffuse_transmission_color_texture;
+    TextureBinding iridescence_texture, iridescence_thickness_texture;
+    TextureBinding anisotropy_texture, specular_glossiness_texture;
+    TextureBinding retroreflection_texture, scatter_texture, multiscatter_color_texture;
+    TextureBinding bump_texture;
 };
 } // namespace tajs::assets

@@ -2,6 +2,7 @@
 
 #include "engine/assets/mesh_asset.h"
 #include "engine/assets/surface_material.h"
+#include "engine/assets/image_based_environment.h"
 #include "engine/graphics/memory/texture_upload.h"
 
 #include <span>
@@ -10,14 +11,16 @@
 
 namespace tajs::renderer {
 class PackedRayGeometry;
+class PackedVisibilityGeometry;
 class RayBlas;
 struct RayInstanceInput;
 
 struct RenderMesh {
     std::shared_ptr<assets::MeshAsset const> source;
     std::shared_ptr<RayBlas const>           blas;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   vertices, indices;
+    Microsoft::WRL::ComPtr<ID3D12Resource>   vertices, indices, previous_vertices;
     D3D12_VERTEX_BUFFER_VIEW                 vertex_view;
+    D3D12_VERTEX_BUFFER_VIEW                 previous_vertex_view;
     D3D12_INDEX_BUFFER_VIEW                  index_view;
 };
 
@@ -40,13 +43,19 @@ struct RenderTexture {
 };
 
 struct RenderEnvironment {
-    std::shared_ptr<std::vector<std::uint8_t> const> source;
-    graphics::SampledTexture                         texture;
+    std::shared_ptr<std::vector<std::uint8_t> const>     source;
+    graphics::SampledTexture                             texture;
+    std::shared_ptr<assets::ImageBasedEnvironment const> image_based{};
 };
 
 struct RenderRayGeometry {
     std::shared_ptr<PackedRayGeometry const> atlas;
     Microsoft::WRL::ComPtr<ID3D12Resource>   triangles, nodes;
+};
+
+struct RenderVisibilityGeometry {
+    std::shared_ptr<PackedVisibilityGeometry const> atlas;
+    Microsoft::WRL::ComPtr<ID3D12Resource>          buffer;
 };
 
 struct RayGeometryBinding {
@@ -64,11 +73,18 @@ public:
     [[nodiscard]] std::shared_ptr<RenderMesh> find_mesh(assets::MeshAsset const& source) const;
     [[nodiscard]] std::shared_ptr<RenderMesh> remember_mesh(std::shared_ptr<assets::MeshAsset const> source,
                                                             Microsoft::WRL::ComPtr<ID3D12Resource>   vertices,
-                                                            Microsoft::WRL::ComPtr<ID3D12Resource>   indices);
+                                                            Microsoft::WRL::ComPtr<ID3D12Resource>   indices,
+                                                            Microsoft::WRL::ComPtr<ID3D12Resource>   previous_vertices = {});
     [[nodiscard]] std::shared_ptr<RenderTexture const> find_texture(RenderTextureKey key) const;
     [[nodiscard]] std::shared_ptr<RenderTexture const> remember_texture(RenderTexture texture);
-    [[nodiscard]] std::shared_ptr<RenderEnvironment const> environment(std::shared_ptr<std::vector<std::uint8_t> const> source);
+    [[nodiscard]] std::shared_ptr<RenderEnvironment const>
+    environment(std::shared_ptr<std::vector<std::uint8_t> const>     source,
+                std::shared_ptr<assets::ImageBasedEnvironment const> image_based = {});
     [[nodiscard]] RayGeometryBinding ray_geometry(std::span<RayInstanceInput const> placements);
+    // Record a lazy GPU-local upload into the caller's active list. Cached generations
+    // are shared across views and never include transient per-instance transforms.
+    [[nodiscard]] std::shared_ptr<RenderVisibilityGeometry const>
+    visibility_geometry(ID3D12GraphicsCommandList& list, std::span<std::shared_ptr<assets::MeshAsset const> const> meshes);
     void prune();
 
 private:
@@ -76,6 +92,7 @@ private:
     std::unordered_map<assets::MeshAsset const*, std::weak_ptr<RenderMesh>>                        meshes_;
     std::unordered_map<RenderTextureKey, std::weak_ptr<RenderTexture const>, RenderTextureKeyHash> textures_;
     std::unordered_map<std::vector<std::uint8_t> const*, std::weak_ptr<RenderEnvironment const>>   environments_;
+    std::vector<std::weak_ptr<RenderVisibilityGeometry const>>                                     visibility_geometry_;
     std::vector<std::weak_ptr<RenderRayGeometry const>>                                            ray_geometry_;
 };
 } // namespace tajs::renderer

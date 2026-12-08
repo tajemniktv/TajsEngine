@@ -1,0 +1,179 @@
+; Original TajsEngine FBX rig fixture. Authored for skin/morph/clip validation.
+FBXHeaderExtension: { FBXHeaderVersion: 1003 FBXVersion: 7400 Creator: "TajsEngine fixture" }
+GlobalSettings: {
+  Version: 1000
+  Properties70: {
+    P: "UpAxis", "int", "Integer", "", 1
+    P: "UpAxisSign", "int", "Integer", "", 1
+    P: "FrontAxis", "int", "Integer", "", 2
+    P: "FrontAxisSign", "int", "Integer", "", 1
+    P: "CoordAxis", "int", "Integer", "", 0
+    P: "CoordAxisSign", "int", "Integer", "", 1
+    P: "UnitScaleFactor", "double", "Number", "", 100
+    P: "TimeMode", "enum", "", "", 6
+  }
+}
+Objects: {
+  Geometry: 101, "Geometry::RigTriangle", "Mesh" {
+    GeometryVersion: 124
+    Vertices: *9 { a: 0,0,0, 1,0,0, 0,1,0 }
+    PolygonVertexIndex: *3 { a: 0,1,-3 }
+    LayerElementNormal: 0 {
+      Version: 101
+      Name: ""
+      MappingInformationType: "ByPolygonVertex"
+      ReferenceInformationType: "Direct"
+      Normals: *9 { a: 0,0,1, 0,0,1, 0,0,1 }
+    }
+    Layer: 0 { Version: 100 LayerElement: { Type: "LayerElementNormal" TypedIndex: 0 } }
+  }
+  Model: 201, "Model::RigMesh", "Mesh" {
+    Version: 232
+    Properties70: {
+      P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0
+      P: "GeometricTranslation", "Vector3D", "Vector", "", 0,0,1
+      P: "InheritType", "enum", "", "", 1
+    }
+  }
+  Model: 301, "Model::MovingBone", "LimbNode" {
+    Version: 232
+    Properties70: {
+      P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0
+      P: "InheritType", "enum", "", "", 1
+    }
+  }
+  Model: 302, "Model::FixedBone", "LimbNode" {
+    Version: 232
+    Properties70: {
+      P: "Lcl Translation", "Lcl Translation", "", "A", 2,0,0
+      P: "InheritType", "enum", "", "", 1
+    }
+  }
+  Deformer: 400, "Deformer::RigSkin", "Skin" { Version: 101 SkinningType: "Linear" }
+  Deformer: 401, "SubDeformer::Cluster401", "Cluster" {
+    Version: 100
+    Indexes: *2 { a: 0,1 }
+    Weights: *2 { a: 1,0.25 }
+    Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,1,1 }
+    TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,0,1 }
+  }
+  Deformer: 402, "SubDeformer::Cluster402", "Cluster" {
+    Version: 100
+    Indexes: *1 { a: 1 }
+    Weights: *1 { a: 0.75 }
+    Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,1,1 }
+    TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,0,1 }
+  }
+  Geometry: 501, "Geometry::HalfShape", "Shape" {
+    Version: 100
+    Indexes: *2 { a: 0,1 }
+    Vertices: *6 { a: 0,1,0, 0,0.5,0 }
+  }
+  Geometry: 502, "Geometry::FullShape", "Shape" {
+    Version: 100
+    Indexes: *2 { a: 0,1 }
+    Vertices: *6 { a: 0,3,0, 0,1,0 }
+  }
+  Deformer: 503, "Deformer::Progressive", "BlendShape" { Version: 100 }
+  Deformer: 504, "SubDeformer::Raise", "BlendShapeChannel" {
+    Version: 100
+    DeformPercent: 25
+    Properties70: { P: "DeformPercent", "Number", "", "A", 25 }
+    FullWeights: *2 { a: 50,100 }
+  }
+  AnimationStack: 601, "AnimStack::Forward", "" {
+    Properties70: {
+      P: "LocalStart", "KTime", "Time", "", 0
+      P: "LocalStop", "KTime", "Time", "", 46186158000
+      P: "ReferenceStart", "KTime", "Time", "", 0
+      P: "ReferenceStop", "KTime", "Time", "", 46186158000
+    }
+  }
+  AnimationLayer: 611, "AnimLayer::Forward", "" { }
+  AnimationStack: 602, "AnimStack::Reverse", "" {
+    Properties70: {
+      P: "LocalStart", "KTime", "Time", "", 92372316000
+      P: "LocalStop", "KTime", "Time", "", 138558474000
+      P: "ReferenceStart", "KTime", "Time", "", 92372316000
+      P: "ReferenceStop", "KTime", "Time", "", 138558474000
+    }
+  }
+  AnimationLayer: 612, "AnimLayer::Reverse", "" { }
+  AnimationCurveNode: 621, "AnimCurveNode::T", "" {
+    Properties70: { P: "d|X", "Number", "", "A", 0 P: "d|Y", "Number", "", "A", 0 P: "d|Z", "Number", "", "A", 0 }
+  }
+  AnimationCurveNode: 622, "AnimCurveNode::DeformPercent", "" {
+    Properties70: { P: "d|X", "Number", "", "A", 0 P: "d|Y", "Number", "", "A", 0 P: "d|Z", "Number", "", "A", 0 }
+  }
+  AnimationCurveNode: 623, "AnimCurveNode::T", "" {
+    Properties70: { P: "d|X", "Number", "", "A", 0 P: "d|Y", "Number", "", "A", 0 P: "d|Z", "Number", "", "A", 0 }
+  }
+  AnimationCurveNode: 624, "AnimCurveNode::DeformPercent", "" {
+    Properties70: { P: "d|X", "Number", "", "A", 0 P: "d|Y", "Number", "", "A", 0 P: "d|Z", "Number", "", "A", 0 }
+  }
+  AnimationCurve: 631, "AnimCurve::Curve631", "" {
+    Default: 0
+    KeyVer: 4008
+    KeyTime: *2 { a: 0,46186158000 }
+    KeyValueFloat: *2 { a: 0,2 }
+    KeyAttrFlags: *2 { a: 4,4 }
+    KeyAttrDataFloat: *8 { a: 0,0,0,0,0,0,0,0 }
+    KeyAttrRefCount: *2 { a: 1,1 }
+  }
+  AnimationCurve: 632, "AnimCurve::Curve632", "" {
+    Default: 0
+    KeyVer: 4008
+    KeyTime: *2 { a: 0,46186158000 }
+    KeyValueFloat: *2 { a: 0,100 }
+    KeyAttrFlags: *2 { a: 4,4 }
+    KeyAttrDataFloat: *8 { a: 0,0,0,0,0,0,0,0 }
+    KeyAttrRefCount: *2 { a: 1,1 }
+  }
+  AnimationCurve: 633, "AnimCurve::Curve633", "" {
+    Default: 0
+    KeyVer: 4008
+    KeyTime: *2 { a: 92372316000,138558474000 }
+    KeyValueFloat: *2 { a: 0,-2 }
+    KeyAttrFlags: *2 { a: 4,4 }
+    KeyAttrDataFloat: *8 { a: 0,0,0,0,0,0,0,0 }
+    KeyAttrRefCount: *2 { a: 1,1 }
+  }
+  AnimationCurve: 634, "AnimCurve::Curve634", "" {
+    Default: 0
+    KeyVer: 4008
+    KeyTime: *2 { a: 92372316000,138558474000 }
+    KeyValueFloat: *2 { a: 0,-100 }
+    KeyAttrFlags: *2 { a: 4,4 }
+    KeyAttrDataFloat: *8 { a: 0,0,0,0,0,0,0,0 }
+    KeyAttrRefCount: *2 { a: 1,1 }
+  }
+}
+Connections: {
+  C: "OO",201,0
+  C: "OO",301,0
+  C: "OO",302,0
+  C: "OO",101,201
+  C: "OO",400,101
+  C: "OO",401,400
+  C: "OO",402,400
+  C: "OO",301,401
+  C: "OO",302,402
+  C: "OO",503,101
+  C: "OO",504,503
+  C: "OO",501,504
+  C: "OO",502,504
+  C: "OO",611,601
+  C: "OO",612,602
+  C: "OO",621,611
+  C: "OO",622,611
+  C: "OO",623,612
+  C: "OO",624,612
+  C: "OP",621,301,"Lcl Translation"
+  C: "OP",622,504,"DeformPercent"
+  C: "OP",623,301,"Lcl Translation"
+  C: "OP",624,504,"DeformPercent"
+  C: "OP",631,621,"d|Z"
+  C: "OP",632,622,"d|X"
+  C: "OP",633,623,"d|Z"
+  C: "OP",634,624,"d|X"
+}

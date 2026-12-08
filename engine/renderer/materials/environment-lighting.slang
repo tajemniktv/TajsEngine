@@ -20,9 +20,15 @@ float sheen_substrate_weight(PbrSurface material, float nv)
 public float3 material_diffuse_tint(PbrSurface material, float3 view)
 {
     const float nv = saturate(dot(material.normal, view));
-    return material.base_color *((1.0 - material.metallic) *(1.0 - material.transmission) *(1.0 - material.diffuse_transmission) * pbr_dielectric_transmittance(
-                    pbr_dielectric(material), nv) *
+    float3 tint = material.base_color *((1.0 - material.metallic) *(1.0 - material.transmission) *(1.0 - material.diffuse_transmission) * pbr_diffuse_transmittance(
+                    material, nv) *
            sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
+    if (pbr_thin_scatter(material) > 0.0)
+    {
+        tint += pbr_scatter_albedo(material, false) * (pbr_diffuse_transmittance(material, nv) *
+                sheen_substrate_weight(material, nv) * coat_environment_weight(material, view));
+    }
+    return tint;
 }
 
 public float3 material_environment_diffuse(PbrSurface material, float3 view)
@@ -30,10 +36,9 @@ public float3 material_environment_diffuse(PbrSurface material, float3 view)
     const float3 tint = material_diffuse_tint(material, view);
     if (environment_controls.w != 0.0)
     {
-        return filtered_environment(material.normal, 0.85) * tint;
+        return environment_diffuse(material.normal) * tint;
     }
-    return environment_radiance(material.normal) * tint * pbr_dielectric_average_transmittance(
-            pbr_dielectric(material));
+    return environment_radiance(material.normal) * tint * pbr_average_transmittance(material);
 }
 
 public float3 material_slab_attenuation(PbrSurface material, float3 direction)
@@ -50,13 +55,14 @@ public float3 material_slab_attenuation(PbrSurface material, float3 direction)
 
 public float3 material_environment_transmission(PbrSurface material, float3 view)
 {
-    const float transmission = material.transmission *(1.0 - material.metallic);
+    material.scatter_volume = false;
+    const float transmission = pbr_specular_transmission(material) *(1.0 - material.metallic);
     if (transmission <= 0.0 || material.ior < 1.0)
     {
         return 0.0;
     }
     const float nv = saturate(dot(material.normal, view));
-    const float interface_weight = pbr_dielectric_transmittance(pbr_dielectric(material), nv);
+    const float interface_weight = pbr_surface_transmittance(material, nv);
     // The raster preview samples the environment through an approximate slab. Reference
     // transport traces scene refraction and measures the segment length in world meters.
     float3 direction = -view;
@@ -76,12 +82,13 @@ public float3 material_environment_transmission(PbrSurface material, float3 view
 
 public float3 material_environment(PbrSurface material, float3 view)
 {
+    material.scatter_volume = false;
     material.diffuse_transmission_color *= material_slab_attenuation(material, material.normal);
     float3 ambient;
     if (environment_controls.w == 0.0)
     {
         ambient = pbr_ambient_light(material, view, float3(0.14, 0.13, 0.12), float3(0.23, 0.28,
-                        0.36));
+                        0.36)) * environment_controls.z;
     }
     else
     {
@@ -89,15 +96,22 @@ public float3 material_environment(PbrSurface material, float3 view)
         const float nc = saturate(dot(material.coat_normal, view));
         const float coat_weight = coat_environment_weight(material, view);
         const float sheen_weight = sheen_substrate_weight(material, nv);
-        const float4 reflectance = pbr_reflectance(material);
-        const float3 reflectance_at_view = pbr_fresnel(reflectance, nv);
-        const float3 reflected = filtered_environment(reflect(-view, material.normal),
+        const float3 reflectance_at_view = pbr_surface_fresnel(material, nv);
+        float3 reflected = filtered_environment(pbr_environment_direction(material, view),
                 material.roughness);
+        if (material.retroreflection > 0.0)
+        {
+            reflected = lerp(reflected, filtered_environment(pbr_environment_direction(material,
+                    pbr_retro_view(material.normal, view)), material.roughness), material.retroreflection);
+        }
         const float back_weight =(1.0 - material.metallic) *(1.0 - material.transmission) *
-                                  material.diffuse_transmission * pbr_dielectric_transmittance(
-                pbr_dielectric(material), nv);
-        const float3 back = material.diffuse_transmission_color * filtered_environment(
-                -material.normal, 0.85) * back_weight;
+                                  material.diffuse_transmission * pbr_diffuse_transmittance(material, nv);
+        float3 back = material.diffuse_transmission_color * environment_diffuse(-material.normal) * back_weight;
+        if (pbr_thin_scatter(material) > 0.0)
+        {
+            back += pbr_scatter_albedo(material, true) * environment_diffuse(-material.normal) *
+                    pbr_diffuse_transmittance(material, nv);
+        }
         ambient = material_environment_diffuse(material,
                 view) +(reflected * reflectance_at_view + back) *(coat_weight * sheen_weight);
         if (material.coat > 0.0)
@@ -112,7 +126,7 @@ public float3 material_environment(PbrSurface material, float3 view)
         {
             ambient += coat_weight * material.sheen_color * pbr_sheen_albedo(nv,
                     material.sheen_roughness) *
-                       filtered_environment(material.normal, 0.85);
+                       environment_diffuse(material.normal);
         }
     }
     return ambient + material_environment_transmission(material, view);

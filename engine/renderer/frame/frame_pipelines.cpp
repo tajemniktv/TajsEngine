@@ -27,6 +27,13 @@ constexpr auto                     float3_format = DXGI_FORMAT_R32G32B32_FLOAT;
 constexpr auto                     float4_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
     {.SemanticName = "POSITION",
+     .SemanticIndex = 1U,
+     .Format = float3_format,
+     .InputSlot = 2U,
+     .AlignedByteOffset = 0U,
+     .InputSlotClass = per_vertex,
+     .InstanceDataStepRate = 0U},
+    {.SemanticName = "POSITION",
      .SemanticIndex = 0U,
      .Format = float3_format,
      .InputSlot = 0U,
@@ -59,6 +66,13 @@ constexpr D3D12_INPUT_ELEMENT_DESC vertex_layout[] = {
      .Format = float2_format,
      .InputSlot = 0U,
      .AlignedByteOffset = d3d_uint<offsetof(Vertex, uv1)>(),
+     .InputSlotClass = per_vertex,
+     .InstanceDataStepRate = 0U},
+    {.SemanticName = "COLOR",
+     .SemanticIndex = 1U,
+     .Format = float4_format,
+     .InputSlot = 0U,
+     .AlignedByteOffset = d3d_uint<offsetof(Vertex, color)>(),
      .InputSlotClass = per_vertex,
      .InstanceDataStepRate = 0U},
     {.SemanticName = "TRANSFORM",
@@ -289,7 +303,18 @@ constexpr D3D12_GRAPHICS_PIPELINE_STATE_DESC geometry_pipeline{
 
 FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& assets, unsigned material_capacity,
                                graphics::DescriptorHeap const& material_samplers) {
-    auto&                  device = graphics.native();
+    auto&      device = graphics.native();
+    auto const create_geometry = [&](D3D12_GRAPHICS_PIPELINE_STATE_DESC const& desc, ComPtr<ID3D12PipelineState>& triangles,
+                                     char const* operation) {
+        check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&triangles)), operation);
+        auto& variants = topology_pipelines_[triangles.Get()];
+        for (unsigned topology = 0; topology < variants.size(); ++topology) {
+            auto variant = desc;
+            variant.PrimitiveTopologyType = topology == 0 ? D3D12_PRIMITIVE_TOPOLOGY_TYPE_POINT : D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
+            variant.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
+            check(device.CreateGraphicsPipelineState(&variant, IID_PPV_ARGS(&variants[topology])), operation);
+        }
+    };
     D3D12_DESCRIPTOR_RANGE texture_ranges[4]{};
     D3D12_ROOT_PARAMETER   parameters[surface_instances_root + 1U]{};
     parameters[0].ParameterType = D3D12_ROOT_PARAMETER_TYPE_CBV;
@@ -309,6 +334,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
         texture.ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
     }
     bool const                   extended = material_capacity > MaterialTextures::tier1_capacity;
+    bool const                   direct_bindless = extended && graphics.capabilities().direct_heap_indexing;
     D3D12_DESCRIPTOR_RANGE const materials{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
                                            .NumDescriptors = extended ? std::numeric_limits<UINT>::max() : material_capacity,
                                            .BaseShaderRegister = 0U,
@@ -374,7 +400,10 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
                                               .pParameters = parameters,
                                               .NumStaticSamplers = d3d_uint<std::size(static_samplers)>(),
                                               .pStaticSamplers = static_samplers,
-                                              .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT};
+                                              .Flags = D3D12_ROOT_SIGNATURE_FLAG_ALLOW_INPUT_ASSEMBLER_INPUT_LAYOUT |
+                                                       (direct_bindless ? D3D12_ROOT_SIGNATURE_FLAG_CBV_SRV_UAV_HEAP_DIRECTLY_INDEXED |
+                                                                              D3D12_ROOT_SIGNATURE_FLAG_SAMPLER_HEAP_DIRECTLY_INDEXED
+                                                                        : D3D12_ROOT_SIGNATURE_FLAG_NONE)};
     ComPtr<ID3DBlob>                serialized;
     ComPtr<ID3DBlob>                errors;
     HRESULT const signature_result = D3D12SerializeRootSignature(&signature, D3D_ROOT_SIGNATURE_VERSION_1, &serialized, &errors);
@@ -389,7 +418,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
 
     auto const load_material_shader = [&](std::filesystem::path file) {
         if (extended) {
-            static_cast<void>(file.replace_filename(file.stem().wstring() + L"-extended.dxil"));
+            static_cast<void>(file.replace_filename(file.stem().wstring() + (direct_bindless ? L"-bindless.dxil" : L"-extended.dxil")));
         }
         return load_shader(assets / file);
     };
@@ -413,6 +442,11 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const surface_vs = load_shader(assets / "SurfaceVertex.dxil");
     auto const surface_ps = load_material_shader("SurfaceProducts.dxil");
     auto const shared_surface_ps = load_material_shader("SurfaceProductsShared.dxil");
+    auto const visibility_vs = load_shader(assets / "VisibilityVertex.dxil");
+    auto const visibility_identity_ps = load_material_shader("VisibilityIdentity.dxil");
+    auto const visibility_depth_ps = load_material_shader("VisibilityDepth.dxil");
+    auto const visibility_resolve_ps = load_material_shader("ResolveVisibility.dxil");
+    auto const visibility_resolve_shared_ps = load_material_shader("ResolveVisibilityShared.dxil");
     auto const software_primary_ps = load_material_shader("TracePrimary.dxil");
     auto const primary_lighting_ps = load_material_shader("ShadePrimary.dxil");
     auto const primary_visibility_ps = load_material_shader("PrimaryVisibility.dxil");
@@ -442,16 +476,55 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.RTVFormats[1] = scene_color_format;
     desc.RTVFormats[2] = motion_format;
     desc.RTVFormats[3] = surface_id_format;
-    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&surface_pipeline_)), "Create camera surface pipeline");
+    create_geometry(desc, surface_pipeline_, "Create camera surface pipelines");
 
     auto shared_surface = desc;
     shared_surface.PS = bytecode(shared_surface_ps);
-    shared_surface.NumRenderTargets = 7U;
+    shared_surface.NumRenderTargets = 8U;
     shared_surface.RTVFormats[4] = DXGI_FORMAT_R32G32_UINT;
     shared_surface.RTVFormats[5] = DXGI_FORMAT_R32G32B32A32_FLOAT;
     shared_surface.RTVFormats[6] = scene_color_format;
-    check(device.CreateGraphicsPipelineState(&shared_surface, IID_PPV_ARGS(&shared_surface_pipeline_)),
-          "Create shared raster primary pipeline");
+    shared_surface.RTVFormats[7] = scene_color_format;
+    create_geometry(shared_surface, shared_surface_pipeline_, "Create shared raster primary pipelines");
+    auto prepassed = desc;
+    prepassed.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    prepassed.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+    create_geometry(prepassed, surface_prepassed_pipeline_, "Create depth-tested camera surface pipelines");
+    auto shared_prepassed = shared_surface;
+    shared_prepassed.DepthStencilState = prepassed.DepthStencilState;
+    create_geometry(shared_prepassed, shared_surface_prepassed_pipeline_, "Create depth-tested shared primary pipelines");
+
+    auto identity = geometry_pipeline;
+    identity.pRootSignature = root_.Get();
+    identity.VS = bytecode(visibility_vs);
+    identity.PS = bytecode(visibility_identity_ps);
+    identity.NumRenderTargets = 1U;
+    identity.RTVFormats[0] = DXGI_FORMAT_R32G32_UINT;
+    check(device.CreateGraphicsPipelineState(&identity, IID_PPV_ARGS(&visibility_identity_pipeline_)),
+          "Create visibility identity and coverage pipeline");
+    identity.PS = bytecode(visibility_depth_ps);
+    identity.NumRenderTargets = 0U;
+    identity.RTVFormats[0] = DXGI_FORMAT_UNKNOWN;
+    create_geometry(identity, visibility_depth_pipeline_, "Create camera coverage depth pipelines");
+
+    auto resolved = desc;
+    resolved.VS = bytecode(preview_vs);
+    resolved.PS = bytecode(visibility_resolve_ps);
+    resolved.InputLayout = {};
+    resolved.DepthStencilState.DepthEnable = FALSE;
+    resolved.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ZERO;
+    resolved.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    check(device.CreateGraphicsPipelineState(&resolved, IID_PPV_ARGS(&visibility_resolve_pipeline_)),
+          "Create fullscreen visibility material resolve");
+    auto resolved_shared = shared_surface;
+    resolved_shared.VS = resolved.VS;
+    resolved_shared.PS = bytecode(visibility_resolve_shared_ps);
+    resolved_shared.InputLayout = {};
+    resolved_shared.DepthStencilState = resolved.DepthStencilState;
+    resolved_shared.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    check(device.CreateGraphicsPipelineState(&resolved_shared, IID_PPV_ARGS(&visibility_resolve_shared_pipeline_)),
+          "Create fullscreen shared visibility material resolve");
+
     shared_surface.VS = bytecode(preview_vs);
     shared_surface.PS = bytecode(software_primary_ps);
     shared_surface.InputLayout = {};
@@ -477,13 +550,17 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
             visibility_desc.DepthStencilState.DepthEnable = FALSE;
             visibility_desc.DSVFormat = DXGI_FORMAT_UNKNOWN;
         }
-        check(device.CreateGraphicsPipelineState(&visibility_desc, IID_PPV_ARGS(&visibility_pipelines_[index])),
-              "Create visibility pipeline");
+        if (static_cast<Technique>(index) == Technique::RayTraced) {
+            check(device.CreateGraphicsPipelineState(&visibility_desc, IID_PPV_ARGS(&visibility_pipelines_[index])),
+                  "Create ray visibility pipeline");
+        } else {
+            create_geometry(visibility_desc, visibility_pipelines_[index], "Create visibility pipelines");
+        }
     }
 
     desc.PS = bytecode(lighting_ps);
     desc.RTVFormats[0] = lighting_format;
-    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&lighting_pipeline_)), "Create lighting pipeline");
+    create_geometry(desc, lighting_pipeline_, "Create lighting pipelines");
 
     auto layer_desc = desc;
     layer_desc.VS = bytecode(surface_vs);
@@ -498,11 +575,10 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     layer_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
     layer_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
     layer_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
-    check(device.CreateGraphicsPipelineState(&layer_desc, IID_PPV_ARGS(&view_layer_pipeline_)), "Create ordered view-layer pipeline");
+    create_geometry(layer_desc, view_layer_pipeline_, "Create ordered view-layer pipelines");
     auto blended_refraction_desc = layer_desc;
     blended_refraction_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
-    check(device.CreateGraphicsPipelineState(&blended_refraction_desc, IID_PPV_ARGS(&blended_refraction_pipeline_)),
-          "Create nearest blended refraction pipeline");
+    create_geometry(blended_refraction_desc, blended_refraction_pipeline_, "Create nearest blended refraction pipelines");
     auto layer_depth_desc = layer_desc;
     layer_depth_desc.PS = bytecode(view_layer_depth_ps);
     layer_depth_desc.NumRenderTargets = 0U;
@@ -513,14 +589,12 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     }
     layer_depth_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
     layer_depth_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
-    check(device.CreateGraphicsPipelineState(&layer_depth_desc, IID_PPV_ARGS(&blended_refraction_depth_pipeline_)),
-          "Create blended refractive section depth pipeline");
+    create_geometry(layer_depth_desc, blended_refraction_depth_pipeline_, "Create blended refractive section depth pipelines");
     // Full-coverage refraction represents the nearest boundary of a section. A
     // separate depth copy prevents an arbitrary later back face replacing it.
     // Fractional-alpha shading retains the depth-write-off pipelines above.
     layer_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
-    check(device.CreateGraphicsPipelineState(&layer_desc, IID_PPV_ARGS(&refractive_layer_pipeline_)),
-          "Create nearest refractive view-layer pipeline");
+    create_geometry(layer_desc, refractive_layer_pipeline_, "Create nearest refractive view-layer pipelines");
 
     auto primary = desc;
     primary.VS = bytecode(preview_vs);
@@ -538,7 +612,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_visibility_pipeline_)), "Create primary visibility pipeline");
 
     desc.PS = bytecode(material_ps);
-    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&material_pipeline_)), "Create material preview pipeline");
+    create_geometry(desc, material_pipeline_, "Create material preview pipelines");
 
     desc.VS = bytecode(preview_vs);
     desc.PS = bytecode(preview_ps);
@@ -582,10 +656,21 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.RTVFormats[0] = Device::color_format;
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_LINE;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&outline_pipeline_)), "Create selection outline pipeline");
+    auto& overlay_blend = desc.BlendState.RenderTarget[0];
+    overlay_blend.BlendEnable = TRUE;
+    overlay_blend.SrcBlend = D3D12_BLEND_SRC_ALPHA;
+    overlay_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    overlay_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    overlay_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
     desc.VS = bytecode(overlay_vs);
     desc.PS = bytecode(overlay_ps);
     desc.PrimitiveTopologyType = D3D12_PRIMITIVE_TOPOLOGY_TYPE_TRIANGLE;
     desc.RasterizerState.CullMode = D3D12_CULL_MODE_NONE;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&overlay_pipeline_)), "Create viewport overlay pipeline");
+}
+
+PrimitivePipelines FramePipelines::geometry(ID3D12PipelineState* triangles) const {
+    auto const& variants = topology_pipelines_.at(triangles);
+    return {variants[0].Get(), variants[1].Get(), triangles};
 }
 } // namespace tajs::renderer

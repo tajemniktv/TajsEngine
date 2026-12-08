@@ -13,26 +13,26 @@ using namespace DirectX;
 
 bool valid_point(XMFLOAT3 point) { return std::isfinite(point.x) && std::isfinite(point.y) && std::isfinite(point.z); }
 
-XMVECTOR normalized_direction(FXMVECTOR vector) {
-    XMFLOAT3 components{};
-    XMStoreFloat3(&components, vector);
-    auto const extent = std::max({std::abs(components.x), std::abs(components.y), std::abs(components.z)});
-    if (extent == 0.0F || !valid_point(components)) {
-        throw std::invalid_argument("Entity transform produces an invalid direction.");
-    }
-    return XMVector3Normalize(vector / extent);
-}
-
 Camera evaluate_camera(CameraComponent const& optics, FXMMATRIX world) {
     Camera camera{.near_distance_m = optics.near_distance_m,
                   .far_distance_m = optics.far_distance_m,
-                  .vertical_fov_degrees = optics.vertical_fov_degrees};
+                  .vertical_fov_degrees = optics.vertical_fov_degrees,
+                  .projection_kind = optics.projection_kind,
+                  .aspect_ratio = optics.aspect_ratio,
+                  .orthographic_width_m = optics.orthographic_width_m,
+                  .orthographic_height_m = optics.orthographic_height_m};
     XMStoreFloat3(&camera.position, world.r[3]);
     if (!valid_point(camera.position)) {
         throw std::invalid_argument("Entity transform produces an invalid camera position.");
     }
-    auto const forward = normalized_direction(world.r[2]);
-    camera.turn(std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward)), std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F)));
+    auto const orientation = direction_orientation(world);
+    auto const forward = orientation.r[2];
+    camera.yaw = std::atan2(XMVectorGetX(forward), XMVectorGetZ(forward));
+    camera.pitch = std::asin(std::clamp(XMVectorGetY(forward), -1.F, 1.F));
+    auto const right = XMVectorSet(std::cos(camera.yaw), 0, -std::sin(camera.yaw), 0);
+    auto const up = XMVector3Cross(forward, right);
+    auto const authored_right = orientation.r[0];
+    camera.roll = std::atan2(XMVectorGetX(XMVector3Dot(authored_right, up)), XMVectorGetX(XMVector3Dot(authored_right, right)));
     return camera;
 }
 
@@ -87,6 +87,10 @@ Camera evaluate_scene_camera(LevelDocument const& document, EntityTransforms con
 
 Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity) {
     EntityTransforms const transforms(document);
+    return evaluate_entity_camera(document, entity, transforms);
+}
+
+Camera evaluate_entity_camera(EntityWorld const& document, EntityId const entity, EntityTransforms const& transforms) {
     return evaluate_camera(document.get<CameraComponent>(entity), transforms.world(require_transform(transforms, entity)));
 }
 
@@ -109,7 +113,7 @@ DirectionalLight evaluate_scene_sun(LevelDocument const& document, EntityTransfo
     auto const&      light = document.get<LightComponent>(document.active_sun).properties;
     auto const       world = transforms.world(require_transform(transforms, document.active_sun));
     DirectionalLight result{.direction_to_light = {}, .color = light.color, .illuminance = light.intensity, .shadows = light.shadows};
-    XMStoreFloat3(&result.direction_to_light, -normalized_direction(world.r[2]));
+    XMStoreFloat3(&result.direction_to_light, -direction_orientation(world).r[2]);
     return result;
 }
 

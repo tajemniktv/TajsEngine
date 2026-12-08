@@ -1,5 +1,7 @@
 #include "engine/platform/hdr_image.h"
 #include "engine/core/log.h"
+#include "engine/platform/exr_image.h"
+#include "engine/platform/pfm_image.h"
 
 #include <algorithm>
 #include <array>
@@ -15,6 +17,20 @@
 #include <string_view>
 
 namespace tajs::platform {
+bool is_hdr_image(std::span<std::uint8_t const> encoded) noexcept {
+    std::string_view const signature(reinterpret_cast<char const*>(encoded.data()), std::min<std::size_t>(encoded.size(), 16U));
+    return is_exr_image(encoded) || signature.starts_with("#?RADIANCE") || signature.starts_with("#?RGBE") ||
+           signature.starts_with("PF\n") || signature.starts_with("Pf\n") || signature.starts_with("PF\r") || signature.starts_with("Pf\r");
+}
+
+LinearImage decode_hdr_image(std::span<std::uint8_t const> encoded, bool const convert_chromaticities) {
+    if (is_exr_image(encoded))
+        return decode_exr_image(encoded, convert_chromaticities);
+    if (encoded.size() >= 3 && encoded[0] == 'P' && (encoded[1] == 'F' || encoded[1] == 'f'))
+        return decode_pfm(encoded, false);
+    return decode_radiance_hdr(encoded);
+}
+
 namespace {
 constexpr std::size_t max_header_bytes = std::size_t{64} * 1024U;
 constexpr std::size_t max_pixels = std::size_t{32} * 1024U * 1024U;
@@ -230,6 +246,54 @@ LinearImage read_radiance_hdr(std::filesystem::path const& path) try {
 } catch (std::exception const& error) {
     log_path(core::LogLevel::Error, "assets", "Could not load Radiance HDR image", path, error.what());
     throw;
+}
+
+std::vector<std::uint8_t> encode_radiance_hdr(LinearImage const& image) {
+    auto const count = std::size_t(image.width) * image.height;
+    if (image.width == 0 || image.height == 0 || image.width > max_extent || image.height > max_extent || count > max_pixels ||
+        image.pixels.size() != count * 4U) {
+        throw std::invalid_argument("HDR image dimensions do not match its RGBA pixels or exceed the image limit.");
+    }
+    std::string const header =
+        "#?RADIANCE\nFORMAT=32-bit_rle_rgbe\n\n-Y " + std::to_string(image.height) + " +X " + std::to_string(image.width) + "\n";
+    std::vector<std::uint8_t> output(header.begin(), header.end());
+    output.reserve(header.size() + count * 4U + image.height * (4U + image.width / 128U + 1U) * 4U);
+    std::vector<RgbePixel> row(image.width);
+    for (unsigned y = 0; y < image.height; ++y) {
+        for (unsigned x = 0; x < image.width; ++x) {
+            auto const  offset = (std::size_t(y) * image.width + x) * 4U;
+            float const r = image.pixels[offset], g = image.pixels[offset + 1], b = image.pixels[offset + 2];
+            if (!std::isfinite(r) || !std::isfinite(g) || !std::isfinite(b) || r < 0 || g < 0 || b < 0) {
+                throw std::invalid_argument("HDR encoding requires finite nonnegative radiance.");
+            }
+            float const maximum = std::max({r, g, b});
+            if (maximum < 1e-32F) {
+                row[x] = {};
+                continue;
+            }
+            int         exponent = 0;
+            float const factor = std::frexp(maximum, &exponent) * 256.F / maximum;
+            if (exponent + 128 > 255)
+                throw std::invalid_argument("Radiance exceeds the RGBE exponent range.");
+            row[x] = {static_cast<std::uint8_t>(r * factor), static_cast<std::uint8_t>(g * factor), static_cast<std::uint8_t>(b * factor),
+                      static_cast<std::uint8_t>(exponent + 128)};
+        }
+        if (image.width < 8U || image.width > 32767U) {
+            for (auto const& pixel : row)
+                output.insert(output.end(), pixel.begin(), pixel.end());
+        } else {
+            output.insert(output.end(), {2, 2, static_cast<std::uint8_t>(image.width >> 8U), static_cast<std::uint8_t>(image.width)});
+            for (unsigned channel = 0; channel < 4U; ++channel) {
+                for (unsigned x = 0; x < image.width;) {
+                    unsigned const length = std::min(128U, image.width - x);
+                    output.push_back(static_cast<std::uint8_t>(length));
+                    for (unsigned i = 0; i < length; ++i)
+                        output.push_back(row[x++][channel]);
+                }
+            }
+        }
+    }
+    return output;
 }
 
 void write_pfm(std::filesystem::path const& path, LinearImage const& image) {

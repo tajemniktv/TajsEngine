@@ -120,6 +120,14 @@ void check_local_shadow_budget(graphics::Device& device) {
     atlas.publish({});
     require(atlas.layers() == 1 && atlas.matrices().empty(),
             "Removing all shadow lights must release the large atlas and leave a valid empty view.");
+    spot.range = 0;
+    spot.outer_cosine = -4.37114e-8F; // Float cosine of the valid 90-degree half cone.
+    std::span wide_spot(&spot, 1);
+    require(renderer::plan_local_shadow_matrices(wide_spot, 5).empty(),
+            "A hemispherical spot must reserve a complete cube instead of an invalid near-180-degree frustum.");
+    auto const hemisphere = renderer::plan_local_shadow_matrices(wide_spot, 6);
+    require(hemisphere.size() == 6 && spot.shadow_slice == 0,
+            "The full six-face shadow projection must support an unbounded hemispherical spotlight.");
 }
 
 void check_nonblocking_submissions(graphics::Device& device) {

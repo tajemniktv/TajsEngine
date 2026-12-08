@@ -55,6 +55,8 @@ void AssetDocumentPreview::release_inactive_resources() {
     renderer_.reset();
     world_ = {};
     graph_ = {};
+    animation_.reset();
+    animation_pending_ = false;
     staged_graph_.reset();
     overlay_.clear();
     database_.reset();
@@ -84,6 +86,10 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                                                       return preview_input_changed(database_->find(dependency), database->find(dependency));
                                                   }));
     if (changed) {
+        if (asset != asset_) {
+            animation_.reset();
+            animation_pending_ = false;
+        }
         asset_ = asset;
         ++requested_;
         diagnostic_.clear();
@@ -135,6 +141,8 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
         image_ = std::move(textures.front());
         image_extent_ = {static_cast<float>(pixels->width), static_cast<float>(pixels->height)};
         interactive_ = false;
+        animation_.reset();
+        animation_pending_ = false;
         dirty_ = false;
         has_frame_ = true;
         return;
@@ -148,10 +156,13 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
     auto const* record = database_->find(asset_);
     if (record && record->kind() == assets::AssetKind::Composition) {
         auto graph = scene::resolve_compositions(record->get<assets::CompositionAsset>()->graph, *database_).graph;
+        world = build_composition_preview(graph, *database_, hidden_, &animation_);
         static_cast<void>(renderer_->set_world(world, false));
         world_ = std::move(world);
         graph_ = std::move(graph);
     } else {
+        animation_.reset();
+        animation_pending_ = false;
         static_cast<void>(renderer_->set_world(std::move(world), false));
     }
     XMStoreFloat3(&latest_center_, center);
@@ -237,7 +248,7 @@ void AssetDocumentPreview::stage_composition(scene::LevelDocument const& resolve
     if (!renderer_ || !database_ || !interactive_) {
         return;
     }
-    auto world = build_composition_preview(resolved, *database_, hidden_);
+    auto world = build_composition_preview(resolved, *database_, hidden_, &animation_);
     auto graph = static_cast<scene::EntityWorld const&>(resolved);
     static_cast<void>(renderer_->set_world(world, false));
     world_ = std::move(world);
@@ -255,7 +266,7 @@ void AssetDocumentPreview::clear_stage(bool committed) {
         auto const* record = database_->find(asset_);
         auto const* source = record ? record->get<assets::CompositionAsset>() : nullptr;
         if (source) {
-            auto world = build_composition_preview(source->graph, *database_, hidden_);
+            auto world = build_composition_preview(source->graph, *database_, hidden_, &animation_);
             auto graph = scene::resolve_compositions(source->graph, *database_).graph;
             static_cast<void>(renderer_->set_world(world, false));
             world_ = std::move(world);
@@ -285,6 +296,39 @@ bool AssetDocumentPreview::input(ui::InputEvent const& event) {
         return false;
     }
     return true;
+}
+
+void AssetDocumentPreview::tick_animation(float elapsed) {
+    if (!renderer_ || !database_ || graph_.empty() || staged_graph_ || !diagnostic_.empty() || pending_.valid()) {
+        return;
+    }
+    try {
+        animation_pending_ |= animation_.advance(elapsed);
+        if (animation_pending_ && resources_->device().submission_complete(submission_)) {
+            auto world = build_composition_preview(graph_, *database_, hidden_, &animation_);
+            world.camera = camera();
+            renderer_->set_world(world, false);
+            world_ = std::move(world);
+            animation_pending_ = false;
+            dirty_ = true;
+        }
+    } catch (std::exception const& error) {
+        diagnostic_ = error.what();
+        animation_pending_ = false;
+    }
+}
+
+void AssetDocumentPreview::animation_play(scene::EntityId player, bool playing) {
+    animation_.play(player, playing);
+    animation_pending_ = true;
+}
+
+void AssetDocumentPreview::animation_seek(scene::EntityId player, float seconds) {
+    animation_.seek(player, seconds);
+    animation_pending_ = true;
+    if (renderer_) {
+        renderer_->reset_surface_history();
+    }
 }
 
 LiveAssetPreview AssetDocumentPreview::state() const {

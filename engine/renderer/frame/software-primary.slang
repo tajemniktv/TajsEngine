@@ -2,6 +2,7 @@ import frame.frame_data;
 import frame.surface_history;
 import frame.primary_targets;
 import materials.material_sampling;
+import materials.pbr;
 import transport.ray_query;
 import transport.ray_surface;
 
@@ -22,15 +23,13 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
 {
     TracedPrimaryTargets output = {};
     output.depth = 1.0;
-    const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    const float3 ray = mul(float4(ndc, 0.0, 1.0), centered_inverse_projection).xyz;
-    const float ray_length = length(ray);
-    const float3 direction = ray / ray_length;
+    float3 origin, direction;
+    float near_distance, far_distance;
+    camera_primary_ray(uv, centered_inverse_projection, origin, direction, near_distance, far_distance);
     const uint2 pixel = uint2(position.xy);
     const uint seed = coverage_hash(pixel.x ^ coverage_hash(pixel.y) ^ coverage_hash(path_options.x + 1u));
     RayHit hit;
-    if (path_options.z == 0u || !ray_nearest(camera_position.xyz, direction,
-            camera_clip_distances.x * ray_length, camera_clip_distances.y * ray_length,
+    if (path_options.z == 0u || !ray_nearest(origin, direction, near_distance, far_distance,
             hit, true, seed, surface_controls.w == 0.0))
     {
         return output;
@@ -38,8 +37,9 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     const RaySurfaceMaterial material = ray_surface_material(hit, -direction);
     const SurfaceInstance instance = primary_instances[hit.instance];
     const RayGeometryTriangle triangle = ray_triangles[hit.triangle];
-    const float3 local = triangle.a + hit.barycentrics.x * (triangle.b - triangle.a) +
+    const float3 current_local = triangle.a + hit.barycentrics.x * (triangle.b - triangle.a) +
             hit.barycentrics.y * (triangle.c - triangle.a);
+    const float3 local = (instance.has_previous & 2u) != 0u ? hit.previous_local_position : current_local;
     const float4 previous_world = mul(float4(local, 1.0), instance.previous_transform);
     const float4 clip = mul(float4(hit.position, 1.0), view_projection);
     output.depth = saturate(clip.z / clip.w);
@@ -53,6 +53,7 @@ TracedPrimaryTargets TracePrimary(float4 position : SV_Position, float2 uv : TEX
     output.surface.entity_id = instance.entity_id;
     output.surface.material_reference = pack_primary_reference(hit.instance, hit.front_face, material.pbr.base_color);
     output.surface.coordinates = float4(hit.uv0, hit.uv1);
-    output.surface.coat_normal = float4(material.pbr.coat_normal, 0.0);
+    output.surface.coat_normal = float4(material.pbr.coat_normal, pbr_tangent_angle(material.pbr.normal, material.pbr.tangent));
+    output.surface.vertex_modulation = hit.vertex_color;
     return output;
 }

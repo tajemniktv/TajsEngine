@@ -57,6 +57,7 @@ public:
     [[nodiscard]] std::filesystem::path select_document_file() const;
     [[nodiscard]] std::filesystem::path select_mesh_asset() const;
     [[nodiscard]] std::filesystem::path select_material_texture() const;
+    [[nodiscard]] std::filesystem::path select_heightmap() const;
     static void wait_for_events(DWORD timeout = INFINITE);
     [[nodiscard]] std::filesystem::path select_level_destination(std::wstring const& filename) const;
     [[nodiscard]] std::filesystem::path select_project_destination(std::wstring const& filename) const;

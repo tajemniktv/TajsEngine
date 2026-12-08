@@ -1,4 +1,5 @@
 #include "engine/renderer/transport/ray_acceleration.h"
+#include "engine/renderer/transport/packed_tangent.h"
 
 #include <algorithm>
 #include <array>
@@ -292,9 +293,14 @@ bool walk(std::span<RayBvhNode const> const nodes, std::uint32_t root, RayQuery 
 } // namespace
 
 std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> const vertices,
-                                              std::span<std::uint32_t const> const      indices) {
+                                              std::span<std::uint32_t const> const      indices,
+                                              std::span<XMFLOAT3 const> const           previous_positions) {
     if (indices.empty() || indices.size() % 3U != 0U) {
         throw std::invalid_argument("A ray mesh requires a nonempty triangle index stream.");
+    }
+    if (!previous_positions.empty() && (previous_positions.size() != vertices.size() ||
+                                        !std::ranges::all_of(previous_positions, [](auto const& value) { return finite(value); }))) {
+        throw std::invalid_argument("Ray motion requires one finite previous position per mesh vertex.");
     }
     auto const triangle_count = indices.size() / 3U;
     if (triangle_count >= ray_bvh_leaf_flag / 2U) {
@@ -336,7 +342,16 @@ std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const
                                       .uv1_a = a.uv1,
                                       .uv1_b = b.uv1,
                                       .uv1_c = c.uv1,
-                                      .normal_c = pack_normal(c.normal)});
+                                      .normal_c = pack_normal(c.normal),
+                                      .color_a = a.color,
+                                      .color_b = b.color,
+                                      .color_c = c.color,
+                                      .previous_a = previous_positions.empty() ? a.position : previous_positions[triangle[0U]],
+                                      .previous_b = previous_positions.empty() ? b.position : previous_positions[triangle[1U]],
+                                      .previous_c = previous_positions.empty() ? c.position : previous_positions[triangle[2U]],
+                                      .tangent_a = pack_ray_tangent(a.tangent),
+                                      .tangent_b = pack_ray_tangent(b.tangent),
+                                      .tangent_c = pack_ray_tangent(c.tangent)});
     }
     return result;
 }
@@ -360,14 +375,16 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     }
     bool const topology_changed =
         !std::ranges::equal(inputs, sources_, [](auto const& a, auto const& b) { return a.blas.get() == b.blas.get() && a.key == b.key; });
-    if (!geometry && !inputs.empty()) {
+    if (!geometry && std::ranges::any_of(inputs, [](auto const& input) { return bool(input.blas); })) {
         if (!topology_changed) {
             geometry = geometry_;
         } else {
             std::unordered_set<RayBlas const*>          referenced;
             std::vector<std::shared_ptr<RayBlas const>> meshes;
             for (auto const& input : inputs) {
-                if (!input.blas || input.blas->nodes().empty()) {
+                if (!input.blas)
+                    continue;
+                if (input.blas->nodes().empty()) {
                     throw std::invalid_argument("A ray instance requires a mesh BLAS.");
                 }
                 if (referenced.insert(input.blas.get()).second) {
@@ -381,7 +398,7 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
     }
     bool const geometry_changed = geometry != geometry_;
     if ((topology_changed || geometry_changed) &&
-        !std::ranges::all_of(inputs, [&](auto const& input) { return input.blas && geometry && geometry->contains(*input.blas); })) {
+        !std::ranges::all_of(inputs, [&](auto const& input) { return !input.blas || (geometry && geometry->contains(*input.blas)); })) {
         throw std::invalid_argument("A ray instance references a mesh outside the packed geometry.");
     }
     if (!topology_changed) {
@@ -392,6 +409,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         std::vector<Change>      changes;
         std::vector<std::size_t> shadow_changes;
         for (std::size_t index = 0U; index < inputs.size(); ++index) {
+            if (!inputs[index].blas)
+                continue;
             if (!same_transform(inputs[index].local_to_world, sources_[index].local_to_world)) {
                 changes.push_back({.instance = index, .prepared = prepare_instance(inputs[index], geometry->root(*inputs[index].blas))});
             }
@@ -402,7 +421,8 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         auto const publish_instance_fields = [&] {
             if (geometry_changed) {
                 for (std::size_t index = 0U; index < inputs.size(); ++index) {
-                    instances_[index].blas_root = geometry->root(*inputs[index].blas);
+                    if (inputs[index].blas)
+                        instances_[index].blas_root = geometry->root(*inputs[index].blas);
                 }
                 geometry_ = std::move(geometry);
             }
@@ -446,18 +466,19 @@ RayAccelerationUpdate RayAcceleration::set_instances(std::span<RayInstanceInput 
         return {.blas_changed = geometry_changed, .tlas_refitted = true, .instances_changed = true};
     }
 
-    std::vector<RayGpuInstance> next_instances;
+    std::vector<RayGpuInstance> next_instances(inputs.size());
     std::vector<BuildItem>      items;
-    next_instances.reserve(inputs.size());
     items.reserve(inputs.size());
     for (std::size_t index = 0U; index < inputs.size(); ++index) {
+        if (!inputs[index].blas)
+            continue;
         auto const prepared = prepare_instance(inputs[index], geometry->root(*inputs[index].blas));
-        next_instances.push_back(prepared.record);
+        next_instances[index] = prepared.record;
         items.push_back({.bounds = prepared.bounds, .center = prepared.bounds.center(), .index = static_cast<std::uint32_t>(index)});
     }
     auto                       tree = build_tree(items, 1U);
     std::vector                next_parents(tree.nodes.size(), no_node);
-    std::vector<std::uint32_t> next_leaves(inputs.size());
+    std::vector<std::uint32_t> next_leaves(inputs.size(), no_node);
     for (std::uint32_t index = 0U; index < tree.nodes.size(); ++index) {
         if (auto& node = tree.nodes[index]; leaf(node)) {
             node.left_or_first = tree.leaf_order[node.left_or_first];

@@ -86,13 +86,16 @@ template <class V> bool finite_vector(V const& value) {
 }
 
 void check_mesh(MeshAsset const& mesh) {
-    if (mesh.vertices.empty() || mesh.indices.empty() || mesh.indices.size() % 3U != 0U || mesh.texcoord_mask > 3 ||
-        mesh.tangent_texcoord > 1U || !finite_vector(mesh.min) || !finite_vector(mesh.max) || mesh.min.x > mesh.max.x ||
-        mesh.min.y > mesh.max.y || mesh.min.z > mesh.max.z ||
+    validate_mesh_deformation(mesh);
+    auto const primitive_size = vertices_per_primitive(mesh.topology);
+    if (primitive_size == 0 || mesh.shading > MeshShading::SurfaceWithoutNormalMaps || mesh.vertices.empty() || mesh.indices.empty() ||
+        mesh.indices.size() % primitive_size != 0U || mesh.texcoord_mask > 3 || mesh.tangent_texcoord > 1U || !finite_vector(mesh.min) ||
+        !finite_vector(mesh.max) || mesh.min.x > mesh.max.x || mesh.min.y > mesh.max.y || mesh.min.z > mesh.max.z ||
         std::ranges::any_of(mesh.indices, [&](auto const index) { return index >= mesh.vertices.size(); }) ||
         std::ranges::any_of(mesh.vertices, [](MeshVertex const& vertex) {
             return !finite_vector(vertex.position) || !finite_vector(vertex.normal) || !finite_vector(vertex.uv) ||
-                   !finite_vector(vertex.tangent) || !finite_vector(vertex.uv1);
+                   !finite_vector(vertex.tangent) || !finite_vector(vertex.uv1) || !finite_vector(vertex.color) || vertex.color.x < 0.0F ||
+                   vertex.color.y < 0.0F || vertex.color.z < 0.0F || vertex.color.w < 0.0F || vertex.color.w > 1.0F;
         })) {
         throw std::invalid_argument("The mesh primitive contains invalid geometry, bounds, or UV channels.");
     }
@@ -105,13 +108,16 @@ void check_material(MaterialAsset const& material, MaterialMask const& active) {
     SurfaceMaterial validated;
     for (std::size_t i = 0U; i < material_property_count; ++i) {
         auto const property = static_cast<MaterialProperty>(i);
-        if (i >= first_texture) {
+        if (is_material_texture(property)) {
             if (material_texture(material.surface, property).image) {
                 throw std::invalid_argument("Native materials must reference texture assets instead of embedding images.");
             }
             if (auto const& binding = material.textures[i - first_texture];
                 active.test(i) &&
-                (binding.texcoord > 1U || binding.address_u > TextureAddress::Mirror || binding.address_v > TextureAddress::Mirror)) {
+                (binding.texcoord > 1U || binding.address_u > TextureAddress::Mirror || binding.address_v > TextureAddress::Mirror ||
+                 !std::ranges::all_of(binding.transform.offset, [](float value) { return std::isfinite(value); }) ||
+                 !std::ranges::all_of(binding.transform.scale, [](float value) { return std::isfinite(value); }) ||
+                 !std::isfinite(binding.transform.rotation) || !valid_texture_sampling(binding.sampling))) {
                 throw std::invalid_argument("The material has an invalid texture binding.");
             }
         } else if (active.test(i)) {
@@ -125,6 +131,12 @@ void check_payload(AssetPayload const& payload) {
     std::visit(
         []<class T>(T const& asset) {
             if constexpr (std::is_same_v<T, StaticMeshAsset>) {
+                if (asset.terrain) {
+                    validate_terrain(*asset.terrain);
+                    if (asset.primitives.size() != 1U || asset.slots.size() != 1U) {
+                        throw std::invalid_argument("A terrain recipe produces one mesh section and one material slot.");
+                    }
+                }
                 if (asset.primitives.empty() || asset.slots.empty() || asset.collision > SharedCollision::MeshTriangles ||
                     !std::isfinite(asset.collision_padding_m) || asset.collision_padding_m < 0.0F ||
                     asset.collision_padding_m > 10'000.0F) {
@@ -148,6 +160,20 @@ void check_payload(AssetPayload const& payload) {
                     }
                     check_mesh(*primitive.mesh);
                 }
+                std::unordered_set<std::string_view> variants;
+                for (auto const& variant : asset.variants) {
+                    check_text(variant.name, "A material variant needs a name.");
+                    check_text(variant.key, "A material variant needs a source identity.");
+                    if (!variants.insert(variant.key).second) {
+                        throw std::invalid_argument("Material variant identities must be distinct.");
+                    }
+                    std::unordered_set<std::string_view> mapped;
+                    for (auto const& binding : variant.materials) {
+                        if (!binding.material || !identities.contains(binding.slot) || !mapped.insert(binding.slot).second) {
+                            throw std::invalid_argument("A material variant needs distinct, valid slot-to-material mappings.");
+                        }
+                    }
+                }
             } else if constexpr (std::is_same_v<T, MaterialAsset>) {
                 if (asset.shading_model != ShadingModel::PhysicallyBased) {
                     throw std::invalid_argument("Unknown shading model.");
@@ -168,6 +194,15 @@ void check_payload(AssetPayload const& payload) {
                     throw std::invalid_argument("BC5 requires linear or automatic color space.");
                 }
             } else if constexpr (std::is_same_v<T, EnvironmentTextureAsset>) {
+                if (asset.image_based) {
+                    if (asset.sky) {
+                        throw std::invalid_argument("An environment cannot use both a procedural sky and authored image-based lighting.");
+                    }
+                    validate_image_based_environment(*asset.image_based);
+                }
+                if (asset.sky) {
+                    validate_procedural_sky(*asset.sky);
+                }
                 if (asset.encoded.empty()) {
                     throw std::invalid_argument("An environment texture needs HDR image data.");
                 }
@@ -176,6 +211,8 @@ void check_payload(AssetPayload const& payload) {
                     throw std::invalid_argument("Store Composition edits as source links and overrides before publishing an asset.");
                 }
                 static_cast<void>(scene::validate_graph(asset.graph));
+            } else if constexpr (std::is_same_v<T, AnimationSetAsset>) {
+                validate_animation_set(asset);
             }
         },
         payload);
@@ -203,15 +240,33 @@ void check_dependencies(AssetDatabase const& db, AssetRecord const& record) {
         return target->kind();
     };
     check_dependency_ids(db, record);
+    if (auto const* animation = record.get<AnimationSetAsset>()) {
+        for (auto const material : animation->materials) {
+            if (material && !is_material(require_input(material))) {
+                throw std::invalid_argument("Animation material targets must reference material assets.");
+            }
+        }
+    }
     if (auto const* mesh = record.get<StaticMeshAsset>()) {
         for (auto const& slot : mesh->slots) {
             if (slot.material && !is_material(require_input(slot.material))) {
                 throw std::invalid_argument("A mesh slot must reference a material or material instance.");
             }
         }
+        for (auto const& variant : mesh->variants) {
+            for (auto const& binding : variant.materials) {
+                if (!is_material(require_input(binding.material))) {
+                    throw std::invalid_argument("A mesh variant must reference a material or material instance.");
+                }
+            }
+        }
     }
     if (auto const* composition = record.get<CompositionAsset>()) {
         for (auto const& entity : composition->graph.records()) {
+            if (entity.components.animation_player &&
+                require_input(entity.components.animation_player->source) != AssetKind::AnimationSet) {
+                throw std::invalid_argument("A Composition animation player needs an Animation Set asset.");
+            }
             if (entity.composition && require_input(entity.composition->source) != AssetKind::Composition) {
                 throw std::invalid_argument("A linked Composition instance needs a Composition source asset.");
             }
@@ -355,8 +410,8 @@ std::optional<SharedCollisionGeometry> shared_collision_geometry(StaticMeshAsset
 }
 
 std::string_view asset_kind_name(AssetKind kind) {
-    constexpr std::array<std::string_view, 6U> names{"Static Mesh",         "Material",   "Material Instance", "Texture 2D",
-                                                     "Environment Texture", "Composition"};
+    constexpr std::array<std::string_view, 7U> names{"Static Mesh",         "Material",    "Material Instance", "Texture 2D",
+                                                     "Environment Texture", "Composition", "Animation Set"};
     return names.at(static_cast<std::size_t>(kind));
 }
 
@@ -432,6 +487,11 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         for (auto const& slot : mesh->slots) {
             ids.push_back(slot.material);
         }
+        for (auto const& variant : mesh->variants) {
+            for (auto const& binding : variant.materials) {
+                ids.push_back(binding.material);
+            }
+        }
     } else if (auto const* material = get<MaterialAsset>()) {
         textures(*material, all_parameters);
     } else if (auto const* instance = get<MaterialInstanceAsset>()) {
@@ -439,6 +499,8 @@ std::vector<AssetId> AssetRecord::dependencies() const {
         textures(instance->overrides, instance->overridden);
     } else if (auto const* composition = get<CompositionAsset>()) {
         ids = scene::graph_asset_references(composition->graph);
+    } else if (auto const* animation = get<AnimationSetAsset>()) {
+        ids = animation->materials;
     }
     static_cast<void>(std::erase(ids, AssetId{}));
     std::ranges::sort(ids);
@@ -456,10 +518,18 @@ AssetRecord const* AssetDatabase::find(std::filesystem::path const& source, std:
     if (source.empty()) {
         return nullptr;
     }
+    auto const [first, last] = source_keys_.equal_range(std::string(source_key));
+    if (first == last) {
+        return nullptr;
+    }
     auto const path = normalized_source(source);
-    auto const match = std::ranges::find_if(
-        records_, [&](AssetRecord const& record) { return record.source_key == source_key && matches_source(record.source, path); });
-    return match == records_.end() ? nullptr : &*match;
+    for (auto candidate = first; candidate != last; ++candidate) {
+        auto const* record = find(candidate->second);
+        if (record && matches_source(record->source, path)) {
+            return record;
+        }
+    }
+    return nullptr;
 }
 
 AssetRecord const& AssetDatabase::require(AssetId const id) const {
@@ -478,10 +548,12 @@ void AssetDatabase::check_edit(AssetRecord const& record) const {
             throw std::invalid_argument("Asset dependencies cannot contain cycles.");
         }
     }
-    if (std::ranges::any_of(records_, [&](AssetRecord const& other) {
-            return other.id != record.id && other.name == record.name && other.folder == record.folder;
-        })) {
-        throw std::invalid_argument("An asset with that name already exists in this folder.");
+    auto const [first_name, last_name] = names_.equal_range(record.name);
+    for (auto candidate = first_name; candidate != last_name; ++candidate) {
+        auto const* other = find(candidate->second);
+        if (other && other->id != record.id && other->folder == record.folder) {
+            throw std::invalid_argument("An asset with that name already exists in this folder.");
+        }
     }
     if (auto const* owner = find(record.source, record.source_key); owner != nullptr && owner->id != record.id) {
         throw std::invalid_argument("That import source is already registered under the same import key.");
@@ -502,9 +574,21 @@ void AssetDatabase::insert(AssetRecord record) {
     if (!added) {
         throw std::runtime_error("Duplicate asset identity.");
     }
+    auto name_added = names_.end();
+    auto source_added = source_keys_.end();
     try {
+        name_added = names_.emplace(record.name, record.id);
+        if (!record.source.empty()) {
+            source_added = source_keys_.emplace(record.source_key, record.id);
+        }
         records_.push_back(std::move(record));
     } catch (...) {
+        if (name_added != names_.end()) {
+            names_.erase(name_added);
+        }
+        if (source_added != source_keys_.end()) {
+            source_keys_.erase(source_added);
+        }
         static_cast<void>(indices_.erase(index));
         throw;
     }
@@ -561,6 +645,9 @@ void AssetDatabase::set_import_source(AssetId id, std::filesystem::path const& s
     record.import_provenance = std::move(provenance);
     record.revision = next_revision(record.revision);
     check_edit(record);
+    if (require(id).source.empty() && !record.source.empty()) {
+        source_keys_.emplace(record.source_key, id);
+    }
     records_[indices_.at(id)] = std::move(record);
 }
 
@@ -569,9 +656,18 @@ void AssetDatabase::rename(AssetId const id, std::string name) {
     if (record.name == name) {
         return;
     }
+    auto const previous_name = record.name;
     record.name = std::move(name);
     check_edit(record);
+    names_.emplace(record.name, id);
     records_[indices_.at(id)] = std::move(record);
+    auto const [first, last] = names_.equal_range(previous_name);
+    for (auto entry = first; entry != last; ++entry) {
+        if (entry->second == id) {
+            names_.erase(entry);
+            break;
+        }
+    }
 }
 
 void AssetDatabase::move(AssetId const id, std::filesystem::path folder) {
@@ -614,6 +710,18 @@ void AssetDatabase::erase(AssetId const id) {
     if (!references_to(id).empty()) {
         throw std::invalid_argument("Assets that are still referenced cannot be deleted.");
     }
+    auto const erase_key = [&](auto& lookup, std::string const& key) {
+        auto const [first, last] = lookup.equal_range(key);
+        for (auto entry = first; entry != last; ++entry) {
+            if (entry->second == id) {
+                lookup.erase(entry);
+                break;
+            }
+        }
+    };
+    auto const& record = require(id);
+    erase_key(names_, record.name);
+    erase_key(source_keys_, record.source_key);
     static_cast<void>(records_.erase(records_.begin() + static_cast<std::ptrdiff_t>(indices_.at(id))));
     static_cast<void>(indices_.erase(id));
     for (std::size_t i = 0U; i < records_.size(); ++i) {
@@ -625,7 +733,7 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
                                            std::optional<std::string_view> const& value) {
     auto const property = find_property(property_name);
     auto const slot = static_cast<std::size_t>(property);
-    if (slot >= first_texture) {
+    if (is_material_texture(property)) {
         throw std::invalid_argument("Select an asset binding to edit this texture property.");
     }
     auto const& record = require(id);
@@ -661,7 +769,7 @@ bool AssetDatabase::set_material_parameter(AssetId const id, std::string_view co
 void AssetDatabase::set_material_texture(AssetId const id, std::string_view const property_name,
                                          std::optional<AssetTextureBinding> const& binding) {
     auto const slot = static_cast<std::size_t>(find_property(property_name));
-    if (slot < first_texture) {
+    if (!is_material_texture(static_cast<MaterialProperty>(slot))) {
         throw std::invalid_argument("Select a material texture property.");
     }
     auto const& record = require(id);
@@ -711,7 +819,7 @@ MaterialAsset AssetDatabase::resolve_authored_material(AssetId const id) const {
             if (!instance.overridden.test(i)) {
                 continue;
             }
-            if (i >= first_texture) {
+            if (is_material_texture(static_cast<MaterialProperty>(i))) {
                 effective.textures[i - first_texture] = instance.overrides.textures[i - first_texture];
             } else {
                 auto const property = static_cast<MaterialProperty>(i);
@@ -737,7 +845,9 @@ TextureBinding AssetDatabase::resolve_texture_binding(AssetTextureBinding const&
             .address_v = binding.address_v,
             .color_space = texture->color_space,
             .compression = texture->compression,
-            .generate_mips = texture->generate_mips};
+            .generate_mips = texture->generate_mips,
+            .transform = binding.transform,
+            .sampling = binding.sampling};
 }
 
 SurfaceMaterial AssetDatabase::resolve_material(AssetId const id) const {
@@ -914,14 +1024,38 @@ void write_mesh_geometry(AssetWriter& out, MeshAsset const& mesh) {
         out.vector(vertex.uv);
         out.vector(vertex.tangent);
         out.vector(vertex.uv1);
+        out.vector(vertex.color);
     }
     out.count(mesh.indices.size());
     for (auto const index : mesh.indices) {
         out.integer(index);
     }
+    out.boolean(mesh.recompute_deformed_normals);
+    out.count(mesh.skin_vertices.size());
+    for (auto const vertex : mesh.skin_vertices) {
+        out.integer(vertex.first);
+        out.integer(vertex.count);
+    }
+    out.count(mesh.skin_influences.size());
+    for (auto const influence : mesh.skin_influences) {
+        out.integer(influence.joint);
+        out.number(influence.weight);
+    }
+    out.count(mesh.morph_targets.size());
+    for (auto const& target : mesh.morph_targets) {
+        out.text(target.name);
+        for (auto const* stream : {&target.positions, &target.normals, &target.tangents}) {
+            out.count(stream->size());
+            for (auto const& delta : *stream) {
+                out.vector(delta);
+            }
+        }
+    }
+    out.integer(static_cast<std::uint8_t>(mesh.topology));
+    out.integer(static_cast<std::uint8_t>(mesh.shading));
 }
 
-std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in) {
+std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in, unsigned const version) {
     auto mesh = std::make_shared<MeshAsset>();
     mesh->source_mesh_name = in.text();
     mesh->source_primitive_index = in.integer<std::uint32_t>();
@@ -930,17 +1064,45 @@ std::shared_ptr<MeshAsset const> read_mesh_geometry(AssetReader& in) {
     mesh->tangent_texcoord = in.integer<std::uint8_t>();
     mesh->min = in.vector<DirectX::XMFLOAT3>();
     mesh->max = in.vector<DirectX::XMFLOAT3>();
-    mesh->vertices.resize(in.count(14U * sizeof(float)));
+    mesh->vertices.resize(in.count((version == 1U ? 14U : 18U) * sizeof(float)));
     for (auto& vertex : mesh->vertices) {
         vertex = {.position = in.vector<DirectX::XMFLOAT3>(),
                   .normal = in.vector<DirectX::XMFLOAT3>(),
                   .uv = in.vector<DirectX::XMFLOAT2>(),
                   .tangent = in.vector<DirectX::XMFLOAT4>(),
                   .uv1 = in.vector<DirectX::XMFLOAT2>()};
+        if (version >= 2U) {
+            vertex.color = in.vector<DirectX::XMFLOAT4>();
+        }
     }
     mesh->indices.resize(in.count(4U));
     for (auto& index : mesh->indices) {
         index = in.integer<std::uint32_t>();
+    }
+    if (version >= 3U) {
+        mesh->recompute_deformed_normals = in.boolean();
+        mesh->skin_vertices.resize(in.count(8U));
+        for (auto& vertex : mesh->skin_vertices) {
+            vertex.first = in.integer<std::uint32_t>();
+            vertex.count = in.integer<std::uint32_t>();
+        }
+        mesh->skin_influences.resize(in.count(8U));
+        for (auto& influence : mesh->skin_influences) {
+            influence.joint = in.integer<std::uint32_t>();
+            influence.weight = in.number();
+        }
+        mesh->morph_targets.resize(in.count(16U));
+        for (auto& target : mesh->morph_targets) {
+            target.name = in.text();
+            for (auto* stream : {&target.positions, &target.normals, &target.tangents}) {
+                stream->resize(in.count(12U));
+                for (auto& delta : *stream) {
+                    delta = in.vector<DirectX::XMFLOAT3>();
+                }
+            }
+        }
+        mesh->topology = static_cast<MeshTopology>(in.integer<std::uint8_t>());
+        mesh->shading = static_cast<MeshShading>(in.integer<std::uint8_t>());
     }
     return mesh;
 }
@@ -958,11 +1120,14 @@ void write_static_mesh_bulk(std::ostream& output, StaticMeshAsset const& asset) 
     }
 }
 
-std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size) {
+std::vector<std::shared_ptr<MeshAsset const>> read_static_mesh_bulk(std::istream& input, std::uint64_t const size, unsigned const version) {
+    if (version != 1U && version != 2U && version != 3U) {
+        throw std::runtime_error("Unsupported native mesh geometry version.");
+    }
     AssetReader                                   reader(input, size);
     std::vector<std::shared_ptr<MeshAsset const>> meshes(reader.count(43U));
     for (auto& mesh : meshes) {
-        mesh = read_mesh_geometry(reader);
+        mesh = read_mesh_geometry(reader, version);
         check_mesh(*mesh);
     }
     if (!reader.at_end()) {

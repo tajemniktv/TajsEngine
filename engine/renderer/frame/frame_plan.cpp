@@ -72,12 +72,36 @@ struct FrameNeeds {
 void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailability const& availability, bool ray_ready) {
     auto const& requested = plan.requested;
     plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting && requested.temporal_antialiasing;
+    plan.effective.fsr_quality = 0U;
+    if (requested.fsr_quality != 0U && requested.output == Output::Lighting) {
+        auto const fallback_provider = plan.effective.temporal_antialiasing ? Provider::TemporalLighting : Provider::RasterLighting;
+        plan.reconstruction = {.requested = Provider::FsrUpscaling, .effective = fallback_provider};
+        if (plan.path_transport)
+            plan.reconstruction.fallback = FrameFallback::ProgressiveUpscaling;
+        else if (!availability.perspective_camera)
+            plan.reconstruction.fallback = FrameFallback::OrthographicUpscaling;
+        else if (!availability.fsr_available)
+            plan.reconstruction.fallback = FrameFallback::UpscalerUnavailable;
+        else {
+            plan.effective.fsr_quality = requested.fsr_quality;
+            plan.effective.temporal_antialiasing = false;
+            plan.reconstruction.effective = Provider::FsrUpscaling;
+        }
+    }
+    plan.effective.frame_generation = requested.frame_generation && requested.output == Output::Lighting && !plan.path_transport &&
+                                      availability.perspective_camera && availability.presentation_inputs;
     plan.composite_reflections = !plan.path_transport && requested.output == Output::Lighting && requested.screen_reflections;
-    plan.primary = unchanged(Provider::CameraSurfaces);
+    plan.primary = unchanged(requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces);
     if (requested.software_primary || (plan.path_transport && requested.reference_denoise && !plan.raster_path_primary)) {
         plan.primary = ray_ready ? unchanged(Provider::SoftwarePrimary) : fallback(Provider::SoftwarePrimary, Provider::CameraSurfaces);
     }
+    if (plan.path_transport && availability.has_nontriangles && (requested.output == Output::PathReference || requested.software_primary)) {
+        plan.primary = {.requested = Provider::SoftwarePrimary,
+                        .effective = requested.visibility_buffer ? Provider::VisibilityBufferSurfaces : Provider::CameraSurfaces,
+                        .fallback = FrameFallback::NonTriangleRasterPrimary};
+    }
     plan.effective.software_primary = plan.primary.effective == Provider::SoftwarePrimary;
+    plan.effective.visibility_buffer = plan.primary.effective == Provider::VisibilityBufferSurfaces;
 
     if (needs.visibility) {
         if (requested.technique == Technique::RayTraced && !ray_ready) {
@@ -136,10 +160,13 @@ void describe_output(FramePlan& plan) {
             break;
         case Output::Lighting: {
             bool const temporal = plan.effective.temporal_antialiasing;
-            plan.output_product = temporal                  ? Product::ReconstructedLighting
-                                  : plan.composite_radiance ? Product::CompositedRadiance
-                                                            : Product::Lighting;
-            plan.output_producer = unchanged(temporal ? Provider::TemporalLighting : Provider::RasterLighting);
+            plan.output_product = plan.effective.fsr_quality != 0U ? Product::UpscaledRadiance
+                                  : temporal                       ? Product::ReconstructedLighting
+                                  : plan.composite_radiance        ? Product::CompositedRadiance
+                                                                   : Product::Lighting;
+            plan.output_producer = plan.reconstruction.requested == Provider::FsrUpscaling
+                                       ? plan.reconstruction
+                                       : unchanged(temporal ? Provider::TemporalLighting : Provider::RasterLighting);
             break;
         }
         case Output::Occlusion:
@@ -249,7 +276,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     plan.requested = requested;
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
-    plan.raster_path_primary = plan.path_transport && requested.output != Output::PathReference && !requested.software_primary;
+    plan.raster_path_primary = plan.path_transport && (availability.has_nontriangles ||
+                                                       (requested.output != Output::PathReference && !requested.software_primary));
     plan.published = Product::RasterScene;
     bool const ray_ready = availability.ray_scene != RaySceneStatus::Unavailable;
     if (ray_ready) {
@@ -266,7 +294,8 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     };
     choose_providers(plan, needs, availability, ray_ready);
     plan.composite_radiance = !plan.path_transport && output == Output::Lighting &&
-                              (plan.composite_reflections || plan.effective.temporal_antialiasing || availability.has_view_layers);
+                              (plan.composite_reflections || plan.effective.temporal_antialiasing || plan.effective.fsr_quality != 0U ||
+                               plan.effective.frame_generation || availability.has_view_layers);
 
     describe_output(plan);
     if (needs.visibility && plan.visibility.effective == Provider::Unavailable) {
@@ -280,17 +309,32 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
     bool const reference = plan.path_transport;
     bool const surfaces = (!reference || plan.raster_path_primary || requested.reference_denoise) && output != Output::ShadowMap;
     plan.shared_surfaces = surfaces && (plan.effective.software_primary || plan.raster_path_primary);
+    plan.effective.gpu_occlusion_culling =
+        surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_occlusion_culling;
+    bool const depth_prepass = surfaces && (plan.effective.visibility_buffer || plan.effective.gpu_occlusion_culling);
     bool const culling = surfaces && !plan.effective.software_primary && availability.has_instances && requested.gpu_frustum_culling;
     bool const raster_visibility = needs.visibility && plan.effective.technique != Technique::RayTraced;
     bool const directional_map = output == Output::ShadowMap || raster_visibility;
     bool const local_maps = needs.lighting && raster_visibility && availability.has_local_shadow_views;
     schedule_shadows(plan, availability, directional_map, local_maps);
-    auto const geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
+    auto const frustum_geometry = Product::RasterScene | (culling ? Product::VisibleInstances : Product::None);
+    auto const geometry = frustum_geometry | (plan.effective.gpu_occlusion_culling ? Product::OcclusionVisibleInstances : Product::None);
     if (culling) {
         schedule(plan, Stage::Culling, Product::RasterScene, Product::VisibleInstances);
     }
+    if (depth_prepass) {
+        schedule(plan, Stage::DepthPrepass, frustum_geometry,
+                 Product::CameraDepth | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility : Product::None));
+    }
+    if (plan.effective.gpu_occlusion_culling) {
+        schedule(plan, Stage::DepthPyramid, Product::CameraDepth, Product::DepthPyramid);
+        schedule(plan, Stage::OcclusionCulling, Product::RasterScene | Product::DepthPyramid, Product::OcclusionVisibleInstances);
+    }
     if (surfaces) {
-        schedule(plan, Stage::Surface, plan.effective.software_primary ? Product::RayScene : geometry,
+        schedule(plan, Stage::Surface,
+                 plan.effective.software_primary
+                     ? Product::RayScene
+                     : geometry | (plan.effective.visibility_buffer ? Product::PrimitiveVisibility | Product::CameraDepth : Product::None),
                  Product::CameraDepth | Product::SurfaceNormals | Product::GeometricNormals | Product::MotionVectors | Product::SurfaceId |
                      (plan.shared_surfaces ? Product::SurfaceMaterial : Product::None));
     }
@@ -351,6 +395,14 @@ FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& avail
                  Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors | Product::SurfaceId,
                  Product::ReconstructedLighting);
     }
+    if (plan.effective.fsr_quality != 0U) {
+        schedule(plan, Stage::Upscaling, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
+                 Product::UpscaledRadiance);
+    }
+    if (plan.effective.frame_generation) {
+        schedule(plan, Stage::PresentationInputs, Product::CompositedRadiance | Product::CameraDepth | Product::MotionVectors,
+                 Product::PresentationGuides);
+    }
     schedule(plan, Stage::Preview, plan.output_product, Product::DisplayImage);
     return plan;
 }
@@ -365,7 +417,8 @@ bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const&
     // Exposure remains a display input. Reflections are composed before temporal reconstruction.
     bool const filtered = left.technique == Technique::Filtered || left.technique == Technique::Soft;
     return left.technique == right.technique && (!filtered || left.shadow_filter_scale == right.shadow_filter_scale) &&
-           left.software_primary == right.software_primary && left.ambient_occlusion == right.ambient_occlusion &&
+           left.software_primary == right.software_primary && left.visibility_buffer == right.visibility_buffer &&
+           left.ambient_occlusion == right.ambient_occlusion &&
            (!left.ambient_occlusion || (left.ray_ambient_occlusion == right.ray_ambient_occlusion && left.ao_radius == right.ao_radius &&
                                         left.ao_intensity == right.ao_intensity)) &&
            left.screen_reflections == right.screen_reflections &&
@@ -391,6 +444,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Contact-hardening shadows";
         case Provider::RayTracedShadows:
             return L"Ray-traced shadows";
+        case Provider::VisibilityBufferSurfaces:
+            return L"Visibility-buffer surfaces";
         case Provider::CameraSurfaces:
             return L"Camera surfaces";
         case Provider::ScreenSpaceOcclusion:
@@ -399,6 +454,8 @@ std::wstring_view provider_label(FrameProvider const provider) {
             return L"Ray-traced AO";
         case Provider::RasterLighting:
             return L"Raster lighting";
+        case Provider::FsrUpscaling:
+            return L"FSR temporal upscaling";
         case Provider::TemporalLighting:
             return L"Temporal lighting";
         case Provider::ScreenSpaceReflections:
@@ -425,8 +482,16 @@ std::wstring_view fallback_label(FrameFallback const fallback_reason) {
     switch (fallback_reason) {
         case FrameFallback::None:
             return {};
+        case FrameFallback::NonTriangleRasterPrimary:
+            return L"Points and lines use 1-pixel raster primary coverage; secondary rays use surfaces";
         case FrameFallback::RaySceneUnavailable:
             return L"Ray scene is unavailable";
+        case FrameFallback::UpscalerUnavailable:
+            return L"FSR provider is unavailable";
+        case FrameFallback::OrthographicUpscaling:
+            return L"FSR requires a perspective camera";
+        case FrameFallback::ProgressiveUpscaling:
+            return L"Progressive path accumulation uses its own reconstruction";
         case FrameFallback::InvalidProbeGrid:
             return L"Probe settings or scene bounds are invalid";
     }

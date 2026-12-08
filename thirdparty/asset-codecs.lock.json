@@ -1,0 +1,2006 @@
+{
+  "schema_version": 1,
+  "sources": [
+    {
+      "name": "meshoptimizer",
+      "url": "https://github.com/zeux/meshoptimizer",
+      "revision": "9e1f07b159d3cb777f1c67ed31fc11fd117986f4",
+      "files": [
+        {
+          "path": "LICENSE.md",
+          "sha256": "f03037ca7bad1e3eb7f4a63fa6084a8baabd5ba30d3c239a9a7f35705d873e26"
+        },
+        {
+          "path": "src/indexcodec.cpp",
+          "sha256": "2b98ede67ab4731e8ab54da794c46b735d659ea360666fe66bc5725c027fff6e"
+        },
+        {
+          "path": "src/meshoptimizer.h",
+          "sha256": "e3688ef553f603391747895a5c221ef1528574cc7f8173782417a96cb531f61b"
+        },
+        {
+          "path": "src/vertexcodec.cpp",
+          "sha256": "6af26a85ed38daffb97d988e9704ffc257c690af05048304044bfc786699550f"
+        },
+        {
+          "path": "src/vertexfilter.cpp",
+          "sha256": "780e7f95024b577b8adcb8ee2a2e442294ebd62a1b6aaf37627fc1ff3cac4ff3"
+        }
+      ]
+    },
+    {
+      "name": "draco",
+      "url": "https://github.com/google/draco",
+      "revision": "554628821c3448319d7d4ae48db170b8c63e1aaf",
+      "files": [
+        {
+          "path": "LICENSE",
+          "sha256": "d3709b0fb4b8a94bbb1d02b8a2e484f258b0d9c5c5a01f940391f3fe662cd1a4"
+        },
+        {
+          "path": "src/draco/animation/animation.h",
+          "sha256": "e729de1322d3fd6777cc11e3375d63318665dbff84289da8cff09feecb9fa528"
+        },
+        {
+          "path": "src/draco/animation/keyframe_animation.h",
+          "sha256": "bc4ebe801fe78aebd568aac5e9a839b3b7d9f81af4663bbd38ea9505b3a11cea"
+        },
+        {
+          "path": "src/draco/animation/keyframe_animation_decoder.h",
+          "sha256": "a6edfdcc2562692bbee0a11ab1f67f688f1cacb80740ba0e60dfb0fa50bc31cd"
+        },
+        {
+          "path": "src/draco/animation/keyframe_animation_encoder.h",
+          "sha256": "72ec07e5324ad34f8577f3f1558d673f8e64d442a39e0bbf03fdc95c6b26c6a2"
+        },
+        {
+          "path": "src/draco/animation/node_animation_data.h",
+          "sha256": "16c7685ff56228e4d6e7fc4d94430cca1bc5f5ad62044afb33a29ff2f58265f5"
+        },
+        {
+          "path": "src/draco/animation/skin.h",
+          "sha256": "6777acb458d70e2ba1e16b0243db9dc5461997cb9821bd6e52fdacb755030c57"
+        },
+        {
+          "path": "src/draco/attributes/attribute_octahedron_transform.cc",
+          "sha256": "220848b50ae822293b1ce42eb60a5c265f7530f853e9eb2c6e3865bd5fb84c98"
+        },
+        {
+          "path": "src/draco/attributes/attribute_octahedron_transform.h",
+          "sha256": "bbcce877ec70df256f6e61d7867b01ef2ce0af49fa20af249e219263f2b30061"
+        },
+        {
+          "path": "src/draco/attributes/attribute_quantization_transform.cc",
+          "sha256": "25472ad0ca4bb4cb26fc9a55f9c7593efcf7e5b796f1f7b9c07a8ef9a48faa81"
+        },
+        {
+          "path": "src/draco/attributes/attribute_quantization_transform.h",
+          "sha256": "1297388ec515079c6aaa5ed85ceb29485dbc8dc31841a9775b88c66bc9871b21"
+        },
+        {
+          "path": "src/draco/attributes/attribute_transform.cc",
+          "sha256": "2f379be33b8fcbbf7c8048203356fef32d041d6428cbb9c2bfbaf58d14cc37d8"
+        },
+        {
+          "path": "src/draco/attributes/attribute_transform.h",
+          "sha256": "d6b084905e3f5d23341704c50b0a3c2241800ee6e615bafcf60a8a14982a7a12"
+        },
+        {
+          "path": "src/draco/attributes/attribute_transform_data.h",
+          "sha256": "43f33691ce3cd5c49c748320dfc058d88cf381b54e030975219f6c8dd3f87dcb"
+        },
+        {
+          "path": "src/draco/attributes/attribute_transform_type.h",
+          "sha256": "ffbef8ae510637d4f625ab95726cddaa722255cfb79018c703f5f9c7fe232a3b"
+        },
+        {
+          "path": "src/draco/attributes/geometry_attribute.cc",
+          "sha256": "ecbe8dfefacaaa5235eb0335b4314bdf6d20001109820ffd35c10f82ce4f8c54"
+        },
+        {
+          "path": "src/draco/attributes/geometry_attribute.h",
+          "sha256": "5b25fad5105a5541ec05c58da5ac453a5c9dbb53abe32015f7e4c00d68f8765e"
+        },
+        {
+          "path": "src/draco/attributes/geometry_indices.h",
+          "sha256": "60f9116a818bb9b077db65048ee8b2117b86e23012dff837890a9a118f940ed3"
+        },
+        {
+          "path": "src/draco/attributes/point_attribute.cc",
+          "sha256": "7aecd21a6cb1ed3b2f06480f05fffea626624ec0f46a2e7aa4a68e43558f1324"
+        },
+        {
+          "path": "src/draco/attributes/point_attribute.h",
+          "sha256": "83367d752cc5132f12620fa67693d45c3e8ec71a12d0bae678997e2f59412062"
+        },
+        {
+          "path": "src/draco/compression/attributes/attributes_decoder.cc",
+          "sha256": "06f5ff0d98ed4625f36ac3fe423a4343c32d16114f1758a892f61c0a5c699750"
+        },
+        {
+          "path": "src/draco/compression/attributes/attributes_decoder.h",
+          "sha256": "e5d1bb8a1c63358e8f53e8bba92119f44945cb56f40e2de207bdb4c654cad986"
+        },
+        {
+          "path": "src/draco/compression/attributes/attributes_decoder_interface.h",
+          "sha256": "3aa77b2f5459ec6558323915dc8056631a23b8ed6830573acf7650402f37013d"
+        },
+        {
+          "path": "src/draco/compression/attributes/attributes_encoder.h",
+          "sha256": "f5371c0124bd73ab6360ba80be729eb372f5a92b38aacebbc5dc095002d85bf0"
+        },
+        {
+          "path": "src/draco/compression/attributes/kd_tree_attributes_decoder.cc",
+          "sha256": "86cbdf9f97f43d70e7046f51741e0beffa332173feda44a7376fe4ccc6c91b59"
+        },
+        {
+          "path": "src/draco/compression/attributes/kd_tree_attributes_decoder.h",
+          "sha256": "cbf29ef40c162ebade62077d7d759bdd45ea6d8a6be9024ffe6c79e96945a997"
+        },
+        {
+          "path": "src/draco/compression/attributes/kd_tree_attributes_encoder.h",
+          "sha256": "780d33315db48813f3351eba1ce0efc785775e0c86389b0a97c01d6759058c85"
+        },
+        {
+          "path": "src/draco/compression/attributes/kd_tree_attributes_shared.h",
+          "sha256": "705a163680e0d55e6e8894f2835acde7f6d98e17cb82c224cadd1326579ecafb"
+        },
+        {
+          "path": "src/draco/compression/attributes/linear_sequencer.h",
+          "sha256": "455b3bab4a6a0c9f30232c1ce0c15c6e9c021261242be24c91465a43af88ef36"
+        },
+        {
+          "path": "src/draco/compression/attributes/mesh_attribute_indices_encoding_data.h",
+          "sha256": "e6cb63aa5f2ace73871d0da59c10bed972a20e3b87dc714831571c49fb68f40f"
+        },
+        {
+          "path": "src/draco/compression/attributes/normal_compression_utils.h",
+          "sha256": "deea382b722e23f12757c757f823992a52c25d6d837177660471c96e5beed518"
+        },
+        {
+          "path": "src/draco/compression/attributes/point_d_vector.h",
+          "sha256": "03bb4d30a81db50115ce1d68c87a6fdb54f48fc9e18cc13556170a102a29a80b"
+        },
+        {
+          "path": "src/draco/compression/attributes/points_sequencer.h",
+          "sha256": "e7b8390c5e466ec2af4451f6835262e62ccacd3f7beb738de9c16086adf70751"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_constrained_multi_parallelogram_decoder.h",
+          "sha256": "2b67c39a91ac7c5ff29d4686e61259864deb3b0162e4ffd9813586cc5f56c1f2"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_constrained_multi_parallelogram_encoder.h",
+          "sha256": "488cbff0149eb5017d67bf81d3b9afb6da3c29be94708d0c19c24d29103f177d"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_constrained_multi_parallelogram_shared.h",
+          "sha256": "0814c6f2354169b89a3365584425e92be4cf33faf9e0cb64795b266b1da1eb4a"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_data.h",
+          "sha256": "8cfa93015eefd4151f5b297489a1359e99da99b674a60f2234bb940169ab7bf2"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_decoder.h",
+          "sha256": "e4ebbf9659ed1a60f1d876962ff05fd2b3a354f2524a39dd0a52186a70cafe8b"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_encoder.h",
+          "sha256": "91a9ef677e9d7412e74463fe868dcb8c5d3b74b8000029b027749c69c08b1e1e"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_geometric_normal_decoder.h",
+          "sha256": "a9b5a33606a2e4c6b32fb4d59807b3c77e4695a428db4f871805e569e4b6c111"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_geometric_normal_encoder.h",
+          "sha256": "6b724e0966d97144dc290e95474a1890a619eff58405132251324dec3ffa1487"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_geometric_normal_predictor_area.h",
+          "sha256": "48732389568d156c9d7b5aa1306c613282fcf91ee06099e9ba26099fcd6fc8ef"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_geometric_normal_predictor_base.h",
+          "sha256": "ca69811929175a5472ab59aa5a9b1ef00857f9ff8868319af84cb1449f2cf8fb"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_multi_parallelogram_decoder.h",
+          "sha256": "84a52ba92d1bc656a9803dc15f033dd5bb996735fed53922226e5663589d4e1e"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_multi_parallelogram_encoder.h",
+          "sha256": "16b2e0ce4b4a8e65bd7f81c825d72d1174764704bdc8c2a500ea38dc318485a0"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_parallelogram_decoder.h",
+          "sha256": "f50f39115294b9e0c70f64f4cf1169e7cdd21cf2cae45dc19aa658d771c8a4cb"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_parallelogram_encoder.h",
+          "sha256": "184a6346e561af587b53da4d7f43b14eae4cb1109bd41dd17990285905e85f92"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_parallelogram_shared.h",
+          "sha256": "ff7d60c8c4892a035dce961b65bfd46acc2892fbe605cda8d54d8b2bdf369abd"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_tex_coords_decoder.h",
+          "sha256": "118c34849a6b7b3a09e65f5a7d80e838deef3ec1f415aad578267664d9d1d477"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_tex_coords_encoder.h",
+          "sha256": "22978921a6c980b92b218c2262642b0d5dfb9cb59bc33ade5f4d6f430aebe3f1"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_tex_coords_portable_decoder.h",
+          "sha256": "58639c42a81a68070d0630f0d1a2fc9846b43faeb797ef6eb47e896654c9e37f"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_tex_coords_portable_encoder.h",
+          "sha256": "74bbf5c9b9856fa1e8813bddadc251e71d012604ae5c7f7033c4afa4fb05d7ba"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/mesh_prediction_scheme_tex_coords_portable_predictor.h",
+          "sha256": "4cf4da1669e39ab9e3cbdaef343df213b5b505c5c5636a7854d432bef40d9905"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_decoder.h",
+          "sha256": "d62279482e783d4ed5ff7b47d0e8dbfe34cf01a2d713191c78a947c8a5c47df8"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_decoder_factory.h",
+          "sha256": "0194f95a7ea6b2f43196e2c7428b75131ca72fdc0af999302993875f91005019"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_decoder_interface.h",
+          "sha256": "6183ea0c4d05cb0120ddf950367422b73232f7da3b53fc08111c9035916da881"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_decoding_transform.h",
+          "sha256": "0253194800519efabc0843c39a2b266bf28ebad03f53562faa51a0af124c107d"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_delta_decoder.h",
+          "sha256": "f8ccf8cad245ed2958d4187119a07cd535e759d094727baf97f1c30f7d782edd"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_delta_encoder.h",
+          "sha256": "54553a20db8762597192214c98a65a54ef263383156f97e3263bcc7bf711904f"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_encoder.h",
+          "sha256": "b620aac8d4a367f6c20a981738522274fd56bc5749d7bcc38107221ee6148973"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_encoder_factory.h",
+          "sha256": "9c86fc72fd989d15d38b7d55b9006ecac3072bc5cf8d669d96ad68724d5551af"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_encoder_interface.h",
+          "sha256": "a4815a62cfd9df5b2af7a4470f95caf292a55eabe59c65c34900444b4917f096"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_encoding_transform.h",
+          "sha256": "f0fd1eb5b03dc23a69404d4bab1425f08e155ab3b675650d14e0af29f9463083"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_factory.h",
+          "sha256": "43b0a7887cd2a5e4f65741e10354ff7b82ffa5207241dcab5b53a71e8021c107"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_interface.h",
+          "sha256": "f34fa476ecc360f0d64d1a334e661b6b286c105de8a2abe62520f4240770d946"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_canonicalized_decoding_transform.h",
+          "sha256": "68cd84585ec0ee5830b6fccaa8803a305a9a063daf40c664da929aa425674cf0"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_canonicalized_encoding_transform.h",
+          "sha256": "17dfb11c90048706310a2cf91b700978f5cf6073f3e37440ddd5b3f6a92c7dfc"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_canonicalized_transform_base.h",
+          "sha256": "4ecb6d828afea275bd23c645baa1d0d834ce68b8cc5c435a86637971f5af82ed"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_decoding_transform.h",
+          "sha256": "48d4d59f7c2e8bf3812250c686921a4a990fcbc7bef770c0099bc67ae8938563"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_encoding_transform.h",
+          "sha256": "6d2ac092539be5d64141c86281a1cdb02237a257622ceffa9249195f6b08747e"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_normal_octahedron_transform_base.h",
+          "sha256": "4a3c1e78b09a2c7c5330248087b9694e28420a71829ca53408c1889a257c18d6"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_wrap_decoding_transform.h",
+          "sha256": "f231ef95066e18462db135fe5088f00341b297b3ae16ef371dabc66f8de4278d"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_wrap_encoding_transform.h",
+          "sha256": "14e33ab1b78abd5538d57cf4fc76baa3d07498631564c9148c502d5079a4003f"
+        },
+        {
+          "path": "src/draco/compression/attributes/prediction_schemes/prediction_scheme_wrap_transform_base.h",
+          "sha256": "12fb5cb134627bbcc74faa5943202861aeb7873e5e73b9e586d69670ef008a29"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_decoder.cc",
+          "sha256": "9271f2c78110e3d905b2928e7914ddb251ab683a735702889e4974ee612fc36c"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_decoder.h",
+          "sha256": "f08053de243881a9a29942e556c35faf1030f59de8264d1cd7b51d43c6cbe952"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_decoders_controller.cc",
+          "sha256": "2a6d8a08ee9e1ed474ed742d4348c5c3107b6dfe5766f490dbbfc046e23565c3"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_decoders_controller.h",
+          "sha256": "c9c8df0c7e905261468180078d4ac93a20caf96737e3c91efba307d9c302e786"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_encoder.h",
+          "sha256": "7833ef8bd8cd3eb213754218c961ea507791bb83b6dbe60f931c8a3b245b7555"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_attribute_encoders_controller.h",
+          "sha256": "0786b549e41c9d16989daf2b766ddf4de67b299b0623392a4ca4b7f5bd610f39"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_integer_attribute_decoder.cc",
+          "sha256": "532c7e7f7e61081a7002d5c2be80e3454c4fcbac885abce5d055926291329e9f"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_integer_attribute_decoder.h",
+          "sha256": "b756a42f78a87de7b4a3bb1f2b8be413ba3e9fa3051a85f618c7dd569b348138"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_integer_attribute_encoder.h",
+          "sha256": "71d3b21b27488e6a8e1f443ce01af55e2fae976db0b7822c4da2cc6949984b78"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_normal_attribute_decoder.cc",
+          "sha256": "6e19c4dd978c4e7ca647e764e659c6b827e8297de13fbfd4ec9fe2738f3f3eb9"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_normal_attribute_decoder.h",
+          "sha256": "2098f0aa912266799dc14ab82d3709ef72019c34c38f9e14c078db9c6bf7c187"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_normal_attribute_encoder.h",
+          "sha256": "29161d94d09218a1fe3147af2316f9494e21dc2933c998466f090c9852e26063"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_quantization_attribute_decoder.cc",
+          "sha256": "c8333ecd1fd6d1565c37329e52addfebcdc5ff91869b8a119caf4a41cd3f4d9f"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_quantization_attribute_decoder.h",
+          "sha256": "c2d3ea335f4be8fd0db13435f755063cadb3390afe02601ac6f00eee02aa305f"
+        },
+        {
+          "path": "src/draco/compression/attributes/sequential_quantization_attribute_encoder.h",
+          "sha256": "48a1ac8f5c1d5a69f32c3ce8bfacba969d18e80de71cbb4d05c6017c09a77684"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/adaptive_rans_bit_coding_shared.h",
+          "sha256": "57bdb5236c9b175cee5ca589307ea4aecea95262bb6b1d8dba196515fca92bb0"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/adaptive_rans_bit_decoder.cc",
+          "sha256": "b9b6ca8621b7f73ac1d89afcab6513ccd6c95b1eaf2d9d2d3ce7c7cb71f457ea"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/adaptive_rans_bit_decoder.h",
+          "sha256": "3368b4261e551342d4dfce4aad3d225573d992ba661933fea1e0712cb5becfd8"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/adaptive_rans_bit_encoder.cc",
+          "sha256": "cf2ed5b8feea07ebfe453f71dd148191fa5fcb14dfc50e9957e741421975fb16"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/adaptive_rans_bit_encoder.h",
+          "sha256": "0c3e0bf89213fc619368fdfae32ea7633d35b60c7d53d4886c474023928837dd"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/direct_bit_decoder.cc",
+          "sha256": "aca8cd44de54aeaf8a4038325e3589579c080daf0807d022cb35898c9a2e8ac8"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/direct_bit_decoder.h",
+          "sha256": "d62d9e9cf6a2f5bbb4f25c0e3b3f534b1b6acf8c22d8e035ad7c5d61b6675690"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/direct_bit_encoder.cc",
+          "sha256": "f4be7edec20a0a49cfcd4e9f4cff8a06efe030154c21cf20930f13db13cf8ff9"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/direct_bit_encoder.h",
+          "sha256": "92e1134ae89a1ad2df68b7a0a82003c14d27503cd85dabbd7a630ec720451301"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/folded_integer_bit_decoder.h",
+          "sha256": "f645dbb0379ab0914dccace4fe904a4634e8f08dfaa64bf861428d6c4f2b83b6"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/folded_integer_bit_encoder.h",
+          "sha256": "e2d3de7a16495f02166bb3cdc1e10d2138cab5f91d565d7ca928605301f7518c"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/rans_bit_decoder.cc",
+          "sha256": "96f3105552b9e601f9bb6f9752b22cb32addb0e8cf448eaa9d4c97d556dbd50a"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/rans_bit_decoder.h",
+          "sha256": "c91af51c567b66be58a37fb61a1b9a11f2c1d360c4904d46df34750192d1c28f"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/rans_bit_encoder.cc",
+          "sha256": "d14c04cbee7f6a3b3343e616dfb167abe803835ce0ead6cfe2d7197f7331e20a"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/rans_bit_encoder.h",
+          "sha256": "6b9a1d7ff44376aeb8be40069dae9b120c7400a1e27c374a2c4b7eff31e124e4"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/symbol_bit_decoder.cc",
+          "sha256": "b55e114d37e3c5680a289b844689d73259a37aa16572ea610dbb6cab9bcdb248"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/symbol_bit_decoder.h",
+          "sha256": "d65408aa6fd4c7578de301fdf1944ef1d42fe194102264e0c0f3404e72f62fe3"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/symbol_bit_encoder.cc",
+          "sha256": "1ebcbb5ad3801cfd03b07c803952c880d4708bc0a28973a35a79ac3db434b50c"
+        },
+        {
+          "path": "src/draco/compression/bit_coders/symbol_bit_encoder.h",
+          "sha256": "f90de744cdf67a169182c2d4bce2b9da00138d12c8646d9bb14f4b447de735fb"
+        },
+        {
+          "path": "src/draco/compression/config/compression_shared.h",
+          "sha256": "153faae60abc392da82fd2ffb2fcd7c74c75cfb16ad80ecd3e9f7743c1ea1015"
+        },
+        {
+          "path": "src/draco/compression/config/decoder_options.h",
+          "sha256": "217e9f7167e7631d4ef41375ababb91220500233a5bc7ec7c56c034fdcf42cb9"
+        },
+        {
+          "path": "src/draco/compression/config/draco_options.h",
+          "sha256": "17cda3f27e207d6e8850a3bb1df7f4efd259e631ddd624d11a2903af9fa50667"
+        },
+        {
+          "path": "src/draco/compression/config/encoder_options.h",
+          "sha256": "9710f98a1792d679ca32458ec47c7593580e0c07801979ab1037a72b9d46b74b"
+        },
+        {
+          "path": "src/draco/compression/config/encoding_features.h",
+          "sha256": "ffbceff6559f54bff335628e61e539fcefa1a013027bf9efb9378fc821909f1a"
+        },
+        {
+          "path": "src/draco/compression/decode.cc",
+          "sha256": "4bd6ed12e273cb365af91236e39423d537032ecb9a2304bf2d32723a47e4292a"
+        },
+        {
+          "path": "src/draco/compression/decode.h",
+          "sha256": "06c050cafee240f1285ca44d7be0ca0eea68b9678a73680a60926021fc08cbfe"
+        },
+        {
+          "path": "src/draco/compression/draco_compression_options.cc",
+          "sha256": "2477dfe71a51f2b2cabf11d5dc0dbaa0b760752d2af97a3c079d96e21234e1d0"
+        },
+        {
+          "path": "src/draco/compression/draco_compression_options.h",
+          "sha256": "2277d32d42bc549e662fb5b4b62838fb5fd7dc370a8e5bb89980f7a52efd286b"
+        },
+        {
+          "path": "src/draco/compression/encode.h",
+          "sha256": "25bf4b666563d86813d3925c5fe616280ad6f4a0b37502a99ccd6842de12cd79"
+        },
+        {
+          "path": "src/draco/compression/encode_base.h",
+          "sha256": "bb228b0fc5f978a56d757d22055045373ffd5f57ec9b238a50d44c9482bf1cec"
+        },
+        {
+          "path": "src/draco/compression/entropy/ans.h",
+          "sha256": "5720ddb5d94b026e29197fcba49dbed4bb6bcfcb3e236b07f48e0c58fe6f7645"
+        },
+        {
+          "path": "src/draco/compression/entropy/rans_symbol_coding.h",
+          "sha256": "b39aac0f01738e37ab1e0e6dee2db38a7947cb1978445a90f71927a80587e979"
+        },
+        {
+          "path": "src/draco/compression/entropy/rans_symbol_decoder.h",
+          "sha256": "f0f9afc6197c4a3a3012d884ec1b5654deba05a0948a0c18335dcb108eab0c3e"
+        },
+        {
+          "path": "src/draco/compression/entropy/rans_symbol_encoder.h",
+          "sha256": "2d96fee5e10b0407eaecd34a360f402ea9569c94c20a9c8bbb36076784274615"
+        },
+        {
+          "path": "src/draco/compression/entropy/shannon_entropy.cc",
+          "sha256": "6872a9010ec4f2cdb66bf0f3e142dce7319b0841d960c52414135fb1f51ca4f3"
+        },
+        {
+          "path": "src/draco/compression/entropy/shannon_entropy.h",
+          "sha256": "ef2e5f4371b437348208ce25e121a7da5f0787bf93a07d98d052fff2c5275289"
+        },
+        {
+          "path": "src/draco/compression/entropy/symbol_decoding.cc",
+          "sha256": "b5fe14f4bd78b2d105cfcb2922354c01e0f4c3467691500a8bb54186e22b0a1f"
+        },
+        {
+          "path": "src/draco/compression/entropy/symbol_decoding.h",
+          "sha256": "21ac1673e7cf9170004a9f87879c4f4d0ffc9733656fc569fee6cee45ca59e83"
+        },
+        {
+          "path": "src/draco/compression/entropy/symbol_encoding.cc",
+          "sha256": "880b331663a1abc9acdb47a82a19d46e985f05a241cecab1d3e73fcb218c7318"
+        },
+        {
+          "path": "src/draco/compression/entropy/symbol_encoding.h",
+          "sha256": "4da8fee65be980970e77f3f415bcab5d86760dc4943fbfc1e16defa7d9ee4256"
+        },
+        {
+          "path": "src/draco/compression/expert_encode.h",
+          "sha256": "352695dd6be2ecb8fb4a9481ca2db43727930e2ff36c7f55c201cb02705dd170"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_decoder.cc",
+          "sha256": "a1048f13f7459fba6f5cdc27a1a9adde1eb6e437042c404877b697914d235b7b"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_decoder.h",
+          "sha256": "53eddb1ea37eb5ae9d824adf79a1cbeb85fa0cff94bfe251bcb405208edbb28e"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_decoder.cc",
+          "sha256": "5fcb32a00c7e6231248c41d60f2223d1ee27e231a7b9f95edcc2e67443d7675e"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_decoder.h",
+          "sha256": "a1e7aba3fee4cb686071918128a23d50829bc779397182c03f54f13ac516f6be"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_decoder_impl.cc",
+          "sha256": "9f9769d3fa9cf14e03e7944176cfbf15aab21e4a4accce6480f97a675be88258"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_decoder_impl.h",
+          "sha256": "ccca42b81eb10d8a869a128dd48ef080dd4188072a17ff3077b4b01f276bc0ab"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_decoder_impl_interface.h",
+          "sha256": "b7d6f48b38bf04e2c0383380b48c0035207cffbe45b3a711beea99a8addcf737"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_encoder.h",
+          "sha256": "7291aaa26dbdb33554757459fdd0bad756cc351aded1f980861b3745cb615b2c"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_encoder_impl.h",
+          "sha256": "1204c48a96ab7eb225e0da9d655403b5cbceb195982a7a502e6fa8311d2ecca1"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_encoder_impl_interface.h",
+          "sha256": "03c6b45c0694997417f266d9fd5b6526a9a3b6520d46c1651d8e6b08d36065e9"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_shared.h",
+          "sha256": "39d1e781bcbce3feb010e8cba092abe8ee711827ef7eb2ca390a74b95d2f078d"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_decoder.h",
+          "sha256": "680c40d6c1cfd70e7dcb765de8553e7f82bed1b003cc6a4b8e8a4aa71a23fd86"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_encoder.h",
+          "sha256": "351da10f46944b99c14c5abb236b0721a8aabd844b4aaf2784bf92e037baa107"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_predictive_decoder.h",
+          "sha256": "b137ac8c4d09e6f76ab79bf39a91745c94fab1a95fb7aabe94b814ffe6baf9a7"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_predictive_encoder.h",
+          "sha256": "ca302c7a02cee8addfa009741c2c97a3f4a9957a60b5568a281dab4df431bd0e"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_valence_decoder.h",
+          "sha256": "f580024f4f54273e8d88f29939ec6ee2f93a38b6fafab8498fb414e7ba7769fb"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_edgebreaker_traversal_valence_encoder.h",
+          "sha256": "542f1741c1214e734f167748728d69b48ad4029e75dda66150f99827fd7ad8b0"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_encoder.h",
+          "sha256": "2fa7dcfafe09308ce8c091ed4eb5a70d55a04a1f5d2b0319f779bc82b2078316"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_sequential_decoder.cc",
+          "sha256": "e088af0f3c085971893ae0f7648ea4ced417e221de3c51b7384fcc6803de8f18"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_sequential_decoder.h",
+          "sha256": "90621a847f6aef8122f4a7d4c0d3abef610e8a4d1c71980c019e056033767da9"
+        },
+        {
+          "path": "src/draco/compression/mesh/mesh_sequential_encoder.h",
+          "sha256": "690acc6b729e2814e8ff3ba72b24e52c0bb58d458adf61d5f76cd827f6904802"
+        },
+        {
+          "path": "src/draco/compression/mesh/traverser/depth_first_traverser.h",
+          "sha256": "ab13be3892dd72756f40f271c3985ea46ba7ceee8f62a1f7ae7b373da7543e6b"
+        },
+        {
+          "path": "src/draco/compression/mesh/traverser/max_prediction_degree_traverser.h",
+          "sha256": "d106cbb73c08c55758f37364829fd6ec3333cd39dcc3760c22af23c773b7a96d"
+        },
+        {
+          "path": "src/draco/compression/mesh/traverser/mesh_attribute_indices_encoding_observer.h",
+          "sha256": "754d356cd73c2a482efded7bbb00ee5c8bc4961a435a488129c2d74a4cf6cdb9"
+        },
+        {
+          "path": "src/draco/compression/mesh/traverser/mesh_traversal_sequencer.h",
+          "sha256": "c57d0eb086ea6be576739f2399b11bdadbcb86f3893683d48611d4250fa329c4"
+        },
+        {
+          "path": "src/draco/compression/mesh/traverser/traverser_base.h",
+          "sha256": "72962950e4a2214f8398bb478665e09fbb4143658d1ca95b66ed4e775bd6fad7"
+        },
+        {
+          "path": "src/draco/compression/pmc/pmc_draco_mesh_decoder.h",
+          "sha256": "2a895ff88eb4e580a80432dd9bda732b1b4bbc5846a011edf03de7114a0e411d"
+        },
+        {
+          "path": "src/draco/compression/pmc/pmc_draco_mesh_encoder.h",
+          "sha256": "131ba7dca5a76224081b182280f6eda62acf46d1005aab387108d12b40ac3068"
+        },
+        {
+          "path": "src/draco/compression/pmc/pmc_utils.h",
+          "sha256": "e29fc32b49a5eed6825708ea38cbcb4eba2965541e770cb897f85f8baba634d1"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_decoder.cc",
+          "sha256": "df6ecca16be675c3cc9fa829158b456dbc28c738a38bf6550ad8f91e4e074ccf"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_decoder.h",
+          "sha256": "56c21429b10d13bc97161ade719659f5b5584faa47dd8920bf5ae546c82e851d"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/dynamic_integer_points_kd_tree_encoder.h",
+          "sha256": "4421ff35630962bc1bfe2301425dfa69cfe2facd510114434be39e81c5649b61"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/float_points_tree_decoder.cc",
+          "sha256": "ebd4416c38180ea5c15d5ab399afd1ef44e6c45ba0baeffb73692fd98c78fa0d"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/float_points_tree_decoder.h",
+          "sha256": "3de23888051e6226bd3b392e27805766a69cbd230ddb5f68846d419c55e3ce64"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/float_points_tree_encoder.h",
+          "sha256": "f5d37f22f9c122a4f785e4e4ac7387aead1e7ea6c53f550081b7a9837fac7ac1"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/integer_points_kd_tree_decoder.h",
+          "sha256": "bcd127fff8ed400f8fda0b196eb696b17016f2f092625c29085bd475577af20e"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/integer_points_kd_tree_encoder.h",
+          "sha256": "84bb2e04ecaa27aee31b15234683ddb6f0bb9651d15d15b7017065c0572668e3"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/point_cloud_compression_method.h",
+          "sha256": "05df1bb65d36a0f5f377d905a77198e36c2be492e01254c6e0b927e1c636f490"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/point_cloud_types.h",
+          "sha256": "48cdf70ecd7392a331ab365d9a0b377419ac3a90396c49ab83a7af3d22f9e1c0"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/quantize_points_3.h",
+          "sha256": "282637c7fbff8f3ae1894bfc53b9402f56cb2734c2e4447c1d0f0cbddd5894e7"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/algorithms/queuing_policy.h",
+          "sha256": "b0e9d5c456bb9a2030c1e6785fc11d7ac9db1abe268e6f12f5317b0f8b0d5939"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_decoder.cc",
+          "sha256": "24d1d718a636d624978233ad5b4f7eca2dadd789570817f0edc67a9851033f7c"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_decoder.h",
+          "sha256": "e100c8d2b3894636ae7f684e239f44b6ec66f5538567cba8bf8df94a34bdfff9"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_encode_stats.h",
+          "sha256": "8741ad54e641a4db4fa771615e06e40442f061a8600f9968c20d35d09821046b"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_encoder.h",
+          "sha256": "932b5ec4381899aab40eb4163146cc2913246bb32408467c2a8f0cb010c50276"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_kd_tree_decoder.cc",
+          "sha256": "c7471fb488b5d5dd7148deb58f5791b56764f821f25214ee554cbf1d70b4ef9c"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_kd_tree_decoder.h",
+          "sha256": "a8eef5841f5700660e240177d01f959a34b9edf2959e49ecf43a47809d133533"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_kd_tree_encoder.h",
+          "sha256": "4b368a625372baa98d9aaed9f71a1bea59c9e12418e1151a2ee654b1ce2d9481"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_sequential_decoder.cc",
+          "sha256": "3ddc563372386a8b9db7f9b4805c67d5b0183af9b21ea7d0ee03e3d4982af5ba"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_sequential_decoder.h",
+          "sha256": "c7d9a335f2ca6c5c5b41e49e9f0b94df23efd2b77408149c3634a8c3f1177860"
+        },
+        {
+          "path": "src/draco/compression/point_cloud/point_cloud_sequential_encoder.h",
+          "sha256": "d3971ddc44e4a5b2f47333c924021244c4d6c321b7577ea30e9f4342258df132"
+        },
+        {
+          "path": "src/draco/core/bit_utils.cc",
+          "sha256": "859f9d26378d6d6e78e4fb61af18f6353176f56c5947299ae57ed3c6a5972481"
+        },
+        {
+          "path": "src/draco/core/bit_utils.h",
+          "sha256": "8c26e6548d8e4c1664275cc071d2e91a706741f8a081483bfe3abded5e679779"
+        },
+        {
+          "path": "src/draco/core/bounding_box.h",
+          "sha256": "2e17059cbf6e5c125233920daf3f2da95e68b779b111cb509636c9b09668af82"
+        },
+        {
+          "path": "src/draco/core/constants.h",
+          "sha256": "415ba0b5f9d743f3d12b0c5e56e1c37adfdcd34f67de2f8db3e9c0301c516fe9"
+        },
+        {
+          "path": "src/draco/core/cycle_timer.cc",
+          "sha256": "7ebaa798f4815b918012587831ac223907c3fc12c8de2066669af41f38230019"
+        },
+        {
+          "path": "src/draco/core/cycle_timer.h",
+          "sha256": "8c86f9004f7f8e1ce175d880de3c7a42e2d20fef2ac94be54ba3c38fe43ace4a"
+        },
+        {
+          "path": "src/draco/core/data_buffer.cc",
+          "sha256": "9eb7dbe85818133fa4f981ff9a157ffcf5342fc9405b8657e5ba801d08795b92"
+        },
+        {
+          "path": "src/draco/core/data_buffer.h",
+          "sha256": "243ee22f796d921a78948e76b969122df79667ff16e2adb43178542d1757ae5e"
+        },
+        {
+          "path": "src/draco/core/decoder_buffer.cc",
+          "sha256": "7b753811c5ae42cc17a64c49b021b932b530b7d055ad017a3a2479f3fc0bae3f"
+        },
+        {
+          "path": "src/draco/core/decoder_buffer.h",
+          "sha256": "4e19bda8ad274cf8f93bf799514b8ac2b0f410ba2a855819b0b4e578073de2a5"
+        },
+        {
+          "path": "src/draco/core/divide.cc",
+          "sha256": "3e18697d7d836957969c6947fdf5676480a8352920a9e36777922df1d4914c19"
+        },
+        {
+          "path": "src/draco/core/divide.h",
+          "sha256": "8500f0bb2c7d3c174e93b5ed14aec0dd374558f70acf51a5bcacce0c48c639ee"
+        },
+        {
+          "path": "src/draco/core/draco_index_type.h",
+          "sha256": "2c2807859d99bbe133a7e66db6c22462e5553328aa49165fda582a38dac9dd70"
+        },
+        {
+          "path": "src/draco/core/draco_index_type_vector.h",
+          "sha256": "ce45a2927afcb1f3a9a91921a1f38bf4fe8aaa9fdc22b98d1cd82356c3dc925b"
+        },
+        {
+          "path": "src/draco/core/draco_test_base.h",
+          "sha256": "cce71a084e685bcb3ee661ad3a4e8f0a3785147b6f23828a28112cc066f8d066"
+        },
+        {
+          "path": "src/draco/core/draco_test_utils.h",
+          "sha256": "65bb1c9a0ea87d7d1a2fd78ee0a0d06ba7eea31ed5cacf67ca0dc81c849b1fdc"
+        },
+        {
+          "path": "src/draco/core/draco_types.cc",
+          "sha256": "ee1f271f1dafa95c1a6cc860e5bff8364ba32e7e9e822972855b45b5582a8a7e"
+        },
+        {
+          "path": "src/draco/core/draco_types.h",
+          "sha256": "113124c53b029625644fb535dc68252181e2fbf546c61fbe9c685df637f21d20"
+        },
+        {
+          "path": "src/draco/core/draco_version.h",
+          "sha256": "11940516a359c2ae40dfe7247d48d55657498982e253f2ff2aef2e24a7aa75a3"
+        },
+        {
+          "path": "src/draco/core/encoder_buffer.cc",
+          "sha256": "1b78c73f1aec9ee73592dc8a8e538acbbc13514c1b083235298c332d9d353d7d"
+        },
+        {
+          "path": "src/draco/core/encoder_buffer.h",
+          "sha256": "ce5650766414704bf24e1f54d85ee0db6a052a13a7e71143a37846951846f4a9"
+        },
+        {
+          "path": "src/draco/core/hash_utils.cc",
+          "sha256": "688941bad43b542f3fbaf84e3bd058b869accde61e26aa3b8ed0cb79646ecf70"
+        },
+        {
+          "path": "src/draco/core/hash_utils.h",
+          "sha256": "7bf1de49ee22abfe9b4b1975ac19424628c870c00650018afdb55bf22e6d9937"
+        },
+        {
+          "path": "src/draco/core/int_utils.h",
+          "sha256": "c7d0adb79e474568e8de4d87ccb33c476ba2ecf2b23216c615392c71b8e524e7"
+        },
+        {
+          "path": "src/draco/core/macros.h",
+          "sha256": "68bedccd3218f6c747d92f900e5c8a398bd05e4610db08c54462f42c4524bd82"
+        },
+        {
+          "path": "src/draco/core/math_utils.h",
+          "sha256": "3f974e165ca5964c3f277d7b78a82030434a3db92d900d056bd2e6c6f887b525"
+        },
+        {
+          "path": "src/draco/core/options.cc",
+          "sha256": "f7e218dd92be3624af15df4c59d4a12a1849e22f48257e7d5532d5d8a0ce165b"
+        },
+        {
+          "path": "src/draco/core/options.h",
+          "sha256": "0c0b1b193daf7434bf003f04765791494b0c87becf59b87b853260bf3ebae052"
+        },
+        {
+          "path": "src/draco/core/quantization_utils.cc",
+          "sha256": "4b25e7ebe116267417203e1edf9b65d86d039314275de4711ea2caa0708d3064"
+        },
+        {
+          "path": "src/draco/core/quantization_utils.h",
+          "sha256": "32e3384fcd77091a75fbe332dfd75193b6210446708e3271b48ef3d527967fca"
+        },
+        {
+          "path": "src/draco/core/status.h",
+          "sha256": "9ec4410d791b254b9e25a807e7e86d4de01ab21285d71e34e9f54e11ee9b611b"
+        },
+        {
+          "path": "src/draco/core/status_or.h",
+          "sha256": "c3d9c3c03e3a73f7c6adf8246a2f78d811d5985264e0920b50955dccaa315b5b"
+        },
+        {
+          "path": "src/draco/core/varint_decoding.h",
+          "sha256": "1c887636b4c7fb0c89b770f65041011412c0f448f46dc3a8aac2f625fc139219"
+        },
+        {
+          "path": "src/draco/core/varint_encoding.h",
+          "sha256": "8cf9314377fcb8e92f22250405d7735040602c16e4348f00e0a2615667e7c871"
+        },
+        {
+          "path": "src/draco/core/vector_d.h",
+          "sha256": "36635c4b230538e4fbf538c88d5db1dbf6176622f57d8521bb47a78d25dfc501"
+        },
+        {
+          "path": "src/draco/io/file_reader_factory.h",
+          "sha256": "352d4acf861aae352d0dacbd554cd3b23cd9f2eb020438d024926338341e380a"
+        },
+        {
+          "path": "src/draco/io/file_reader_interface.h",
+          "sha256": "72ad218b971a2b711875cb700d0737aefc61450176c4d3913b47c314f82c0865"
+        },
+        {
+          "path": "src/draco/io/file_reader_test_common.h",
+          "sha256": "be063d9f612dc0e00efd049c1883d1e851fae03efb852c638bc58bce75dd9f1e"
+        },
+        {
+          "path": "src/draco/io/file_utils.h",
+          "sha256": "e191320f3368ea7dbe57b7de3b75b8e9799d3f0cd4fd391a5fcdbe9d9ceb56a7"
+        },
+        {
+          "path": "src/draco/io/file_writer_factory.h",
+          "sha256": "e0ae1a5b1fbdb36bf2330dd5fef9bafc54641a84a4c6e1debea065f90e443fbc"
+        },
+        {
+          "path": "src/draco/io/file_writer_interface.h",
+          "sha256": "cceb1a813b7a68171134638c76a8a8c3598a41e2b09cb45e54f4bc9c81bffdbf"
+        },
+        {
+          "path": "src/draco/io/file_writer_utils.h",
+          "sha256": "04381a6370056f908d6e64999b1592a0c1150d506177f364beb7818cb9e3f9f8"
+        },
+        {
+          "path": "src/draco/io/gltf_decoder.h",
+          "sha256": "a4c69b707fec4ec314b95e5a7dbefea8d7b1ef2e837973cb02acea52701d4510"
+        },
+        {
+          "path": "src/draco/io/gltf_encoder.h",
+          "sha256": "f7bb3ae641e12ff8e50c5fc2030bb34e7d2b3ab3bcd1f0322b472c393bcce3dc"
+        },
+        {
+          "path": "src/draco/io/gltf_test_helper.h",
+          "sha256": "96fda1ce1ebc1d0f79504bf76c52c102bc4e8b195b7b346fa229d263f9167f5f"
+        },
+        {
+          "path": "src/draco/io/gltf_utils.h",
+          "sha256": "f2a7112b13fb05c21b223e0b0b68382142a345bef545af120d25d3643de34c74"
+        },
+        {
+          "path": "src/draco/io/image_compression_options.h",
+          "sha256": "94491df50c46509de68e933c51994c4b0c4148d10a721e0c932fc6ea498e31fe"
+        },
+        {
+          "path": "src/draco/io/mesh_io.h",
+          "sha256": "181d6841925c6a64a2989c0ee0e4654bbf600765567e86f8fdcf8503fd77eb3b"
+        },
+        {
+          "path": "src/draco/io/obj_decoder.h",
+          "sha256": "5dc20ef0bd0ed8bbe94bc98405c243f09c682b24ad2af2fa98d48974a4f7f6b8"
+        },
+        {
+          "path": "src/draco/io/obj_encoder.h",
+          "sha256": "cde26f5de603b8db6e14cc6431da793a0856a926e50b8df9dd116cfeff4b23fe"
+        },
+        {
+          "path": "src/draco/io/parser_utils.h",
+          "sha256": "901e9a0692854788110d1024c46937df1f7947e269d73269aa8846851894f8a8"
+        },
+        {
+          "path": "src/draco/io/ply_decoder.h",
+          "sha256": "cef017abc49195225bb10c16616500b67863dc7518e5dcabd31827728c22c148"
+        },
+        {
+          "path": "src/draco/io/ply_encoder.h",
+          "sha256": "81af26adcf0c92a997b3229eab2eb065def9411801e73666093835cd8de14bb3"
+        },
+        {
+          "path": "src/draco/io/ply_property_reader.h",
+          "sha256": "cfbd414ec088e80517f70150d3391d3673709842db288c01dda66ffe33c05b1b"
+        },
+        {
+          "path": "src/draco/io/ply_property_writer.h",
+          "sha256": "5c22becb9c06fe35b60d07fd03114a41440275976c48be0494581ff0153ab1b8"
+        },
+        {
+          "path": "src/draco/io/ply_reader.h",
+          "sha256": "b0142e3b0b90cc3bd21f89faaab7ff40d855a33c4a2d2fad17c4adcbcfc824be"
+        },
+        {
+          "path": "src/draco/io/point_cloud_io.h",
+          "sha256": "bdc508da9cf1e4f3fd62ae759a990c14e195ebe849662fa39f0f4136839b31e3"
+        },
+        {
+          "path": "src/draco/io/scene_io.h",
+          "sha256": "a2095294fcd5e83d22f26277b1686edf94093a259e5ede70ad9d0dcdb11647ce"
+        },
+        {
+          "path": "src/draco/io/stdio_file_reader.h",
+          "sha256": "32fc7b1164c90709b1bd2c14c1744df3a726f3b33d10b8556a33cc512ce35236"
+        },
+        {
+          "path": "src/draco/io/stdio_file_writer.h",
+          "sha256": "feca573e1c3ded478bd18facc234c4da8616ba7a6b98c01414def20b339318cd"
+        },
+        {
+          "path": "src/draco/io/stl_decoder.h",
+          "sha256": "0bd92d08d0623857008e5c688187c61fc4df79e2a8e8b28394a8827f75aa02e8"
+        },
+        {
+          "path": "src/draco/io/stl_encoder.h",
+          "sha256": "f36bab731579827ba54a19bc3f71badbacbd7c97ca444c62b43d9f82887c086d"
+        },
+        {
+          "path": "src/draco/io/texture_io.h",
+          "sha256": "bbcd5392e18c1b5f390847493bb8a480437b1b83867e657db70b4bba323579aa"
+        },
+        {
+          "path": "src/draco/io/tiny_gltf_utils.h",
+          "sha256": "e917a0ba4b2e79b569217b336b251a2c9321026eb9b9b2bcd5706bdd22f8888c"
+        },
+        {
+          "path": "src/draco/material/material.h",
+          "sha256": "efdb6ce20bd49c34af5409547422cf968d009ca7c6a01bcfa2e0aeb1d9266564"
+        },
+        {
+          "path": "src/draco/material/material_library.h",
+          "sha256": "14a6eeff80ba2424eb6db2094644327a6e1d1e1c8ede60557d4166812a6a4513"
+        },
+        {
+          "path": "src/draco/material/material_utils.h",
+          "sha256": "295d7d6c4928b20e6c51159dd5b1ea0edd1b86fe41d6acd526eef8d749fc8799"
+        },
+        {
+          "path": "src/draco/mesh/corner_table.cc",
+          "sha256": "d16c032da208a524ddbe99fd8d4238d5b0f9de2d23902b8fdc22e4ab43ab2dd8"
+        },
+        {
+          "path": "src/draco/mesh/corner_table.h",
+          "sha256": "e26d2971c70103b64e0047530a0fef68c270e7640f7499591899d8ca3810421a"
+        },
+        {
+          "path": "src/draco/mesh/corner_table_iterators.h",
+          "sha256": "a956ad789bf5521d03403906a79fa7073827792612e6ef7490fea5b9568da843"
+        },
+        {
+          "path": "src/draco/mesh/mesh.cc",
+          "sha256": "d3524d05a69a24736e07f1ff13888add0038516025f6a1f5ac68a34efd2840ed"
+        },
+        {
+          "path": "src/draco/mesh/mesh.h",
+          "sha256": "aef65b7c2045e339387a230bec2b709be3b6b196685f5916657d15d152644b89"
+        },
+        {
+          "path": "src/draco/mesh/mesh_are_equivalent.h",
+          "sha256": "78db7e7a2753426ecdccc241f918cf3373c57e5d02d37ea0a8d713979933d4a8"
+        },
+        {
+          "path": "src/draco/mesh/mesh_attribute_corner_table.cc",
+          "sha256": "abb39be318efdee63cbd5dc994ddfd6cf3092d47da8a0248e83395b026d4cd0d"
+        },
+        {
+          "path": "src/draco/mesh/mesh_attribute_corner_table.h",
+          "sha256": "3626603118571f9bfb835122fc9580dae1da7a21d77335c5493401d7d1c2c03f"
+        },
+        {
+          "path": "src/draco/mesh/mesh_cleanup.h",
+          "sha256": "bdff5e79894d54f3dbb78953082e81f0e5b2e5c9da13e591af00c820d37944c2"
+        },
+        {
+          "path": "src/draco/mesh/mesh_connected_components.h",
+          "sha256": "6d72a00f18f491c94efdbc09056664a0d75157400d128abc40196575977d5eed"
+        },
+        {
+          "path": "src/draco/mesh/mesh_features.h",
+          "sha256": "23db5cffdc1ffaf0037a93cd7987c9a5a5ba9c7efe7bc7f925b76cd98e8b41cb"
+        },
+        {
+          "path": "src/draco/mesh/mesh_indices.h",
+          "sha256": "c51577125d3f540b02e90f31541e186509546369a0af909a1514e63c4e113a1f"
+        },
+        {
+          "path": "src/draco/mesh/mesh_misc_functions.h",
+          "sha256": "308edf6e5cc126734841af70f908b58b7d64bef07f6863e7a98931903dfd22e8"
+        },
+        {
+          "path": "src/draco/mesh/mesh_splitter.cc",
+          "sha256": "bb415187eb5cb0b76da243a90506a67d43c8ad62ac828dad56cc09d51598d074"
+        },
+        {
+          "path": "src/draco/mesh/mesh_splitter.h",
+          "sha256": "0931fca0579b117c571bbcb3e907fba58ad142fccb578fe631b69297b33a067b"
+        },
+        {
+          "path": "src/draco/mesh/mesh_stripifier.h",
+          "sha256": "8e332805260dfabe6475a27800802d4dc691ec25d32124b23d840b32be66278f"
+        },
+        {
+          "path": "src/draco/mesh/mesh_utils.cc",
+          "sha256": "1c8622c725989dc324eecf344f16b9b7dc3f71f695c27139d98c22b61994ea7c"
+        },
+        {
+          "path": "src/draco/mesh/mesh_utils.h",
+          "sha256": "9c982e1a3e52cb3cc48f800ae56c0f6a0815ad136609aa33288302504248abdd"
+        },
+        {
+          "path": "src/draco/mesh/triangle_soup_mesh_builder.h",
+          "sha256": "b522946243308d990fc74804c9a4568cde5a685b02f41261e687c13fc4b72c4d"
+        },
+        {
+          "path": "src/draco/mesh/valence_cache.h",
+          "sha256": "8ae947f310c49d6c4bac0af1d23d22c82b6670d4cbf9a98f024c40faf8e42919"
+        },
+        {
+          "path": "src/draco/metadata/geometry_metadata.cc",
+          "sha256": "5c9346d4f6e7013eea87375f533e3cf9b5c9e5725afaaea4c2bb911ea57ef206"
+        },
+        {
+          "path": "src/draco/metadata/geometry_metadata.h",
+          "sha256": "10e4a39c082ae7959f8a865fbc9d2d8b8df355a65e358c6df9a0bf53efaca24a"
+        },
+        {
+          "path": "src/draco/metadata/json_entity.cc",
+          "sha256": "732107c85e7bee622272d029e294748db78e26776e44f57eb88c1126e8b89c37"
+        },
+        {
+          "path": "src/draco/metadata/json_entity.h",
+          "sha256": "1866cab9c2cb270668a100a65afbbda0d0b6a7df683f89d4dab76d34d93248ed"
+        },
+        {
+          "path": "src/draco/metadata/metadata.cc",
+          "sha256": "9661eb794d8882077990a4d763fca37679706102250a4407d280045628b2f622"
+        },
+        {
+          "path": "src/draco/metadata/metadata.h",
+          "sha256": "8ed2e50c0cfbd5ae573ffd8096bc1971f36c674ed69b33f5b53757a411487305"
+        },
+        {
+          "path": "src/draco/metadata/metadata_decoder.cc",
+          "sha256": "ae6a7932f6b65161c74f86fff647b56f88921b18903484a81ec42904ffdc8275"
+        },
+        {
+          "path": "src/draco/metadata/metadata_decoder.h",
+          "sha256": "cbcd705508ddc2c53cfa4a3b18b150e8c769cf2d7588e75cc96e972f5d537bcf"
+        },
+        {
+          "path": "src/draco/metadata/metadata_encoder.h",
+          "sha256": "9459f8f0c49d52f108ae975638c63abb4d19f88e5d60b9d6a306e5eedffcf5f4"
+        },
+        {
+          "path": "src/draco/metadata/property_attribute.cc",
+          "sha256": "930a5c12c1ce4219296f02d21c91b7502aded58982f09932e40242fea72feff1"
+        },
+        {
+          "path": "src/draco/metadata/property_attribute.h",
+          "sha256": "641486e37447c6c6a2b3f1e4910510c8cd72eac0efe28ec552c37a20fce47563"
+        },
+        {
+          "path": "src/draco/metadata/property_table.cc",
+          "sha256": "6f3d6c8e5dfa9d5102fc555a7599b5d73dc1d4d22f9676ca71456ef1349574ed"
+        },
+        {
+          "path": "src/draco/metadata/property_table.h",
+          "sha256": "9acf8aea744ce9906b06d7b3dc8e86a7d2de564a3c4572a8152df2133f17d5d4"
+        },
+        {
+          "path": "src/draco/metadata/property_texture.cc",
+          "sha256": "e0b1ffc1c82df09f10676f0055efa1dcbf488b1059747c6dad21ae607601ae9d"
+        },
+        {
+          "path": "src/draco/metadata/property_texture.h",
+          "sha256": "138b1e7409c21be38229d08221b0b56647767959e7d0b6785cafea2bcba00651"
+        },
+        {
+          "path": "src/draco/metadata/structural_metadata.cc",
+          "sha256": "a7d418e11b5f53de318393e17578e69b433065d1efd56caa046391fb19f213e4"
+        },
+        {
+          "path": "src/draco/metadata/structural_metadata.h",
+          "sha256": "8a2daca6c79760c9efdd531c737fe8f41cb9423e2ea30117770a5f31512e03e7"
+        },
+        {
+          "path": "src/draco/metadata/structural_metadata_schema.cc",
+          "sha256": "b7423b8eab3cb7b79fa9c0ad3bf342adf7a4599daf342d4352502ded85901dfd"
+        },
+        {
+          "path": "src/draco/metadata/structural_metadata_schema.h",
+          "sha256": "9705804eca9ecf2822af8080f8ef9a2c144455d16db01f0206e37e0aee43fe35"
+        },
+        {
+          "path": "src/draco/point_cloud/point_cloud.cc",
+          "sha256": "752d803c636a506edc2aff3f56ca494403bc294771cd002a6e25b17cb78850ea"
+        },
+        {
+          "path": "src/draco/point_cloud/point_cloud.h",
+          "sha256": "1c0f9fb04464801f6c4aab0aa2e7fd189e2385a58b367577a2ba1cc181316093"
+        },
+        {
+          "path": "src/draco/point_cloud/point_cloud_builder.cc",
+          "sha256": "cf62118ec839c3dfbd5810aef03afa1dfaa730a39e7896977770591f9acc05a4"
+        },
+        {
+          "path": "src/draco/point_cloud/point_cloud_builder.h",
+          "sha256": "2838897a418711afb50bf59cdcc6bbef8920ff979625c843f6de10ca28454d9f"
+        },
+        {
+          "path": "src/draco/scene/audio.h",
+          "sha256": "84218208eccd2bec64bf0533b0bc1ac172236d8ace580781141c4d8ee49a7bc1"
+        },
+        {
+          "path": "src/draco/scene/instance_array.h",
+          "sha256": "a592c3ce4e5795edd5f116b0402fab60ec2e1800df0db1b69961fb83359d71a2"
+        },
+        {
+          "path": "src/draco/scene/light.h",
+          "sha256": "d2ac5938fb2677102bd0b0955811da175e6c559df26bef39dbf3d8ccc38ee0c1"
+        },
+        {
+          "path": "src/draco/scene/mesh_group.h",
+          "sha256": "43562da7b73d086964204aacd6f5bb7ff9d3f3ded988fb7ed4f7610b5ad5f286"
+        },
+        {
+          "path": "src/draco/scene/scene.h",
+          "sha256": "5b968a0d4c157cf8d70086086d2c3584226a162d8d4d0e7431615baf3bc2dd3e"
+        },
+        {
+          "path": "src/draco/scene/scene_are_equivalent.h",
+          "sha256": "aaf4d27ba8d6d56d9a78c764afc3474bb76bef9346cf9c3eccde5d08ac5bd62e"
+        },
+        {
+          "path": "src/draco/scene/scene_indices.h",
+          "sha256": "07464b47074c969e21f4988ce4f4adcec60c683236b4b7ce531e4e12464709d9"
+        },
+        {
+          "path": "src/draco/scene/scene_node.h",
+          "sha256": "1212de3ade7158e0ef5838bb3f2f435b16e6a1d21897b22eb38411a488b98096"
+        },
+        {
+          "path": "src/draco/scene/scene_utils.h",
+          "sha256": "392710d1f657a6968699141e7a66443cdc94f34ce190632c9d9e51ed7d0809c5"
+        },
+        {
+          "path": "src/draco/scene/trs_matrix.h",
+          "sha256": "f0d1b62df93ad806551a8fafb66acf8dc08397acf0ce65bfcb71775e26c2741a"
+        },
+        {
+          "path": "src/draco/texture/source_image.h",
+          "sha256": "1abd711dbae5ae556708fd8b58a11f8e5ed23eab03c4af011e9b4f4afa7a6637"
+        },
+        {
+          "path": "src/draco/texture/texture.h",
+          "sha256": "d1a3e2392f9c960881ed90854e62dc6dbb8fdc064a7807e0d2fefb1305caefde"
+        },
+        {
+          "path": "src/draco/texture/texture_library.h",
+          "sha256": "bdc7973df57fb93a539ef718747b617b4fd8a63b6ffa9c44956718c21f256095"
+        },
+        {
+          "path": "src/draco/texture/texture_map.h",
+          "sha256": "8cbda5935c686ff8d2595d456be5dfe055a1f57491e5625147385702aa7acd54"
+        },
+        {
+          "path": "src/draco/texture/texture_transform.h",
+          "sha256": "ac63c6c365bbabe68016e8df997420f0858b2768cc7ed46af249338c08d3420d"
+        },
+        {
+          "path": "src/draco/texture/texture_utils.h",
+          "sha256": "0841594f319e1db83adde8d6061cd5418c5939110d5de50b7dfb9640fba61ddc"
+        },
+        {
+          "path": "src/draco/tools/draco_transcoder_lib.h",
+          "sha256": "7f5594f0f7d1411510381fe6c629095a2ef6c2cf71bad3a26d481e719d908838"
+        }
+      ]
+    },
+    {
+      "name": "basis",
+      "url": "https://github.com/BinomialLLC/basis_universal",
+      "revision": "9bebe16726b3a61c8c213eeee3b7cffb462ef34e",
+      "files": [
+        {
+          "path": "LICENSE",
+          "sha256": "065fcf48d6af21c0b75e23be5ed5753aee75c892e1c2cf178fa6736305614a5c"
+        },
+        {
+          "path": "transcoder/basisu.h",
+          "sha256": "2724dd59acbd332d43dde5f15a9b546ed851c45c7c2acbcdcab4a288c58628e0"
+        },
+        {
+          "path": "transcoder/basisu_astc_cfgs.inl",
+          "sha256": "2f56d16cc37ddb6a5f361be42e3ab32ecbeefd94fd287d5bd46c15e0e1fdb34e"
+        },
+        {
+          "path": "transcoder/basisu_astc_hdr_core.h",
+          "sha256": "4d1e2b68275c7f402623ab0824722d7e8d6e85adc2fc747a44c07e5321b366d4"
+        },
+        {
+          "path": "transcoder/basisu_astc_helpers.h",
+          "sha256": "f698c23506c0e59f3bd4cb645bd3b4d071b06f1112a0cf6a0de19a19cff837f8"
+        },
+        {
+          "path": "transcoder/basisu_containers.h",
+          "sha256": "84a17dcb701dd22a44381ae226e3e9cdc9d361e74efc640d0ccb8bbbb081ee41"
+        },
+        {
+          "path": "transcoder/basisu_containers_impl.h",
+          "sha256": "9810baeca8b39497101997cf309c0cee153f096af21f1eb8e12c142410f5ef2a"
+        },
+        {
+          "path": "transcoder/basisu_dds_transcoder.inl",
+          "sha256": "18f731ebe27b311efda2a576b3bc76f1e1b541b25e9a790a9759f76effc61833"
+        },
+        {
+          "path": "transcoder/basisu_etc1_mods.inl",
+          "sha256": "ddf9efd40f07209c914f4051b94bbe1821915ae61b6ca39d61aafd0126c6dd0d"
+        },
+        {
+          "path": "transcoder/basisu_file_headers.h",
+          "sha256": "5988f2d27e41a3f36ef5a2e350675dd30bd1ee2c70853e42a1d796a74d8178a9"
+        },
+        {
+          "path": "transcoder/basisu_idct.h",
+          "sha256": "0b218ce8a9f72036c1e531387d2a168b950a2af2d5a40204f08a5ec381a2e4ee"
+        },
+        {
+          "path": "transcoder/basisu_transcoder.cpp",
+          "sha256": "244cf0da60941c0311feed5e9c01b9225d6ca796292391d808a4fa3cf9e406f2"
+        },
+        {
+          "path": "transcoder/basisu_transcoder.h",
+          "sha256": "d60e4d56c7dbc392ec476e484cc5030046ecd378c554a5ffa898ccd0e1ec1b08"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_internal.h",
+          "sha256": "9e12e4543d2872c4c0beb91bf9438d5bed1205d52358fd15671b747d8485369f"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_astc.inc",
+          "sha256": "7dd41c648d3ed8e7d511eb4af865669c4dd50b8ecead62a68fca471138c46e1a"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_astc_0_255.inc",
+          "sha256": "f41acb498be64349c48600e965664f4bec1161781169e3ec3411827c490ef4f8"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_atc_55.inc",
+          "sha256": "4a510a20bffc3738d85d41e44633d44145931aa5734affb390c7836ec8b5dabb"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_atc_56.inc",
+          "sha256": "94714b54f0c13c2f3ba5481fbfb40b974892048d59ab68419b369222f0a68075"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_bc7_m5_alpha.inc",
+          "sha256": "4d713b839594f429d95f329d60f8ad495e932619111b5dfddffb688e3634b495"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_bc7_m5_color.inc",
+          "sha256": "e6f63d3ebce0ac84d801ec54614b6a4eeda3be3e994f3abbfc732377cfe5a531"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_dxt1_5.inc",
+          "sha256": "500e640b5e6858fd10194eb4845670eb36d3ef9dc117a017632c1104ba3eb9d5"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_dxt1_6.inc",
+          "sha256": "3d203465f9097845eddb821943d312bf8cffb04d8f5ce09c18d4c6df40519ed3"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_pvrtc2_45.inc",
+          "sha256": "780711642098a91239ee37b3f9110469ee1c7da8dd9e440a43c7ba70f992ff9d"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_tables_pvrtc2_alpha_33.inc",
+          "sha256": "250d389235c0213757266441f72aee37cbe138a3c2a3f58b590ed53d6fb746fa"
+        },
+        {
+          "path": "transcoder/basisu_transcoder_uastc.h",
+          "sha256": "8796f8e755b868c56967e3d4d53089c2aaac7e1f345b03be1e975016fcbaf11e"
+        },
+        {
+          "path": "transcoder/basisu_xbc7_decoder.h",
+          "sha256": "7487d5c43fe2ff97aba5a3cee87cfcdcb433f003b72c47927d4d4aeebde7b2ea"
+        },
+        {
+          "path": "transcoder/basisu_xbc7_decoder.inl",
+          "sha256": "485b6c4b9297047430ea8124319501d58389d96da38642f59dafd974d88d65d1"
+        },
+        {
+          "path": "zstd/LICENSE",
+          "sha256": "2c1a7fa704df8f3a606f6fc010b8b5aaebf403f3aeec339a12048f1ba7331a0b"
+        },
+        {
+          "path": "zstd/zstd.h",
+          "sha256": "9b4bc8245565c98ccfc61c07749928b57e7c0f6fddb0530c4f6aa1971893d88b"
+        },
+        {
+          "path": "zstd/zstd_errors.h",
+          "sha256": "66a8c3f71d12ea6e797e4f622f31f3f8f81c41b36f48cad4f5de7d8bfb6aac0a"
+        },
+        {
+          "path": "zstd/zstddeclib.c",
+          "sha256": "3a007442219d631e3748113518dd723d577647c8c00ca3f70371d0c2f7bda5a8"
+        }
+      ]
+    },
+    {
+      "name": "webp",
+      "url": "https://github.com/webmproject/libwebp",
+      "revision": "4fa21912338357f89e4fd51cf2368325b59e9bd9",
+      "files": [
+        {
+          "path": "AUTHORS",
+          "sha256": "f251be89fd442bd9d701360730aea163cc8e2076ff03528f59267dc2c4f8b60a"
+        },
+        {
+          "path": "COPYING",
+          "sha256": "5aec868f669e384a22372a4e8a1a6cd7d44c64cd451f960ca69cc170d1e13acf"
+        },
+        {
+          "path": "PATENTS",
+          "sha256": "cc3273e0694ea5896145e0677699b53471b03ea43021ddc50e7923fbb9f5023c"
+        },
+        {
+          "path": "src/dec/alpha_dec.c",
+          "sha256": "fdc26ce284c26ad819a7ce7c35f7bb4b146b844cafcabf9c6c421a8178c4101e"
+        },
+        {
+          "path": "src/dec/alphai_dec.h",
+          "sha256": "051d1ec0195bb7fd5e44b18dc3f0c8a928f5597c4e28cb36d47de35ef532a41c"
+        },
+        {
+          "path": "src/dec/buffer_dec.c",
+          "sha256": "448981ff77aae496fae9ec1c9292011f5239f58704cf3a89899ab153d1072963"
+        },
+        {
+          "path": "src/dec/common_dec.h",
+          "sha256": "89eb36f74a027e5e40176ba73d8e1e95e62803cb3de97bd798922079f412a2f6"
+        },
+        {
+          "path": "src/dec/frame_dec.c",
+          "sha256": "0cf084285d0fb94e9f27ba7a4c5381afcff13d3fb0bfa2123a73ce31a6f2be72"
+        },
+        {
+          "path": "src/dec/idec_dec.c",
+          "sha256": "3665583e435c97f94baf8589e67286bdb390358e0702183f056b3ce6aafd84e1"
+        },
+        {
+          "path": "src/dec/io_dec.c",
+          "sha256": "5f5c1c75d6440bcf44f7d39a8fc9012f8781c0ac621b918d27b29b3c86723328"
+        },
+        {
+          "path": "src/dec/quant_dec.c",
+          "sha256": "08b20b9b4b8352f4cd46c672730a2687c6e8c9873599460670950de0a81d9ee4"
+        },
+        {
+          "path": "src/dec/tree_dec.c",
+          "sha256": "d49bcf9ea2e7b2bdee239be9848aaae90f3be83f392500fa9b2f163132f59320"
+        },
+        {
+          "path": "src/dec/vp8_dec.c",
+          "sha256": "548c31dc8a3eae05b1ec285e2da750aba159079d4fadee4b5f0f73b34fba7856"
+        },
+        {
+          "path": "src/dec/vp8_dec.h",
+          "sha256": "2e34adde9a6d4ae4bba16a03d9d604a49b90dfc30dbec7e436b9934a24120e37"
+        },
+        {
+          "path": "src/dec/vp8i_dec.h",
+          "sha256": "56422f4c59e25d44b0e7045a8e6c80f196862dcc77a9948054ac0b1e1c093d00"
+        },
+        {
+          "path": "src/dec/vp8l_dec.c",
+          "sha256": "49e4aec24d95d70df3c53e9ae53d5f3bc5646012d9f1d0968a5f88936f310653"
+        },
+        {
+          "path": "src/dec/vp8li_dec.h",
+          "sha256": "4f1bc8d0a4ad64816f5d19ed6ef95533d00fb548b1b51a7ba85b65d88fd6ae14"
+        },
+        {
+          "path": "src/dec/webp_dec.c",
+          "sha256": "76c61ca30205025c758cc215af96296ecc5cde882c1d668ded9e89d7d2bae80c"
+        },
+        {
+          "path": "src/dec/webpi_dec.h",
+          "sha256": "78a7d476c29c7c2ca41ca88f2d9111e33855b8b7c6eb186f23ab01585f252475"
+        },
+        {
+          "path": "src/dsp/alpha_processing.c",
+          "sha256": "dd3ffe4d16382e4175ab9c9b96ababc4e0363a01d9d98737b20869c51df62444"
+        },
+        {
+          "path": "src/dsp/alpha_processing_mips_dsp_r2.c",
+          "sha256": "81427f700a767f49ee55c8c7846c03abe8b84a95b051ca16027cae573caf9927"
+        },
+        {
+          "path": "src/dsp/alpha_processing_neon.c",
+          "sha256": "0fd418b9d3394639fc5780ebb2ac04868fd838d6e2d8ec1b30616620e10329ae"
+        },
+        {
+          "path": "src/dsp/alpha_processing_sse2.c",
+          "sha256": "0ce2f30345349be049dd712d87503ce280439ebe47ae35df870dc0fdc50b462c"
+        },
+        {
+          "path": "src/dsp/alpha_processing_sse41.c",
+          "sha256": "0c00a6a5a9b6af4091ca34437b2eeff110736a256df30e3aa31144c2535e39a7"
+        },
+        {
+          "path": "src/dsp/common_sse2.h",
+          "sha256": "1c299ca6a84bf59d9e0bf0c2edad93f231c0a9a35bc2f75f0789df78b65231b2"
+        },
+        {
+          "path": "src/dsp/common_sse41.h",
+          "sha256": "d8cff4e7687b071d2fba3270f1b0dc6548e9151d1ec726d85b63c43bbc7b0df6"
+        },
+        {
+          "path": "src/dsp/cpu.c",
+          "sha256": "cd231d22bb17d9ec9a6f17daa3429be2a3e03adb5eb1472807857e43622c684c"
+        },
+        {
+          "path": "src/dsp/cpu.h",
+          "sha256": "272cb2a8aa81d6355afecdea7ea344c90c2df58e6f51e01aa8bc4bf866d0be59"
+        },
+        {
+          "path": "src/dsp/dec.c",
+          "sha256": "ceea12ceb6266d129e97448da20394769b003b1b29a1a0b20f09c9e837b425d3"
+        },
+        {
+          "path": "src/dsp/dec_clip_tables.c",
+          "sha256": "4581e8fe4a4a71a1b247adfad0cb84831378d2fe405a2c057c41b0ae0fe17c0e"
+        },
+        {
+          "path": "src/dsp/dec_mips32.c",
+          "sha256": "eafd93575fe3d75a4e7d3150e8024a97fbf9f4927a39fad287b6e44907f6ae23"
+        },
+        {
+          "path": "src/dsp/dec_mips_dsp_r2.c",
+          "sha256": "5377431197a5eb50bfa8adc0ca34496d361e4a5b63ba938e33a0d84e4b7103f1"
+        },
+        {
+          "path": "src/dsp/dec_msa.c",
+          "sha256": "f1639cec05027302e900b7ed25b14a9c0a182665c89f8cb696c8dae58bb537c4"
+        },
+        {
+          "path": "src/dsp/dec_neon.c",
+          "sha256": "12a9552e9ab7aa3f0619f04cae9bce9009e23e82b3df86aab08e811d2af949ff"
+        },
+        {
+          "path": "src/dsp/dec_sse2.c",
+          "sha256": "7338c14409532be4663e7adf2e5d5c3f8368c0f54da4aceb72dba6c45402fd2e"
+        },
+        {
+          "path": "src/dsp/dec_sse41.c",
+          "sha256": "f63c722459d315ef6c8527bf1d611c7ff620a370805a2915cb5cf0a42d5edbde"
+        },
+        {
+          "path": "src/dsp/dsp.h",
+          "sha256": "de2cd2249ac7354e303deaff8691a32c6758fb41d9acba922d3b91141709b8d8"
+        },
+        {
+          "path": "src/dsp/filters.c",
+          "sha256": "57ae0d3cac9588febbf8e232232d8e417336dad5bf5e84560a4eaa4cf02b540c"
+        },
+        {
+          "path": "src/dsp/filters_mips_dsp_r2.c",
+          "sha256": "1fc5b49283f6ab07ee74640e0a3913f7497600770ebcc52037269b960c6a2f2d"
+        },
+        {
+          "path": "src/dsp/filters_msa.c",
+          "sha256": "902815bd41649ddd8c7c10b0cec7ea98a85f2a0959a302f5a9d1423a9b9a551a"
+        },
+        {
+          "path": "src/dsp/filters_neon.c",
+          "sha256": "559b2730b913162d404c76f33b12469f30dcac83e026ee4f9e6df605b72186b4"
+        },
+        {
+          "path": "src/dsp/filters_sse2.c",
+          "sha256": "b2c0d5e879149f6aa2af8eecc499a418220b1cfe4631988bb51804de73b8f1e5"
+        },
+        {
+          "path": "src/dsp/lossless.c",
+          "sha256": "bd5a856ad112eb33b3e470b483d48f86c8250728b36dfe1d137f5b36a2c70b76"
+        },
+        {
+          "path": "src/dsp/lossless.h",
+          "sha256": "3c0883abadfd6ca043e60c212a129e35633c9deb7fdaacb214a5680666b1bc8a"
+        },
+        {
+          "path": "src/dsp/lossless_avx2.c",
+          "sha256": "e2b591968e6b3b575220bf5ac0792d26a433b260ba99e9bf9c5b5fa265f088ed"
+        },
+        {
+          "path": "src/dsp/lossless_common.h",
+          "sha256": "1e37c5f845073710fd7ccaabbc9b7b8d1a3a1cd17e09e49ffcea9b09f5723258"
+        },
+        {
+          "path": "src/dsp/lossless_mips_dsp_r2.c",
+          "sha256": "42b407c55ef4f9263debdfe8b11cdf0ec1b49d31731ce391fe7789a89d98daf4"
+        },
+        {
+          "path": "src/dsp/lossless_msa.c",
+          "sha256": "3f97f60e8ef0d8dc3511eb55813b91ef442a4dec739eb68cff1f804c1dda6185"
+        },
+        {
+          "path": "src/dsp/lossless_neon.c",
+          "sha256": "28a42dcdc5012c4394cf1c3fcbb1e91bab60347558644bb1f3c49c6eeed76f0a"
+        },
+        {
+          "path": "src/dsp/lossless_sse2.c",
+          "sha256": "f826ff534c35da1958918b5987a00dbc4884627a9f5c13cbc64e60779a54a645"
+        },
+        {
+          "path": "src/dsp/lossless_sse41.c",
+          "sha256": "83f94991acb33a58c8bf440ef8a20935e0f55241b8215e06cb565cbee8c40b17"
+        },
+        {
+          "path": "src/dsp/mips_macro.h",
+          "sha256": "7de2aa5c1d20047a70cce0af915baf3e83e4e8a3dc3cc30de73862ae157cb22c"
+        },
+        {
+          "path": "src/dsp/msa_macro.h",
+          "sha256": "18acd36196f13f911a99dbd8ba9a32d4a74cc804ecf678819b321c74c88d12c2"
+        },
+        {
+          "path": "src/dsp/neon.h",
+          "sha256": "69bca778703e422ffcdc4fd546599cbd916fcf32bcc1a91cdc49cc22ed0e553f"
+        },
+        {
+          "path": "src/dsp/quant.h",
+          "sha256": "d4cb87bf72e8fec7c846203f94ea8f8398cb10780aaefad947f472a65e5fede0"
+        },
+        {
+          "path": "src/dsp/rescaler.c",
+          "sha256": "47e45d83fbb3eec2ede6b02e107f1df83de693282d5441d4a8d41b13c52f236e"
+        },
+        {
+          "path": "src/dsp/rescaler_mips32.c",
+          "sha256": "39fa8b0e328cbfabba1e6f96f8c8e8adaeaaf1ee69d049346b0cce40851da8ed"
+        },
+        {
+          "path": "src/dsp/rescaler_mips_dsp_r2.c",
+          "sha256": "784b28f7d14fcdc6476653880a7d477c7def8b51f84a15ea813f3a142b74acd7"
+        },
+        {
+          "path": "src/dsp/rescaler_msa.c",
+          "sha256": "9d92f80915a74b304b855c3a1043274b68fa3e130893a8ef3c9835582f2a1818"
+        },
+        {
+          "path": "src/dsp/rescaler_neon.c",
+          "sha256": "7e62a1fd66a3d72368af9282f63fe958937401cf4365b07ff1a2093a625474b3"
+        },
+        {
+          "path": "src/dsp/rescaler_sse2.c",
+          "sha256": "c28260db5bb9feb3c95533abe967349f858d48b7b99968f7999694a8f228d2bf"
+        },
+        {
+          "path": "src/dsp/upsampling.c",
+          "sha256": "21b05126aff3fbe902655a7081e3a538f8d1ca6cc9e0907c607e1c4c50ba0a9f"
+        },
+        {
+          "path": "src/dsp/upsampling_mips_dsp_r2.c",
+          "sha256": "833c0e1210b6fa161c5f6f488d52e872849b0498dec2b8a628052d925d1fba5c"
+        },
+        {
+          "path": "src/dsp/upsampling_msa.c",
+          "sha256": "d9232bd03b4469b7daf177cefcdffc4eeadf758289832038ff3cb64f97ea6b78"
+        },
+        {
+          "path": "src/dsp/upsampling_neon.c",
+          "sha256": "f1fa58068f5382b74bc4c6db81c87a8a9c79a7c3e7689cf83fbf2d1775b79e8e"
+        },
+        {
+          "path": "src/dsp/upsampling_sse2.c",
+          "sha256": "463e059ee5d310f2a156bb975a7a06a780d1a5eb3cbc4c1180f2cb679401f247"
+        },
+        {
+          "path": "src/dsp/upsampling_sse41.c",
+          "sha256": "3d90804357657f438656d54afc4dbb313e670228cdd3dd3ca79a0b034f694ef7"
+        },
+        {
+          "path": "src/dsp/yuv.c",
+          "sha256": "1d334957aee6eb67862e7c06f60ffd19b7661f3fce831385de1ba408dc426311"
+        },
+        {
+          "path": "src/dsp/yuv.h",
+          "sha256": "5805c01f84a677e50bf0d16cd903b78d25c2a0c46fe17c67ce0e48f11f3d512b"
+        },
+        {
+          "path": "src/dsp/yuv_mips32.c",
+          "sha256": "eeceb3b37c83965a9f51476f5acd44b5992eef6fe9dd88a3d82b1b971646b6f9"
+        },
+        {
+          "path": "src/dsp/yuv_mips_dsp_r2.c",
+          "sha256": "856db4f60026d49368a1004c2e20326e6af79d719141f2e5438482bdf70c1682"
+        },
+        {
+          "path": "src/dsp/yuv_neon.c",
+          "sha256": "2441f4e932e3cbd008c7c545aa06433d5613268c9705fdb88efe9586b12caf23"
+        },
+        {
+          "path": "src/dsp/yuv_sse2.c",
+          "sha256": "492192af611e7dc43fe10f4115cb6e4bcfa506b65177c1e3acfc3db1436a6b22"
+        },
+        {
+          "path": "src/dsp/yuv_sse41.c",
+          "sha256": "1b45b11a736e1f40075a0ba316f970eabd860ea7aee6c859d089a69e139c37b9"
+        },
+        {
+          "path": "src/utils/bit_reader_inl_utils.h",
+          "sha256": "2fd9be790a86039e443e5f49f61dc2cc5cb8e8d313cbb40e164362fa4db23241"
+        },
+        {
+          "path": "src/utils/bit_reader_utils.c",
+          "sha256": "f639602d395ff4a02ea351b04d3b92ae170751889a9d313e1b196ddb883521f3"
+        },
+        {
+          "path": "src/utils/bit_reader_utils.h",
+          "sha256": "e08a177ee1ae47c945fe0f029673c6edba09c69bd81e2fae8f6e3ed671bd79d5"
+        },
+        {
+          "path": "src/utils/bit_writer_utils.h",
+          "sha256": "3c7748abafcab71facb7b0169785f1ca1141ba9c1332d1aad45a2316c97c7a03"
+        },
+        {
+          "path": "src/utils/color_cache_utils.c",
+          "sha256": "c7dd35a6d3cee5ff7f928d900a5bdc02b20cc7018f3a9f7a2f87ae8e87457e8f"
+        },
+        {
+          "path": "src/utils/color_cache_utils.h",
+          "sha256": "82ba22d02e8d03c5785237badb9784d32ad8a0e78b12724ffe744892fd902032"
+        },
+        {
+          "path": "src/utils/endian_inl_utils.h",
+          "sha256": "7bdca5f4b45730eecdb92b2ece48618a664466065886e0e0115b122ecd2fc748"
+        },
+        {
+          "path": "src/utils/filters_utils.c",
+          "sha256": "dfbd55abe3c7e4684e2b8fe5efe0093b19d55cd3b7b982685cdbf31370eba1ff"
+        },
+        {
+          "path": "src/utils/filters_utils.h",
+          "sha256": "72c0dbf2ef0a33813030cfa471ffc425ae2c9b716ebff07d73681362b3fe92b3"
+        },
+        {
+          "path": "src/utils/huffman_encode_utils.h",
+          "sha256": "97cf4d442aebcf3cb6cd68ec81573a9df5ce7bd2de1b815f97947fe27a639b6d"
+        },
+        {
+          "path": "src/utils/huffman_utils.c",
+          "sha256": "15c1d89d7567c2121bae05ce8dea6deba160945dd398bc6d6b9a88b40ba523eb"
+        },
+        {
+          "path": "src/utils/huffman_utils.h",
+          "sha256": "6a4c855766558f22a0ee204089fb86c3dcca548ed0f44a85e8d6cdf0f73cc177"
+        },
+        {
+          "path": "src/utils/palette.c",
+          "sha256": "26e90df0dc0b2bc7a251d2dc021f923af7f1529f8dddeeb80ea50b7dd6c31c9a"
+        },
+        {
+          "path": "src/utils/palette.h",
+          "sha256": "a4a08586739af0748fdb8dcb53501b1ea74b2fa1589f8170c95ad3082283e7f6"
+        },
+        {
+          "path": "src/utils/quant_levels_dec_utils.c",
+          "sha256": "d453e3595e19123e9af2696201bf55e404477d6ca3628d9324f5830ea3e73417"
+        },
+        {
+          "path": "src/utils/quant_levels_dec_utils.h",
+          "sha256": "bb046261ae6e07530a0aedbb9f73e8e83924815734119dca8c88afa4e1588350"
+        },
+        {
+          "path": "src/utils/quant_levels_utils.h",
+          "sha256": "5d6a84f7603aa6a4bd9676966de2eb4bc3b2e0fc4c7aa2cf75170221b54572aa"
+        },
+        {
+          "path": "src/utils/random_utils.c",
+          "sha256": "b41422c972d1b76ee1f99fbf419d5e026ec2baa0a4fe08bb7939c31d083c7b28"
+        },
+        {
+          "path": "src/utils/random_utils.h",
+          "sha256": "c30dac4531cbb06de6463854175c106d8f1de10e64b00fa47e62f8d12d15f0cb"
+        },
+        {
+          "path": "src/utils/rescaler_utils.c",
+          "sha256": "8a3afac6a5a917a0508c1d8f2c1daf595f0d77bc66b3ed9136c5af9e432c8431"
+        },
+        {
+          "path": "src/utils/rescaler_utils.h",
+          "sha256": "ea2e5cb89d1c6050613f758a91f9a35c53b5e0d9d4dfa9245e837b3e2c4835ae"
+        },
+        {
+          "path": "src/utils/thread_utils.c",
+          "sha256": "474b6d6cc3f8c3197af2d31cb1cdc7d6e88db964db260f2e7d5e9916b2e65594"
+        },
+        {
+          "path": "src/utils/thread_utils.h",
+          "sha256": "dbac595ac7ea89f43fe6b796ed0e2b6944e3d2326caf35aaeb58f3289b918bf1"
+        },
+        {
+          "path": "src/utils/utils.c",
+          "sha256": "c8d90b4ccd536136ac710321c2632912a1f6ee2492a423e14ab9deb159490a56"
+        },
+        {
+          "path": "src/utils/utils.h",
+          "sha256": "9770471e412a9429fef2c1b3b8adb12e5e8716b79ae87ab28a3a220a285b5dd8"
+        },
+        {
+          "path": "src/webp/decode.h",
+          "sha256": "e554551d085f234e930f36b5879a77ef58bfea34c48ebfd620426e63b224025c"
+        },
+        {
+          "path": "src/webp/demux.h",
+          "sha256": "9b0d10c0fa1ac2dc750c4d687b038e40a685bb9240cb045759f5b9546017361d"
+        },
+        {
+          "path": "src/webp/encode.h",
+          "sha256": "928e8d3ed502baa0f47ed10913ee018ed6172afcd4f308e0ea005a126b83f27e"
+        },
+        {
+          "path": "src/webp/format_constants.h",
+          "sha256": "6f26d54038b770c5f9ddcd8f8e2da05d43c92168cb30f0e7060240f90df5fd7f"
+        },
+        {
+          "path": "src/webp/mux.h",
+          "sha256": "c72cf593f8194c671efcade33f1678294380120d45a337511d612a3acb643f35"
+        },
+        {
+          "path": "src/webp/mux_types.h",
+          "sha256": "ca789c9fe2edc52f759cb3888e9171ee44b5c12f2db21458f96176d578bc897e"
+        },
+        {
+          "path": "src/webp/types.h",
+          "sha256": "992d2ffe864adb6d80cc91b7a062074d167ed96772f28d104a650148eca31794"
+        }
+      ]
+    },
+    {
+      "name": "tinyexr",
+      "url": "https://github.com/syoyo/tinyexr",
+      "revision": "9b565f64599fe25accf6ba41245c07587c4fa7f4",
+      "tag": "v3.4.0",
+      "files": [
+        {
+          "path": "LICENSE",
+          "sha256": "de05ca4e0ae280559f372298eb2c0c2c0e0a8ec64e64e590859cd1b5b613d893"
+        },
+        {
+          "path": "LICENSE-APACHE-2.0.txt",
+          "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+          "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30"
+        },
+        {
+          "path": "NOTICE",
+          "sha256": "c26b775b31bf5852e988f1cda2226f0c78e25dc7ab391b928aa766382a53823d"
+        },
+        {
+          "path": "include/exr.h",
+          "sha256": "e3b2b3d0bbb9f89da6510098bf5db20157051a3240ea4a2eb48227a6d708d291"
+        },
+        {
+          "path": "src/exr_attr.c",
+          "sha256": "e82342d194572cba1dde40c9544156103909b6c83699f1ff91e5510f5426db37"
+        },
+        {
+          "path": "src/exr_b44.c",
+          "sha256": "8f5570b8449fb95e826b829e7566eaf7629d06eba349242d8922b1e7636a611e"
+        },
+        {
+          "path": "src/exr_codec.c",
+          "sha256": "a9dd71a15a9de73bc646450e55fb6ff6946ee608c4eac82963be2fbfa4509609"
+        },
+        {
+          "path": "src/exr_color.c",
+          "sha256": "eeca444384f2579755323b7ce4ccabe9f9c35c89579714a5c709c5b7dd1c6b67"
+        },
+        {
+          "path": "src/exr_context.c",
+          "sha256": "7c3a32347f88f46cb14593dd5653a5ede9d24c25588009a6bc4289b8c7fc3a6a"
+        },
+        {
+          "path": "src/exr_convert.c",
+          "sha256": "ac928d097d006821f4c2183c863e8a5568deb7c40cc9c19f6ca13893ed4ab980"
+        },
+        {
+          "path": "src/exr_core.c",
+          "sha256": "42b53440cc5b06f82d74793f53f1666dfe62b07bf729d6e800d693293743c259"
+        },
+        {
+          "path": "src/exr_cpu.c",
+          "sha256": "2c46bf785ccac945b0193c5eb5016c6ac2d3b3338177dd4395a35b3b01de500f"
+        },
+        {
+          "path": "src/exr_deep.c",
+          "sha256": "0b7fd537352b646b10fcf6800c5ebd7a1d25dc2308873ad25cb8c032f8d11c1b"
+        },
+        {
+          "path": "src/exr_deflate.c",
+          "sha256": "ba057716055660e87383ba0afe670120bda508ab800c5a970b36eb0dd080d655"
+        },
+        {
+          "path": "src/exr_fpnge.c",
+          "sha256": "5340ed0bf7edd281d0d800c58a5922923d595fd46c7f914f11c0a84a18a71dde"
+        },
+        {
+          "path": "src/exr_half.c",
+          "sha256": "ac960ff714f6cbba3c379467ff88fee73c4cef45a4d6c43e06ad17f7d2fb5ada"
+        },
+        {
+          "path": "src/exr_internal.h",
+          "sha256": "c94ff0df4c98dcf81f2213575c4d455a61dac9dc3c9eff9f833f2b2ec53922a1"
+        },
+        {
+          "path": "src/exr_jph.c",
+          "sha256": "3040a214d9b1c0db895546d8068b70acb6d92880770a99fc5cd692b6d6199d8d"
+        },
+        {
+          "path": "src/exr_jph_avx2_inline.h",
+          "sha256": "4b78198339fda00861a6f897f32351c4ba5017a6ac20b2b394382840dca32114"
+        },
+        {
+          "path": "src/exr_jph_simd.c",
+          "sha256": "4bde01947076217217e17f9497f27abb59cb0e8b4b9132cf62e4cde6b5a0efc9"
+        },
+        {
+          "path": "src/exr_jph_simd_neon.c",
+          "sha256": "59fc7ca4f1ff2f29fc14d35f75a5ddfdc1d6ea3e0524aef8c793bc295e2c91b9"
+        },
+        {
+          "path": "src/exr_jph_table0.inc",
+          "sha256": "39b59a0d99993f522280ab0961e85bc5cf09dda7dbf9d74840810686527581c4"
+        },
+        {
+          "path": "src/exr_jph_table1.inc",
+          "sha256": "eb39dd18bea26f9135114e88300094669eda6b362275d2c8203fc9e42cf4bdb8"
+        },
+        {
+          "path": "src/exr_libdeflate.c",
+          "sha256": "f088de19d138d66da7d027f44df73c2e170f1af0481e13d9679386a0e36f1ab9"
+        },
+        {
+          "path": "src/exr_mip.c",
+          "sha256": "64ea1a38b44ad30aa6b2cc075697b757c776d8070ab1cffa25e5c75057a92690"
+        },
+        {
+          "path": "src/exr_piz.c",
+          "sha256": "8be71b85193b6babeacdd320e168ef155361fed7aef24456550b3ca84eb010be"
+        },
+        {
+          "path": "src/exr_pxr24.c",
+          "sha256": "d483e557800354bc92991b17a59deb90c109992a4dc2da5f3a829a55854d1334"
+        },
+        {
+          "path": "src/exr_reader.c",
+          "sha256": "fa79464d9e6eae218dc9cc569da6d3186ff55882a445be27a484ef7e1edbd870"
+        },
+        {
+          "path": "src/exr_resize.c",
+          "sha256": "6aba3beb29e4fc392b0325fd77264d8cf082c56740b00f126147629defe908e7"
+        },
+        {
+          "path": "src/exr_rle.c",
+          "sha256": "13370712afb25d427a756dae8e63beb1d69680afe97f47ccd2113474ba25ad47"
+        },
+        {
+          "path": "src/exr_simd_neon.c",
+          "sha256": "0a3452c4f290c2f562ec25170f8b6f7d3f9d91cabc1a70e40e2043653473d8d2"
+        },
+        {
+          "path": "src/exr_simd_x86.c",
+          "sha256": "69ae04b13bc24dcb72a5901877e61b7955460a8028a62cbb318fc35d9269ca1b"
+        },
+        {
+          "path": "src/exr_source.c",
+          "sha256": "027f7f591af0b2a8c430661cacf951c428c051adc434c6cd7f9a391a5121d1da"
+        },
+        {
+          "path": "src/exr_source_part.c",
+          "sha256": "24339cdb08bea1509336e1fada8b3230cd465e4699739f041a73c20bc117429b"
+        },
+        {
+          "path": "src/exr_stdio.c",
+          "sha256": "c550cef7055af4e2f3fc484b2df8638dbaba3510b72fed0e309f8cd30c974b93"
+        },
+        {
+          "path": "src/exr_thread.c",
+          "sha256": "063ee86ccc6206d91f892c1f7bb5db2447aff782b7bd0fe5ccfbcd039890b543"
+        },
+        {
+          "path": "src/exr_tonemap.c",
+          "sha256": "c2f56ad82bb10c935570aec97c4e6ce0768c87080cdf104b923570803a52e6f9"
+        },
+        {
+          "path": "src/exr_util_simd_neon.c",
+          "sha256": "59106520e9f981e0a2816a6e19ce935e5f216ab3031ab817f353a2833ab77509"
+        },
+        {
+          "path": "src/exr_util_simd_x86.c",
+          "sha256": "f8e4e6c9ddd306d3798d85ceec11c7266f07c9aef5c39e22c8ffe14b2ed52d7b"
+        },
+        {
+          "path": "src/exr_writer.c",
+          "sha256": "ccaa63e8166c69779fbf24a1b0e6edfdac9098b2f788cf038465f624ae2a7240"
+        },
+        {
+          "path": "src/exr_zip.c",
+          "sha256": "fe76a744222af27df3ef5781d65a1e4b83d830b3ec2e1914e78f7d626355a570"
+        }
+      ]
+    }
+  ]
+}

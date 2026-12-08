@@ -22,9 +22,13 @@ using Microsoft::WRL::ComPtr;
 
 namespace {
 constexpr unsigned      descriptors_per_frame = 512;
+constexpr unsigned      composition_layers = 3;
+constexpr unsigned      composition_slots = graphics::CommandQueue::slot_count * composition_layers;
 constexpr std::uint32_t image_mode = 1;
 constexpr std::uint32_t glyph_mode = 2;
 constexpr std::uint32_t rounded_mode = 4;
+constexpr std::uint32_t erase_mode = 12;
+enum class BlendMode { Straight, Premultiplied, Erase, Additive };
 
 struct Vertex {
     float         x, y, u, v;
@@ -39,6 +43,8 @@ struct Batch {
     D3D12_RECT clip;
     unsigned   descriptor;
     unsigned   first, count;
+    BlendMode  blend = BlendMode::Straight;
+    bool       clear = false;
 };
 
 bool same_rect(D3D12_RECT lhs, D3D12_RECT rhs) {
@@ -71,6 +77,9 @@ struct D3D12Compositor::Impl {
     GlyphAtlas                   atlas;
     ComPtr<ID3D12RootSignature>  root;
     ComPtr<ID3D12PipelineState>  pipeline;
+    ComPtr<ID3D12PipelineState>  premultiplied_pipeline;
+    ComPtr<ID3D12PipelineState>  erase_pipeline;
+    ComPtr<ID3D12PipelineState>  additive_pipeline;
     ComPtr<ID3D12DescriptorHeap> descriptors;
     unsigned                     descriptor_size = 0U;
 
@@ -84,15 +93,15 @@ struct D3D12Compositor::Impl {
         std::size_t            capacity = 0ULL;
     };
 
-    std::array<VertexUpload, graphics::CommandQueue::slot_count>                           vertex_uploads;
-    std::array<std::optional<graphics::GpuTimestamps>, graphics::CommandQueue::slot_count> timers;
-    std::array<bool, graphics::CommandQueue::slot_count>                                   timer_submitted{};
-    CompositionStats                                                                       totals;
-    bool                                                                                   profiling = false;
-    std::vector<GpuAtlas>                                                                  pages;
-    std::vector<Vertex>                                                                    vertices;
-    std::vector<Batch>                                                                     batches;
-    std::vector<GlyphAtlas::GlyphQuad>                                                     quads;
+    std::array<VertexUpload, composition_slots>                           vertex_uploads;
+    std::array<std::optional<graphics::GpuTimestamps>, composition_slots> timers;
+    std::array<bool, composition_slots>                                   timer_submitted{};
+    CompositionStats                                                      totals;
+    bool                                                                  profiling = false;
+    std::vector<GpuAtlas>                                                 pages;
+    std::vector<Vertex>                                                   vertices;
+    std::vector<Batch>                                                    batches;
+    std::vector<GlyphAtlas::GlyphQuad>                                    quads;
 
     Impl(graphics::Device& gpu, std::filesystem::path const& shaders) : device(gpu) {
         auto&                            native = device.native();
@@ -198,8 +207,17 @@ struct D3D12Compositor::Impl {
         blend.LogicOp = D3D12_LOGIC_OP_NOOP;
         blend.RenderTargetWriteMask = UINT8{D3D12_COLOR_WRITE_ENABLE_ALL};
         check(native.CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&pipeline)), "Create TajsUI composition pipeline");
+        blend.SrcBlend = D3D12_BLEND_ONE;
+        check(native.CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&premultiplied_pipeline)),
+              "Create TajsUI premultiplied composition pipeline");
+        blend.SrcBlend = D3D12_BLEND_ZERO;
+        blend.SrcBlendAlpha = D3D12_BLEND_ZERO;
+        check(native.CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&erase_pipeline)), "Create TajsUI alpha erasure pipeline");
+        blend.SrcBlend = blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+        blend.DestBlend = blend.DestBlendAlpha = D3D12_BLEND_ONE;
+        check(native.CreateGraphicsPipelineState(&state, IID_PPV_ARGS(&additive_pipeline)), "Create TajsUI overlay replacement pipeline");
         constexpr D3D12_DESCRIPTOR_HEAP_DESC heap{.Type = D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV,
-                                                  .NumDescriptors = descriptors_per_frame * graphics::CommandQueue::slot_count,
+                                                  .NumDescriptors = descriptors_per_frame * composition_slots,
                                                   .Flags = D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
                                                   .NodeMask = 0U};
         check(native.CreateDescriptorHeap(&heap, IID_PPV_ARGS(&descriptors)), "Create TajsUI descriptor heap");
@@ -207,7 +225,7 @@ struct D3D12Compositor::Impl {
     }
 
     void emit(Rect dest, Rect uv, Color color, std::uint32_t mode, unsigned descriptor, D3D12_RECT clip, float x_scale, float y_scale,
-              float radius = 0.0F, Color stroke = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F}) {
+              float radius = 0.0F, Color stroke = {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F}, BlendMode blend = BlendMode::Straight) {
         if (dest.width <= 0.0F || dest.height <= 0.0F || clip.left >= clip.right || clip.top >= clip.bottom) {
             return;
         }
@@ -243,10 +261,11 @@ struct D3D12Compositor::Impl {
         auto const bl = vertex(l, b, uv.x, uv_bottom, -1.0F, 1.0F);
         auto const br = vertex(r, b, uv_right, uv_bottom, 1.0F, 1.0F);
         vertices.insert(vertices.end(), {tl, tr, br, tl, br, bl});
-        if (!batches.empty() && batches.back().descriptor == descriptor && same_rect(batches.back().clip, clip)) {
+        if (!batches.empty() && !batches.back().clear && batches.back().blend == blend && batches.back().descriptor == descriptor &&
+            same_rect(batches.back().clip, clip)) {
             batches.back().count += 6U;
         } else {
-            batches.push_back({.clip = clip, .descriptor = descriptor, .first = first, .count = 6U});
+            batches.push_back({.clip = clip, .descriptor = descriptor, .first = first, .count = 6U, .blend = blend});
         }
     }
 
@@ -290,7 +309,7 @@ struct D3D12Compositor::Impl {
     }
 
     void record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE dest, unsigned const width, unsigned const height,
-                float const scale, DrawList const& list, std::span<ImageBinding const> images) {
+                float const scale, DrawList const& list, std::span<ImageBinding const> images, CompositionOptions options) {
         if (width == 0U || height == 0U || !std::isfinite(scale) || scale <= 0.0F) {
             return;
         }
@@ -298,9 +317,9 @@ struct D3D12Compositor::Impl {
             throw std::invalid_argument("TajsUI destination exceeds the D3D12 texture size limit.");
         }
         auto const begin = std::chrono::steady_clock::now();
-        auto const slot = device.command_slot();
+        auto const slot = device.command_slot() * composition_layers + static_cast<unsigned>(options.layer);
         auto&      timer = timers[slot];
-        if (profiling && !timer) {
+        if (profiling && options.layer != CompositionLayer::Scene && !timer) {
             timer.emplace(device, 1);
         }
         if (timer && timer_submitted[slot]) {
@@ -315,16 +334,29 @@ struct D3D12Compositor::Impl {
         if (timer) {
             timer->stamp(commands, 0U);
         }
-        constexpr float clear[]{0.10F, 0.10F, 0.157F, 1.0F};
-        commands.ClearRenderTargetView(dest, clear, 0U, nullptr);
+        constexpr float transparent[]{0, 0, 0, 0};
+        constexpr float scene_clear[]{0, 0, 0, 1};
+        // The presentation proxy's replacement backbuffers use opaque black as
+        // their optimized clear. Paint the ordinary canvas color with geometry
+        // so both native DXGI and proxy presentation retain identical pixels.
+        commands.ClearRenderTargetView(dest, options.layer == CompositionLayer::Overlay ? transparent : scene_clear, 0U, nullptr);
         vertices.clear();
         batches.clear();
         auto const x_scale = 2.0F * scale / static_cast<float>(width);
         auto const y_scale = 2.0F * scale / static_cast<float>(height);
+        if (options.layer == CompositionLayer::Complete) {
+            emit({0, 0, static_cast<float>(width) / scale, static_cast<float>(height) / scale}, {0, 0, 1, 1},
+                 {.r = .10F, .g = .10F, .b = .157F, .a = 1}, 0U, 0U, {0, 0, static_cast<LONG>(width), static_cast<LONG>(height)}, x_scale,
+                 y_scale);
+        }
         if (images.size() >= descriptors_per_frame) {
             throw std::length_error("Too many TajsUI images in a frame.");
         }
         for (auto const& draw : list.commands()) {
+            bool const scene_image = draw.type == DrawType::Image && draw.texture == options.scene_texture;
+            if (options.layer == CompositionLayer::Scene && !scene_image) {
+                continue;
+            }
             if (draw.type == DrawType::Text) {
                 auto const clip = scissors(intersection(draw.clip, draw.bounds), scale, width, height);
                 if (clip.left >= clip.right || clip.top >= clip.bottom) {
@@ -336,12 +368,44 @@ struct D3D12Compositor::Impl {
                          y_scale);
                 }
             } else if (draw.type == DrawType::Image) {
+                if (scene_image && options.layer == CompositionLayer::Overlay) {
+                    // Earlier panel/canvas fills are opaque. Punch the hole now,
+                    // before subsequent gizmos, toolbars, menus and popups paint.
+                    if (draw.radius > 0.F) {
+                        // Erase exactly the scene image's coverage, preserving
+                        // the preceding canvas at its antialiased corners.
+                        emit(draw.bounds, draw.uv, {.r = 0, .g = 0, .b = 0, .a = 1}, erase_mode, 0,
+                             scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius, {.r = 0, .g = 0, .b = 0, .a = 0},
+                             BlendMode::Erase);
+                    } else {
+                        auto const       rect = intersection(draw.clip, draw.bounds);
+                        D3D12_RECT const hole{
+                            .left = static_cast<LONG>(std::clamp(std::lround(rect.x * scale), 0L, static_cast<LONG>(width))),
+                            .top = static_cast<LONG>(std::clamp(std::lround(rect.y * scale), 0L, static_cast<LONG>(height))),
+                            .right =
+                                static_cast<LONG>(std::clamp(std::lround((rect.x + rect.width) * scale), 0L, static_cast<LONG>(width))),
+                            .bottom =
+                                static_cast<LONG>(std::clamp(std::lround((rect.y + rect.height) * scale), 0L, static_cast<LONG>(height)))};
+                        if (hole.left < hole.right && hole.top < hole.bottom) {
+                            batches.push_back({.clip = hole, .descriptor = 0, .first = 0, .count = 0, .clear = true});
+                        }
+                    }
+                }
                 if (auto const binding = std::ranges::find(images, draw.texture, &ImageBinding::id);
                     binding != images.end() && binding->resource != nullptr) {
-                    auto const mode = binding->format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3U : image_mode;
+                    auto const mode =
+                        (binding->format == DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ? 3U : image_mode) + (binding->premultiplied ? 8U : 0U);
+                    bool const replacement = scene_image && options.layer == CompositionLayer::Overlay;
+                    if (replacement && !binding->premultiplied) {
+                        throw std::invalid_argument("The scene replacement overlay must contain premultiplied RGB.");
+                    }
+                    auto const blend = replacement              ? BlendMode::Additive
+                                       : binding->premultiplied ? BlendMode::Premultiplied
+                                                                : BlendMode::Straight;
                     // Keep sampled subrect UVs independent of the rectangle's corner shape.
                     emit(draw.bounds, draw.uv, draw.color, mode, 1U + static_cast<unsigned>(binding - images.begin()),
-                         scissors(draw.clip, scale, width, height), x_scale, y_scale, draw.radius);
+                         scissors(draw.clip, scale, width, height), x_scale, y_scale,
+                         options.layer == CompositionLayer::Scene ? 0.F : draw.radius, {.r = 0, .g = 0, .b = 0, .a = 0}, blend);
                 }
             } else {
                 emit(draw.bounds, {.x = 0.0F, .y = 0.0F, .width = 1.0F, .height = 1.0F}, draw.color,
@@ -350,6 +414,11 @@ struct D3D12Compositor::Impl {
             }
         }
         if (vertices.empty()) {
+            for (auto const& batch : batches) {
+                if (batch.clear) {
+                    commands.ClearRenderTargetView(dest, transparent, 1U, &batch.clip);
+                }
+            }
             if (timer) {
                 finish_stats(commands, *timer, slot, begin);
             }
@@ -419,6 +488,14 @@ struct D3D12Compositor::Impl {
         commands.IASetVertexBuffers(0U, 1U, &buffer);
         commands.IASetPrimitiveTopology(D3D_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
         for (auto const& batch : batches) {
+            if (batch.clear) {
+                commands.ClearRenderTargetView(dest, transparent, 1U, &batch.clip);
+                continue;
+            }
+            commands.SetPipelineState(batch.blend == BlendMode::Premultiplied ? premultiplied_pipeline.Get()
+                                      : batch.blend == BlendMode::Erase       ? erase_pipeline.Get()
+                                      : batch.blend == BlendMode::Additive    ? additive_pipeline.Get()
+                                                                              : pipeline.Get());
             commands.RSSetScissorRects(1U, &batch.clip);
             commands.SetGraphicsRootDescriptorTable(0U, {gpu.ptr + (base + batch.descriptor) * static_cast<UINT64>(descriptor_size)});
             commands.DrawInstanced(batch.count, 1U, batch.first, 0U);
@@ -456,9 +533,9 @@ D3D12Compositor::~D3D12Compositor() {
 }
 
 void D3D12Compositor::record(ID3D12GraphicsCommandList& commands, D3D12_CPU_DESCRIPTOR_HANDLE destination, unsigned const width,
-                             unsigned const height, float const dpi_scale, DrawList const& draw_list,
-                             std::span<ImageBinding const> images) {
-    impl_->record(commands, destination, width, height, dpi_scale, draw_list, images);
+                             unsigned const height, float const dpi_scale, DrawList const& draw_list, std::span<ImageBinding const> images,
+                             CompositionOptions options) {
+    impl_->record(commands, destination, width, height, dpi_scale, draw_list, images, options);
 }
 
 CompositionStats D3D12Compositor::stats() const { return impl_->totals; }

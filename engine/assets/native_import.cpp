@@ -2,10 +2,13 @@
 #include "engine/assets/native_asset_codec.h"
 #include "engine/assets/obj.h"
 #include "engine/assets/fbx.h"
+#include "engine/assets/pbrt.h"
+#include "engine/assets/blend.h"
 #include "engine/platform/dds_image.h"
 
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/hdr_image.h"
+#include "engine/platform/pfm_image.h"
 #include "engine/platform/image.h"
 #include "engine/platform/native_file_transaction.h"
 #include "engine/assets/material_edit.h"
@@ -14,6 +17,7 @@
 #include <algorithm>
 #include <fstream>
 #include <map>
+#include <set>
 #include <stdexcept>
 #include <unordered_map>
 #include <unordered_set>
@@ -25,6 +29,8 @@ namespace fs = std::filesystem;
 constexpr auto gltf_importer = "gltf";
 constexpr auto obj_importer = "obj";
 constexpr auto fbx_importer = "fbx";
+constexpr auto pbrt_importer = "pbrt";
+constexpr auto blend_importer = "blend";
 constexpr auto image_importer = "image";
 // Existing imports use this opaque subobject key to resolve the composition's asset ID.
 constexpr auto composition_source_key = "prefab";
@@ -80,11 +86,14 @@ AssetRecord const* import_owner(AssetDatabase const& database, AssetId existing,
 }
 
 struct ImportRun {
-    fs::path                        source;
-    std::optional<ImportProvenance> provenance{};
-    std::optional<fs::path>         destination_folder{};
-    bool                            refresh = false;
-    std::unordered_set<std::string> ambiguous{};
+    fs::path                                                      source;
+    std::optional<ImportProvenance>                               provenance{};
+    std::optional<fs::path>                                       destination_folder{};
+    bool                                                          refresh = false;
+    std::unordered_set<std::string>                               ambiguous{};
+    std::set<fs::path, project::native_files::PathLess>           occupied_names{};
+    std::map<fs::path, unsigned, project::native_files::PathLess> next_name_suffix{};
+    bool                                                          occupied_names_initialized = false;
 
     bool preserve_existing(std::optional<ImportProvenance> const& previous, std::string_view key) {
         if (!provenance.has_value() || provenance->allow_index_matches || key.find(":index:") == std::string_view::npos ||
@@ -110,7 +119,7 @@ std::string clean_import_name(std::string name) {
     return name.find_first_not_of(" .") == std::string::npos ? "Imported" : name;
 }
 
-AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, std::string name, std::filesystem::path const& default_folder,
+AssetId store(AssetDatabase& database, ImportRun& run, std::string key, std::string name, std::filesystem::path const& default_folder,
               AssetPayload payload, bool const refresh, std::string imported_graph = {}) {
     auto provenance = run.provenance;
     if (provenance) {
@@ -127,17 +136,25 @@ AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, st
         return id;
     }
     auto const& folder = run.destination_folder ? *run.destination_folder : default_folder;
+    if (!run.occupied_names_initialized) {
+        for (auto const& entry : database.records()) {
+            run.occupied_names.insert(entry.folder / native_asset_filename(entry.name));
+        }
+        run.occupied_names_initialized = true;
+    }
     name = clean_import_name(std::move(name));
     std::string candidate = name;
-    auto const  collision = [&](fs::path const& filename) {
-        return std::ranges::any_of(database.records(), [&](auto const& entry) {
-            return same_path(entry.folder, folder) && same_path(native_asset_filename(entry.name), filename);
-        });
-    };
-    for (unsigned suffix = 2U; collision(native_asset_filename(candidate)); ++suffix) {
-        candidate = name + " " + std::to_string(suffix);
+    auto const  collision = [&](fs::path const& filename) { return run.occupied_names.contains(folder / filename); };
+    auto&       next_suffix = run.next_name_suffix[folder / native_asset_filename(name)];
+    next_suffix = std::max(next_suffix, 2U);
+    while (collision(native_asset_filename(candidate))) {
+        candidate = name + " " + std::to_string(next_suffix++);
     }
-    return database.create(std::move(candidate), std::move(payload), folder, run.source, std::move(key), std::move(provenance));
+    auto const path = folder / native_asset_filename(candidate);
+    auto const result =
+        database.create(std::move(candidate), std::move(payload), folder, run.source, std::move(key), std::move(provenance));
+    run.occupied_names.insert(path);
+    return result;
 }
 
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture,
@@ -186,7 +203,8 @@ namespace {
 std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& gltf, ImportRun& run) {
     std::unordered_map<ImageAsset const*, AssetId> images;
     for (auto const& image : gltf.images) {
-        auto const id = import_image(staged, run, "texture:" + image.key, image.name, Texture2DAsset{.image = image.image}, run.refresh);
+        auto const id = import_image(staged, run, "texture:" + image.key, image.name,
+                                     Texture2DAsset{.image = image.image, .color_space = image.color_space}, run.refresh);
         static_cast<void>(images.emplace(image.image.get(), id));
     }
     auto const default_material = [&](std::size_t const index) {
@@ -212,7 +230,9 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
                 material.textures[slot] = {.texture = images.at(binding.image.get()),
                                            .texcoord = binding.texcoord,
                                            .address_u = binding.address_u,
-                                           .address_v = binding.address_v};
+                                           .address_v = binding.address_v,
+                                           .transform = binding.transform,
+                                           .sampling = binding.sampling};
                 material_detail::set_texture_binding(material.surface, property, {});
             }
         }
@@ -238,27 +258,44 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
         // Reimport replaces source geometry while retaining native slot edits and collision policy.
         auto mesh = old_mesh != nullptr ? *old_mesh : StaticMeshAsset{};
         mesh.primitives.clear();
+        mesh.variants.clear();
         mesh.primitives.reserve(entry.primitives.size());
-        std::unordered_map<std::string_view, unsigned> slots;
+        std::unordered_map<std::string, unsigned> slots;
+        std::unordered_map<std::size_t, unsigned> primitive_slots;
+        std::unordered_set<std::size_t>           variant_primitives;
+        for (auto const& variant : entry.variants) {
+            for (auto const& binding : variant.bindings) {
+                variant_primitives.insert(binding.primitive);
+            }
+        }
+        std::unordered_set<unsigned> occupied_slots;
         for (auto const index : entry.primitives) {
             auto const& identity = gltf.material_sources.at(index);
-            auto const [slot, inserted] = slots.try_emplace(identity.key, static_cast<unsigned>(mesh.slots.size()));
+            // Defaults may be shared while variants differ per primitive. Those
+            // primitives need independent durable slots for ordinary overrides.
+            auto const slot_key = variant_primitives.contains(index)
+                                      ? identity.key + "/primitive:" + std::to_string(gltf.meshes.at(index)->source_primitive_index)
+                                      : identity.key;
+            auto const [slot, inserted] = slots.try_emplace(slot_key, static_cast<unsigned>(mesh.slots.size()));
             if (inserted) {
-                if (old_mesh != nullptr && std::ranges::contains(old_mesh->slots, identity.key, &MaterialSlot::source_key)) {
+                if (old_mesh != nullptr && std::ranges::contains(old_mesh->slots, slot_key, &MaterialSlot::source_key)) {
                     static_cast<void>(run.preserve_existing(previous_import, "material:" + identity.key));
                 }
                 auto name = clean_import_name(identity.name);
-                auto old = std::ranges::find(mesh.slots, identity.key, &MaterialSlot::source_key);
+                auto old = std::ranges::find(mesh.slots, slot_key, &MaterialSlot::source_key);
                 if (old == mesh.slots.end()) {
-                    old = std::ranges::find_if(
-                        mesh.slots, [&](auto const& candidate) { return candidate.source_key.empty() && candidate.name == name; });
+                    old = std::ranges::find_if(mesh.slots, [&](auto const& candidate) {
+                        auto const row = static_cast<unsigned>(&candidate - mesh.slots.data());
+                        return !occupied_slots.contains(row) &&
+                               (candidate.source_key == identity.key || (candidate.source_key.empty() && candidate.name == name));
+                    });
                 }
                 if (old != mesh.slots.end()) {
                     slot->second = static_cast<unsigned>(old - mesh.slots.begin());
                     if (old->id.empty()) {
                         old->id = old->name;
                     }
-                    old->source_key = identity.key;
+                    old->source_key = slot_key;
                 } else {
                     auto const base_name = name;
                     for (unsigned suffix = 2U; std::ranges::find(mesh.slots, name, &MaterialSlot::name) != mesh.slots.end(); ++suffix) {
@@ -267,22 +304,70 @@ std::vector<AssetId> import_gltf_meshes(AssetDatabase& staged, GltfAsset const& 
                     mesh.slots.push_back({.name = std::move(name),
                                           .material = default_material(index),
                                           .id = asset_id_string(new_asset_id()),
-                                          .source_key = identity.key});
+                                          .source_key = slot_key});
                 }
+                occupied_slots.insert(slot->second);
             }
+            primitive_slots.emplace(index, slot->second);
             auto const& geometry = gltf.meshes.at(index);
             mesh.primitives.push_back({.mesh = mesh.weld_vertices ? weld_mesh_vertices(*geometry) : geometry, .slot = slot->second});
+        }
+        for (auto const& source : entry.variants) {
+            MaterialVariant variant{.name = source.name, .key = source.key, .materials = {}};
+            for (auto const& binding : source.bindings) {
+                auto const slot = primitive_slots.find(binding.primitive);
+                if (slot == primitive_slots.end()) {
+                    throw std::invalid_argument("A material variant references an unknown primitive.");
+                }
+                variant.materials.push_back(
+                    {.slot = mesh.slots.at(slot->second).identifier(), .material = default_material(binding.material)});
+            }
+            mesh.variants.push_back(std::move(variant));
         }
         imported[i] = store(staged, run, source_key, entry.name, L"Meshes", std::move(mesh), run.refresh);
     }
     return imported;
 }
 
-CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes) {
+std::vector<AssetId> import_model_environments(AssetDatabase& staged, ModelSource const& model, ImportRun& run) {
+    std::vector<AssetId> imported;
+    imported.reserve(model.environments.size());
+    for (auto const& environment : model.environments) {
+        if (!environment.image)
+            throw std::invalid_argument("An imported environment needs an HDR image payload.");
+        static_cast<void>(platform::decode_hdr_image(environment.image->encoded));
+        imported.push_back(store(staged, run, "environment:" + environment.key, environment.name, L"Environments",
+                                 EnvironmentTextureAsset{.encoded = environment.image->encoded, .image_based = environment.image_based},
+                                 run.refresh));
+    }
+    return imported;
+}
+
+AssetId import_model_animation(AssetDatabase& staged, ModelSource const& model, ImportRun& run) {
+    if (!model.animation) {
+        return {};
+    }
+    auto animation = *model.animation;
+    for (auto const& material : model.material_sources) {
+        if (material.source_index) {
+            if (auto const* native = staged.find(run.source, "material:" + material.key)) {
+                animation.materials.at(*material.source_index) = native->id;
+            }
+        }
+    }
+    return store(staged, run, "animation:set", utf8_stem(run.source) + " Animations", L"Animations", std::move(animation), run.refresh);
+}
+
+CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& gltf, std::vector<AssetId> const& meshes,
+                                        std::vector<AssetId> const& environments, AssetId const animation) {
     scene::EntityWorld  definition;
     scene::EntityRecord root;
     root.name = clean_import_name(utf8_stem(input));
     root.id = scene::allocate_entity_id(definition);
+    if (animation) {
+        root.components.animation_player =
+            scene::AnimationPlayerComponent{.source = animation, .playing = gltf.animation && !gltf.animation->clips.empty()};
+    }
     auto const root_id = root.id;
     definition.insert(std::move(root));
     definition.reserve(gltf.nodes.size() + 1U);
@@ -307,7 +392,50 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
         entity.local_basis._41 = 0.0F;
         entity.local_basis._42 = 0.0F;
         entity.local_basis._43 = 0.0F;
+        if (node.camera) {
+            auto const& camera = gltf.cameras.at(*node.camera);
+            entity.components.camera = scene::CameraComponent{
+                .near_distance_m = camera.near_distance_m,
+                .far_distance_m = camera.far_distance_m.value_or(0.F),
+                .vertical_fov_degrees = DirectX::XMConvertToDegrees(camera.vertical_fov_radians),
+                .projection_kind = camera.projection == ModelCameraSource::Projection::Orthographic ? scene::CameraProjection::Orthographic
+                                                                                                    : scene::CameraProjection::Perspective,
+                .aspect_ratio = camera.aspect_ratio.value_or(0.F),
+                .orthographic_width_m = camera.orthographic_magnification.x * 2,
+                .orthographic_height_m = camera.orthographic_magnification.y * 2};
+        }
+        if (node.light) {
+            auto const& light = gltf.lights.at(*node.light);
+            auto const  kind = light.kind == ModelLightSource::Kind::Directional ? scene::LightKind::Directional
+                               : light.kind == ModelLightSource::Kind::Spot      ? scene::LightKind::Spot
+                                                                                 : scene::LightKind::Point;
+            entity.components.light = scene::LightComponent{kind,
+                                                            {.color = light.color,
+                                                             .intensity = light.intensity * scene::rec709_luminance(light.color),
+                                                             .range = light.range_m.value_or(0.F),
+                                                             .inner_degrees = DirectX::XMConvertToDegrees(light.inner_cone_radians),
+                                                             .outer_degrees = DirectX::XMConvertToDegrees(light.outer_cone_radians),
+                                                             .shadows = light.shadows}};
+        }
+        entity.components.visibility = scene::VisibilityComponent{node.visible};
+        if (node.animation_node) {
+            entity.components.animation_node =
+                scene::AnimationNodeComponent{.index = *node.animation_node, .apply_transform = node.animation_transform};
+        }
         definition.replace(std::move(entity));
+        if (node.environment) {
+            auto const&         environment = gltf.environments.at(*node.environment);
+            scene::EntityRecord component;
+            component.id = scene::allocate_entity_id(definition);
+            component.name = environment.name;
+            component.parent = ids.back();
+            component.local_basis = environment.transform;
+            component.position = {environment.transform._41, environment.transform._42, environment.transform._43};
+            component.local_basis._41 = component.local_basis._42 = component.local_basis._43 = 0.F;
+            component.components.environment =
+                scene::Environment{.strength = environment.strength, .texture = environments.at(*node.environment)};
+            definition.insert(std::move(component));
+        }
     }
     return {.graph = scene::capture_subgraph(definition, root_id)};
 }
@@ -317,6 +445,8 @@ std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const
     auto      staged = database;
     ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto      imported = import_gltf_meshes(staged, gltf, run);
+    static_cast<void>(import_model_environments(staged, gltf, run));
+    static_cast<void>(import_model_animation(staged, gltf, run));
     staged.validate();
     database = std::move(staged);
     return imported;
@@ -326,7 +456,9 @@ AssetId import_model_composition(AssetDatabase& database, fs::path const& input,
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
-    auto       incoming = build_gltf_composition(input, gltf, meshes);
+    auto const environments = import_model_environments(staged, gltf, run);
+    auto const animation = import_model_animation(staged, gltf, run);
+    auto       incoming = build_gltf_composition(input, gltf, meshes, environments, animation);
     if (auto const* previous = staged.find(run.source, composition_source_key); reimport && previous) {
         auto const* current = previous->get<CompositionAsset>();
         if (!current || !same_imported_hierarchy(current->graph, incoming.graph)) {
@@ -352,7 +484,7 @@ AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, 
 namespace {
 AssetPayload decode_texture_source(std::vector<std::uint8_t> bytes, AssetKind const kind) {
     if (kind == AssetKind::EnvironmentTexture) {
-        static_cast<void>(platform::decode_radiance_hdr(bytes));
+        static_cast<void>(platform::decode_hdr_image(bytes));
         return EnvironmentTextureAsset{std::move(bytes)};
     }
     if (kind != AssetKind::Texture2D) {
@@ -449,9 +581,11 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
             }
             continue;
         }
-        auto const bytes = read_source_snapshot_file(source.path.parent_path() / file.path);
+        auto const generated = std::ranges::find(source.generated_files, file.path, &ImportGeneratedFile::path);
+        auto const original = file.source.empty() ? source.path.parent_path() / file.path : file.source;
+        auto const bytes = generated != source.generated_files.end() ? generated->bytes : read_source_snapshot_file(original);
         if (hash_asset_bytes(bytes) != file.fingerprint) {
-            throw std::runtime_error("Source changed while importing: " + path_text(source.path.parent_path() / file.path));
+            throw std::runtime_error("Source changed while importing: " + path_text(original));
         }
         platform::write_atomic_file(target, [&](std::ostream& output) {
             static_cast<void>(output.write(reinterpret_cast<char const*>(bytes.data()), static_cast<std::streamsize>(bytes.size())));
@@ -461,6 +595,9 @@ void copy_managed_source(NativeImportSource const& source, fs::path const& proje
 
 std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
     std::unordered_set<std::string> objects{composition_source_key};
+    if (gltf.animation) {
+        objects.insert("animation:set");
+    }
     for (auto const& mesh : gltf.mesh_sources) {
         if (mesh.primitives.empty()) {
             continue;
@@ -469,9 +606,17 @@ std::unordered_set<std::string> source_objects(GltfAsset const& gltf) {
         for (auto const primitive : mesh.primitives) {
             static_cast<void>(objects.insert("material:" + gltf.material_sources.at(primitive).key));
         }
+        for (auto const& variant : mesh.variants) {
+            for (auto const& binding : variant.bindings) {
+                objects.insert("material:" + gltf.material_sources.at(binding.material).key);
+            }
+        }
     }
     for (auto const& image : gltf.images) {
         static_cast<void>(objects.insert("texture:" + image.key));
+    }
+    for (auto const& environment : gltf.environments) {
+        static_cast<void>(objects.insert("environment:" + environment.key));
     }
     return objects;
 }
@@ -489,7 +634,8 @@ AssetId import_texture_asset(AssetDatabase& database, fs::path const& input, Ass
 bool is_model_source(fs::path const& path) {
     auto const extension = path.extension().wstring();
     return _wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0 ||
-           _wcsicmp(extension.c_str(), L".obj") == 0 || _wcsicmp(extension.c_str(), L".fbx") == 0;
+           _wcsicmp(extension.c_str(), L".obj") == 0 || _wcsicmp(extension.c_str(), L".fbx") == 0 ||
+           _wcsicmp(extension.c_str(), L".pbrt") == 0 || _wcsicmp(extension.c_str(), L".blend") == 0;
 }
 
 ModelSource load_model_source(fs::path const& path, ModelSourceFile const& observe, bool const include_unused_images,
@@ -501,16 +647,23 @@ ModelSource load_model_source(fs::path const& path, ModelSourceFile const& obser
     if (_wcsicmp(extension.c_str(), L".fbx") == 0) {
         return load_fbx(path, observe, include_unused_images, options);
     }
+    if (_wcsicmp(extension.c_str(), L".pbrt") == 0) {
+        return load_pbrt(path, observe, include_unused_images, options);
+    }
+    if (_wcsicmp(extension.c_str(), L".blend") == 0) {
+        return load_blend(path, observe, include_unused_images, options);
+    }
     if (_wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0) {
         return load_gltf(path, observe, include_unused_images, options);
     }
-    throw std::invalid_argument("A model source must be glTF, GLB, OBJ, or FBX.");
+    throw std::invalid_argument("A model source must be glTF, GLB, OBJ, FBX, PBRT, or Blender.");
 }
 
 NativeImportSource read_native_import(fs::path const& input, AssetKind kind, bool const managed, ModelImportOptions options) {
     NativeImportSource source{};
     source.path = fs::weakly_canonical(fs::absolute(input));
     std::map<fs::path, std::string> files;
+    std::map<fs::path, fs::path>    dependency_sources;
     auto const                      observe = [&](fs::path const& path, std::span<std::uint8_t const> bytes) {
         auto const fingerprint = hash_asset_bytes(bytes);
         if (auto const [entry, added] = files.emplace(path, fingerprint); !added && entry->second != fingerprint) {
@@ -518,13 +671,27 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
         }
     };
     auto const extension = source.path.extension().wstring();
-    if (is_model_source(source.path)) {
+    if (_wcsicmp(extension.c_str(), L".blend") == 0) {
+        source.payload = load_blend(
+            source.path, observe, managed, options,
+            [&](fs::path const& snapshot, fs::path const& actual, std::span<std::uint8_t const> bytes) {
+                observe(snapshot, bytes);
+                auto const [found, added] = dependency_sources.emplace(snapshot, actual);
+                if (!added && found->second != actual)
+                    throw std::runtime_error("Blender dependency snapshot path is ambiguous.");
+            },
+            [&](fs::path const& path, std::span<std::uint8_t const> bytes) {
+                observe(path, bytes);
+                source.generated_files.push_back({path, std::vector<std::uint8_t>(bytes.begin(), bytes.end())});
+            });
+    } else if (is_model_source(source.path)) {
         source.payload = load_model_source(source.path, observe, managed, options);
     } else {
         if (options.allow_missing_textures) {
             throw std::invalid_argument("Missing-texture recovery applies only to model imports.");
         }
-        if (_wcsicmp(extension.c_str(), L".hdr") == 0) {
+        if (kind != AssetKind::Texture2D && (_wcsicmp(extension.c_str(), L".hdr") == 0 || _wcsicmp(extension.c_str(), L".pfm") == 0 ||
+                                             _wcsicmp(extension.c_str(), L".exr") == 0)) {
             kind = AssetKind::EnvironmentTexture;
         } else if (kind == AssetKind::StaticMesh) {
             kind = AssetKind::Texture2D;
@@ -538,7 +705,9 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
     for (auto const& [path, hash] : files) {
         auto const name = path_text(path);
         manifest.append(std::to_string(name.size())).append(" ").append(name).append(" ").append(hash).push_back('\n');
-        source.files.push_back({.path = path, .fingerprint = hash});
+        auto const origin = dependency_sources.find(path);
+        source.files.push_back(
+            {.path = path, .fingerprint = hash, .source = origin == dependency_sources.end() ? fs::path{} : origin->second});
     }
     source.fingerprint = hash_text(manifest);
     return source;
@@ -568,24 +737,29 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         throw std::invalid_argument("Select an asset with an import source.");
     }
     auto const* gltf = std::get_if<ModelSource>(&source.payload);
-    auto const  importer = gltf == nullptr                    ? image_importer
-                           : gltf->format == ModelFormat::Obj ? obj_importer
-                           : gltf->format == ModelFormat::Fbx ? fbx_importer
-                                                              : gltf_importer;
+    auto const  importer = gltf == nullptr                      ? image_importer
+                           : gltf->format == ModelFormat::Obj   ? obj_importer
+                           : gltf->format == ModelFormat::Fbx   ? fbx_importer
+                           : gltf->format == ModelFormat::Pbrt  ? pbrt_importer
+                           : gltf->format == ModelFormat::Blend ? blend_importer
+                                                                : gltf_importer;
     if (selected != nullptr && !options.relink && !imports_from(*selected, source.path)) {
         throw std::invalid_argument("Use Relink source to change the import locator.");
     }
     if (selected != nullptr) {
         auto const selected_is_gltf = selected->kind() == AssetKind::StaticMesh || selected->kind() == AssetKind::Material ||
-                                      selected->kind() == AssetKind::Composition || selected->source_key.starts_with("texture:");
+                                      selected->kind() == AssetKind::Composition || selected->kind() == AssetKind::AnimationSet ||
+                                      selected->source_key.starts_with("texture:") || selected->source_key.starts_with("environment:");
         if (selected_is_gltf != (gltf != nullptr)) {
             throw std::invalid_argument("The new source must use the original importer.");
         }
         if (gltf != nullptr) {
-            auto const expected = selected->import_provenance                                    ? selected->import_provenance->importer
-                                  : _wcsicmp(selected->source.extension().c_str(), L".obj") == 0 ? obj_importer
-                                  : _wcsicmp(selected->source.extension().c_str(), L".fbx") == 0 ? fbx_importer
-                                                                                                 : gltf_importer;
+            auto const expected = selected->import_provenance                                      ? selected->import_provenance->importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".obj") == 0   ? obj_importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".fbx") == 0   ? fbx_importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".pbrt") == 0  ? pbrt_importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".blend") == 0 ? blend_importer
+                                                                                                   : gltf_importer;
             if (expected != importer) {
                 throw std::invalid_argument("Relinking a model must preserve its source format.");
             }
@@ -688,7 +862,9 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
     }
     if (gltf != nullptr) {
         auto const meshes = import_gltf_meshes(staged, *gltf, run);
-        auto       incoming = build_gltf_composition(source.path, *gltf, meshes);
+        auto const environments = import_model_environments(staged, *gltf, run);
+        auto const animation = import_model_animation(staged, *gltf, run);
+        auto       incoming = build_gltf_composition(source.path, *gltf, meshes, environments, animation);
         auto const incoming_hash = graph_fingerprint(incoming.graph);
         if (auto const* record = staged.find(effective, composition_source_key)) {
             auto const* current = record->get<CompositionAsset>();

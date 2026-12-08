@@ -60,7 +60,8 @@ enum class EntityTemplate {
     Sphere,
     Cylinder,
     Cone,
-    Capsule
+    Capsule,
+    Terrain
 };
 
 struct EntityTemplateDescriptor {
@@ -96,6 +97,7 @@ inline constexpr std::array entity_template_descriptors{
     primitive_entity_template(EntityTemplate::Cylinder, assets::PrimitiveKind::Cylinder),
     primitive_entity_template(EntityTemplate::Cone, assets::PrimitiveKind::Cone),
     primitive_entity_template(EntityTemplate::Capsule, assets::PrimitiveKind::Capsule),
+    EntityTemplateDescriptor{EntityTemplate::Terrain, "terrain", "Terrain", ComponentKind::StaticMesh},
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);
@@ -105,6 +107,7 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
 // Resolved projections and inherited members must be edited at their source or detached first.
 EntityId duplicate_entity(EntityWorld& document, EntityId root);
 EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
+EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position = {});
 bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity, assets::AssetId mesh);
 bool assign_entity_environment_texture(EntityWorld& document, assets::AssetDatabase const& database, EntityId entity,
                                        assets::AssetId texture);
@@ -125,6 +128,10 @@ enum class AssetOperation {
     SetMeshSlotMaterial,
     SetMeshCollision,
     SetMeshBuildSetting,
+    SetTerrainParameter,
+    SculptTerrain,
+    ImportTerrainHeightmap,
+    SetSkyParameter,
     SetTextureColorSpace,
     SetTextureCompression,
     SetTextureMipmaps,
@@ -141,6 +148,7 @@ struct AssetEdit {
     assets::SharedCollision                    collision = assets::SharedCollision::None;
     EntityId                                   entity = 0;
     std::optional<assets::AssetTextureBinding> texture{};
+    std::optional<assets::TerrainBrush>        terrain_brush{};
 };
 
 struct AssetEditResult {

@@ -2,6 +2,9 @@
 #include "engine/platform/wic_apartment.h"
 #include "engine/platform/tga_image.h"
 #include "engine/platform/dds_image.h"
+#include "engine/platform/texture_container.h"
+#include "engine/platform/exr_image.h"
+#include "engine/platform/hdr_image.h"
 
 #include <wincodec.h>
 #include <wrl/client.h>
@@ -35,6 +38,11 @@ GUID const& texture_container(std::span<std::uint8_t const> encoded) {
     if (std::ranges::starts_with(encoded, jpeg_signature)) {
         return GUID_ContainerFormatJpeg;
     }
+    if (encoded.size() >= 4 && ((encoded[0] == 'I' && encoded[1] == 'I' && encoded[2] == 42 && encoded[3] == 0) ||
+                                (encoded[0] == 'M' && encoded[1] == 'M' && encoded[2] == 0 && encoded[3] == 42)))
+        return GUID_ContainerFormatTiff;
+    if (encoded.size() >= 2 && encoded[0] == 'B' && encoded[1] == 'M')
+        return GUID_ContainerFormatBmp;
     return GUID_NULL;
 }
 
@@ -45,7 +53,16 @@ public:
         check_decode(CoCreateInstance(CLSID_WICImagingFactory, nullptr, CLSCTX_INPROC_SERVER, IID_PPV_ARGS(&factory_)),
                      "Could not open Windows Imaging Component.");
         if (container == GUID_NULL) {
-            decoded_ = is_dds_image(encoded) ? decode_dds_image(encoded) : decode_tga_image(encoded);
+            if (is_hdr_image(encoded)) {
+                auto const linear = decode_hdr_image(encoded);
+                decoded_ = {.width = linear.width, .height = linear.height, .pixels = std::vector<std::uint8_t>(linear.pixels.size())};
+                for (std::size_t i = 0; i < linear.pixels.size(); ++i) {
+                    decoded_.pixels[i] = static_cast<std::uint8_t>(std::clamp(linear.pixels[i], 0.F, 1.F) * 255.F + .5F);
+                }
+            } else
+                decoded_ = is_dds_image(encoded)                              ? decode_dds_image(encoded)
+                           : is_ktx2_image(encoded) || is_webp_image(encoded) ? decode_compressed_texture(encoded)
+                                                                              : decode_tga_image(encoded);
             ComPtr<IWICBitmap> bitmap;
             check_decode(factory_->CreateBitmapFromMemory(decoded_.width, decoded_.height, GUID_WICPixelFormat32bppRGBA,
                                                           decoded_.width * 4U, static_cast<UINT>(decoded_.pixels.size()),
@@ -90,8 +107,17 @@ private:
 } // namespace
 
 ImageExtent texture_image_dimensions(std::span<std::uint8_t const> const encoded) {
+    if (is_exr_image(encoded))
+        return exr_image_dimensions(encoded);
+    if (is_hdr_image(encoded)) {
+        auto const image = decode_hdr_image(encoded);
+        return {image.width, image.height};
+    }
     if (is_dds_image(encoded)) {
         return dds_image_info(encoded).extent;
+    }
+    if (is_ktx2_image(encoded) || is_webp_image(encoded)) {
+        return compressed_texture_dimensions(encoded);
     }
     return texture_container(encoded) == GUID_NULL ? tga_image_dimensions(encoded) : TextureFrame(encoded).dimensions();
 }
@@ -121,6 +147,27 @@ RgbaImage decode_texture_image(std::span<std::uint8_t const> const encoded, unsi
     check_decode(converter->CopyPixels(nullptr, stride, static_cast<UINT>(image.pixels.size()), image.pixels.data()),
                  "Could not read the decoded texture pixels.");
     return image;
+}
+
+core::LinearImage decode_texture_unorm(std::span<std::uint8_t const> encoded) {
+    TextureFrame const texture(encoded);
+    auto const [width, height] = texture.dimensions();
+    auto const count = std::size_t(width) * height * 4U;
+    if (count > std::numeric_limits<UINT>::max() / sizeof(std::uint16_t)) {
+        throw std::invalid_argument("The decoded UNORM image exceeds the WIC pixel-buffer limit.");
+    }
+    ComPtr<IWICFormatConverter> converter;
+    check_decode(texture.imaging_factory()->CreateFormatConverter(&converter), "Could not create the UNORM pixel converter.");
+    check_decode(converter->Initialize(texture.bitmap(), GUID_WICPixelFormat64bppRGBA, WICBitmapDitherTypeNone, nullptr, 0.0,
+                                       WICBitmapPaletteTypeCustom),
+                 "Could not retain the image's UNORM channel precision.");
+    std::vector<std::uint16_t> samples(count);
+    check_decode(converter->CopyPixels(nullptr, width * 8U, static_cast<UINT>(count * sizeof(std::uint16_t)),
+                                       reinterpret_cast<BYTE*>(samples.data())),
+                 "Could not decode 16-bit UNORM image channels.");
+    core::LinearImage result{.width = width, .height = height, .pixels = std::vector<float>(count)};
+    std::ranges::transform(samples, result.pixels.begin(), [](std::uint16_t value) { return float(value) / 65535.F; });
+    return result;
 }
 
 std::vector<std::uint8_t> encode_texture_png(RgbaImage const& image) {

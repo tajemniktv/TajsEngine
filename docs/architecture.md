@@ -32,7 +32,7 @@ The editor and file-based CLI use `ProjectAuthoringSession` for drafts, validati
 
 `LevelViewport` owns Level render publication and frame scheduling. `AssetImport` coordinates asynchronous source reads. `ProjectAuthoringSession` accepts authored changes through semantic validation and reports the documents and render inputs that changed. Views whose render inputs changed call `extract_render_world` to query mesh and light component pools and resolve their assets into a `RenderWorldSnapshot`. Worlds without Composition links avoid an unnecessary resolution copy. Publication follows explicit document order, independent of component-pool relocation. Snapshots retain the asset handles and evaluated values needed by rendering after the source world changes. A failed publication keeps the last preview and a later invalidation can retry. File-based authoring uses the session without constructing a window or renderer. See the [editor UI contracts](editor-ui.md) for commands and view lifetimes.
 
-`Tajs::Capture` drives the offscreen renderer with saved Level data or a top-level glTF, GLB, OBJ, or FBX source. It frames source models with a temporary camera and returns the artifacts and final frame diagnostics to its caller. The CLI writes the capture report and the Lab benchmark reads it.
+`Tajs::Capture` drives the offscreen renderer with saved Level data or a supported top-level model source, including glTF, GLB, OBJ, FBX, PBRT and evaluated Blender scenes. It frames source models with a temporary camera and returns the artifacts and final frame diagnostics to its caller. The CLI writes the capture report and the Lab benchmark reads it. Importers retain format-specific diagnostics; see [source import contracts](asset-import-formats.md).
 
 ## Graphics
 
@@ -77,14 +77,16 @@ Keep a technique’s shaders with its C++ owner. Shader modules use the renderer
 | --- | --- | --- |
 | Shadow depth | Static geometry, viewer camera, and light | Four stable 1024 × 1024 directional cascades; coarse 2048 × 2048 depth diagnostic |
 | Camera surfaces | Raster geometry or software primary rays and viewer camera | Depth, normals/roughness, geometric normal, durable ID, motion; shared material/UV guides when required |
+| Visibility resolve and depth pyramid | Triangle IDs, native mesh/material data and camera depth | Reconstructed barycentrics/shared camera surfaces and conservative hierarchical depth for instance occlusion |
 | Light visibility | Camera depth, scene, and a shadow map or triangle BVH | Screen-space direct visibility |
 | Ambient occlusion | Camera depth, surface normals, and projection | Screen-space ambient visibility |
 | Final lighting | Direct and ambient visibility masks, camera depth, geometry, and opaque material values | Scene-linear RGBA32F lighting |
 | Screen reflections | Camera depth, surface normals and roughness, and scene-linear lighting | Reflected radiance and hit confidence |
 | Composition and view layers | Opaque lighting, reflections, sorted transparent/refractive sections | Composited scene-linear radiance and reactive coverage |
 | Path transport | Ray scene, selected primary provider, sample budget | Raw accumulated scene-linear reference radiance |
-| Reconstruction | Radiance and surface guidance | TAA lighting or display-only path denoising |
+| Reconstruction | Radiance, depth, motion, reactive coverage and surface guidance | TAA, FSR temporal reconstruction at the display extent, or display-only path denoising |
 | Display | Chosen pass output | RGBA8 viewport and PNG preview |
+| Generated presentation | Eligible viewport color/depth/motion and separate window UI | SDK proxy swapchain presentation; offscreen captures remain rendered frames |
 
 The frame plan resolves the requested output and provider against the published scene. It declares each selected pass’s inputs and outputs, accounts for cached products, and reports the effective provider and any fallback. A ray scene can be published and empty. A missing or stale ray scene can fall back to raster shadows, screen-space effects, or environment diffuse lighting. A requested reference or probe preview with missing inputs displays an unavailable status.
 
@@ -92,7 +94,7 @@ Hard, filtered, and contact-hardening shadows share directional cascades with te
 
 Diffuse probes retain two 8³ camera neighborhoods with toroidal world-cell stamps and a bounded update queue. Overlapping cells survive camera movement; unwritten cells and the neighborhood boundary blend to environment diffuse. Geometry changes carry conservative old/new dirty bounds. Light, material, environment, or unbounded directional-shadow influence invalidates both neighborhoods. Probe updates reset temporal lighting independently of raw path history. Captures wait for pending cells and temporal settling before exporting.
 
-Primary visibility and lighting transport are separate choices: raster or software primary, combined with composable effects or path lighting. Shared surface products supply stable material rows, UVs, front-face state, normals, motion, and identity without forcing the primary providers to share their internal geometry layout. Independent Path Reference always traces its own primary rays. Both path modes accept bounded sample batches and default to a finite sample limit, including existing projects without an explicit continuous setting. The authored `continuous_reference` setting enables ongoing interactive accumulation; captures always enforce their finite limit. A separate guided filter can denoise display radiance without changing raw accumulation or PFM exports. Screen reflections march against camera depth, refine visible hits, and sample scene-linear color. The hybrid option fills low-confidence samples from world-space queries.
+Primary visibility and lighting transport are separate choices: direct raster, triangle visibility buffer, or software primary, combined with composable effects or path lighting. Shared surface products supply stable material rows, UVs, front-face state, normals, motion, and identity without forcing the primary providers to share their internal geometry layout. Independent Path Reference traces its own primary rays for triangle scenes. Native zero-area points and lines explicitly select and report raster-primary fallback. Both path modes accept bounded sample batches and default to a finite sample limit, including existing projects without an explicit continuous setting. The authored `continuous_reference` setting enables ongoing interactive accumulation; captures always enforce their finite limit. A separate guided filter can denoise display radiance without changing raw accumulation or PFM exports. Screen reflections march against camera depth, refine visible hits, and sample scene-linear color. The hybrid option fills low-confidence samples from world-space queries.
 
 The camera surface pass writes 64-bit scene entity IDs and backward motion for opaque and masked geometry. Motion stores the previous UV minus the current UV, previous device depth, and validity. UV motion includes the viewport’s actual sample jitter. Its transform data comes from the last submitted surface frame. Temporal antialiasing uses that motion for camera and rigid-object movement and rejects prior samples with a different entity ID or incompatible depth. Compatible transform edits restart the settling period and retain eligible history. Changes to topology, materials, lighting, viewport size, camera clip planes, or active temporal inputs can reset history. The path reference restarts accumulation on scene radiance changes. Display exposure is applied after accumulation.
 
@@ -104,7 +106,7 @@ The graphics layer publishes GPU timestamp intervals after the frame fence compl
 
 ## Project files
 
-Editor and capture hosts open the startup Level by ID from a `.tproject` descriptor. `.tlevel` files serialize asset IDs, named slot assignments, and component data. `.tasset` files store reusable authored assets with project-owned immutable bulk for large payloads. The Content Browser imports glTF/GLB, OBJ/MTL, and static FBX as native assets and a Composition. The capture tool can also read those formats directly for source inspection. See [asset and level authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts.
+Editor and capture hosts open the startup Level by ID from a `.tproject` descriptor. `.tlevel` files serialize asset IDs, named slot assignments, and component data. `.tasset` files store reusable authored assets with project-owned immutable bulk for large payloads. The Content Browser imports supported glTF/GLB, OBJ/MTL, FBX, Blender and PBRT sources as native assets and a Composition. PLY is accepted as a PBRT mesh dependency. Animation clips, skins and morphs are native payloads; the Blender bridge currently exports an evaluated static frame. The capture tool can also read supported formats directly for source inspection. See [asset and level authoring](asset-authoring.md) for the ownership, persistence, and reimport contracts and [source formats](asset-import-formats.md) for conversion limits.
 
 Level entities can reference a parent by stable ID. The editor exposes local position, rotation, and scale. The underlying affine basis preserves shear and reflection through local edits, reparenting, and saving. Components and child entities inherit the entity transform. Mesh geometry and pivots belong to the mesh asset. Camera optics and light parameters belong to their components, with aim along the entity's local +Z axis. Use a child entity for a separately placed component. Reparent and promote-on-delete operations preserve world placement.
 
@@ -122,7 +124,7 @@ Future residency policy can budget CPU asset payloads, GPU geometry, textures an
 
 | Area | Standalone inputs needed for the next port |
 | --- | --- |
-| GPU scene and culling | LOD, Hi-Z and workload-driven improvements to instance compaction |
+| GPU scene and culling | Cluster/meshlet LOD, grouped arenas and workload-driven improvements beyond existing instance Hi-Z compaction |
 | Shadow scaling | Measured caster culling and later fence-aware fine-page residency against the cascade control |
-| Temporal reconstruction | Sky motion, material gradients, independent resolution contracts, and qualified temporal upscaling |
+| Temporal reconstruction | Broader disocclusion/transparent-motion quality measurements and provider-specific performance qualification beyond the integrated FSR path |
 | General ray transport and probes | Stronger leak controls, secondary-hit texture footprints, and separately budgeted radiance histories |

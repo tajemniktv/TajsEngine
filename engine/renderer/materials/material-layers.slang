@@ -16,6 +16,25 @@ public struct GpuMaterialLayers
     public uint4 maps2;
 };
 
+public struct GpuAdvancedMaterial
+{
+    public float4 iridescence;
+    public float4 anisotropy_glossiness;
+    public uint4 maps;
+    public float4 scatter_retroreflection; // Scatter, phase g, retroreflection, bump height in metres.
+    public float4 multiscatter_color;
+    public uint4 scatter_maps; // Strength A, color RGB, retroreflection R, height R.
+};
+
+// Source SceneInstance rows are shared by raster, visibility reconstruction,
+// primary guides, and ray materials even when draw/TLAS leaves are reordered.
+public StructuredBuffer<GpuAdvancedMaterial> advanced_materials : register(t146);
+
+public bool material_uses_specular_glossiness(GpuAdvancedMaterial advanced)
+{
+    return (uint(advanced.anisotropy_glossiness.w) & 1u) != 0u;
+}
+
 // The final scalar is an exact float-encoded bitset, shared with gpu_instance.
 // Keep coverage separate from the BSDF and the existing sidedness encoding.
 public bool material_is_unlit(GpuMaterialLayers layers)
@@ -28,44 +47,90 @@ public bool material_is_blended(GpuMaterialLayers layers)
     return (uint(layers.diffuse_transmission.w) & 2u) != 0u;
 }
 
-float4 layer_sample(uint binding, float4 uv, bool trace)
+struct LayerCoordinates
 {
-    const float2 coordinates = texture_uv(binding, uv);
-    return trace ? sample_material_texture_base_level(binding, coordinates)
-    : sample_material_texture(binding, coordinates);
+    float4 uv;
+    float4 dx;
+    float4 dy;
+    bool trace;
+    bool explicit_gradients;
+};
+
+float4 layer_sample(uint binding, LayerCoordinates coordinates)
+{
+    const float2 uv = texture_uv(binding, coordinates.uv);
+    if (coordinates.trace)
+    {
+        return sample_material_texture_base_level(binding, uv);
+    }
+    return coordinates.explicit_gradients ? sample_material_texture_grad(binding, uv,
+            texture_uv(binding, coordinates.dx), texture_uv(binding, coordinates.dy)) : sample_material_texture(binding, uv);
 }
 
 public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, float roughness,
         float metallic,
-        float3 normal, float3 coat_normal, float4 uv, bool trace)
+        float3 normal, float3 coat_normal, float4 uv, bool trace, uint source_row, float4 tangent,
+        bool tangent_resolved = false, float4 uv_dx = 0.0, float4 uv_dy = 0.0, bool explicit_gradients = false)
 {
-    PbrSurface result;
+    const LayerCoordinates coordinates = {uv, uv_dx, uv_dy, trace, explicit_gradients};
+    const GpuAdvancedMaterial advanced = advanced_materials[source_row];
+    PbrSurface result = {};
     result.base_color = base_color;
     result.roughness = roughness;
     result.metallic = metallic;
     result.normal = normal;
     result.coat_normal = coat_normal;
     result.ior = layers.dielectric.w;
-    result.specular_factor = saturate(layers.coat.x * layer_sample(layers.maps0.x, uv, trace).a);
-    result.specular_color = layers.dielectric.rgb * layer_sample(layers.maps0.y, uv, trace).rgb;
-    result.coat = saturate(layers.coat.y * layer_sample(layers.maps0.z, uv, trace).r);
-    result.coat_roughness = saturate(layers.coat.z * layer_sample(layers.maps0.w, uv, trace).g);
-    result.sheen_color = layers.sheen.rgb * layer_sample(layers.maps1.y, uv, trace).rgb;
-    result.sheen_roughness = saturate(layers.sheen.w * layer_sample(layers.maps1.z, uv, trace).a);
-    result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, uv,
-                    trace).r);
+    result.specular_factor = saturate(layers.coat.x * layer_sample(layers.maps0.x, coordinates).a);
+    result.specular_color = layers.dielectric.rgb * layer_sample(layers.maps0.y, coordinates).rgb;
+    result.coat = saturate(layers.coat.y * layer_sample(layers.maps0.z, coordinates).r);
+    result.coat_roughness = saturate(layers.coat.z * layer_sample(layers.maps0.w, coordinates).g);
+    result.sheen_color = layers.sheen.rgb * layer_sample(layers.maps1.y, coordinates).rgb;
+    result.sheen_roughness = saturate(layers.sheen.w * layer_sample(layers.maps1.z, coordinates).a);
+    result.transmission = saturate(layers.transmission.x * layer_sample(layers.maps1.w, coordinates).r);
     // Khronos volume thickness is a raster approximation. A traced ray uses the actual
     // path length inside the mesh. The positive factor still identifies a closed boundary.
     // The fourth map word stores the instance's geometric-mean scale for the raster slab.
     result.thickness_m = trace ? layers.transmission.y
-    : layers.transmission.y * layer_sample(layers.maps2.x, uv, false).g * asfloat(layers.maps2.w);
+    : layers.transmission.y * layer_sample(layers.maps2.x, coordinates).g * asfloat(layers.maps2.w);
     result.attenuation_distance_m = layers.transmission.z;
     result.dispersion = layers.transmission.w;
     result.attenuation_color = layers.attenuation.rgb;
-    result.diffuse_transmission = saturate(layers.attenuation.w * layer_sample(layers.maps2.y, uv,
-                    trace).a);
+    result.diffuse_transmission = saturate(layers.attenuation.w * layer_sample(layers.maps2.y, coordinates).a);
     result.diffuse_transmission_color = layers.diffuse_transmission.rgb * layer_sample(
-            layers.maps2.z, uv, trace).rgb;
+            layers.maps2.z, coordinates).rgb;
     result.unlit = material_is_unlit(layers);
+    result.unlit_add_emission = (uint(layers.diffuse_transmission.w) & 4u) != 0u;
+    result.specular_glossiness = material_uses_specular_glossiness(advanced);
+    if (result.specular_glossiness)
+    {
+        result.specular_color = layers.dielectric.rgb * layer_sample(advanced.maps.w, coordinates).rgb;
+        result.metallic = 0.0;
+    }
+    result.iridescence = saturate(advanced.iridescence.x * layer_sample(advanced.maps.x, coordinates).r);
+    result.iridescence_ior = advanced.iridescence.y;
+    result.iridescence_thickness_nm = lerp(advanced.iridescence.z, advanced.iridescence.w,
+            layer_sample(advanced.maps.y, coordinates).g);
+    result.retroreflection = saturate(advanced.scatter_retroreflection.z * layer_sample(advanced.scatter_maps.z, coordinates).r);
+    result.scatter = saturate(advanced.scatter_retroreflection.x * layer_sample(advanced.scatter_maps.x, coordinates).a);
+    result.scatter_anisotropy = advanced.scatter_retroreflection.y;
+    result.multiscatter_color = saturate(advanced.multiscatter_color.rgb * layer_sample(advanced.scatter_maps.y, coordinates).rgb);
+    result.scatter_volume = layers.transmission.y > 0.0;
+    // A missing anisotropy image is +T with full strength, not a white RGB texel.
+    const float3 anisotropy_map = advanced.maps.z != 0u ? layer_sample(advanced.maps.z, coordinates).rgb : float3(1.0, 0.5, 1.0);
+    result.anisotropy = saturate(advanced.anisotropy_glossiness.x * anisotropy_map.b);
+    const float3 base_tangent = pbr_project_tangent(normal, tangent.xyz);
+    result.tangent = base_tangent;
+    if (!tangent_resolved && result.anisotropy > 0.0)
+    {
+        float2 direction = anisotropy_map.rg * 2.0 - 1.0;
+        const float length_squared = dot(direction, direction);
+        direction = length_squared > 1.0e-20 ? direction * rsqrt(length_squared) : float2(1.0, 0.0);
+        const float rotation = advanced.anisotropy_glossiness.y;
+        const float2 rotated = float2(cos(rotation) * direction.x - sin(rotation) * direction.y,
+                sin(rotation) * direction.x + cos(rotation) * direction.y);
+        result.tangent = normalize(base_tangent * rotated.x + cross(normal, base_tangent) *
+                ((tangent.w < 0.0 ? -1.0 : 1.0) * rotated.y));
+    }
     return result;
 }

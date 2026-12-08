@@ -22,6 +22,9 @@ public struct RayGeometryTriangle
     public float2 uv0_a, uv0_b, uv0_c;
     public float2 uv1_a, uv1_b, uv1_c;
     public uint normal_c;
+    public float4 color_a, color_b, color_c;
+    public float3 previous_a, previous_b, previous_c;
+    public uint tangent_a, tangent_b, tangent_c;
 };
 
 public struct RayGpuInstance
@@ -55,9 +58,11 @@ static const uint ray_stack_size = 32; // Builders split to depth 31 at most.
 public struct RayHit
 {
     public float3 position;
+    public float3 previous_local_position;
     public float3 geometric_normal;
     public float2 uv0;
     public float2 uv1;
+    public float4 vertex_color;
     public float2 barycentrics;
     public float distance;
     public uint instance;
@@ -192,7 +197,13 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics)
 
 bool ray_material_is_constant_metal(RayGpuMaterial material)
 {
-    return material.material_factors.y == 1.0 && (material.textures.y & 65535u) == 0u;
+    return material.material_factors.y == 1.0 && material.textures.y == 0u;
+}
+
+public float4 ray_vertex_color(RayGeometryTriangle triangle, float2 barycentrics)
+{
+    return triangle.color_a + barycentrics.x * (triangle.color_b - triangle.color_a) +
+            barycentrics.y * (triangle.color_c - triangle.color_a);
 }
 
 bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material,
@@ -234,10 +245,10 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     if (cutoff > 0.0 || blended)
     {
         const uint binding = material.textures.x;
-        const float2 uv =(binding & 65536u) == 0u ?
+        const float2 uv = !texture_uses_second_uv(binding) ?
         ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c, barycentrics) :
         ray_interpolate_uv(triangle.uv1_a, triangle.uv1_b, triangle.uv1_c, barycentrics);
-        const float opacity = saturate(material.color_opacity.w * sample_alpha(binding, uv));
+        const float opacity = saturate(material.color_opacity.w * ray_vertex_color(triangle, barycentrics).w * sample_alpha(binding, uv));
         if (opacity < cutoff || (blended && opacity <= coverage_sample(ray.coverage_seed ^ coverage_hash(triangle.source_triangle))))
         {
             return false;
@@ -462,6 +473,19 @@ public float3 ray_unpack_normal(uint code, float3 fallback)
     return normalize(normal);
 }
 
+public float4 ray_unpack_tangent(uint code)
+{
+    if ((code & 0x40000000u) == 0u)
+    {
+        return 0.0;
+    }
+    const float2 oct = float2(int(code << 17u) >> 17, int(code << 2u) >> 17) / 16383.0;
+    float3 tangent = float3(oct, 1.0 - abs(oct.x) - abs(oct.y));
+    tangent.xy -= max(0.0, -tangent.z) * float2(tangent.x >= 0.0 ? 1.0 : -1.0,
+            tangent.y >= 0.0 ? 1.0 : -1.0);
+    return float4(normalize(tangent), (code & 0x80000000u) != 0u ? -1.0 : 1.0);
+}
+
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
         out RayHit hit,
         bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false)
@@ -488,11 +512,14 @@ public bool ray_nearest(float3 origin, float3 direction, float minimum, float ma
     }
     const float3 world_normal = mul((float3x3) instance.world_to_local, local_normal);
     hit.position = origin + direction * candidate.distance;
+    hit.previous_local_position = triangle.previous_a + candidate.barycentrics.x * (triangle.previous_b - triangle.previous_a) +
+            candidate.barycentrics.y * (triangle.previous_c - triangle.previous_a);
     hit.geometric_normal = normalize(world_normal);
     hit.uv0 = ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c,
             candidate.barycentrics);
     hit.uv1 = ray_interpolate_uv(triangle.uv1_a, triangle.uv1_b, triangle.uv1_c,
             candidate.barycentrics);
+    hit.vertex_color = ray_vertex_color(triangle, candidate.barycentrics);
     hit.barycentrics = candidate.barycentrics;
     hit.distance = candidate.distance;
     hit.instance = candidate.instance;

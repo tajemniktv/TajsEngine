@@ -23,12 +23,12 @@ static const float3 sample_pairs[pair_count] =
     float3(-0.04031125, 0.02413622, 0.60), float3(0.16201244, -0.52851415, 0.79),
 };
 
-float3 view_position(int2 pixel, float depth, float2 dimensions)
+float3 sample_world_position(int2 pixel, float depth, float2 dimensions)
 {
-    const float view_z = projection_coefficients.w /(depth - projection_coefficients.z);
     const float2 uv =(float2(pixel) + 0.5) / dimensions;
     const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    return float3(ndc *(view_z / projection_coefficients.xy), view_z);
+    const float4 world = mul(float4(ndc, depth, 1.0), surface_inverse_view_projection);
+    return world.xyz / world.w;
 }
 
 bool read_view_position(int2 pixel, int2 dimensions, out float3 position)
@@ -43,22 +43,8 @@ bool read_view_position(int2 pixel, int2 dimensions, out float3 position)
     {
         return false;
     }
-    position = view_position(pixel, depth, float2(dimensions));
+    position = sample_world_position(pixel, depth, float2(dimensions));
     return true;
-}
-
-float3 view_normal(float3 world_normal)
-{
-    // For this perspective projection, clip x/y and w are scaled view axes.
-    const float3 right = float3(view_projection[0] [0], view_projection[1] [0],
-            view_projection[2] [0]) /
-    projection_coefficients.x;
-    const float3 up = float3(view_projection[0] [1], view_projection[1] [1],
-            view_projection[2] [1]) /
-    projection_coefficients.y;
-    const float3 forward = float3(view_projection[0] [3], view_projection[1] [3],
-            view_projection[2] [3]);
-    return float3(dot(world_normal, right), dot(world_normal, up), dot(world_normal, forward));
 }
 
 float obscurance(float3 hit_delta, float3 normal)
@@ -86,15 +72,17 @@ float AmbientOcclusion(float4 position : SV_Position) : SV_Target
         return 1.0;
     }
 
-    const float3 normal_sample = view_normal(camera_normal_roughness.Load(int3(pixel, 0)).xyz);
+    const float3 normal_sample = camera_normal_roughness.Load(int3(pixel, 0)).xyz;
     const float normal_length_squared = dot(normal_sample, normal_sample);
     if (normal_length_squared <= 1.0e-5)
     {
         return 1.0;
     }
     const float3 normal = normal_sample * rsqrt(normal_length_squared);
+    const float projection_scale = camera_clip_distances.z != 0.0 ? 1.0 :
+        camera_linear_depth(pass_input.Load(int3(pixel, 0)).r);
     const float2 disk_in_pixels = projection_coefficients.xy * float2(
-            dimensions) *(0.425 * radius / center.z);
+            dimensions) *(0.425 * radius / projection_scale);
     float total = 0.0;
     float total_weight = 0.0;
     [unroll]

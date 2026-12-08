@@ -41,6 +41,16 @@ struct UploadStagingStats {
 };
 
 struct DeviceCapabilities {
+    bool                                  direct_heap_indexing = false;
+    bool                                  gpu_descriptor_copy = false;
+    bool                                  barycentrics = false;
+    bool                                  int64_atomics = false;
+    bool                                  typed_uav_rgba16 = false;
+    D3D12_VARIABLE_SHADING_RATE_TIER      variable_shading_rate = D3D12_VARIABLE_SHADING_RATE_TIER_NOT_SUPPORTED;
+    D3D12_CONSERVATIVE_RASTERIZATION_TIER conservative_rasterization = D3D12_CONSERVATIVE_RASTERIZATION_TIER_NOT_SUPPORTED;
+    D3D12_TILED_RESOURCES_TIER            tiled_resources = D3D12_TILED_RESOURCES_TIER_NOT_SUPPORTED;
+    D3D12_SAMPLER_FEEDBACK_TIER           sampler_feedback = D3D12_SAMPLER_FEEDBACK_TIER_NOT_SUPPORTED;
+
     D3D_SHADER_MODEL            shader_model = D3D_SHADER_MODEL_6_0;
     D3D12_RESOURCE_BINDING_TIER resource_binding = D3D12_RESOURCE_BINDING_TIER_1;
     D3D12_RAYTRACING_TIER       raytracing = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;

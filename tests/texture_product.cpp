@@ -5,6 +5,8 @@
 #include <atomic>
 #include <barrier>
 #include <chrono>
+#include <cmath>
+#include <cstring>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -46,6 +48,19 @@ void mip_color_space() {
     expect(std::ranges::equal(std::span(linear.bytes).first(12), image.pixels) &&
                std::ranges::equal(std::span(srgb.bytes).first(12), image.pixels),
            "Mip zero changed during product generation.");
+}
+
+void float_mip_range() {
+    tajs::core::LinearImage const image{3, 1, {-2, .25F, 0, .25F, 4, .5F, 0, .5F, 16, .75F, 0, .75F}};
+    auto const                    product = build_hdr_texture_product(image, true);
+    expect(product.float_pixels && product.settings.color_space == TextureColorSpace::Linear && product.mips.size() == 2 &&
+               product.mips[0].row_bytes == 48 && product.mips[1].offset == 48 && product.bytes.size() == 64,
+           "Float texture mip layout is incorrect.");
+    expect(std::memcmp(product.bytes.data(), image.pixels.data(), 48) == 0, "Float texture source values were quantized or clipped.");
+    std::array<float, 4> pixel{};
+    std::memcpy(pixel.data(), product.bytes.data() + 48, sizeof(pixel));
+    expect(pixel == std::array<float, 4>{6, .5F, 0, .5F}, "Float mips lost HDR range, signed samples, odd edge coverage, or alpha.");
+    expect(build_hdr_texture_product(image, false).bytes.size() == 48, "Disabled float mip generation still generated levels.");
 }
 
 void compressed_layout(const RgbaImage& image) {
@@ -180,6 +195,7 @@ int wmain(int argc, wchar_t** argv) try {
     for (std::size_t index = 0; index < image.pixels.size(); ++index)
         image.pixels[index] = static_cast<std::uint8_t>(5 * index);
     mip_color_space();
+    float_mip_range();
     compressed_layout(image);
     product_cache(image, argv[1]);
     disposable_products(argv[1]);

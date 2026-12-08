@@ -11,7 +11,15 @@ enum class MaterialPropertyKind { Number, Color, Toggle, Texture };
 
 enum class MaterialPropertyUnit { None, Meters, Luminance };
 
-enum class MaterialPropertyRange { UnitInterval, Nonnegative, Finite, IndexOfRefraction, NotNumeric };
+enum class MaterialPropertyRange {
+    UnitInterval,
+    Nonnegative,
+    Finite,
+    IndexOfRefraction,
+    FilmIndexOfRefraction,
+    OpenSignedUnit,
+    NotNumeric
+};
 
 struct MaterialPropertyMetadata {
     std::string_view      name;
@@ -55,6 +63,32 @@ inline constexpr auto material_properties = [] {
         MaterialPropertyMetadata{.name = "unlit", .label = L"Unlit", .kind = Toggle, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{.name = "alpha_blend", .label = L"Alpha blending", .kind = Toggle, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{
+            .name = "emission_strength", .label = L"Emission strength", .kind = Number, .unit = None, .range = Nonnegative},
+        MaterialPropertyMetadata{.name = "iridescence", .label = L"Iridescence"},
+        MaterialPropertyMetadata{
+            .name = "iridescence_ior", .label = L"Film IOR", .kind = Number, .unit = None, .range = FilmIndexOfRefraction},
+        MaterialPropertyMetadata{.name = "iridescence_thickness_min_nm",
+                                 .label = L"Film thickness at black (nm)",
+                                 .kind = Number,
+                                 .unit = None,
+                                 .range = Nonnegative},
+        MaterialPropertyMetadata{.name = "iridescence_thickness_max_nm",
+                                 .label = L"Film thickness at white (nm)",
+                                 .kind = Number,
+                                 .unit = None,
+                                 .range = Nonnegative},
+        MaterialPropertyMetadata{.name = "anisotropy", .label = L"Anisotropy"},
+        MaterialPropertyMetadata{
+            .name = "anisotropy_rotation", .label = L"Anisotropy rotation (rad)", .kind = Number, .unit = None, .range = Finite},
+        MaterialPropertyMetadata{
+            .name = "specular_glossiness", .label = L"Specular / glossiness", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{.name = "glossiness", .label = L"Glossiness"},
+        MaterialPropertyMetadata{.name = "retroreflection", .label = L"Retroreflection"},
+        MaterialPropertyMetadata{.name = "scatter", .label = L"Scatter strength"},
+        MaterialPropertyMetadata{.name = "multiscatter_color", .label = L"Scatter color", .kind = Color},
+        MaterialPropertyMetadata{
+            .name = "scatter_anisotropy", .label = L"Scatter anisotropy", .kind = Number, .unit = None, .range = OpenSignedUnit},
+        MaterialPropertyMetadata{
             .name = "base_color_texture", .label = L"Base color map", .kind = Texture, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{
             .name = "metallic_roughness_texture", .label = L"Metallic / roughness map", .kind = Texture, .unit = None, .range = NotNumeric},
@@ -89,6 +123,25 @@ inline constexpr auto material_properties = [] {
                                  .kind = Texture,
                                  .unit = None,
                                  .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "iridescence_texture", .label = L"Iridescence map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "iridescence_thickness_texture", .label = L"Film thickness map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "anisotropy_texture", .label = L"Anisotropy map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{.name = "specular_glossiness_texture",
+                                 .label = L"Specular / glossiness map",
+                                 .kind = Texture,
+                                 .unit = None,
+                                 .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "retroreflection_texture", .label = L"Retroreflection map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "scatter_texture", .label = L"Scatter strength map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{
+            .name = "multiscatter_color_texture", .label = L"Scatter color map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{.name = "bump_texture", .label = L"Height map", .kind = Texture, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{.name = "bump_scale_m", .label = L"Bump height", .kind = Number, .unit = Meters, .range = Finite},
     };
 }();
 static_assert(material_properties.size() == material_property_count);

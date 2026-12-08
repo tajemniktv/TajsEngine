@@ -2,6 +2,7 @@
 #include "engine/entity_graph/native_graph_json.h"
 
 #include <utility>
+#include <limits>
 
 namespace tajs::scene {
 namespace {
@@ -9,7 +10,7 @@ using namespace document_json;
 using DirectX::XMFLOAT3;
 using DirectX::XMFLOAT4X4;
 
-constexpr unsigned graph_schema_version = 3U;
+constexpr unsigned graph_schema_version = 4U;
 
 Json write_point(XMFLOAT3 value) { return Json::array({value.x, value.y, value.z}); }
 
@@ -51,15 +52,37 @@ void read_basis(Json const& object, std::string_view key, XMFLOAT4X4& basis) {
 }
 
 Json write_camera(CameraComponent const& camera) {
-    return {{"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
+    Json result = {
+        {"near_m", camera.near_distance_m}, {"far_m", camera.far_distance_m}, {"vertical_fov_degrees", camera.vertical_fov_degrees}};
+    if (camera.projection_kind == CameraProjection::Orthographic) {
+        result["projection"] = "orthographic";
+        result["orthographic_width_m"] = camera.orthographic_width_m;
+        result["orthographic_height_m"] = camera.orthographic_height_m;
+    }
+    if (camera.aspect_ratio != 0.0F) {
+        result["aspect_ratio"] = camera.aspect_ratio;
+    }
+    return result;
 }
 
 CameraComponent read_camera(Json const& value) {
-    require_fields(value, {"near_m", "far_m", "vertical_fov_degrees"});
+    require_fields(
+        value, {"near_m", "far_m", "vertical_fov_degrees", "projection", "aspect_ratio", "orthographic_width_m", "orthographic_height_m"});
     CameraComponent camera;
     read_field(value, "near_m", camera.near_distance_m);
     read_field(value, "far_m", camera.far_distance_m);
     read_field(value, "vertical_fov_degrees", camera.vertical_fov_degrees);
+    read_field(value, "aspect_ratio", camera.aspect_ratio);
+    read_field(value, "orthographic_width_m", camera.orthographic_width_m);
+    read_field(value, "orthographic_height_m", camera.orthographic_height_m);
+    if (auto const projection = value.find("projection"); projection != value.end()) {
+        auto const name = projection->get<std::string>();
+        if (name == "orthographic") {
+            camera.projection_kind = CameraProjection::Orthographic;
+        } else if (name != "perspective") {
+            throw std::invalid_argument("Unknown camera projection.");
+        }
+    }
     return camera;
 }
 
@@ -98,6 +121,12 @@ LightComponent read_light(Json const& value) {
 
 Json write_environment(Environment const& environment) {
     Json value = {{"strength", environment.strength}, {"yaw_degrees", environment.yaw_degrees}};
+    if (environment.pitch_degrees != 0.0F) {
+        value["pitch_degrees"] = environment.pitch_degrees;
+    }
+    if (environment.roll_degrees != 0.0F) {
+        value["roll_degrees"] = environment.roll_degrees;
+    }
     if (environment.texture) {
         value["texture"] = assets::asset_id_string(environment.texture);
     }
@@ -105,10 +134,12 @@ Json write_environment(Environment const& environment) {
 }
 
 Environment read_environment(Json const& value) {
-    require_fields(value, {"strength", "yaw_degrees", "texture"});
+    require_fields(value, {"strength", "yaw_degrees", "texture", "pitch_degrees", "roll_degrees"});
     Environment environment;
     read_field(value, "strength", environment.strength);
     read_field(value, "yaw_degrees", environment.yaw_degrees);
+    read_field(value, "pitch_degrees", environment.pitch_degrees);
+    read_field(value, "roll_degrees", environment.roll_degrees);
     if (auto const texture = value.find("texture"); texture != value.end()) {
         environment.texture = read_id(*texture);
     }
@@ -283,6 +314,25 @@ Json write_entity(EntityRecord const& entity) {
         auto const source = parts.script->source.generic_u8string();
         components["script"] = {{"source", std::string(source.begin(), source.end())}};
     }
+    if (parts.visibility) {
+        components["visibility"] = {{"visible", parts.visibility->visible}};
+    }
+    if (parts.animation_player) {
+        auto const& player = *parts.animation_player;
+        components["animation_player"] = {{"source", assets::asset_id_string(player.source)},
+                                          {"clip", player.clip},
+                                          {"time_seconds", player.time_seconds},
+                                          {"speed", player.speed},
+                                          {"playing", player.playing},
+                                          {"loop", player.loop}};
+    }
+    if (parts.animation_node) {
+        auto const& node = *parts.animation_node;
+        components["animation_node"] = {{"index", node.index}, {"apply_transform", node.apply_transform}};
+        if (node.morph_weights) {
+            components["animation_node"]["weights"] = *node.morph_weights;
+        }
+    }
     if (!components.empty()) {
         value["components"] = std::move(components);
     }
@@ -317,6 +367,41 @@ EntityRecord read_entity(Json const& value) {
                 parts.environment = read_environment(data);
             } else if (kind == "collider") {
                 parts.collider = read_collider(data);
+            } else if (kind == "visibility") {
+                require_fields(data, {"visible"});
+                parts.visibility = VisibilityComponent{};
+                read_field(data, "visible", parts.visibility->visible);
+            } else if (kind == "animation_player") {
+                require_fields(data, {"source", "clip", "time_seconds", "speed", "playing", "loop"});
+                auto& player = parts.animation_player.emplace();
+                player.source = read_id(data.at("source"));
+                auto const clip = read_unsigned(data.at("clip"));
+                if (clip > std::numeric_limits<std::uint32_t>::max()) {
+                    throw std::invalid_argument("Animation clip index is too large.");
+                }
+                player.clip = static_cast<std::uint32_t>(clip);
+                read_field(data, "time_seconds", player.time_seconds);
+                read_field(data, "speed", player.speed);
+                read_field(data, "playing", player.playing);
+                read_field(data, "loop", player.loop);
+            } else if (kind == "animation_node") {
+                require_fields(data, {"index", "apply_transform", "weights"});
+                auto&      node = parts.animation_node.emplace();
+                auto const index = read_unsigned(data.at("index"));
+                if (index > std::numeric_limits<std::uint32_t>::max()) {
+                    throw std::invalid_argument("Animation node index is too large.");
+                }
+                node.index = static_cast<std::uint32_t>(index);
+                read_field(data, "apply_transform", node.apply_transform);
+                if (auto const weights = data.find("weights"); weights != data.end()) {
+                    if (!weights->is_array()) {
+                        throw std::invalid_argument("Morph weights must be an array.");
+                    }
+                    auto& values = node.morph_weights.emplace();
+                    for (auto const& value : *weights) {
+                        values.push_back(read_number(value));
+                    }
+                }
             } else if (kind == "script") {
                 auto const source = data.at("source").get<std::string>();
                 if (source.find('\0') != std::string::npos) {
@@ -345,7 +430,7 @@ Json write_graph(EntityWorld const& document) {
 Json const& graph_entities(Json const& graph) {
     require_fields(graph, {"schema_version", "next_entity_id", "entities"});
     auto const version = read_unsigned<unsigned>(graph.at("schema_version"));
-    if (version != 2U && version != graph_schema_version) {
+    if (version != 2U && version != 3U && version != graph_schema_version) {
         throw std::invalid_argument("Unsupported native graph schema version.");
     }
     auto const& entities = graph.at("entities");
@@ -410,6 +495,9 @@ GraphReferences inspect_graph(Json const& graph) {
         if (auto const collider = components->find("collider"); collider != components->end()) {
             collect_reference(*collider, "mesh", result.dependencies);
         }
+        if (auto const player = components->find("animation_player"); player != components->end()) {
+            collect_reference(*player, "source", result.dependencies);
+        }
     }
     std::ranges::sort(result.dependencies);
     auto const duplicates = std::ranges::unique(result.dependencies);
@@ -457,7 +545,8 @@ std::vector<assets::AssetId> composition_override_references(CompositionInstance
             auto const& path = property.property;
             auto const  add = [&](Json const& id) { references.push_back(document_json::read_id(id)); };
             if (path == "/components/static_mesh/mesh" || path == "/components/environment/texture" ||
-                path == "/components/collider/mesh" || path.starts_with("/components/static_mesh/materials/")) {
+                path == "/components/collider/mesh" || path == "/components/animation_player/source" ||
+                path.starts_with("/components/static_mesh/materials/")) {
                 add(value);
             } else if (path == "/components/static_mesh/materials") {
                 document_json::require_object(value);

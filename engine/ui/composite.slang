@@ -45,12 +45,19 @@ float cornerDistance(Varyings input)
 [shader("fragment")]
 float4 UiCompositePixel(Varyings input) : SV_Target0
 {
+    if (input.mode == 12)
+    {
+        float distance = cornerDistance(input);
+        float coverage = saturate(0.5 - distance / max(fwidth(distance), 0.001));
+        return float4(0, 0, 0, coverage);
+    }
     if (input.mode == 2)
         return float4(input.color.rgb, input.color.a * source.Sample(linearClamp, input.uv).r);
-    if (input.mode == 1 || input.mode == 3)
+    if (input.mode == 1 || input.mode == 3 || input.mode == 9 || input.mode == 11)
     {
+        bool premultiplied = input.mode >= 8;
         float4 texel = source.Sample(linearClamp, input.uv);
-        if (input.mode == 3)
+        if (input.mode == 3 || input.mode == 11)
         {
             float3 rgb = saturate(texel.rgb);
             texel.rgb = lerp(12.92 * rgb, 1.055 * pow(rgb, 1.0 / 2.4) - 0.055, step(0.0031308,
@@ -59,8 +66,12 @@ float4 UiCompositePixel(Varyings input) : SV_Target0
         if (input.shape.z > 0)
         {
             float distance = cornerDistance(input);
-            texel.a *= saturate(0.5 - distance / max(fwidth(distance), 0.001));
+            float coverage = saturate(0.5 - distance / max(fwidth(distance), 0.001));
+            if (premultiplied) texel *= coverage;
+            else texel.a *= coverage;
         }
+        if (premultiplied)
+            return float4(input.color.rgb * input.color.a * texel.rgb, input.color.a * texel.a);
         return input.color * texel;
     }
     if (input.mode == 4)

@@ -28,29 +28,59 @@ constexpr std::array<XMFLOAT3, 6U> point_up{
 
 bool finite(XMFLOAT3 const& value) { return std::isfinite(value.x) && std::isfinite(value.y) && std::isfinite(value.z); }
 
+bool cube_shadow(AnalyticLight const& light) {
+    // A hemisphere cannot be projected into a finite perspective frustum.
+    // Near-hemispherical spots use cube coverage, retaining their exact cone
+    // attenuation in the light evaluator. Keep the threshold aligned in Slang.
+    return light.kind == point_light || (light.kind == spot_light && light.outer_cosine <= .05F);
+}
+
 bool can_project(AnalyticLight const& light) {
-    if (light.shadows == 0U || !finite(light.position) || !std::isfinite(light.range) || light.range < 1e-4F) {
+    if (light.shadows == 0U || !finite(light.position) || !std::isfinite(light.range) || (light.range != 0.0F && light.range < 1e-4F)) {
         return false;
     }
     if (light.kind == point_light) {
         return true;
     }
     auto const direction_length = XMVectorGetX(XMVector3LengthSq(XMLoadFloat3(&light.direction)));
-    return light.kind == spot_light && std::isfinite(direction_length) && direction_length > 1e-8F && light.outer_cosine > 0.0F &&
-           light.outer_cosine < 1.0F;
+    return std::isfinite(direction_length) && direction_length > 1e-8F &&
+           (light.kind == 0U || (light.kind == spot_light && light.outer_cosine >= -1e-6F && light.outer_cosine < 1.0F));
 }
 
 XMMATRIX shadow_projection(float const cotangent, float const near_plane, float const far_plane) {
-    float const depth_scale = far_plane / (far_plane - near_plane);
+    float const depth_scale = far_plane == 0.0F ? 1.0F : far_plane / (far_plane - near_plane);
     return XMMatrixSet(cotangent, 0.0F, 0.0F, 0.0F, 0.0F, cotangent, 0.0F, 0.0F, 0.0F, 0.0F, depth_scale, 1.0F, 0.0F, 0.0F,
                        -near_plane * depth_scale, 0.0F);
 }
 
-void append_matrices(std::vector<XMFLOAT4X4>& matrices, AnalyticLight const& light) {
+void append_matrices(std::vector<XMFLOAT4X4>& matrices, AnalyticLight const& light, scene::Bounds const* bounds) {
+    if (light.kind == 0U) {
+        auto const  minimum = XMLoadFloat3(&bounds->min), maximum = XMLoadFloat3(&bounds->max);
+        auto const  center = minimum * .5F + maximum * .5F;
+        float const radius = std::max(.001F, XMVectorGetX(XMVector3Length((maximum - minimum) * .5F)));
+        auto const  direction = XMVector3Normalize(XMLoadFloat3(&light.direction));
+        auto const  up = std::abs(XMVectorGetY(direction)) > .95F ? XMVectorSet(0, 0, 1, 0) : XMVectorSet(0, 1, 0, 0);
+        auto const  view = XMMatrixLookToLH(center + direction * (radius * 2.F + .01F), -direction, up);
+        auto        lower = XMVectorReplicate(std::numeric_limits<float>::max());
+        auto        upper = -lower;
+        for (unsigned corner = 0; corner < 8; ++corner) {
+            auto const point = XMVectorSet((corner & 1U) ? bounds->max.x : bounds->min.x, (corner & 2U) ? bounds->max.y : bounds->min.y,
+                                           (corner & 4U) ? bounds->max.z : bounds->min.z, 1);
+            auto const projected = XMVector3TransformCoord(point, view);
+            lower = XMVectorMin(lower, projected);
+            upper = XMVectorMax(upper, projected);
+        }
+        float const padding = std::max(.002F, radius * .005F);
+        auto const  projection = XMMatrixOrthographicOffCenterLH(
+            XMVectorGetX(lower) - padding, XMVectorGetX(upper) + padding, XMVectorGetY(lower) - padding, XMVectorGetY(upper) + padding,
+            std::max(.0001F, XMVectorGetZ(lower) - padding), XMVectorGetZ(upper) + padding);
+        XMStoreFloat4x4(&matrices.emplace_back(), view * projection);
+        return;
+    }
     auto const center = XMLoadFloat3(&light.position);
     // Scale with the light range while preserving nearby blockers and a distinct far plane.
-    float const near_plane = std::min(light.range * 0.25F, std::clamp(light.range * 0.002F, 0.002F, 0.05F));
-    if (light.kind == point_light) {
+    float const near_plane = light.range == 0.0F ? 0.02F : std::min(light.range * 0.25F, std::clamp(light.range * 0.002F, 0.002F, 0.05F));
+    if (cube_shadow(light)) {
         // A small guard band keeps the 3x3 filter inside the selected face at cube seams.
         constexpr float guard = 1.0F + 4.0F / static_cast<float>(LocalShadowMaps::extent);
         auto const      projection = shadow_projection(1.0F / guard, near_plane, light.range);
@@ -82,16 +112,16 @@ unsigned LocalShadowMaps::layer_budget(Device const& device) {
     return 128U;
 }
 
-std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget) {
+std::vector<XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget, scene::Bounds const* bounds) {
     std::vector<XMFLOAT4X4> matrices;
     layer_budget = std::min(layer_budget, LocalShadowMaps::max_layers);
     matrices.reserve(std::min<std::size_t>(lights.size() * 6U, layer_budget));
     for (auto& light : lights) {
         light.shadow_slice = no_local_shadow_slice;
-        if (auto const needed = light.kind == point_light ? point_directions.size() : 1U;
-            matrices.size() + needed <= layer_budget && can_project(light)) {
+        if (auto const needed = cube_shadow(light) ? point_directions.size() : 1U;
+            matrices.size() + needed <= layer_budget && can_project(light) && (light.kind != 0U || bounds != nullptr)) {
             light.shadow_slice = static_cast<std::uint32_t>(matrices.size());
-            append_matrices(matrices, light);
+            append_matrices(matrices, light, bounds);
         }
     }
     return matrices;

@@ -1,13 +1,21 @@
 #include "engine/assets/gltf.h"
+#include "engine/assets/gltf_codecs.h"
 #include "engine/core/log.h"
+#include "engine/platform/texture_container.h"
+#include "engine/platform/image.h"
+#include "engine/platform/hdr_image.h"
 
 #pragma warning(push, 0)
 #define CGLTF_IMPLEMENTATION
 #include <cgltf/cgltf.h>
 #pragma warning(pop)
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
+#include <bit>
+#include <charconv>
 #include <cmath>
 #include <fstream>
 #include <limits>
@@ -276,6 +284,9 @@ void load_buffers(cgltf_data& data, SourcePayload& payload, std::vector<Bytes>& 
                 throw std::runtime_error("A glTF buffer is shorter than declared.");
             }
             buffer.data = buffers[index].data();
+        } else if (gltf_compression_fallback(buffer)) {
+            // Meshopt's virtual fallback buffer is populated per buffer view by the decoder.
+            buffer.data = nullptr;
         } else if (index == 0U && data.bin != nullptr && data.bin_size >= buffer.size) {
             buffer.data = const_cast<void*>(data.bin);
         } else {
@@ -295,10 +306,8 @@ void check_span(cgltf_buffer_view const& view, std::size_t const offset, std::si
 
 void check_accessors(cgltf_data const& data) {
     for (auto const& view : std::span(data.buffer_views, data.buffer_views_count)) {
-        if (view.has_meshopt_compression != 0) {
-            throw std::runtime_error("EXT_meshopt_compression is unsupported.");
-        }
-        if (view.buffer == nullptr || view.offset > view.buffer->size || view.size > view.buffer->size - view.offset) {
+        if (view.buffer == nullptr || view.offset > view.buffer->size || view.size > view.buffer->size - view.offset ||
+            (view.data == nullptr && view.buffer->data == nullptr)) {
             throw std::runtime_error("A glTF buffer view exceeds its buffer.");
         }
     }
@@ -425,9 +434,6 @@ public:
         if (source == nullptr) {
             return material;
         }
-        if (source->has_pbr_specular_glossiness != 0) {
-            throw std::runtime_error("The archived glTF specular-glossiness material workflow is unsupported.");
-        }
         auto const& pbr = source->pbr_metallic_roughness;
         material.base_color = {pbr.base_color_factor[0], pbr.base_color_factor[1], pbr.base_color_factor[2]};
         material.opacity = pbr.base_color_factor[3];
@@ -443,8 +449,8 @@ public:
         if (!std::isfinite(strength) || strength < 0.0F) {
             throw std::runtime_error("A glTF emissive strength must be finite and nonnegative.");
         }
-        material.emission = {source->emissive_factor[0] * strength, source->emissive_factor[1] * strength,
-                             source->emissive_factor[2] * strength};
+        material.emission = {source->emissive_factor[0], source->emissive_factor[1], source->emissive_factor[2]};
+        material.emission_strength = strength;
 
         std::array const unit_values{material.base_color.x, material.base_color.y, material.base_color.z,      material.opacity,
                                      material.roughness,    material.metallic,     material.occlusion_strength};
@@ -460,10 +466,104 @@ public:
         material.occlusion_texture = texture(source->occlusion_texture);
         material.emissive_texture = texture(source->emissive_texture);
         read_optical_extensions(*source, material);
+        if (source->has_pbr_specular_glossiness != 0) {
+            auto const&      legacy = source->pbr_specular_glossiness;
+            std::array const factors{legacy.diffuse_factor[0],  legacy.diffuse_factor[1],  legacy.diffuse_factor[2],
+                                     legacy.diffuse_factor[3],  legacy.specular_factor[0], legacy.specular_factor[1],
+                                     legacy.specular_factor[2], legacy.glossiness_factor};
+            if (!std::ranges::all_of(factors, [](float value) { return value >= 0.0F && value <= 1.0F; })) {
+                throw std::runtime_error("A glTF specular-glossiness factor must be between 0 and 1.");
+            }
+            material.specular_glossiness = true;
+            material.base_color = {legacy.diffuse_factor[0], legacy.diffuse_factor[1], legacy.diffuse_factor[2]};
+            material.opacity = legacy.diffuse_factor[3];
+            material.specular_color = {legacy.specular_factor[0], legacy.specular_factor[1], legacy.specular_factor[2]};
+            material.glossiness = legacy.glossiness_factor;
+            material.roughness = 1.0F - legacy.glossiness_factor;
+            material.metallic = 0.0F;
+            material.base_color_texture = texture(legacy.diffuse_texture);
+            material.specular_glossiness_texture = texture(legacy.specular_glossiness_texture);
+            material.metallic_roughness_texture = {};
+        }
         return material;
     }
 
 private:
+    TextureBinding json_texture(nlohmann::json const& extension, char const* name) {
+        auto const found = extension.find(name);
+        if (found == extension.end()) {
+            return {};
+        }
+        if (!found->is_object() || !found->at("index").is_number_integer()) {
+            throw std::runtime_error("A glTF extension texture requires an integer texture index.");
+        }
+        auto const index = found->at("index").get<std::int64_t>();
+        if (index < 0 || static_cast<std::uint64_t>(index) >= data_.textures_count) {
+            throw std::runtime_error("A glTF extension texture index is out of range.");
+        }
+        cgltf_texture_view view{};
+        view.texture = data_.textures + index;
+        if (found->contains("texCoord") && !found->at("texCoord").is_number_integer()) {
+            throw std::runtime_error("A glTF texture coordinate set must be an integer.");
+        }
+        view.texcoord = found->value("texCoord", 0);
+        view.scale = 1.F;
+        if (auto const extensions = found->find("extensions"); extensions != found->end()) {
+            if (!extensions->is_object()) {
+                throw std::runtime_error("glTF texture extensions must be an object.");
+            }
+            if (auto const transform = extensions->find("KHR_texture_transform"); transform != extensions->end()) {
+                if (!transform->is_object() ||
+                    (transform->contains("offset") && (!transform->at("offset").is_array() || transform->at("offset").size() != 2U)) ||
+                    (transform->contains("scale") && (!transform->at("scale").is_array() || transform->at("scale").size() != 2U)) ||
+                    (transform->contains("texCoord") && !transform->at("texCoord").is_number_integer())) {
+                    throw std::runtime_error("A glTF texture transform has an invalid value shape.");
+                }
+                auto const offset = transform->value("offset", std::array<float, 2U>{0, 0});
+                auto const scale = transform->value("scale", std::array<float, 2U>{1, 1});
+                view.has_transform = 1;
+                std::ranges::copy(offset, view.transform.offset);
+                std::ranges::copy(scale, view.transform.scale);
+                view.transform.rotation = transform->value("rotation", 0.F);
+                view.transform.has_texcoord = transform->contains("texCoord");
+                view.transform.texcoord = transform->value("texCoord", 0);
+            }
+        }
+        return texture(view);
+    }
+
+    void read_scatter_retroreflection(cgltf_material const& source, SurfaceMaterial& material) {
+        for (auto const& extension : std::span(source.extensions, source.extensions_count)) {
+            auto const name = decoded_json_string(extension.name);
+            bool const scatter = name == "KHR_materials_scatter";
+            if (!scatter && name != "KHR_materials_retroreflection") {
+                continue;
+            }
+            if (source.unlit || source.has_pbr_specular_glossiness || (scatter && source.has_diffuse_transmission)) {
+                throw std::runtime_error("glTF scattering and retroreflection require compatible lit metallic-roughness materials.");
+            }
+            auto const definition = nlohmann::json::parse(extension.data);
+            if (!definition.is_object()) {
+                throw std::runtime_error("A glTF material extension must be an object.");
+            }
+            if (scatter) {
+                material.scatter = definition.value("scatterStrengthFactor", 0.F);
+                material.scatter_anisotropy = definition.value("scatterAnisotropy", 0.F);
+                if (definition.contains("multiscatterColorFactor") &&
+                    (!definition.at("multiscatterColorFactor").is_array() || definition.at("multiscatterColorFactor").size() != 3U)) {
+                    throw std::runtime_error("A glTF multiscatter color needs three channels.");
+                }
+                auto const color = definition.value("multiscatterColorFactor", std::array<float, 3U>{1, 1, 1});
+                material.multiscatter_color = {color[0], color[1], color[2]};
+                material.scatter_texture = json_texture(definition, "scatterStrengthTexture");
+                material.multiscatter_color_texture = json_texture(definition, "multiscatterColorTexture");
+            } else {
+                material.retroreflection = definition.value("retroreflectionFactor", 0.F);
+                material.retroreflection_texture = json_texture(definition, "retroreflectionTexture");
+            }
+        }
+    }
+
     void read_optical_extensions(cgltf_material const& source, SurfaceMaterial& material) {
         auto const color = [](float const(&factor)[3]) { return XMFLOAT3{factor[0], factor[1], factor[2]}; };
         if (source.has_ior != 0) {
@@ -517,6 +617,24 @@ private:
         if (source.has_dispersion != 0) {
             material.dispersion = source.dispersion.dispersion;
         }
+        if ((source.has_iridescence != 0 || source.has_anisotropy != 0) && (source.has_pbr_specular_glossiness != 0 || source.unlit != 0)) {
+            throw std::runtime_error("glTF iridescence and anisotropy require a lit metallic-roughness material.");
+        }
+        if (source.has_iridescence != 0) {
+            auto const& film = source.iridescence;
+            material.iridescence = film.iridescence_factor;
+            material.iridescence_ior = film.iridescence_ior;
+            material.iridescence_thickness_min_nm = film.iridescence_thickness_min;
+            material.iridescence_thickness_max_nm = film.iridescence_thickness_max;
+            material.iridescence_texture = texture(film.iridescence_texture);
+            material.iridescence_thickness_texture = texture(film.iridescence_thickness_texture);
+        }
+        if (source.has_anisotropy != 0) {
+            material.anisotropy = source.anisotropy.anisotropy_strength;
+            material.anisotropy_rotation = source.anisotropy.anisotropy_rotation;
+            material.anisotropy_texture = texture(source.anisotropy.anisotropy_texture);
+        }
+        read_scatter_retroreflection(source, material);
 
         std::array const normalized{material.specular_factor,
                                     material.coat,
@@ -532,13 +650,27 @@ private:
                                     material.diffuse_transmission,
                                     material.diffuse_transmission_color.x,
                                     material.diffuse_transmission_color.y,
-                                    material.diffuse_transmission_color.z};
-        std::array const positive{material.specular_color.x, material.specular_color.y, material.specular_color.z, material.thickness_m,
-                                  material.dispersion};
+                                    material.diffuse_transmission_color.z,
+                                    material.iridescence,
+                                    material.anisotropy,
+                                    material.retroreflection,
+                                    material.scatter,
+                                    material.multiscatter_color.x,
+                                    material.multiscatter_color.y,
+                                    material.multiscatter_color.z};
+        std::array const positive{material.specular_color.x,
+                                  material.specular_color.y,
+                                  material.specular_color.z,
+                                  material.thickness_m,
+                                  material.dispersion,
+                                  material.iridescence_thickness_min_nm,
+                                  material.iridescence_thickness_max_nm};
         if (float const ior = material.index_of_refraction;
             !std::ranges::all_of(normalized, [](float const x) { return x >= 0.0F && x <= 1.0F; }) ||
             !std::ranges::all_of(positive, [](float const x) { return std::isfinite(x) && x >= 0.0F; }) || !std::isfinite(ior) ||
-            (ior != 0.0F && ior < 1.0F) || !std::isfinite(material.coat_normal_scale)) {
+            (ior != 0.0F && ior < 1.0F) || !std::isfinite(material.coat_normal_scale) || !std::isfinite(material.iridescence_ior) ||
+            material.iridescence_ior < 1.0F || !std::isfinite(material.anisotropy_rotation) ||
+            !(material.scatter_anisotropy > -1.F && material.scatter_anisotropy < 1.F)) {
             throw std::runtime_error("A glTF material extension has an out-of-range factor.");
         }
     }
@@ -569,9 +701,13 @@ private:
                 value->encoded.size() >= png.size() && std::ranges::equal(png, value->encoded | std::views::take(png.size()));
             auto const is_jpeg =
                 value->encoded.size() >= jpeg.size() && std::ranges::equal(jpeg, value->encoded | std::views::take(jpeg.size()));
+            auto const is_ktx2 = platform::is_ktx2_image(value->encoded);
+            auto const is_webp = platform::is_webp_image(value->encoded);
             if (std::string_view const mime = source.mime_type != nullptr ? source.mime_type : "";
-                (!is_png && !is_jpeg) || (!mime.empty() && !((is_png && mime == "image/png") || (is_jpeg && mime == "image/jpeg")))) {
-                throw std::runtime_error("Only matching core PNG and JPEG glTF images are supported.");
+                (!is_png && !is_jpeg && !is_ktx2 && !is_webp) ||
+                (!mime.empty() && !((is_png && mime == "image/png") || (is_jpeg && mime == "image/jpeg") ||
+                                    (is_ktx2 && mime == "image/ktx2") || (is_webp && mime == "image/webp")))) {
+                throw std::runtime_error("A glTF image must contain PNG, JPEG, Basis KTX2, or WebP bytes matching its MIME type.");
             }
             entry = std::move(value);
         }
@@ -582,13 +718,62 @@ private:
         if (source.texture == nullptr) {
             return {};
         }
-        if (source.texture->image == nullptr || source.has_transform != 0 || source.texcoord < 0 || source.texcoord > 1) {
-            throw std::runtime_error("glTF textures require a core image and untransformed TEXCOORD_0 or TEXCOORD_1.");
+        auto const texcoord = source.has_transform != 0 && source.transform.has_texcoord != 0 ? source.transform.texcoord : source.texcoord;
+        auto const* source_image = source.texture->has_basisu != 0 ? source.texture->basisu_image
+                                   : source.texture->has_webp != 0 ? source.texture->webp_image
+                                                                   : source.texture->image;
+        if (source_image == nullptr || texcoord < 0 || texcoord > 1) {
+            throw std::runtime_error("glTF textures require a supported image and TEXCOORD_0 or TEXCOORD_1.");
         }
-        TextureBinding binding{.image = image(*source.texture->image), .texcoord = static_cast<unsigned>(source.texcoord)};
+        TextureBinding binding{.image = image(*source_image), .texcoord = static_cast<unsigned>(texcoord)};
+        if (source.has_transform != 0) {
+            auto const& transform = source.transform;
+            if (!std::ranges::all_of(transform.offset, [](float value) { return std::isfinite(value); }) ||
+                !std::ranges::all_of(transform.scale, [](float value) { return std::isfinite(value); }) ||
+                !std::isfinite(transform.rotation)) {
+                throw std::runtime_error("A glTF texture transform contains nonfinite values.");
+            }
+            binding.transform = {.offset = {transform.offset[0], transform.offset[1]},
+                                 .scale = {transform.scale[0], transform.scale[1]},
+                                 .rotation = transform.rotation};
+        }
         if (cgltf_sampler const* sampler = source.texture->sampler) {
             binding.address_u = address_mode(sampler->wrap_s);
             binding.address_v = address_mode(sampler->wrap_t);
+            switch (sampler->mag_filter) {
+                case cgltf_filter_type_undefined:
+                case cgltf_filter_type_linear:
+                    break;
+                case cgltf_filter_type_nearest:
+                    binding.sampling.magnification = TextureFilter::Nearest;
+                    break;
+                default:
+                    throw std::runtime_error("A glTF magnification filter must be NEAREST or LINEAR.");
+            }
+            switch (sampler->min_filter) {
+                case cgltf_filter_type_undefined:
+                case cgltf_filter_type_linear_mipmap_linear:
+                    break;
+                case cgltf_filter_type_nearest:
+                    binding.sampling.minification = TextureFilter::Nearest;
+                    binding.sampling.mipmaps = TextureMipFilter::None;
+                    break;
+                case cgltf_filter_type_linear:
+                    binding.sampling.mipmaps = TextureMipFilter::None;
+                    break;
+                case cgltf_filter_type_nearest_mipmap_nearest:
+                    binding.sampling.minification = TextureFilter::Nearest;
+                    binding.sampling.mipmaps = TextureMipFilter::Nearest;
+                    break;
+                case cgltf_filter_type_linear_mipmap_nearest:
+                    binding.sampling.mipmaps = TextureMipFilter::Nearest;
+                    break;
+                case cgltf_filter_type_nearest_mipmap_linear:
+                    binding.sampling.minification = TextureFilter::Nearest;
+                    break;
+                default:
+                    throw std::runtime_error("The glTF minification filter is invalid.");
+            }
         }
         return binding;
     }
@@ -621,6 +806,7 @@ void generate_flat_normals(MeshAsset& mesh) {
         b.normal = c.normal = a.normal;
         static_cast<void>(flat.insert(flat.end(), {a, b, c}));
     }
+    remap_mesh_deformation(mesh, mesh.indices);
     mesh.vertices = std::move(flat);
     std::iota(mesh.indices.begin(), mesh.indices.end(), std::uint32_t{});
 }
@@ -677,23 +863,144 @@ void generate_tangents(MeshAsset& mesh, bool has_texture_coordinates, unsigned t
     }
 }
 
-std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMaterial const& material) {
-    if (primitive.type != cgltf_primitive_type_triangles || primitive.has_draco_mesh_compression != 0 || primitive.targets_count != 0U) {
-        throw std::runtime_error("Only static, uncompressed glTF triangle primitives are supported.");
+bool quantized_component(cgltf_component_type const component) {
+    return component == cgltf_component_type_r_8 || component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16 ||
+           component == cgltf_component_type_r_16u;
+}
+
+bool signed_normalized(cgltf_accessor const& accessor) {
+    return accessor.normalized != 0 &&
+           (accessor.component_type == cgltf_component_type_r_8 || accessor.component_type == cgltf_component_type_r_16);
+}
+
+void read_deformation(cgltf_primitive const& primitive, MeshAsset& mesh, bool const quantized, bool const decoded_geometry) {
+    auto const       count = mesh.vertices.size();
+    std::vector<int> joint_sets, weight_sets;
+    for (auto const& attribute : std::span(primitive.attributes, primitive.attributes_count)) {
+        if (attribute.type == cgltf_attribute_type_joints) {
+            joint_sets.push_back(attribute.index);
+        }
+        if (attribute.type == cgltf_attribute_type_weights) {
+            weight_sets.push_back(attribute.index);
+        }
     }
-    if (cgltf_find_accessor(&primitive, cgltf_attribute_type_color, 0) != nullptr) {
-        throw std::runtime_error("glTF COLOR_0 vertex colors are unsupported.");
+    std::ranges::sort(joint_sets);
+    std::ranges::sort(weight_sets);
+    if (joint_sets != weight_sets || (!joint_sets.empty() && joint_sets.front() < 0) ||
+        std::adjacent_find(joint_sets.begin(), joint_sets.end()) != joint_sets.end()) {
+        throw std::runtime_error("glTF skin attributes need matching, distinct JOINTS_n and WEIGHTS_n sets.");
     }
+    if (!joint_sets.empty()) {
+        if (joint_sets.size() > max_payload_bytes / (count * 4U * sizeof(MeshSkinInfluence))) {
+            throw std::runtime_error("glTF skin influences exceed the geometry budget.");
+        }
+        struct Set {
+            std::vector<float> joints, weights;
+        };
+        std::vector<Set> sets;
+        for (auto const index : joint_sets) {
+            auto const& joints = *cgltf_find_accessor(&primitive, cgltf_attribute_type_joints, index);
+            auto const& weights = *cgltf_find_accessor(&primitive, cgltf_attribute_type_weights, index);
+            if (joints.normalized != 0 ||
+                (joints.component_type != cgltf_component_type_r_8u && joints.component_type != cgltf_component_type_r_16u &&
+                 !(decoded_geometry && joints.component_type == cgltf_component_type_r_32f)) ||
+                (weights.component_type != cgltf_component_type_r_32f &&
+                 !(weights.normalized != 0 &&
+                   (weights.component_type == cgltf_component_type_r_8u || weights.component_type == cgltf_component_type_r_16u)))) {
+                throw std::runtime_error(
+                    "glTF joints require unsigned indices and weights require FLOAT or normalized unsigned components.");
+            }
+            sets.push_back({read_attribute(joints, cgltf_type_vec4, count), read_attribute(weights, cgltf_type_vec4, count)});
+        }
+        mesh.skin_vertices.reserve(count);
+        for (std::size_t vertex = 0; vertex < count; ++vertex) {
+            auto const first = mesh.skin_influences.size();
+            double     sum = 0;
+            for (auto const& set : sets) {
+                for (std::size_t component = 0; component < 4U; ++component) {
+                    auto const joint = set.joints[vertex * 4U + component];
+                    auto const weight = set.weights[vertex * 4U + component];
+                    if (joint < 0 || joint > 65535 || std::floor(joint) != joint || weight < 0 || weight > 1) {
+                        throw std::runtime_error("A glTF skin index or weight is outside its representable range.");
+                    }
+                    if (weight != 0) {
+                        mesh.skin_influences.push_back({static_cast<std::uint32_t>(joint), weight});
+                        sum += weight;
+                    }
+                }
+            }
+            if (!std::isfinite(sum) || sum <= 0) {
+                throw std::runtime_error("A glTF skinned vertex has no positive influence.");
+            }
+            auto const influences = mesh.skin_influences.size() - first;
+            for (std::size_t offset = 0; offset < influences; ++offset) {
+                mesh.skin_influences[first + offset].weight = static_cast<float>(mesh.skin_influences[first + offset].weight / sum);
+            }
+            mesh.skin_vertices.push_back({static_cast<std::uint32_t>(first), static_cast<std::uint32_t>(influences)});
+        }
+    }
+    if (primitive.targets_count > max_payload_bytes / (std::max<std::size_t>(1U, count) * sizeof(XMFLOAT3) * 3U)) {
+        throw std::runtime_error("glTF morph targets exceed the geometry budget.");
+    }
+    mesh.morph_targets.resize(primitive.targets_count);
+    for (std::size_t index = 0; index < primitive.targets_count; ++index) {
+        auto& target = mesh.morph_targets[index];
+        target.name = "Target " + std::to_string(index + 1U);
+        for (auto const& attribute : std::span(primitive.targets[index].attributes, primitive.targets[index].attributes_count)) {
+            auto* stream = attribute.type == cgltf_attribute_type_position  ? &target.positions
+                           : attribute.type == cgltf_attribute_type_normal  ? &target.normals
+                           : attribute.type == cgltf_attribute_type_tangent ? &target.tangents
+                                                                            : nullptr;
+            if (!stream) {
+                throw std::runtime_error("A glTF morph target contains an unsupported attribute semantic.");
+            }
+            auto const& accessor = *attribute.data;
+            if (!stream->empty() || !cgltf_find_accessor(&primitive, attribute.type, attribute.index) ||
+                (accessor.component_type != cgltf_component_type_r_32f && !(quantized && quantized_component(accessor.component_type)))) {
+                throw std::runtime_error("A morph target requires a matching base attribute and supported component type.");
+            }
+            auto const values = read_attribute(accessor, cgltf_type_vec3, count);
+            stream->reserve(count);
+            for (std::size_t vertex = 0; vertex < count; ++vertex) {
+                stream->push_back({values[vertex * 3U], values[vertex * 3U + 1U], -values[vertex * 3U + 2U]});
+            }
+        }
+    }
+    mesh.recompute_deformed_normals = mesh.topology == MeshTopology::Triangles &&
+                                      (!mesh.morph_targets.empty() || !mesh.skin_vertices.empty()) &&
+                                      !cgltf_find_accessor(&primitive, cgltf_attribute_type_normal, 0);
+    validate_mesh_deformation(mesh);
+}
+
+std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMaterial const& material, bool const quantized,
+                                     bool const decoded_geometry = false) {
+    if (primitive.has_draco_mesh_compression != 0) {
+        DecodedGltfPrimitive const decoded(primitive, max_payload_bytes);
+        return read_mesh(decoded.get(), material, quantized, true);
+    }
+    bool const triangles = primitive.type == cgltf_primitive_type_triangles || primitive.type == cgltf_primitive_type_triangle_strip ||
+                           primitive.type == cgltf_primitive_type_triangle_fan;
+    bool const lines = primitive.type == cgltf_primitive_type_lines || primitive.type == cgltf_primitive_type_line_strip ||
+                       primitive.type == cgltf_primitive_type_line_loop;
+    if (!triangles && !lines && primitive.type != cgltf_primitive_type_points) {
+        throw std::runtime_error("The glTF primitive has an invalid topology mode.");
+    }
+    auto const* colors = cgltf_find_accessor(&primitive, cgltf_attribute_type_color, 0);
     auto const* positions = cgltf_find_accessor(&primitive, cgltf_attribute_type_position, 0);
     auto const* normals = cgltf_find_accessor(&primitive, cgltf_attribute_type_normal, 0);
     auto const* tangents = cgltf_find_accessor(&primitive, cgltf_attribute_type_tangent, 0);
     auto const* uv0 = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 0);
     auto const* uv1 = cgltf_find_accessor(&primitive, cgltf_attribute_type_texcoord, 1);
-    if (positions == nullptr || positions->component_type != cgltf_component_type_r_32f || positions->count > max_vertices) {
-        throw std::runtime_error("A glTF primitive needs a supported floating-point POSITION accessor.");
+    if (positions == nullptr || positions->count > max_vertices ||
+        (positions->component_type != cgltf_component_type_r_32f && !(quantized && quantized_component(positions->component_type)))) {
+        throw std::runtime_error("A glTF POSITION accessor needs FLOAT or a declared KHR_mesh_quantization integer type.");
     }
     auto const vertex_count = positions->count;
     auto       mesh = std::make_shared<MeshAsset>();
+    mesh->topology = triangles ? MeshTopology::Triangles : lines ? MeshTopology::Lines : MeshTopology::Points;
+    mesh->shading = triangles || (normals && tangents) ? MeshShading::Surface
+                    : normals                          ? MeshShading::SurfaceWithoutNormalMaps
+                                                       : MeshShading::Unlit;
     mesh->texcoord_mask = static_cast<std::uint8_t>((uv0 != nullptr ? 1U : 0U) | (uv1 != nullptr ? 2U : 0U));
     mesh->vertices.resize(vertex_count);
     for (auto const* binding :
@@ -702,17 +1009,25 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
           &material.coat_roughness_texture, &material.coat_normal_texture, &material.sheen_color_texture, &material.sheen_roughness_texture,
           &material.transmission_texture, &material.thickness_texture, &material.diffuse_transmission_texture,
           &material.diffuse_transmission_color_texture}) {
+        if (mesh->shading != MeshShading::Surface && (binding == &material.normal_texture || binding == &material.coat_normal_texture)) {
+            continue;
+        }
         if (binding->image && (binding->texcoord == 0U ? uv0 : uv1) == nullptr) {
             throw std::runtime_error("A textured glTF primitive is missing its requested UV set.");
         }
     }
     if (auto const index_count = primitive.indices != nullptr ? primitive.indices->count : vertex_count;
-        index_count < 3U || index_count % 3U != 0U || index_count > max_indices) {
-        throw std::runtime_error("A glTF triangle primitive needs a nonempty, complete index stream.");
+        index_count < vertices_per_primitive(mesh->topology) ||
+        (primitive.type == cgltf_primitive_type_triangles && index_count % 3U != 0U) ||
+        (primitive.type == cgltf_primitive_type_lines && index_count % 2U != 0U) || index_count > max_indices) {
+        throw std::runtime_error("A glTF primitive needs a nonempty index stream containing complete primitives of its topology.");
     }
     if (primitive.indices != nullptr) {
-        if (primitive.indices->normalized != 0) {
-            throw std::runtime_error("A glTF primitive has normalized indices.");
+        auto const component = primitive.indices->component_type;
+        if (primitive.indices->normalized != 0 || primitive.indices->type != cgltf_type_scalar ||
+            (component != cgltf_component_type_r_8u && component != cgltf_component_type_r_16u &&
+             component != cgltf_component_type_r_32u)) {
+            throw std::runtime_error("A glTF index accessor needs unnormalized unsigned scalar components.");
         }
         mesh->indices = read_indices(*primitive.indices);
     } else {
@@ -722,8 +1037,38 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
     if (std::ranges::any_of(mesh->indices, [vertex_count](std::uint32_t const index) { return index >= vertex_count; })) {
         throw std::runtime_error("A glTF primitive index is out of range.");
     }
-    for (std::size_t index = 0U; index < mesh->indices.size(); index += 3U) {
-        std::swap(mesh->indices[index + 1U], mesh->indices[index + 2U]);
+    if (triangles && primitive.type != cgltf_primitive_type_triangles) {
+        auto const triangle_count = mesh->indices.size() - 2U;
+        if (triangle_count > max_indices / 3U) {
+            throw std::runtime_error("Triangulating a glTF primitive would exceed the index limit.");
+        }
+        auto const source = std::move(mesh->indices);
+        mesh->indices.resize(triangle_count * 3U);
+        for (std::size_t triangle = 0U; triangle < triangle_count; ++triangle) {
+            bool const strip = primitive.type == cgltf_primitive_type_triangle_strip;
+            mesh->indices[triangle * 3U] = strip ? source[triangle] : source[0];
+            mesh->indices[triangle * 3U + 1U] = source[triangle + 1U];
+            mesh->indices[triangle * 3U + 2U] = source[triangle + 2U];
+            if (strip && (triangle & 1U) != 0U) {
+                std::swap(mesh->indices[triangle * 3U], mesh->indices[triangle * 3U + 1U]);
+            }
+        }
+    } else if (lines && primitive.type != cgltf_primitive_type_lines) {
+        bool const loop = primitive.type == cgltf_primitive_type_line_loop;
+        auto const segment_count = mesh->indices.size() - (loop ? 0U : 1U);
+        if (segment_count > max_indices / 2U)
+            throw std::runtime_error("A glTF line primitive exceeds the native index limit.");
+        auto const source = std::move(mesh->indices);
+        mesh->indices.resize(segment_count * 2U);
+        for (std::size_t segment = 0; segment < segment_count; ++segment) {
+            mesh->indices[segment * 2U] = source[segment];
+            mesh->indices[segment * 2U + 1U] = source[(segment + 1U) % source.size()];
+        }
+    }
+    if (triangles) {
+        for (std::size_t index = 0U; index < mesh->indices.size(); index += 3U) {
+            std::swap(mesh->indices[index + 1U], mesh->indices[index + 2U]);
+        }
     }
 
     {
@@ -740,9 +1085,27 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
         XMStoreFloat3(&mesh->min, minimum);
         XMStoreFloat3(&mesh->max, maximum);
     }
+    if (colors != nullptr) {
+        auto const component = colors->component_type;
+        if ((colors->type != cgltf_type_vec3 && colors->type != cgltf_type_vec4) ||
+            (component != cgltf_component_type_r_32f &&
+             !(colors->normalized != 0 && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u)))) {
+            throw std::runtime_error("glTF COLOR_0 needs VEC3/VEC4 FLOAT or normalized unsigned byte/short components.");
+        }
+        auto const values = read_attribute(*colors, colors->type, vertex_count);
+        auto const components = cgltf_num_components(colors->type);
+        if (std::ranges::any_of(values, [](float value) { return value < 0.0F || value > 1.0F; })) {
+            throw std::runtime_error("glTF vertex colors must be between zero and one.");
+        }
+        for (std::size_t index = 0U; index < vertex_count; ++index) {
+            auto const offset = index * components;
+            mesh->vertices[index].color = {values[offset], values[offset + 1U], values[offset + 2U],
+                                           components == 4U ? values[offset + 3U] : 1.0F};
+        }
+    }
     if (normals != nullptr) {
-        if (normals->component_type != cgltf_component_type_r_32f) {
-            throw std::runtime_error("A glTF NORMAL accessor must use floating-point components.");
+        if (normals->component_type != cgltf_component_type_r_32f && !(quantized && signed_normalized(*normals))) {
+            throw std::runtime_error("A glTF NORMAL accessor needs FLOAT or declared normalized signed quantized components.");
         }
         auto const values = read_attribute(*normals, cgltf_type_vec3, vertex_count);
         for (std::size_t index = 0U; index < vertex_count; ++index) {
@@ -756,7 +1119,8 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
         }
         if (auto const component = source->component_type;
             component != cgltf_component_type_r_32f &&
-            !(source->normalized != 0 && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u))) {
+            !(source->normalized != 0 && (component == cgltf_component_type_r_8u || component == cgltf_component_type_r_16u)) &&
+            !(quantized && quantized_component(component))) {
             throw std::runtime_error("A glTF UV accessor must use float or normalized unsigned components.");
         }
         auto const values = read_attribute(*source, cgltf_type_vec2, vertex_count);
@@ -767,9 +1131,10 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
     mesh->tangent_texcoord = material.normal_texture.image
                                  ? material.normal_texture.texcoord
                                  : (uv0 != nullptr || uv1 == nullptr || (normals != nullptr && tangents != nullptr) ? 0U : 1U);
+    read_deformation(primitive, *mesh, quantized, decoded_geometry);
     if (normals != nullptr && tangents != nullptr) {
-        if (tangents->component_type != cgltf_component_type_r_32f) {
-            throw std::runtime_error("A glTF TANGENT accessor must use floating-point components.");
+        if (tangents->component_type != cgltf_component_type_r_32f && !(quantized && signed_normalized(*tangents))) {
+            throw std::runtime_error("A glTF TANGENT accessor needs FLOAT or declared normalized signed quantized components.");
         }
         auto const values = read_attribute(*tangents, cgltf_type_vec4, vertex_count);
         for (std::size_t index = 0U; index < vertex_count; ++index) {
@@ -780,11 +1145,14 @@ std::shared_ptr<MeshAsset> read_mesh(cgltf_primitive const& primitive, SurfaceMa
             mesh->vertices[index].tangent = {values[index * 4U], values[index * 4U + 1U], -values[index * 4U + 2U], -sign};
         }
     } else {
-        if (normals == nullptr) {
+        if (normals == nullptr && triangles) {
             generate_flat_normals(*mesh);
+        } else if (normals == nullptr) {
+            for (auto& vertex : mesh->vertices)
+                vertex.normal = {0, 1, 0};
         }
         auto const channel = mesh->tangent_texcoord;
-        generate_tangents(*mesh, (channel == 0U ? uv0 : uv1) != nullptr, channel);
+        generate_tangents(*mesh, triangles && (channel == 0U ? uv0 : uv1) != nullptr, channel);
     }
     return mesh;
 }
@@ -843,7 +1211,473 @@ template <class Entry> std::vector<SourceIdentity> identify_sources(std::span<En
     return result;
 }
 
-GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
+bool has_extension(cgltf_data const& data, std::string_view const name) {
+    return std::ranges::any_of(std::span(data.extensions_used, data.extensions_used_count),
+                               [name](char const* extension) { return decoded_json_string(extension) == name; });
+}
+
+bool node_visible(cgltf_node const& node) {
+    for (auto const& extension : std::span(node.extensions, node.extensions_count)) {
+        if (decoded_json_string(extension.name) == "KHR_node_visibility") {
+            auto const value = nlohmann::json::parse(extension.data);
+            if (!value.is_object() || (value.contains("visible") && !value.at("visible").is_boolean())) {
+                throw std::runtime_error("KHR_node_visibility.visible must be a boolean.");
+            }
+            return value.value("visible", true);
+        }
+    }
+    return true;
+}
+
+std::optional<nlohmann::json> source_extension(std::span<cgltf_extension const> extensions, std::string_view name) {
+    for (auto const& extension : extensions) {
+        if (decoded_json_string(extension.name) == name) {
+            return nlohmann::json::parse(extension.data);
+        }
+    }
+    return {};
+}
+
+void read_image_based_environment(cgltf_data const& data, SourcePayload& payload, GltfAsset& result) {
+    constexpr std::string_view name = "EXT_lights_image_based";
+    auto const*                scene = data.scene ? data.scene : data.scenes_count != 0 ? data.scenes : nullptr;
+    if (!scene) {
+        return;
+    }
+    auto const reference = source_extension(std::span(scene->extensions, scene->extensions_count), name);
+    if (!reference) {
+        return;
+    }
+    auto const definition = source_extension(std::span(data.data_extensions, data.data_extensions_count), name);
+    if (!definition || !reference->is_object() || !reference->contains("light") || !reference->at("light").is_number_unsigned() ||
+        !definition->contains("lights") || !definition->at("lights").is_array()) {
+        throw std::runtime_error("EXT_lights_image_based needs a scene light index and a root lights array.");
+    }
+    auto const index = reference->at("light").get<std::size_t>();
+    if (index >= definition->at("lights").size()) {
+        throw std::runtime_error("The glTF scene references a missing image-based light.");
+    }
+    auto const& source = definition->at("lights")[index];
+    auto        environment = std::make_shared<ImageBasedEnvironment>();
+    if (!source.at("specularImageSize").is_number_unsigned()) {
+        throw std::runtime_error("An environment face size must be an unsigned integer.");
+    }
+    auto const size = source.at("specularImageSize").get<std::uint64_t>();
+    if (size == 0 || size > 4096U || !std::has_single_bit(size)) {
+        throw std::runtime_error("An image-based light needs valid power-of-two faces.");
+    }
+    environment->source_face_size = static_cast<unsigned>(size);
+    auto const& coefficient_values = source.at("irradianceCoefficients");
+    if (!coefficient_values.is_array() || coefficient_values.size() != 9 ||
+        std::ranges::any_of(coefficient_values, [](auto const& row) { return !row.is_array() || row.size() != 3; })) {
+        throw std::runtime_error("Image-based irradiance needs exactly nine RGB coefficients.");
+    }
+    auto const coefficients = coefficient_values.get<std::array<std::array<float, 3>, 9>>();
+    for (std::size_t coefficient = 0; coefficient < coefficients.size(); ++coefficient) {
+        environment->irradiance[coefficient] = {coefficients[coefficient][0], coefficients[coefficient][1], coefficients[coefficient][2]};
+    }
+    auto const& mips = source.at("specularImages");
+    if (!mips.is_array() || mips.empty() || mips.size() > std::bit_width(size)) {
+        throw std::runtime_error("An image-based light needs a nonempty valid roughness mip chain.");
+    }
+    for (std::size_t mip = 0; mip < mips.size(); ++mip) {
+        if (!mips[mip].is_array() || mips[mip].size() != 6 ||
+            std::ranges::any_of(mips[mip], [](auto const& face) { return !face.is_number_unsigned(); })) {
+            throw std::runtime_error("Every environment roughness level needs six unsigned image indices.");
+        }
+        auto const                       indices = mips[mip].get<std::array<std::uint64_t, 6>>();
+        std::array<core::LinearImage, 6> faces;
+        for (std::size_t face = 0; face < indices.size(); ++face) {
+            if (indices[face] >= data.images_count) {
+                throw std::runtime_error("An environment cube face references a missing image.");
+            }
+            auto const& image = data.images[indices[face]];
+            Bytes       encoded;
+            if (image.uri && !image.buffer_view) {
+                encoded = payload.read(image.uri);
+            } else if (!image.uri && image.buffer_view && image.buffer_view->size != 0) {
+                encoded = payload.copy(cgltf_buffer_view_data(image.buffer_view), image.buffer_view->size);
+            } else {
+                throw std::runtime_error("An environment image needs a URI or an embedded buffer view.");
+            }
+            constexpr std::array<std::uint8_t, 8> png{137, 80, 78, 71, 13, 10, 26, 10};
+            bool const                            is_png = encoded.size() >= 26U && std::ranges::equal(png, encoded | std::views::take(8));
+            bool const is_jpeg = encoded.size() >= 3U && encoded[0] == 255 && encoded[1] == 216 && encoded[2] == 255;
+            if ((!is_png && !is_jpeg) ||
+                (image.mime_type && decoded_json_string(image.mime_type) != (is_png ? "image/png" : "image/jpeg"))) {
+                throw std::runtime_error("EXT_lights_image_based faces must be PNG or JPEG images matching their MIME type.");
+            }
+            bool const rgbd = is_png && encoded[25] == 6;
+            auto const decoded = platform::decode_texture_unorm(encoded);
+            auto const face_size = static_cast<unsigned>(size >> mip);
+            if (decoded.width != face_size || decoded.height != face_size) {
+                throw std::runtime_error("An environment cube face does not match its declared mip dimensions.");
+            }
+            faces[face] = decode_environment_pixels(decoded, rgbd);
+        }
+        environment->radiance_mips.push_back(environment_cube_to_latlong(faces));
+    }
+    validate_image_based_environment(*environment);
+    if (source.contains("rotation") && (!source.at("rotation").is_array() || source.at("rotation").size() != 4)) {
+        throw std::runtime_error("An image-based light rotation must contain four quaternion components.");
+    }
+    float const    strength = source.value("intensity", 1.F);
+    auto const     rotation = source.value("rotation", std::array<float, 4>{0, 0, 0, 1});
+    XMFLOAT4 const quaternion{-rotation[0], -rotation[1], rotation[2], rotation[3]};
+    auto const     q = XMLoadFloat4(&quaternion);
+    float const    length = XMVectorGetX(XMVector4Length(q));
+    if (!std::isfinite(strength) || strength < 0 || !std::isfinite(length) || length == 0) {
+        throw std::runtime_error("An image-based light needs finite intensity and a nonzero quaternion.");
+    }
+    ModelEnvironmentSource imported{
+        .name = source.value("name", std::string("Environment")),
+        .key = "index:" + std::to_string(index),
+        .image = std::make_shared<ImageAsset const>(ImageAsset{platform::encode_radiance_hdr(environment->radiance_mips[0])}),
+        .strength = strength,
+        .image_based = environment};
+    XMStoreFloat4x4(&imported.transform, XMMatrixRotationQuaternion(q / length));
+    result.nodes.push_back({.name = imported.name,
+                            .parent = {},
+                            .mesh = {},
+                            .transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                            .environment = result.environments.size()});
+    result.environments.push_back(std::move(imported));
+}
+
+void read_cameras_lights(cgltf_data const& data, GltfAsset& result) {
+    auto const cameras = identify_sources(std::span<cgltf_camera const>(data.cameras, data.cameras_count), "Camera");
+    result.cameras.reserve(data.cameras_count);
+    for (std::size_t index = 0U; index < data.cameras_count; ++index) {
+        auto const&       source = data.cameras[index];
+        ModelCameraSource camera{.name = cameras[index].name, .key = cameras[index].key};
+        if (source.type == cgltf_camera_type_perspective) {
+            auto const& perspective = source.data.perspective;
+            camera.vertical_fov_radians = perspective.yfov;
+            camera.near_distance_m = perspective.znear;
+            if (perspective.has_zfar != 0) {
+                camera.far_distance_m = perspective.zfar;
+            }
+            if (perspective.has_aspect_ratio != 0) {
+                camera.aspect_ratio = perspective.aspect_ratio;
+            }
+            if (!std::isfinite(camera.vertical_fov_radians) || camera.vertical_fov_radians <= 0.0F ||
+                camera.vertical_fov_radians >= XM_PI || camera.near_distance_m <= 0.0F ||
+                (camera.aspect_ratio && (!std::isfinite(*camera.aspect_ratio) || *camera.aspect_ratio <= 0.0F))) {
+                throw std::runtime_error("A glTF perspective camera has invalid optics.");
+            }
+        } else if (source.type == cgltf_camera_type_orthographic) {
+            auto const& orthographic = source.data.orthographic;
+            camera.projection = ModelCameraSource::Projection::Orthographic;
+            camera.near_distance_m = orthographic.znear;
+            camera.far_distance_m = orthographic.zfar;
+            camera.orthographic_magnification = {orthographic.xmag, orthographic.ymag};
+            if (!std::isfinite(orthographic.xmag) || !std::isfinite(orthographic.ymag) || orthographic.xmag <= 0.0F ||
+                orthographic.ymag <= 0.0F || camera.near_distance_m < 0.0F) {
+                throw std::runtime_error("A glTF orthographic camera has invalid magnification or near distance.");
+            }
+        } else {
+            throw std::runtime_error("A glTF camera has an invalid projection type.");
+        }
+        if (!std::isfinite(camera.near_distance_m) ||
+            (camera.far_distance_m && (!std::isfinite(*camera.far_distance_m) || *camera.far_distance_m <= camera.near_distance_m))) {
+            throw std::runtime_error("A glTF camera has invalid clipping distances.");
+        }
+        result.cameras.push_back(std::move(camera));
+    }
+
+    auto const lights = identify_sources(std::span<cgltf_light const>(data.lights, data.lights_count), "Light");
+    result.lights.reserve(data.lights_count);
+    for (std::size_t index = 0U; index < data.lights_count; ++index) {
+        auto const&      source = data.lights[index];
+        ModelLightSource light{.name = lights[index].name, .key = lights[index].key};
+        switch (source.type) {
+            case cgltf_light_type_point:
+                light.kind = ModelLightSource::Kind::Point;
+                break;
+            case cgltf_light_type_spot:
+                light.kind = ModelLightSource::Kind::Spot;
+                break;
+            case cgltf_light_type_directional:
+                light.kind = ModelLightSource::Kind::Directional;
+                break;
+            default:
+                throw std::runtime_error("A glTF punctual light has an invalid type.");
+        }
+        light.color = {source.color[0], source.color[1], source.color[2]};
+        light.intensity = source.intensity;
+        if (!std::ranges::all_of(source.color, [](float const value) { return std::isfinite(value) && value >= 0.0F && value <= 1.0F; }) ||
+            !std::isfinite(source.intensity) || source.intensity < 0.0F || !std::isfinite(source.range) || source.range < 0.0F) {
+            throw std::runtime_error("A glTF punctual light has invalid photometric properties.");
+        }
+        if (source.range > 0.0F) {
+            light.range_m = source.range;
+        }
+        if (source.type == cgltf_light_type_spot) {
+            light.inner_cone_radians = source.spot_inner_cone_angle;
+            light.outer_cone_radians = source.spot_outer_cone_angle;
+            if (!std::isfinite(light.inner_cone_radians) || !std::isfinite(light.outer_cone_radians) || light.inner_cone_radians < 0.0F ||
+                light.inner_cone_radians >= light.outer_cone_radians || light.outer_cone_radians > XM_PIDIV2) {
+                throw std::runtime_error("A glTF spot light has invalid cone angles.");
+            }
+        }
+        result.lights.push_back(std::move(light));
+    }
+}
+
+std::vector<XMFLOAT4X4> read_instance_transforms(cgltf_node const& node) {
+    if (node.has_mesh_gpu_instancing == 0) {
+        return {};
+    }
+    auto const attributes = std::span(node.mesh_gpu_instancing.attributes, node.mesh_gpu_instancing.attributes_count);
+    if (node.mesh == nullptr || attributes.empty() || attributes.front().data == nullptr || attributes.front().data->count == 0U ||
+        attributes.front().data->count > max_vertices) {
+        throw std::runtime_error("EXT_mesh_gpu_instancing needs a mesh and a nonempty instance attribute stream.");
+    }
+    auto const         count = attributes.front().data->count;
+    std::vector<float> translations, rotations, scales;
+    for (auto const& attribute : attributes) {
+        if (attribute.data == nullptr || attribute.data->count != count) {
+            throw std::runtime_error("EXT_mesh_gpu_instancing attributes have inconsistent counts.");
+        }
+        auto const name = decoded_json_string(attribute.name);
+        if (name == "TRANSLATION" || name == "SCALE") {
+            if (attribute.data->component_type != cgltf_component_type_r_32f) {
+                throw std::runtime_error("Instance translations and scales must use FLOAT components.");
+            }
+            auto& values = name == "TRANSLATION" ? translations : scales;
+            if (!values.empty()) {
+                throw std::runtime_error("EXT_mesh_gpu_instancing has a duplicate transform attribute.");
+            }
+            values = read_attribute(*attribute.data, cgltf_type_vec3, count);
+        } else if (name == "ROTATION") {
+            if (!rotations.empty() ||
+                (attribute.data->component_type != cgltf_component_type_r_32f && !signed_normalized(*attribute.data))) {
+                throw std::runtime_error("Instance rotations need FLOAT or normalized signed components.");
+            }
+            rotations = read_attribute(*attribute.data, cgltf_type_vec4, count);
+        } else if (!name.starts_with('_')) {
+            throw std::runtime_error("Unknown EXT_mesh_gpu_instancing attribute: " + name);
+        }
+    }
+    std::vector<XMFLOAT4X4> result(count);
+    auto const              reflect = XMMatrixScaling(1.0F, 1.0F, -1.0F);
+    for (std::size_t index = 0U; index < count; ++index) {
+        auto const translation = translations.empty() ? XMVectorZero()
+                                                      : XMVectorSet(translations[index * 3U], translations[index * 3U + 1U],
+                                                                    translations[index * 3U + 2U], 0.0F);
+        auto const scale = scales.empty() ? XMVectorReplicate(1.0F)
+                                          : XMVectorSet(scales[index * 3U], scales[index * 3U + 1U], scales[index * 3U + 2U], 0.0F);
+        auto       rotation = rotations.empty() ? XMQuaternionIdentity()
+                                                : XMVectorSet(rotations[index * 4U], rotations[index * 4U + 1U], rotations[index * 4U + 2U],
+                                                              rotations[index * 4U + 3U]);
+        auto const length = XMVectorGetX(XMVector4LengthSq(rotation));
+        if (!std::isfinite(length) || length < 1e-20F) {
+            throw std::runtime_error("An instanced glTF quaternion has zero length.");
+        }
+        rotation = XMQuaternionNormalize(rotation);
+        auto const transform = reflect * XMMatrixAffineTransformation(scale, XMVectorZero(), rotation, translation) * reflect;
+        XMStoreFloat4x4(&result[index], transform);
+        if (!finite_affine(result[index]) || XMVectorGetX(XMMatrixDeterminant(transform)) == 0.0F) {
+            throw std::runtime_error("An instanced glTF mesh has an invalid or singular transform.");
+        }
+    }
+    return result;
+}
+
+std::shared_ptr<AnimationSetAsset> read_animation_source(cgltf_data const& data) {
+    bool const morphs = std::ranges::any_of(std::span(data.meshes, data.meshes_count), [](cgltf_mesh const& mesh) {
+        return mesh.primitives_count != 0U && mesh.primitives[0].targets_count != 0U;
+    });
+    if (data.animations_count == 0U && data.skins_count == 0U && !morphs) {
+        return {};
+    }
+    if (data.nodes_count > std::numeric_limits<std::uint32_t>::max()) {
+        throw std::runtime_error("The glTF animation hierarchy is too large.");
+    }
+    auto result = std::make_shared<AnimationSetAsset>();
+    result->nodes.resize(data.nodes_count);
+    result->materials.resize(data.materials_count);
+    result->camera_count = static_cast<std::uint32_t>(data.cameras_count);
+    result->light_count = static_cast<std::uint32_t>(data.lights_count);
+    auto const reflect = XMMatrixScaling(1, 1, -1);
+    for (std::size_t index = 0; index < data.nodes_count; ++index) {
+        auto const& source = data.nodes[index];
+        auto&       node = result->nodes[index];
+        node.name = decoded_json_string(source.name);
+        if (source.parent) {
+            node.parent = static_cast<std::uint32_t>(cgltf_node_index(&data, source.parent));
+        }
+        node.translation =
+            source.has_translation != 0 ? XMFLOAT3{source.translation[0], source.translation[1], -source.translation[2]} : XMFLOAT3{};
+        node.rotation = source.has_rotation != 0
+                            ? XMFLOAT4{-source.rotation[0], -source.rotation[1], source.rotation[2], source.rotation[3]}
+                            : XMFLOAT4{0, 0, 0, 1};
+        node.scale = source.has_scale != 0 ? XMFLOAT3{source.scale[0], source.scale[1], source.scale[2]} : XMFLOAT3{1, 1, 1};
+        node.matrix_authored = source.has_matrix != 0;
+        std::array<float, 16> local{};
+        cgltf_node_transform_local(&source, local.data());
+        XMFLOAT4X4 const matrix(local.data());
+        XMStoreFloat4x4(&node.local_transform, reflect * XMLoadFloat4x4(&matrix) * reflect);
+        if (source.skin) {
+            node.skin = static_cast<std::uint32_t>(cgltf_skin_index(&data, source.skin));
+        }
+        if (source.camera) {
+            node.camera = static_cast<std::uint32_t>(cgltf_camera_index(&data, source.camera));
+        }
+        if (source.light) {
+            node.light = static_cast<std::uint32_t>(cgltf_light_index(&data, source.light));
+            node.light_intensity = source.light->intensity;
+        }
+        if (source.mesh && source.mesh->primitives_count != 0U) {
+            auto const count = source.mesh->primitives[0].targets_count;
+            node.morph_weights.resize(count);
+            if (source.weights_count != 0U) {
+                if (source.weights_count != count) {
+                    throw std::runtime_error("glTF node morph weights disagree with its targets.");
+                }
+                std::copy_n(source.weights, count, node.morph_weights.data());
+            } else if (source.mesh->weights_count != 0U) {
+                if (source.mesh->weights_count != count) {
+                    throw std::runtime_error("glTF mesh morph weights disagree with its targets.");
+                }
+                std::copy_n(source.mesh->weights, count, node.morph_weights.data());
+            }
+        }
+    }
+    result->skins.resize(data.skins_count);
+    for (std::size_t index = 0; index < data.skins_count; ++index) {
+        auto const& source = data.skins[index];
+        auto&       skin = result->skins[index];
+        skin.name = decoded_json_string(source.name);
+        skin.joints.reserve(source.joints_count);
+        for (auto const* joint : std::span(source.joints, source.joints_count)) {
+            if (!joint) {
+                throw std::runtime_error("A glTF skin has a missing joint.");
+            }
+            skin.joints.push_back(static_cast<std::uint32_t>(cgltf_node_index(&data, joint)));
+        }
+        skin.inverse_bind_matrices.resize(source.joints_count);
+        std::vector<float> matrices;
+        if (source.inverse_bind_matrices) {
+            if (source.inverse_bind_matrices->component_type != cgltf_component_type_r_32f) {
+                throw std::runtime_error("glTF inverse bind matrices require FLOAT components.");
+            }
+            matrices = read_attribute(*source.inverse_bind_matrices, cgltf_type_mat4, source.joints_count);
+        }
+        for (std::size_t joint = 0; joint < source.joints_count; ++joint) {
+            auto transform = XMMatrixIdentity();
+            if (!matrices.empty()) {
+                XMFLOAT4X4 const matrix(matrices.data() + joint * 16U);
+                transform = reflect * XMLoadFloat4x4(&matrix) * reflect;
+            }
+            XMStoreFloat4x4(&skin.inverse_bind_matrices[joint], transform);
+        }
+    }
+    auto const names = identify_sources(std::span<cgltf_animation const>(data.animations, data.animations_count), "Animation");
+    for (std::size_t index = 0; index < data.animations_count; ++index) {
+        auto const&   source = data.animations[index];
+        AnimationClip clip{.name = names[index].name, .key = names[index].key, .tracks = {}};
+        for (auto const& channel : std::span(source.channels, source.channels_count)) {
+            if (!channel.sampler || !channel.sampler->input || !channel.sampler->output) {
+                throw std::runtime_error("A glTF animation channel has no usable sampler.");
+            }
+            AnimationTrack track;
+            auto const&    sampler = *channel.sampler;
+            track.interpolation = sampler.interpolation == cgltf_interpolation_type_step     ? AnimationInterpolation::Step
+                                  : sampler.interpolation == cgltf_interpolation_type_linear ? AnimationInterpolation::Linear
+                                  : sampler.interpolation == cgltf_interpolation_type_cubic_spline
+                                      ? AnimationInterpolation::CubicSpline
+                                      : throw std::runtime_error("An animation sampler has an unsupported interpolation mode.");
+            auto const segments = track.interpolation == AnimationInterpolation::CubicSpline ? 3U : 1U;
+            if (sampler.input->component_type != cgltf_component_type_r_32f || sampler.input->normalized != 0) {
+                throw std::runtime_error("glTF animation key times require unnormalized FLOAT values.");
+            }
+            track.times = read_attribute(*sampler.input, cgltf_type_scalar, sampler.input->count);
+            track.values = read_attribute(*sampler.output, sampler.output->type, sampler.output->count);
+            std::string pointer;
+            for (auto const& extension : std::span(channel.extensions, channel.extensions_count)) {
+                if (decoded_json_string(extension.name) == "KHR_animation_pointer") {
+                    pointer = nlohmann::json::parse(extension.data).at("pointer").get<std::string>();
+                }
+            }
+            if (!pointer.empty()) {
+                // The extension targets ordinary properties; keep the relative
+                // path so native evaluation shares the material/optics schema.
+                static_cast<void>(nlohmann::json::json_pointer(pointer));
+                auto read_target = [&](std::string_view prefix, AnimationTarget target, std::size_t count) {
+                    if (!std::string_view(pointer).starts_with(prefix)) {
+                        return false;
+                    }
+                    std::string_view remainder(pointer);
+                    remainder.remove_prefix(prefix.size());
+                    auto const slash = remainder.find('/');
+                    if (slash == std::string_view::npos) {
+                        throw std::runtime_error("An animation pointer must target a property.");
+                    }
+                    std::uint32_t target_index{};
+                    auto const [end, error] = std::from_chars(remainder.data(), remainder.data() + slash, target_index);
+                    if (error != std::errc{} || end != remainder.data() + slash || target_index >= count) {
+                        throw std::runtime_error("An animation pointer references an invalid source object.");
+                    }
+                    track.target = target;
+                    track.index = target_index;
+                    track.property = remainder.substr(slash + 1U);
+                    return true;
+                };
+                if (!read_target("/nodes/", AnimationTarget::Node, data.nodes_count) &&
+                    !read_target("/materials/", AnimationTarget::Material, data.materials_count) &&
+                    !read_target("/cameras/", AnimationTarget::Camera, data.cameras_count) &&
+                    !read_target("/extensions/KHR_lights_punctual/lights/", AnimationTarget::Light, data.lights_count)) {
+                    throw std::runtime_error("Unsupported glTF animation pointer target: " + pointer);
+                }
+                if (track.target == AnimationTarget::Node && track.property == "extensions/KHR_node_visibility/visible") {
+                    track.property = "visibility";
+                }
+            } else {
+                if (!channel.target_node) {
+                    throw std::runtime_error("A glTF animation channel has no target node.");
+                }
+                track.index = static_cast<std::uint32_t>(cgltf_node_index(&data, channel.target_node));
+                track.property = channel.target_path == cgltf_animation_path_type_translation ? "translation"
+                                 : channel.target_path == cgltf_animation_path_type_rotation  ? "rotation"
+                                 : channel.target_path == cgltf_animation_path_type_scale     ? "scale"
+                                 : channel.target_path == cgltf_animation_path_type_weights
+                                     ? "weights"
+                                     : throw std::runtime_error("A glTF animation channel has an unsupported target path.");
+            }
+            auto const keys = track.times.size();
+            if (keys == 0U || track.values.size() % (keys * segments) != 0U) {
+                throw std::runtime_error("Animation values do not match the sampler key count.");
+            }
+            track.components = static_cast<std::uint32_t>(track.values.size() / (keys * segments));
+            if (track.target == AnimationTarget::Node) {
+                if (track.property == "translation") {
+                    if (track.components != 3U) {
+                        throw std::runtime_error("Animated translation needs VEC3 values.");
+                    }
+                    for (std::size_t component = 2U; component < track.values.size(); component += 3U) {
+                        track.values[component] = -track.values[component];
+                    }
+                } else if (track.property == "rotation") {
+                    if (track.components != 4U) {
+                        throw std::runtime_error("Animated rotation needs VEC4 quaternion values.");
+                    }
+                    for (std::size_t component = 0; component < track.values.size(); component += 4U) {
+                        track.values[component] = -track.values[component];
+                        track.values[component + 1U] = -track.values[component + 1U];
+                    }
+                }
+            }
+            clip.duration_seconds = std::max(clip.duration_seconds, track.times.back());
+            clip.tracks.push_back(std::move(track));
+        }
+        result->clips.push_back(std::move(clip));
+    }
+    validate_animation_set(*result);
+    return result;
+}
+
+GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials, SourcePayload& payload) {
     auto const     reflect = XMMatrixScaling(1.0F, 1.0F, -1.0F);
     constexpr auto identity = XMFLOAT4X4(1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 0.0F, 0.0F, 1.0F);
     std::vector<std::size_t>                     bases(data.meshes_count);
@@ -885,15 +1719,55 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
     }
 
     GltfAsset result;
+    read_cameras_lights(data, result);
+    result.animation = read_animation_source(data);
+    if (result.animation) {
+        for (auto const& clip : result.animation->clips) {
+            std::unordered_set<std::string> targets;
+            std::size_t                     redundant = 0;
+            for (auto const& track : clip.tracks) {
+                auto const key =
+                    std::to_string(static_cast<unsigned>(track.target)) + "/" + std::to_string(track.index) + "/" + track.property;
+                redundant += !targets.insert(key).second;
+            }
+            if (redundant != 0) {
+                result.diagnostics.push_back(
+                    "Animation '" + clip.name + "' contains " + std::to_string(redundant) +
+                    " duplicate material-pointer channels with identical curves. All channels were retained as equivalent assignments.");
+            }
+        }
+    }
+    auto const quantized = has_extension(data, "KHR_mesh_quantization");
     result.meshes.resize(total_primitives);
     result.material_sources.resize(total_primitives);
     result.mesh_sources.resize(data.meshes_count);
     auto const mesh_sources = identify_sources(std::span<cgltf_mesh const>(data.meshes, data.meshes_count), "Mesh");
     auto const material_sources = identify_sources(std::span<cgltf_material const>(data.materials, data.materials_count), "Material");
+    auto const variant_sources = identify_sources(std::span<cgltf_material_variant const>(data.variants, data.variants_count), "Variant");
     std::unordered_map<cgltf_material const*, std::shared_ptr<SurfaceMaterial const>> surfaces;
-    std::vector<std::uint8_t>                                                         visited(data.nodes_count);
-    std::size_t                                                                       vertices = 0U;
-    std::size_t                                                                       indices = 0U;
+    std::unordered_map<cgltf_material const*, std::size_t>                            variant_materials;
+    auto const                                                                        variant_material = [&](cgltf_material const* source) {
+        if (!source) {
+            throw std::runtime_error("A glTF material variant mapping must reference a material.");
+        }
+        auto [entry, fresh] = variant_materials.try_emplace(source, result.material_sources.size());
+        if (fresh) {
+            auto [surface, unread] = surfaces.try_emplace(source);
+            if (unread) {
+                surface->second = std::make_shared<SurfaceMaterial const>(materials.read(source));
+            }
+            auto const  index = cgltf_material_index(&data, source);
+            auto const& identity = material_sources.at(index);
+            result.material_sources.push_back({.name = identity.name,
+                                               .key = identity.key,
+                                               .surface = surface->second,
+                                               .source_index = static_cast<std::uint32_t>(index)});
+        }
+        return entry->second;
+    };
+    std::vector<std::uint8_t> visited(data.nodes_count);
+    std::size_t               vertices = 0U;
+    std::size_t               indices = 0U;
     while (!pending.empty()) {
         auto const [node, parent, parent_node] = pending.back();
         pending.pop_back();
@@ -913,12 +1787,19 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
         if (!finite_affine(local) || !finite_affine(world)) {
             throw std::runtime_error("A glTF node has an invalid affine transform.");
         }
-        if (node->skin != nullptr || node->has_mesh_gpu_instancing != 0) {
-            throw std::runtime_error("glTF skins and EXT_mesh_gpu_instancing are unsupported.");
-        }
-
         GltfNode imported{.name = decoded_json_string(node->name), .parent = parent_node, .mesh = {}, .transform = {}};
         XMStoreFloat4x4(&imported.transform, converted);
+        imported.visible = node_visible(*node);
+        if (result.animation) {
+            imported.animation_node = static_cast<std::uint32_t>(node_index);
+        }
+        if (node->camera != nullptr) {
+            imported.camera = cgltf_camera_index(&data, node->camera);
+        }
+        if (node->light != nullptr) {
+            imported.light = cgltf_light_index(&data, node->light);
+        }
+        auto const instance_transforms = read_instance_transforms(*node);
         if (node->mesh != nullptr) {
             if (float const determinant = XMVectorGetX(XMMatrixDeterminant(transform));
                 !std::isfinite(determinant) || determinant == 0.0F) {
@@ -938,6 +1819,13 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
             auto& catalog_mesh = result.mesh_sources[source_mesh];
             catalog_mesh.name = mesh_sources[source_mesh].name;
             catalog_mesh.key = mesh_sources[source_mesh].key;
+            if (catalog_mesh.primitives.empty()) {
+                // Keep unmapped named variants too: selecting one resets this
+                // mesh to its ordinary defaults, as the source variant requires.
+                for (auto const& variant : variant_sources) {
+                    catalog_mesh.variants.push_back({.name = variant.name, .key = variant.key, .bindings = {}});
+                }
+            }
             auto const base = bases[source_mesh];
             for (std::size_t index = 0U; index < node->mesh->primitives_count; ++index) {
                 auto const mesh_index = base + index;
@@ -947,13 +1835,30 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
                     if (fresh) {
                         surface->second = std::make_shared<SurfaceMaterial const>(materials.read(source_primitive.material));
                     }
-                    auto primitive = read_mesh(source_primitive, *surface->second);
+                    auto primitive = read_mesh(source_primitive, *surface->second, quantized);
                     catalog_mesh.primitives.push_back(mesh_index);
                     auto const material_identity = source_primitive.material != nullptr
                                                        ? material_sources[cgltf_material_index(&data, source_primitive.material)]
                                                        : SourceIdentity{.name = "Default material", .key = "default"};
                     result.material_sources[mesh_index] = {
                         .name = material_identity.name, .key = material_identity.key, .surface = surface->second};
+                    if (source_primitive.material) {
+                        result.material_sources[mesh_index].source_index =
+                            static_cast<std::uint32_t>(cgltf_material_index(&data, source_primitive.material));
+                    }
+                    std::unordered_set<std::size_t> mapped_variants;
+                    for (std::size_t mapping = 0; mapping < source_primitive.mappings_count; ++mapping) {
+                        auto const& binding = source_primitive.mappings[mapping];
+                        if (binding.variant >= catalog_mesh.variants.size() || !mapped_variants.insert(binding.variant).second) {
+                            throw std::runtime_error("A glTF primitive has an invalid or duplicate material variant mapping.");
+                        }
+                        catalog_mesh.variants[binding.variant].bindings.push_back(
+                            {.primitive = mesh_index, .material = variant_material(binding.material)});
+                    }
+                    for (std::size_t target = 0; target < primitive->morph_targets.size() && target < node->mesh->target_names_count;
+                         ++target) {
+                        primitive->morph_targets[target].name = decoded_json_string(node->mesh->target_names[target]);
+                    }
                     primitive->source_mesh_name = mesh_name;
                     primitive->source_primitive_index = index;
                     primitive->source_name_unique = !mesh_name.empty() && name_counts.at(mesh_name) == 1U &&
@@ -965,9 +1870,18 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
                     vertices += mesh->vertices.size();
                     indices += mesh->indices.size();
                 }
-                result.instances.push_back({.name = node->mesh->primitives_count == 1U ? name : name + " / " + std::to_string(index + 1U),
-                                            .mesh = mesh_index,
-                                            .transform = world});
+                if (node->skin && (result.meshes[mesh_index]->skin_vertices.empty() ||
+                                   std::ranges::any_of(result.meshes[mesh_index]->skin_influences, [&](MeshSkinInfluence const& influence) {
+                                       return influence.joint >= node->skin->joints_count;
+                                   }))) {
+                    throw std::runtime_error("A skinned glTF mesh has missing influences or references a nonexistent joint.");
+                }
+                if (instance_transforms.empty()) {
+                    result.instances.push_back(
+                        {.name = node->mesh->primitives_count == 1U ? name : name + " / " + std::to_string(index + 1U),
+                         .mesh = mesh_index,
+                         .transform = world});
+                }
             }
         }
 
@@ -975,14 +1889,36 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
             imported.name = "Node " + std::to_string(node_index + 1U);
         }
         auto const imported_index = result.nodes.size();
+        auto const imported_mesh = imported.mesh;
+        auto const imported_name = imported.name;
+        if (!instance_transforms.empty()) {
+            imported.mesh.reset();
+        }
         result.nodes.push_back(std::move(imported));
+        for (std::size_t instance = 0U; instance < instance_transforms.size(); ++instance) {
+            auto const  name = imported_name + " / Instance " + std::to_string(instance + 1U);
+            auto const& instance_transform = instance_transforms[instance];
+            result.nodes.push_back(
+                {.name = name,
+                 .parent = imported_index,
+                 .mesh = imported_mesh,
+                 .transform = instance_transform,
+                 .animation_node = result.animation ? std::optional(static_cast<std::uint32_t>(node_index)) : std::nullopt,
+                 .animation_transform = false});
+            XMFLOAT4X4 instance_world;
+            XMStoreFloat4x4(&instance_world, XMLoadFloat4x4(&instance_transform) * transform);
+            for (auto const primitive : result.mesh_sources.at(*imported_mesh).primitives) {
+                result.instances.push_back({.name = name, .mesh = primitive, .transform = instance_world});
+            }
+        }
         for (std::size_t index = node->children_count; index != 0U; --index) {
             pending.push_back({.node = node->children[index - 1U], .parent = world, .parent_node = imported_index});
         }
     }
 
-    if (result.instances.empty()) {
-        throw std::runtime_error("The selected glTF scene has no triangle meshes.");
+    read_image_based_environment(data, payload, result);
+    if (result.nodes.empty()) {
+        throw std::runtime_error("The selected glTF scene has no nodes.");
     }
     auto const image_sources = identify_sources(std::span<cgltf_image const>(data.images, data.images_count), "Texture");
     for (std::size_t i = 0U; i < materials.images().size(); ++i) {
@@ -1012,6 +1948,19 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
         throw std::runtime_error("Only glTF asset version 2.0 is supported.");
     }
     constexpr std::string_view supported_extensions[]{
+        "KHR_mesh_quantization",
+        "KHR_draco_mesh_compression",
+        "EXT_meshopt_compression",
+        "KHR_meshopt_compression",
+        "KHR_texture_basisu",
+        "EXT_texture_webp",
+        "EXT_mesh_gpu_instancing",
+        "KHR_lights_punctual",
+        "EXT_lights_image_based",
+        "KHR_node_visibility",
+        "KHR_animation_pointer",
+        "KHR_materials_variants",
+        "KHR_texture_transform",
         "KHR_materials_emissive_strength",
         "KHR_materials_ior",
         "KHR_materials_specular",
@@ -1021,6 +1970,11 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
         "KHR_materials_volume",
         "KHR_materials_diffuse_transmission",
         "KHR_materials_dispersion",
+        "KHR_materials_iridescence",
+        "KHR_materials_anisotropy",
+        "KHR_materials_retroreflection",
+        "KHR_materials_scatter",
+        "KHR_materials_pbrSpecularGlossiness",
         "KHR_materials_unlit",
         // Asset metadata does not affect rendering. Accept both the archived and current names.
         "KHR_xmp",
@@ -1046,12 +2000,13 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
     }
     SourcePayload payload(path.parent_path(), observe, import_options);
     load_buffers(*data, payload, buffers);
+    decode_gltf_buffer_views(*data, max_payload_bytes);
     check_accessors(*data);
     if (auto const result = cgltf_validate(data.get()); result != cgltf_result_success) {
         throw std::runtime_error(parse_error(result));
     }
     MaterialReader materials(*data, payload);
-    auto           asset = read_scene(*data, materials);
+    auto           asset = read_scene(*data, materials, payload);
     if (include_unused_external_images) {
         for (auto const& image : std::span(data->images, data->images_count)) {
             payload.include_external(image.uri);

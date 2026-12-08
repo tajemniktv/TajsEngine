@@ -140,6 +140,9 @@ EntityRecord EntityWorld::record(EntityId const id) const {
     read(value.components.environment);
     read(value.components.collider);
     read(value.components.script);
+    read(value.components.visibility);
+    read(value.components.animation_player);
+    read(value.components.animation_node);
     read(value.composition);
     return value;
 }
@@ -172,6 +175,9 @@ void EntityWorld::prepare_record(ecs::Entity const entity, EntityRecord const& v
     prepare(value.components.environment);
     prepare(value.components.collider);
     prepare(value.components.script);
+    prepare(value.components.visibility);
+    prepare(value.components.animation_player);
+    prepare(value.components.animation_node);
     prepare(value.composition);
 }
 
@@ -203,6 +209,9 @@ void EntityWorld::commit_record(ecs::Entity const entity, EntityRecord value) {
     commit(value.components.environment);
     commit(value.components.collider);
     commit(value.components.script);
+    commit(value.components.visibility);
+    commit(value.components.animation_player);
+    commit(value.components.animation_node);
     commit(value.composition);
 }
 
@@ -305,16 +314,24 @@ DirectX::XMVECTOR Camera::forward() const {
     return XMVectorSet(std::sin(yaw) * horizontal, std::sin(pitch), std::cos(yaw) * horizontal, 0.0F);
 }
 
-DirectX::XMMATRIX Camera::view() const { return XMMatrixLookToLH(XMLoadFloat3(&position), forward(), XMVectorSet(0.0F, 1.0F, 0.0F, 0.0F)); }
+DirectX::XMMATRIX Camera::view() const {
+    auto const direction = forward();
+    auto const right = XMVectorSet(std::cos(yaw), 0.0F, -std::sin(yaw), 0.0F);
+    auto const up = XMVector3Cross(direction, right) * std::cos(roll) - right * std::sin(roll);
+    return XMMatrixLookToLH(XMLoadFloat3(&position), direction, up);
+}
 
 DirectX::XMMATRIX Camera::projection(float const aspect) const {
+    if (projection_kind == CameraProjection::Orthographic) {
+        return XMMatrixOrthographicLH(orthographic_width_m, orthographic_height_m, near_distance_m, far_distance_m);
+    }
     float sine{};
     float cosine{};
     XMScalarSinCos(&sine, &cosine, XMConvertToRadians(vertical_fov_degrees * .5F));
     float const height = cosine / sine;
-    float const depth = far_distance_m / (far_distance_m - near_distance_m);
-    return XMMatrixSet(height / aspect, 0.0F, 0.0F, 0.0F, 0.0F, height, 0.0F, 0.0F, 0.0F, 0.0F, depth, 1.0F, 0.0F, 0.0F,
-                       -near_distance_m * depth, 0.0F);
+    float const depth = far_distance_m == 0.0F ? 1.0F : far_distance_m / (far_distance_m - near_distance_m);
+    return XMMatrixSet(height / (aspect_ratio > 0.0F ? aspect_ratio : aspect), 0.0F, 0.0F, 0.0F, 0.0F, height, 0.0F, 0.0F, 0.0F, 0.0F,
+                       depth, 1.0F, 0.0F, 0.0F, -near_distance_m * depth, 0.0F);
 }
 
 void Camera::move(float const forward_distance, float const right_distance, float const up_distance) {
@@ -328,6 +345,20 @@ void Camera::turn(float const yaw_delta, float const pitch_delta) {
     pitch = std::clamp(pitch + pitch_delta, -1.55F, 1.55F);
 }
 
+bool entity_visible(EntityWorld const& document, EntityId entity) {
+    std::size_t remaining = document.size();
+    while (entity != 0U) {
+        if (remaining-- == 0U) {
+            throw std::invalid_argument("Visibility cannot traverse a cyclic hierarchy.");
+        }
+        if (auto const* local = document.try_get<VisibilityComponent>(entity); local && !local->visible) {
+            return false;
+        }
+        entity = document.get<ParentComponent>(entity).entity;
+    }
+    return true;
+}
+
 EntityId allocate_entity_id(EntityWorld& document) {
     if (document.next_entity_id == 0U || document.next_entity_id >= first_composition_entity_id) {
         throw std::runtime_error("The scene has exhausted its entity IDs.");
@@ -336,19 +367,27 @@ EntityId allocate_entity_id(EntityWorld& document) {
 }
 
 void validate_camera_clip(Camera const& camera) {
-    validate_camera_clip(CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees});
+    validate_camera_clip(CameraComponent{camera.near_distance_m, camera.far_distance_m, camera.vertical_fov_degrees, camera.projection_kind,
+                                         camera.aspect_ratio, camera.orthographic_width_m, camera.orthographic_height_m});
 }
 
 void validate_camera_clip(CameraComponent const& camera) {
-    if (!std::isfinite(camera.near_distance_m) || !std::isfinite(camera.far_distance_m) ||
-        camera.near_distance_m < std::numeric_limits<float>::min() || camera.far_distance_m <= camera.near_distance_m) {
-        throw std::runtime_error("Camera clipping needs a positive near distance and a farther finite far distance.");
+    bool const orthographic = camera.projection_kind == CameraProjection::Orthographic;
+    if ((!orthographic && camera.projection_kind != CameraProjection::Perspective) || !std::isfinite(camera.near_distance_m) ||
+        !std::isfinite(camera.far_distance_m) || camera.near_distance_m < (orthographic ? 0.0F : std::numeric_limits<float>::min()) ||
+        (camera.far_distance_m != 0.0F && camera.far_distance_m <= camera.near_distance_m) ||
+        (orthographic && camera.far_distance_m == 0.0F)) {
+        throw std::runtime_error("Camera clipping needs an ordered range; perspective far zero means infinity.");
     }
-    if (!std::isfinite(camera.vertical_fov_degrees) || camera.vertical_fov_degrees <= 1.0F || camera.vertical_fov_degrees >= 179.0F) {
-        throw std::runtime_error("Camera field of view must be between 1 and 179 degrees.");
+    if (!std::isfinite(camera.vertical_fov_degrees) || camera.vertical_fov_degrees <= 0.0F || camera.vertical_fov_degrees >= 180.0F) {
+        throw std::runtime_error("Camera field of view must be between 0 and 180 degrees.");
     }
-    if (auto const depth = camera.far_distance_m / (camera.far_distance_m - camera.near_distance_m);
-        !std::isfinite(depth * camera.near_distance_m)) {
+    if (!std::isfinite(camera.aspect_ratio) || camera.aspect_ratio < 0.0F || !std::isfinite(camera.orthographic_width_m) ||
+        camera.orthographic_width_m <= 0.0F || !std::isfinite(camera.orthographic_height_m) || camera.orthographic_height_m <= 0.0F) {
+        throw std::runtime_error("Camera aspect and orthographic dimensions must be finite and valid.");
+    }
+    auto const depth = camera.far_distance_m == 0.0F ? 1.0F : camera.far_distance_m / (camera.far_distance_m - camera.near_distance_m);
+    if (!std::isfinite(depth * camera.near_distance_m)) {
         throw std::runtime_error("The camera clipping range is too large to project.");
     }
 }
@@ -366,12 +405,12 @@ void validate_light(LightKind const kind, LightProperties const& light) {
             throw std::runtime_error("Local light RGB must be between 0 and 1.");
         }
     }
-    if (!std::isfinite(light.intensity) || light.intensity < 0.0F || !std::isfinite(light.range) || light.range <= 0.0F) {
+    if (!std::isfinite(light.intensity) || light.intensity < 0.0F || !std::isfinite(light.range) || light.range < 0.0F) {
         throw std::runtime_error("Light intensity must be nonnegative and range must be positive.");
     }
     if (kind == LightKind::Spot &&
-        !(light.inner_degrees >= 0.0F && light.inner_degrees < light.outer_degrees && light.outer_degrees < 90.0F)) {
-        throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer < 90 degrees.");
+        !(light.inner_degrees >= 0.0F && light.inner_degrees < light.outer_degrees && light.outer_degrees <= 90.0F)) {
+        throw std::runtime_error("Spotlight angles must satisfy 0 <= inner < outer <= 90 degrees.");
     }
 }
 
@@ -379,8 +418,8 @@ void validate_environment(Environment const& environment) {
     if (!std::isfinite(environment.strength) || environment.strength < 0.0F) {
         throw std::runtime_error("Environment strength must be finite and nonnegative.");
     }
-    if (!std::isfinite(environment.yaw_degrees)) {
-        throw std::runtime_error("Environment yaw must be finite.");
+    if (!std::isfinite(environment.yaw_degrees) || !std::isfinite(environment.pitch_degrees) || !std::isfinite(environment.roll_degrees)) {
+        throw std::runtime_error("Environment rotation must be finite.");
     }
 }
 
@@ -420,6 +459,16 @@ void set_material_slot(EntityWorld& document, EntityId const entity, std::string
 }
 
 void validate_components(EntityWorld const& document) {
+    document.each<AnimationPlayerComponent>([](EntityId, AnimationPlayerComponent const& player) {
+        if (!player.source || !std::isfinite(player.time_seconds) || player.time_seconds < 0 || !std::isfinite(player.speed)) {
+            throw std::invalid_argument("An animation player needs a source, finite speed and nonnegative start time.");
+        }
+    });
+    document.each<AnimationNodeComponent>([](EntityId, AnimationNodeComponent const& node) {
+        if (node.morph_weights && !std::ranges::all_of(*node.morph_weights, [](float value) { return std::isfinite(value); })) {
+            throw std::invalid_argument("Authored morph weights must be finite.");
+        }
+    });
     document.each<CompositionInstance>([](EntityId, CompositionInstance const& instance) { validate_composition_instance(instance); });
     document.each<StaticMeshComponent>([](EntityId, StaticMeshComponent const& mesh) {
         if (!mesh.mesh) {
@@ -468,6 +517,9 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
     if (parts.collider && parts.collider->mesh) {
         references.push_back(parts.collider->mesh);
     }
+    if (parts.animation_player) {
+        references.push_back(parts.animation_player->source);
+    }
     std::ranges::sort(references);
     auto const unique = std::ranges::unique(references);
     static_cast<void>(references.erase(unique.begin(), unique.end()));
@@ -476,6 +528,7 @@ std::vector<assets::AssetId> entity_asset_references(EntityRecord const& entity)
 
 std::vector<assets::AssetId> graph_asset_references(EntityWorld const& document) {
     std::vector<assets::AssetId> references;
+    document.each<AnimationPlayerComponent>([&](EntityId, AnimationPlayerComponent const& player) { references.push_back(player.source); });
     document.each<CompositionInstance>([&](EntityId, CompositionInstance const& instance) {
         auto const used = composition_override_references(instance);
         references.insert(references.end(), used.begin(), used.end());
@@ -547,7 +600,7 @@ EntityWorld capture_subgraph(EntityWorld const& document, EntityId const root) {
     return composition;
 }
 
-EntityTransforms validate_graph(EntityWorld const& document) {
+EntityTransforms validate_graph(EntityWorld const& document, TransformValidation const validation) {
     validate_components(document);
     for (auto const id : document.entities()) {
         bool const derived = document.composition_projection && id >= first_composition_entity_id;
@@ -558,6 +611,6 @@ EntityTransforms validate_graph(EntityWorld const& document) {
     if (document.next_entity_id == 0 || document.next_entity_id > first_composition_entity_id) {
         throw std::runtime_error("Expected a positive authored entity allocator outside the Composition ID range.");
     }
-    return EntityTransforms(document);
+    return EntityTransforms(document, validation);
 }
 } // namespace tajs::scene

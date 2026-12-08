@@ -17,7 +17,7 @@ def menu_command(action):
 
 
 def path_settings():
-    return [*menu_command(646), perform("project.settings.group.4")]
+    return [*menu_command(646), perform("project.settings.group.5")]
 
 
 def configure(**settings):
@@ -35,7 +35,7 @@ def execute(phase, steps):
     script.write_text("\n".join(steps) + "\n", encoding="utf-8")
     output = run / f"{phase}.jsonl"
     with output.open("wb") as log:
-        result = subprocess.run([args.exe, "--open", project, "--warp", "--ui-script", script],
+        result = subprocess.run([args.exe, "--open", project, *([] if args.hardware else ["--warp"]), "--ui-script", script],
                                 env=dict(os.environ, LOCALAPPDATA=str(run / f"profile-{phase}")),
                                 stdout=log, stderr=subprocess.STDOUT, timeout=160)
     text = output.read_text(encoding="utf-8", errors="replace")
@@ -75,6 +75,7 @@ def popup_reuse(label, current_output=2):
 
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument("exe", type=lambda value: Path(value).resolve(strict=True))
+parser.add_argument("--hardware", action="store_true", help="Run the same editor workflow on the default hardware adapter.")
 parser.add_argument("--artifacts", type=Path, help="Create a new directory for the isolated fixture and UI traces.")
 args = parser.parse_args()
 run = args.artifacts.resolve() if args.artifacts else Path(tempfile.mkdtemp(prefix="tajs-renderer-ui-"))
@@ -104,7 +105,7 @@ snapshots = execute("path-controls-and-reuse", [
     "assert-state\tscene_frames\teq\t$settled_frames",
     "assert-state\tpath_samples\teq\t$settled_samples",
     *path_settings(),
-    "assert\tproject.settings.group.4\tlabel\tPath tracing",
+    "assert\tproject.settings.group.5\tlabel\tPath transport",
     "assert\tproject.render.reference_samples.value\tvalue\t5",
     "assert\tproject.render.reference_samples_per_frame.value\tvalue\t2",
     "assert\tproject.render.reference_denoise.value\tvalue\tOff",

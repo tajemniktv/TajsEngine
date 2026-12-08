@@ -1,5 +1,7 @@
 module pbr;
 
+import materials.thin_film;
+
 public static const float pbr_pi = 3.14159265358979323846;
 public static const float pbr_dielectric_f0 = 0.04;
 public static const float pbr_min_roughness = 0.045;
@@ -27,6 +29,18 @@ public struct PbrSurface
     public float attenuation_distance_m;
     public float dispersion;
     public bool unlit;
+    public bool unlit_add_emission;
+    public bool specular_glossiness;
+    public float iridescence;
+    public float iridescence_ior;
+    public float iridescence_thickness_nm;
+    public float anisotropy;
+    public float3 tangent;
+    public float retroreflection;
+    public float scatter;
+    public float3 multiscatter_color;
+    public float scatter_anisotropy;
+    public bool scatter_volume;
 };
 
 public float pbr_max_component(float3 color)
@@ -48,6 +62,10 @@ public float3 pbr_fresnel(float4 reflectance, float cosine)
 
 public float4 pbr_dielectric(PbrSurface surface)
 {
+    if (surface.specular_glossiness)
+    {
+        return float4(saturate(surface.specular_color), 1.0);
+    }
     const float ratio =(surface.ior - 1.0) /(surface.ior + 1.0);
     // KHR_materials_ior defines zero as the compatibility mode with unit F0.
     const float f0 = surface.ior == 0.0 ? 1.0 :
@@ -63,6 +81,19 @@ public float4 pbr_reflectance(PbrSurface surface)
     return lerp(pbr_dielectric(surface), float4(surface.base_color, 1.0), surface.metallic);
 }
 
+public float3 pbr_surface_fresnel(PbrSurface surface, float4 reflectance, float cosine)
+{
+    const float3 base = pbr_fresnel(reflectance, cosine);
+    return surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0 ?
+            lerp(base, thin_film_fresnel(reflectance.rgb, surface.iridescence_ior,
+                    surface.iridescence_thickness_nm, cosine), surface.iridescence) : base;
+}
+
+public float3 pbr_surface_fresnel(PbrSurface surface, float cosine)
+{
+    return pbr_surface_fresnel(surface, pbr_reflectance(surface), cosine);
+}
+
 public float pbr_dielectric_transmittance(float4 reflectance, float cosine)
 {
     const float blend = pbr_schlick_weight(cosine);
@@ -75,10 +106,171 @@ public float pbr_dielectric_average_transmittance(float4 reflectance)
     return((1.0 - pbr_max_component(reflectance.rgb)) * 20.0 +(1.0 - reflectance.a)) / 21.0;
 }
 
+public float pbr_surface_transmittance(PbrSurface surface, float cosine)
+{
+    return saturate(1.0 - pbr_max_component(pbr_surface_fresnel(surface, pbr_dielectric(surface), cosine)));
+}
+
+public float pbr_diffuse_transmittance(PbrSurface surface, float cosine)
+{
+    // The archived workflow defines diffuse albedo using the maximum measured
+    // F0 channel; retain that exact workflow instead of converting to metalness.
+    return surface.specular_glossiness ? 1.0 - pbr_max_component(saturate(surface.specular_color)) :
+            pbr_surface_transmittance(surface, cosine);
+}
+
+public float pbr_average_transmittance(PbrSurface surface)
+{
+    if (surface.specular_glossiness)
+    {
+        return 1.0;
+    }
+    if (surface.iridescence <= 0.0 || surface.iridescence_thickness_nm <= 0.0)
+    {
+        return pbr_dielectric_average_transmittance(pbr_dielectric(surface));
+    }
+    // Four Gauss-Legendre nodes integrate the cosine-weighted incoming crossing.
+    const float4 nodes = float4(0.0694318442, 0.3300094782, 0.6699905218, 0.9305681558);
+    const float4 weights = float4(0.3478548451, 0.6521451549, 0.6521451549, 0.3478548451);
+    float integral = 0.0;
+    [unroll] for (uint i = 0u; i < 4u; ++i)
+    {
+        integral += nodes[i] * weights[i] * pbr_surface_transmittance(surface, nodes[i]);
+    }
+    return integral;
+}
+
+public float3 pbr_reference_tangent(float3 normal)
+{
+    const float3 axis = abs(normal.z) < 0.999 ? float3(0.0, 0.0, 1.0) : float3(0.0, 1.0, 0.0);
+    return normalize(cross(axis, normal));
+}
+
+public float3 pbr_project_tangent(float3 normal, float3 tangent)
+{
+    tangent -= normal * dot(normal, tangent);
+    const float length_squared = dot(tangent, tangent);
+    return isfinite(length_squared) && length_squared > 1.0e-20 ?
+            tangent * rsqrt(length_squared) : pbr_reference_tangent(normal);
+}
+
+public float pbr_tangent_angle(float3 normal, float3 tangent)
+{
+    const float3 reference = pbr_reference_tangent(normal);
+    return atan2(dot(cross(normal, reference), tangent), dot(reference, tangent));
+}
+
+public float3 pbr_tangent_from_angle(float3 normal, float angle)
+{
+    const float3 reference = pbr_reference_tangent(normal);
+    return cos(angle) * reference + sin(angle) * cross(normal, reference);
+}
+
 public float pbr_roughness_alpha(float roughness)
 {
     const float r = clamp(roughness, pbr_min_roughness, 1.0);
     return r * r;
+}
+
+public float2 pbr_anisotropic_alpha(PbrSurface surface)
+{
+    const float alpha = pbr_roughness_alpha(surface.roughness);
+    return float2(lerp(alpha, 1.0, surface.anisotropy * surface.anisotropy), alpha);
+}
+
+public float3 pbr_surface_local(PbrSurface surface, float3 direction)
+{
+    return float3(dot(surface.tangent, direction), dot(cross(surface.normal, surface.tangent), direction),
+            dot(surface.normal, direction));
+}
+
+public float pbr_surface_distribution(PbrSurface surface, float3 half_vector)
+{
+    if (surface.anisotropy <= 0.0)
+    {
+        return pbr_ggx_distribution(saturate(dot(surface.normal, half_vector)), pbr_roughness_alpha(surface.roughness));
+    }
+    const float2 alpha = pbr_anisotropic_alpha(surface);
+    const float3 local = pbr_surface_local(surface, half_vector);
+    const float3 scaled = float3(local.xy / alpha, local.z);
+    const float denominator = dot(scaled, scaled);
+    return 1.0 / (pbr_pi * alpha.x * alpha.y * denominator * denominator);
+}
+
+public float pbr_surface_visibility(PbrSurface surface, float3 view, float3 outgoing)
+{
+    if (surface.anisotropy <= 0.0)
+    {
+        return pbr_ggx_visibility(saturate(dot(surface.normal, view)), saturate(abs(dot(surface.normal, outgoing))),
+                pbr_roughness_alpha(surface.roughness));
+    }
+    const float2 alpha = pbr_anisotropic_alpha(surface);
+    const float3 v = pbr_surface_local(surface, view);
+    const float3 l = pbr_surface_local(surface, outgoing);
+    const float from_view = abs(l.z) * length(float3(v.xy * alpha, v.z));
+    const float from_light = abs(v.z) * length(float3(l.xy * alpha, l.z));
+    return 0.5 / max(from_view + from_light, 1.0e-20);
+}
+
+public float pbr_surface_g1(PbrSurface surface, float3 view)
+{
+    if (surface.anisotropy <= 0.0)
+    {
+        return pbr_ggx_g1(saturate(dot(surface.normal, view)), pbr_roughness_alpha(surface.roughness));
+    }
+    const float3 local = pbr_surface_local(surface, view);
+    const float nv = max(local.z, 0.0);
+    return 2.0 * nv / max(nv + length(float3(local.xy * pbr_anisotropic_alpha(surface), nv)), 1.0e-20);
+}
+
+public float pbr_surface_normal_pdf(PbrSurface surface, float3 view, float3 half_vector)
+{
+    const float nv = dot(surface.normal, view);
+    const float nh = dot(surface.normal, half_vector);
+    const float vh = dot(view, half_vector);
+    return nv > 0.0 && nh > 0.0 && vh > 0.0 ?
+            pbr_surface_distribution(surface, half_vector) * pbr_surface_g1(surface, view) * (vh / nv) : 0.0;
+}
+
+public float pbr_surface_reflection_pdf(PbrSurface surface, float3 view, float3 outgoing)
+{
+    const float3 sum = view + outgoing;
+    const float squared_length = dot(sum, sum);
+    if (squared_length <= 1.0e-20)
+    {
+        return 0.0;
+    }
+    const float3 half_vector = sum * rsqrt(squared_length);
+    const float vh = dot(view, half_vector);
+    return vh > 0.0 ? pbr_surface_normal_pdf(surface, view, half_vector) / (4.0 * vh) : 0.0;
+}
+
+public float3 pbr_retro_view(float3 normal, float3 view)
+{
+    return reflect(-view, normal);
+}
+
+public float pbr_base_reflection_pdf(PbrSurface surface, float3 view, float3 outgoing)
+{
+    const float ordinary = pbr_surface_reflection_pdf(surface, view, outgoing);
+    return surface.retroreflection > 0.0 ? lerp(ordinary,
+            pbr_surface_reflection_pdf(surface, pbr_retro_view(surface.normal, view), outgoing), surface.retroreflection) : ordinary;
+}
+
+public float pbr_thin_scatter(PbrSurface surface)
+{
+    return surface.scatter_volume ? 0.0 : surface.scatter;
+}
+
+public float pbr_specular_transmission(PbrSurface surface)
+{
+    return surface.transmission * (1.0 - pbr_thin_scatter(surface));
+}
+
+public float3 pbr_scatter_albedo(PbrSurface surface, bool transmitted)
+{
+    const float fraction = (1.0 + (transmitted ? surface.scatter_anisotropy : -surface.scatter_anisotropy)) * 0.5;
+    return surface.multiscatter_color * ((1.0 - surface.metallic) * surface.transmission * pbr_thin_scatter(surface) * fraction);
 }
 
 // Adapted from TajsGodot's standard_brdf_inc.glsl. Directions point outwards.
@@ -123,6 +315,20 @@ public float3 pbr_sample_ggx_vndf(float3 view_local, float alpha, float2 xi)
     const float angle = 2.0 * pbr_pi * xi.x;
     const float3 half_sum = stretched + float3(radius * float2(cos(angle), sin(angle)), z);
     return normalize(float3(half_sum.xy * alpha, max(half_sum.z, 1.0e-20)));
+}
+
+public float3 pbr_sample_surface_normal(PbrSurface surface, float3 view, float2 xi)
+{
+    const float2 alpha = pbr_anisotropic_alpha(surface);
+    const float3 local = pbr_surface_local(surface, view);
+    const float3 stretched = normalize(float3(local.xy * alpha, local.z));
+    const float z = 1.0 - xi.y * (1.0 + stretched.z);
+    const float radius = sqrt(max(0.0, 1.0 - z * z));
+    const float angle = 2.0 * pbr_pi * xi.x;
+    const float3 sum = stretched + float3(radius * float2(cos(angle), sin(angle)), z);
+    const float3 half_local = normalize(float3(sum.xy * alpha, max(sum.z, 1.0e-20)));
+    return half_local.x * surface.tangent + half_local.y * cross(surface.normal, surface.tangent) +
+            half_local.z * surface.normal;
 }
 
 public float pbr_ggx_reflection_pdf(float3 n, float3 v, float3 l, float alpha)
@@ -320,11 +526,16 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
         const float3 diffuse_albedo =
         nl > 0.0 ? surface.base_color *(1.0 - surface.diffuse_transmission) :
         surface.diffuse_transmission_color * surface.diffuse_transmission;
-        const float interface_weight = pbr_dielectric_transmittance(dielectric, nv) *
-                                       pbr_dielectric_transmittance(dielectric, abs(nl));
+        const float interface_weight = pbr_diffuse_transmittance(surface, nv) *
+                (surface.specular_glossiness ? 1.0 : pbr_surface_transmittance(surface, abs(nl)));
         lobes.diffuse =
         diffuse_albedo *(substrate_diffuse * substrate_weight * interface_weight * abs(
                         nl) / pbr_pi);
+        if (pbr_thin_scatter(surface) > 0.0)
+        {
+            lobes.diffuse += pbr_scatter_albedo(surface, nl < 0.0) *
+                    (substrate_weight * interface_weight * abs(nl) / pbr_pi);
+        }
         const float3 half_sum = view + outgoing;
         const float half_squared = dot(half_sum, half_sum);
         if (nl > 0.0 && half_squared > 1.0e-20)
@@ -332,12 +543,33 @@ public PbrLobes pbr_evaluate_lobes(PbrSurface surface, float3 view, float3 outgo
             const float3 h = half_sum * rsqrt(half_squared);
             const float nh = saturate(dot(surface.normal, h));
             const float vh = dot(view, h);
-            const float reflection = pbr_ggx_distribution(nh, alpha) * pbr_ggx_visibility(nv, nl,
-                    alpha) *(nl * substrate_weight);
-            lobes.dielectric_reflection = pbr_fresnel(dielectric,
+            const float reflection = pbr_surface_distribution(surface, h) * pbr_surface_visibility(surface, view,
+                    outgoing) *(nl * substrate_weight);
+            lobes.dielectric_reflection = pbr_surface_fresnel(surface, dielectric,
                     vh) *((1.0 - surface.metallic) * reflection);
-            lobes.metallic_reflection = pbr_fresnel(float4(surface.base_color, 1.0),
+            lobes.metallic_reflection = pbr_surface_fresnel(surface, float4(surface.base_color, 1.0),
                     vh) *(surface.metallic * reflection);
+            if (surface.retroreflection > 0.0)
+            {
+                const float3 retro_view = pbr_retro_view(surface.normal, view);
+                const float3 retro_sum = retro_view + outgoing;
+                const float retro_squared = dot(retro_sum, retro_sum);
+                float3 retro_dielectric = 0.0;
+                float3 retro_metallic = 0.0;
+                if (retro_squared > 1.0e-20)
+                {
+                    const float3 retro_half = retro_sum * rsqrt(retro_squared);
+                    const float retro_vh = dot(retro_view, retro_half);
+                    const float retro_response = pbr_surface_distribution(surface, retro_half) *
+                            pbr_surface_visibility(surface, retro_view, outgoing) * (nl * substrate_weight);
+                    retro_dielectric = pbr_surface_fresnel(surface, dielectric, retro_vh) *
+                            ((1.0 - surface.metallic) * retro_response);
+                    retro_metallic = pbr_surface_fresnel(surface, float4(surface.base_color, 1.0), retro_vh) *
+                            (surface.metallic * retro_response);
+                }
+                lobes.dielectric_reflection = lerp(lobes.dielectric_reflection, retro_dielectric, surface.retroreflection);
+                lobes.metallic_reflection = lerp(lobes.metallic_reflection, retro_metallic, surface.retroreflection);
+            }
             if (pbr_max_component(surface.sheen_color) > 0.0)
             {
                 lobes.layers = surface.sheen_color *(charlie_distribution(nh,
@@ -374,6 +606,35 @@ public float3 pbr_environment_specular(float4 reflectance, float nv, float rough
     return saturate(reflectance.rgb * integrated.x + reflectance.a * integrated.y);
 }
 
+public float3 pbr_environment_specular(PbrSurface surface, float nv)
+{
+    float4 reflectance = pbr_reflectance(surface);
+    if (surface.iridescence > 0.0 && surface.iridescence_thickness_nm > 0.0)
+    {
+        const float weight = pbr_schlick_weight(nv);
+        const float3 film = pbr_surface_fresnel(surface, reflectance, nv);
+        reflectance.rgb = saturate((film - reflectance.a * weight) / max(1.0 - weight, 1.0e-5));
+    }
+    return pbr_environment_specular(reflectance, nv, surface.roughness);
+}
+
+public float3 pbr_environment_direction(PbrSurface surface, float3 view)
+{
+    if (surface.anisotropy <= 0.0)
+    {
+        return reflect(-view, surface.normal);
+    }
+    // Single-sample PMREM approximation described by KHR_materials_anisotropy.
+    const float3 bitangent = cross(surface.normal, surface.tangent);
+    const float3 projected_view = view - bitangent * dot(bitangent, view);
+    const float length_squared = dot(projected_view, projected_view);
+    const float3 bend = length_squared > 1.0e-20 ? projected_view * rsqrt(length_squared) : surface.normal;
+    const float retained = 1.0 - surface.anisotropy * (1.0 - surface.roughness);
+    const float retained_squared = retained * retained;
+    const float3 normal = normalize(lerp(bend, surface.normal, retained_squared * retained_squared));
+    return normalize(lerp(reflect(-view, normal), normal, surface.roughness * surface.roughness));
+}
+
 float3 hemispherical_irradiance(float3 direction, float3 ground, float3 sky)
 {
     return lerp(ground, sky, saturate(0.5 + 0.5 * direction.y));
@@ -401,14 +662,23 @@ public float3 pbr_ambient_light(PbrSurface surface, float3 view, float3 ground, 
     {
         const float3 incoming = hemispherical_irradiance(surface.normal, ground, sky);
         const float3 reverse = hemispherical_irradiance(-surface.normal, ground, sky);
-        const float3 reflected = hemispherical_reflection(reflect(-view, surface.normal),
+        float3 reflected = hemispherical_reflection(pbr_environment_direction(surface, view),
                 surface.roughness, ground, sky);
+        if (surface.retroreflection > 0.0)
+        {
+            reflected = lerp(reflected, hemispherical_reflection(pbr_environment_direction(surface,
+                    pbr_retro_view(surface.normal, view)), surface.roughness, ground, sky), surface.retroreflection);
+        }
         const float diffuse_weight =(1.0 - surface.metallic) *(1.0 - surface.transmission) *
-                                     pbr_dielectric_transmittance(dielectric, nv) *
-                                     pbr_dielectric_average_transmittance(dielectric);
+                                     pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface);
         base = lerp(surface.base_color * incoming, surface.diffuse_transmission_color * reverse,
                 surface.diffuse_transmission) * diffuse_weight +
-        reflected * pbr_environment_specular(pbr_reflectance(surface), nv, surface.roughness);
+        reflected * pbr_environment_specular(surface, nv);
+        if (pbr_thin_scatter(surface) > 0.0)
+        {
+            base += (pbr_scatter_albedo(surface, false) * incoming + pbr_scatter_albedo(surface, true) * reverse) *
+                    (pbr_diffuse_transmittance(surface, nv) * pbr_average_transmittance(surface));
+        }
         if (pbr_max_component(surface.sheen_color) > 0.0)
         {
             const float directional_albedo = pbr_sheen_albedo(nv, surface.sheen_roughness);

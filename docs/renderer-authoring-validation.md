@@ -1,5 +1,11 @@
 # Engine/editor verification — December 8, 2026
 
+This is the earlier authoring-port milestone, before the recovered expansion and
+its subsequent fixes. Its successful runs do not qualify the later source tree.
+See [the expansion validation record](engine-expansion-validation.md) for the
+continuation's build, corpus, hardware and editor results, including unresolved
+WARP qualification.
+
 This record covers the authoring, primitives, materials, model imports, and
 standalone TajsRenderer behavior port in this change. The implementation boundaries
 are described in [renderer-port.md](renderer-port.md),

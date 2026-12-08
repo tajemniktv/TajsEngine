@@ -18,6 +18,10 @@ struct FrameAvailability {
     bool           reference_saturated = false;
     bool           probe_grid_valid = true;
     bool           has_view_layers = false;
+    bool           fsr_available = false;
+    bool           perspective_camera = true;
+    bool           presentation_inputs = false;
+    bool           has_nontriangles = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -51,6 +55,11 @@ enum class FrameProduct : std::uint32_t {
     CompositedRadiance = 1U << 21,
     DenoisedRadiance = 1U << 22,
     SurfaceMaterial = 1U << 23,
+    PrimitiveVisibility = 1U << 24,
+    DepthPyramid = 1U << 25,
+    OcclusionVisibleInstances = 1U << 26,
+    UpscaledRadiance = 1U << 27,
+    PresentationGuides = 1U << 28,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -80,10 +89,20 @@ enum class FrameProvider {
     DiffuseProbes,
     SoftwarePath,
     SoftwarePrimary,
-    RasterPath
+    RasterPath,
+    VisibilityBufferSurfaces,
+    FsrUpscaling
 };
 
-enum class FrameFallback { None, RaySceneUnavailable, InvalidProbeGrid };
+enum class FrameFallback {
+    None,
+    RaySceneUnavailable,
+    InvalidProbeGrid,
+    UpscalerUnavailable,
+    OrthographicUpscaling,
+    ProgressiveUpscaling,
+    NonTriangleRasterPrimary
+};
 
 struct ProviderChoice {
     FrameProvider requested = FrameProvider::Unavailable;
@@ -113,6 +132,7 @@ struct FramePlan {
     ProviderChoice reflections;
     ProviderChoice diffuse;
     ProviderChoice primary;
+    ProviderChoice reconstruction;
     bool           uses_probes = false;
     bool           update_directional_shadow = false;
     bool           update_local_shadows = false;

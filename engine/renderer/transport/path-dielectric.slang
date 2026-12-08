@@ -1,6 +1,7 @@
 module path_dielectric;
 
 import materials.pbr;
+import materials.thin_film;
 
 // Adapted from TajsGodot's standard_dielectric_inc.glsl and
 // standard_brdf_inc.glsl. The closed-boundary formulas use radiance transport.
@@ -23,8 +24,9 @@ float path_max_channel(float3 value)
     return max(value.x, max(value.y, value.z));
 }
 
-float3 path_boundary_fresnel(PathInterface boundary, float4 dielectric, float cosine)
+float3 path_boundary_fresnel(PathInterface boundary, PbrSurface material, float cosine)
 {
+    const float4 dielectric = pbr_dielectric(material);
     if (boundary.from_ior == boundary.to_ior)
     {
         return 0.0;
@@ -51,14 +53,18 @@ float3 path_boundary_fresnel(PathInterface boundary, float4 dielectric, float co
     const float3 f0 = material_f0 > 0.0 ? dielectric.rgb *(interface_f0 / material_f0) : float3(
             interface_f0);
     const float angular = saturate((physical - interface_f0) / max(1.0 - interface_f0, 1e-20));
-    return lerp(clamp(f0, 0.0, grazing), float3(grazing), angular);
+    const float3 base = lerp(clamp(f0, 0.0, grazing), float3(grazing), angular);
+    return material.iridescence > 0.0 && material.iridescence_thickness_nm > 0.0 ?
+            lerp(base, thin_film_fresnel(dielectric.rgb, material.iridescence_ior,
+                    material.iridescence_thickness_nm, cosine), material.iridescence) : base;
 }
 
-public bool path_transmit_interface(PathInterface boundary, float4 dielectric, float3 normal,
+public bool path_transmit_interface(PathInterface boundary, PbrSurface material,
         float3 view,
         float3 half_vector, float event, out float3 direction)
 {
-    const float probability = path_max_channel(path_boundary_fresnel(boundary, dielectric,
+    const float3 normal = material.normal;
+    const float probability = path_max_channel(path_boundary_fresnel(boundary, material,
                     saturate(dot(view, half_vector))));
     if (event >= probability)
     {
@@ -67,16 +73,20 @@ public bool path_transmit_interface(PathInterface boundary, float4 dielectric, f
         return true;
     }
     direction = reflect(-view, half_vector);
+    if (material.retroreflection > 0.0 && event < probability * material.retroreflection)
+    {
+        direction = pbr_retro_view(normal, direction);
+    }
     return false;
 }
 
 // Evaluate the microfacet event with its solid-angle density. Reflection and
 // thin transmission share a Jacobian. A closed boundary uses the refracted
 // half vector and the additional eta factor for radiance.
-public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, float4 dielectric,
-        float alpha,
-        float3 normal, float3 view, float3 outgoing)
+PathInterfaceEvaluation path_evaluate_interface_single(PathInterface boundary, PbrSurface material,
+        float3 view, float3 outgoing)
 {
+    const float3 normal = material.normal;
     PathInterfaceEvaluation result =
     {};
     const float nv = dot(normal, view);
@@ -103,10 +113,10 @@ public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, f
     {
         return result;
     }
-    const float3 fresnel = path_boundary_fresnel(boundary, dielectric, saturate(vh));
+    const float3 fresnel = path_boundary_fresnel(boundary, material, saturate(vh));
     const float reflection_probability = path_max_channel(fresnel);
-    const float normal_pdf = pbr_ggx_normal_pdf(nv, nh, vh, alpha);
-    const float d_v = pbr_ggx_distribution(nh, alpha) * pbr_ggx_visibility(nv, abs(nl), alpha);
+    const float normal_pdf = pbr_surface_normal_pdf(material, view, half_vector);
+    const float d_v = pbr_surface_distribution(material, half_vector) * pbr_surface_visibility(material, view, outgoing);
     if (reflected)
     {
         result.scattering = fresnel *(d_v * nl);
@@ -124,6 +134,20 @@ public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, f
         result.scattering =(1.0 - reflection_probability) * d_v *(4.0 * vh * jacobian * abs(
                         nl) /(eta * eta));
         result.density = normal_pdf *(1.0 - reflection_probability) * jacobian;
+    }
+    return result;
+}
+
+public PathInterfaceEvaluation path_evaluate_interface(PathInterface boundary, PbrSurface material,
+        float3 view, float3 outgoing)
+{
+    PathInterfaceEvaluation result = path_evaluate_interface_single(boundary, material, view, outgoing);
+    if (material.retroreflection > 0.0 && dot(material.normal, outgoing) > 0.0)
+    {
+        const PathInterfaceEvaluation retro = path_evaluate_interface_single(boundary, material,
+                pbr_retro_view(material.normal, view), outgoing);
+        result.scattering = lerp(result.scattering, retro.scattering, material.retroreflection);
+        result.density = lerp(result.density, retro.density, material.retroreflection);
     }
     return result;
 }

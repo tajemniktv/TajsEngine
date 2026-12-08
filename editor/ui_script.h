@@ -24,6 +24,11 @@ struct UiScriptState {
     unsigned             path_samples = 0;
     unsigned             probes_pending = 0;
     bool                 temporal_pending = false;
+    std::uint64_t        generated_frames = 0;
+    bool                 frame_generation_active = false;
+    std::uint64_t        animation_players = 0;
+    std::uint64_t        animations_playing = 0;
+    std::uint64_t        animation_time_ms = 0;
     std::uint64_t        resident_render_views = 0;
     Workspace::Profile   workspace;
     ui::TextLayoutStats  text;
@@ -42,8 +47,10 @@ public:
     [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
     using DetachedAssetTree = std::function<ui::Tree*(assets::AssetId)>;
     using FileDrop = std::function<bool(std::filesystem::path const&, ui::Point)>;
+    using CameraStep = std::function<bool(float forward, float right, float up, float yaw, float pitch)>;
+    using InputDispatch = std::function<bool(ui::InputEvent const&)>;
     bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now(),
-              FileDrop const& file_drop = {});
+              FileDrop const& file_drop = {}, CameraStep const& camera_step = {}, InputDispatch const& input_dispatch = {});
 
 private:
     enum class Operation {
@@ -53,6 +60,7 @@ private:
         Click,
         Drag,
         DropFile,
+        CameraStep,
         Key,
         Assert,
         AssertMissing,
@@ -78,7 +86,7 @@ private:
     [[noreturn]] void fail(std::size_t line, std::string_view message) const;
     StateCondition state_condition(Command const& command, UiScriptState const& state) const;
     void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
-                 FileDrop const& file_drop, Clock::time_point now);
+                 FileDrop const& file_drop, CameraStep const& camera_step, InputDispatch const& input_dispatch, Clock::time_point now);
     void report(std::string_view operation, Command const& command, UiScriptState const& state, std::string_view extra = {}) const;
 
     std::ostream&                                     output_;

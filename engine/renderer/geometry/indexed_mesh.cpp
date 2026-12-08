@@ -8,13 +8,14 @@
 
 namespace tajs::renderer {
 namespace {
-using VertexKey = std::array<std::uint32_t, 14U>;
+using VertexKey = std::array<std::uint32_t, 18U>;
 
 VertexKey vertex_key(Vertex const& vertex) {
     auto const bits = [](float const component) { return std::bit_cast<std::uint32_t>(component); };
     return {bits(vertex.position.x), bits(vertex.position.y), bits(vertex.position.z), bits(vertex.normal.x),  bits(vertex.normal.y),
             bits(vertex.normal.z),   bits(vertex.uv.x),       bits(vertex.uv.y),       bits(vertex.tangent.x), bits(vertex.tangent.y),
-            bits(vertex.tangent.z),  bits(vertex.tangent.w),  bits(vertex.uv1.x),      bits(vertex.uv1.y)};
+            bits(vertex.tangent.z),  bits(vertex.tangent.w),  bits(vertex.uv1.x),      bits(vertex.uv1.y),     bits(vertex.color.x),
+            bits(vertex.color.y),    bits(vertex.color.z),    bits(vertex.color.w)};
 }
 
 struct VertexHash {

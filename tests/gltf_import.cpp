@@ -1,4 +1,8 @@
 #include "engine/assets/gltf.h"
+#include "engine/assets/native_asset_codec.h"
+#include "tests/fixtures/gltf_codec_fixtures.h"
+
+#include "thirdparty/nlohmann/json.hpp"
 
 #include <array>
 #include <cmath>
@@ -181,7 +185,7 @@ void check_asset(const GltfAsset& asset) {
 
     const auto& surface = *asset.material_sources[0].surface;
     require(near(surface.base_color.y, 0.4f) && near(surface.opacity, 0.9f) && near(surface.alpha_cutoff, 0.4f) &&
-                near(surface.roughness, 0.3f) && near(surface.metallic, 0.8f) && near(surface.emission.x, 2) &&
+                near(surface.roughness, 0.3f) && near(surface.metallic, 0.8f) && near(surface.emission.x * surface.emission_strength, 2) &&
                 near(surface.normal_scale, 0.75f) && near(surface.occlusion_strength, 0.5f) && surface.double_sided,
             "material factors were not imported");
     const auto& binding = surface.base_color_texture;
@@ -200,6 +204,114 @@ void check_rejected(const std::filesystem::path& path, std::string_view error) {
         return;
     }
     throw std::runtime_error("invalid glTF fixture unexpectedly loaded");
+}
+
+void check_texture_filters(std::filesystem::path const& directory, std::string_view source) {
+    using namespace tajs::assets;
+    struct Minification {
+        int              value;
+        TextureFilter    filter;
+        TextureMipFilter mipmaps;
+    };
+    constexpr std::array choices{Minification{9728, TextureFilter::Nearest, TextureMipFilter::None},
+                                 Minification{9729, TextureFilter::Linear, TextureMipFilter::None},
+                                 Minification{9984, TextureFilter::Nearest, TextureMipFilter::Nearest},
+                                 Minification{9985, TextureFilter::Linear, TextureMipFilter::Nearest},
+                                 Minification{9986, TextureFilter::Nearest, TextureMipFilter::Linear},
+                                 Minification{9987, TextureFilter::Linear, TextureMipFilter::Linear}};
+    auto                 document = nlohmann::json::parse(source);
+    auto const           path = directory / "texture-filters.gltf";
+    for (int mag : {9728, 9729}) {
+        for (auto const min : choices) {
+            document["samplers"][0]["magFilter"] = mag;
+            document["samplers"][0]["minFilter"] = min.value;
+            write(path, document.dump());
+            auto const            imported = load_gltf(path);
+            auto const&           binding = imported.material_sources[0].surface->base_color_texture;
+            TextureSampling const expected{min.filter, mag == 9728 ? TextureFilter::Nearest : TextureFilter::Linear, min.mipmaps};
+            require(binding.sampling == expected && binding.address_u == TextureAddress::Clamp &&
+                        binding.address_v == TextureAddress::Mirror,
+                    "Every glTF min/mag enum must preserve its exact filter and address behavior.");
+            MaterialAsset native;
+            native.surface = *imported.material_sources[0].surface;
+            native.textures[0] = {.texture = {3U, 7U},
+                                  .texcoord = binding.texcoord,
+                                  .address_u = binding.address_u,
+                                  .address_v = binding.address_v,
+                                  .transform = binding.transform,
+                                  .sampling = binding.sampling};
+            AssetRecord record{.id = {5U, 9U}, .name = "Sampler test", .payload = std::make_shared<AssetPayload const>(native)};
+            auto const  encoded = encode_native_asset(record, directory);
+            auto const  decoded = decode_native_asset(encoded, directory);
+            require(decoded.get<MaterialAsset>()->textures[0] == native.textures[0],
+                    "Native materials must retain minification, magnification and mip filtering on reopen.");
+            auto old_format = nlohmann::json::parse(encoded);
+            old_format["payload"]["parameters"]["base_color_texture"].erase("sampling");
+            require(decode_native_asset(old_format.dump(), directory).get<MaterialAsset>()->textures[0].sampling == TextureSampling{},
+                    "Older native texture bindings must retain the original linear/trilinear default.");
+        }
+    }
+    document["samplers"][0].erase("minFilter");
+    document["samplers"][0].erase("magFilter");
+    write(path, document.dump());
+    require(load_gltf(path).material_sources[0].surface->base_color_texture.sampling == TextureSampling{},
+            "Omitted glTF filter parameters must keep the renderer's established default.");
+    document["samplers"][0]["magFilter"] = 9987;
+    write(path, document.dump());
+    check_rejected(path, "filter");
+    document["samplers"][0]["magFilter"] = 9729;
+    document["samplers"][0]["minFilter"] = 9999;
+    write(path, document.dump());
+    check_rejected(path, "filter");
+}
+
+void check_scattering_extensions(std::filesystem::path const& directory, std::string_view source) {
+    auto document = nlohmann::json::parse(source);
+    document["extensionsUsed"] = {"KHR_materials_scatter", "KHR_materials_retroreflection", "KHR_materials_transmission",
+                                  "KHR_texture_transform"};
+    document["extensionsRequired"] = document["extensionsUsed"];
+    document["materials"][0]["extensions"] = {
+        {"KHR_materials_transmission", {{"transmissionFactor", .7F}}},
+        {"KHR_materials_scatter",
+         {{"scatterStrengthFactor", .6F},
+          {"multiscatterColorFactor", {.2F, .4F, .8F}},
+          {"scatterAnisotropy", -.9F},
+          {"scatterStrengthTexture", {{"index", 0}, {"texCoord", 1}}},
+          {"multiscatterColorTexture", {{"index", 0}, {"texCoord", 1}}}}},
+        {"KHR_materials_retroreflection",
+         {{"retroreflectionFactor", .4F},
+          {"retroreflectionTexture",
+           {{"index", 0},
+            {"texCoord", 0},
+            {"extensions",
+             {{"KHR_texture_transform", {{"offset", {.2F, -.3F}}, {"scale", {2.F, .5F}}, {"rotation", .7F}, {"texCoord", 1}}}}}}}}}};
+    auto const path = directory / "scattering-material.gltf";
+    write(path, document.dump());
+    auto const  imported = tajs::assets::load_gltf(path);
+    auto const& material = *imported.material_sources[0].surface;
+    require(near(material.scatter, .6F) && near(material.multiscatter_color.z, .8F) && near(material.scatter_anisotropy, -.9F) &&
+                near(material.retroreflection, .4F) && material.scatter_texture.image == material.base_color_texture.image &&
+                material.multiscatter_color_texture.texcoord == 1U && material.retroreflection_texture.texcoord == 1U &&
+                near(material.retroreflection_texture.transform.offset[1], -.3F) &&
+                near(material.retroreflection_texture.transform.rotation, .7F) &&
+                material.retroreflection_texture.address_v == TextureAddress::Mirror,
+            "Scattering and retroreflection must preserve factors, source images, samplers and per-texture UV transforms.");
+    auto bad = document;
+    bad["materials"][0]["extensions"]["KHR_materials_scatter"]["scatterAnisotropy"] = 1;
+    write(path, bad.dump());
+    check_rejected(path, "out-of-range");
+    bad = document;
+    bad["materials"][0]["extensions"]["KHR_materials_scatter"]["multiscatterColorFactor"] = {.1F, .2F, .3F, .4F};
+    write(path, bad.dump());
+    check_rejected(path, "three channels");
+    bad = document;
+    bad["materials"][0]["extensions"]["KHR_materials_retroreflection"]["retroreflectionTexture"]["index"] = 42;
+    write(path, bad.dump());
+    check_rejected(path, "out of range");
+    bad = document;
+    bad["materials"][0]["extensions"]["KHR_materials_diffuse_transmission"] = {{"diffuseTransmissionFactor", 0.F}};
+    write(path, bad.dump());
+    check_rejected(path, "compatible");
 }
 
 void check_material_extensions(const std::filesystem::path& directory, std::string extended) {
@@ -309,6 +421,131 @@ void check_missing_texture_recovery(std::filesystem::path const& directory) {
     }
     require(buffer, "glTF texture recovery must never omit required geometry buffers.");
 }
+
+void check_extended_geometry(std::filesystem::path const& directory) {
+    Bytes bytes;
+    append(bytes, std::array<std::int16_t, 16>{0, 0, 0, 0, 2, 0, 0, 0, 0, 2, 0, 0, 2, 2, 0, 0});
+    append(bytes, std::array<std::uint8_t, 16>{255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 0, 255, 255, 255, 255});
+    append(bytes, std::array<std::uint8_t, 4>{0, 1, 2, 3});
+    append(bytes, std::array{1.0F, 2.0F, 3.0F, -1.0F, 0.0F, -2.0F});
+    append(bytes, std::array{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F, 1.0F, 1.0F});
+    require(bytes.size() == 108U, "Extended glTF fixture layout changed.");
+    auto document = nlohmann::json::parse(R"({
+        "asset":{"version":"2.0"}, "scene":0, "scenes":[{"nodes":[0]}],
+        "extensionsUsed":["KHR_mesh_quantization","KHR_texture_transform","EXT_mesh_gpu_instancing","KHR_lights_punctual","KHR_node_visibility"],
+        "extensionsRequired":["KHR_mesh_quantization","KHR_texture_transform","EXT_mesh_gpu_instancing","KHR_lights_punctual","KHR_node_visibility"],
+        "extensions":{"KHR_lights_punctual":{"lights":[{"type":"spot","color":[0.25,0.5,1],"intensity":20,
+            "spot":{"innerConeAngle":0.2,"outerConeAngle":0.5}}]}},
+        "nodes":[{"name":"Instances","mesh":0,"camera":0,"translation":[5,0,0],"children":[1],
+            "extensions":{"EXT_mesh_gpu_instancing":{"attributes":{"TRANSLATION":3}},
+                "KHR_lights_punctual":{"light":0},"KHR_node_visibility":{"visible":false}}},
+            {"name":"Orthographic","camera":1}],
+        "cameras":[{"type":"perspective","perspective":{"yfov":1,"znear":0.1,"aspectRatio":1.5}},
+            {"type":"orthographic","orthographic":{"xmag":2,"ymag":3,"znear":0,"zfar":50}}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1,"TEXCOORD_1":4},"indices":2,"mode":5,"material":0}]}],
+        "materials":[{"pbrMetallicRoughness":{"baseColorTexture":{"index":0,"texCoord":0,
+            "extensions":{"KHR_texture_transform":{"texCoord":1,"offset":[0.2,0.3],"scale":[2,-3],"rotation":1.5707963268}}}}}],
+        "textures":[{"source":0}], "images":[{"uri":"caf%C3%A9%20image.png"}],
+        "buffers":[{"byteLength":108}],
+        "bufferViews":[{"buffer":0,"byteOffset":0,"byteLength":32,"byteStride":8},
+            {"buffer":0,"byteOffset":32,"byteLength":16}, {"buffer":0,"byteOffset":48,"byteLength":4},
+            {"buffer":0,"byteOffset":52,"byteLength":24}, {"buffer":0,"byteOffset":76,"byteLength":32}],
+        "accessors":[{"bufferView":0,"componentType":5122,"count":4,"type":"VEC3","min":[0,0,0],"max":[2,2,0]},
+            {"bufferView":1,"componentType":5121,"normalized":true,"count":4,"type":"VEC4"},
+            {"bufferView":2,"componentType":5121,"count":4,"type":"SCALAR"},
+            {"bufferView":3,"componentType":5126,"count":2,"type":"VEC3"},
+            {"bufferView":4,"componentType":5126,"count":4,"type":"VEC2"}]
+    })");
+    document["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64(bytes);
+    auto const path = directory / "extended-geometry.gltf";
+    write(path, document.dump());
+    auto const asset = tajs::assets::load_gltf(path);
+    require(asset.instances.size() == 2U && asset.meshes.size() == 1U && asset.nodes.size() == 4U && !asset.nodes[0].mesh &&
+                asset.nodes[1].mesh == 0U && asset.nodes[2].mesh == 0U && asset.nodes[1].parent == 0U && asset.nodes[2].parent == 0U &&
+                !asset.nodes[0].visible,
+            "GPU instances must become reusable mesh children without dropping their parent visibility.");
+    require(near(asset.instances[0].transform._41, 6) && near(asset.instances[0].transform._42, 2) &&
+                near(asset.instances[0].transform._43, -3) && near(asset.instances[1].transform._41, 4) &&
+                near(asset.instances[1].transform._43, 2),
+            "Instance transforms must compose in engine coordinates.");
+    auto const& mesh = *asset.meshes[0];
+    require(mesh.indices.size() == 6U && mesh.vertices.size() == 6U && near(mesh.max.x, 2) && near(mesh.max.y, 2),
+            "Quantized strip geometry must triangulate without losing scale or bounds.");
+    for (auto const& vertex : mesh.vertices) {
+        require(near(vertex.normal.z, -1), "Triangle strips must retain alternating winding before handedness conversion.");
+        if (vertex.position.x == 0 && vertex.position.y == 2) {
+            require(vertex.color.z == 1 && vertex.color.w == 0, "Flat-normal generation must retain vertex color and alpha.");
+        } else if (vertex.position.x == 2 && vertex.position.y == 0) {
+            require(vertex.color.y == 1 && near(vertex.color.w, 128.0F / 255.0F), "Normalized vertex color conversion is incorrect.");
+        }
+    }
+    auto const& binding = asset.material_sources[0].surface->base_color_texture;
+    require(binding.texcoord == 1U && near(binding.transform.offset[0], .2F) && near(binding.transform.offset[1], .3F) &&
+                binding.transform.scale[0] == 2 && binding.transform.scale[1] == -3 && near(binding.transform.rotation, DirectX::XM_PIDIV2),
+            "Texture transforms must preserve signed scales, radians and their UV override.");
+    require(asset.cameras.size() == 2U && asset.nodes[0].camera == 0U && asset.nodes[3].camera == 1U && !asset.cameras[0].far_distance_m &&
+                asset.cameras[0].aspect_ratio == 1.5F &&
+                asset.cameras[1].projection == tajs::assets::ModelCameraSource::Projection::Orthographic &&
+                asset.cameras[1].orthographic_magnification.x == 2 && asset.cameras[1].orthographic_magnification.y == 3 &&
+                asset.cameras[1].near_distance_m == 0 && asset.cameras[1].far_distance_m == 50,
+            "Camera staging must preserve finite/infinite projection and orthographic magnification.");
+    require(asset.lights.size() == 1U && asset.nodes[0].light == 0U && !asset.lights[0].range_m &&
+                asset.lights[0].kind == tajs::assets::ModelLightSource::Kind::Spot && asset.lights[0].intensity == 20 &&
+                near(asset.lights[0].inner_cone_radians, .2F) && near(asset.lights[0].outer_cone_radians, .5F),
+            "Punctual lights must preserve SI intensity, cone angles and unbounded range.");
+    document["meshes"][0]["primitives"][0]["mode"] = 6;
+    write(path, document.dump());
+    require(tajs::assets::load_gltf(path).meshes[0]->indices.size() == 6U, "Triangle fans must expand into triangle lists.");
+    std::array<std::vector<std::uint32_t>, 4> const expected_indices{
+        std::vector<std::uint32_t>{0, 1, 2, 3}, std::vector<std::uint32_t>{0, 1, 2, 3}, std::vector<std::uint32_t>{0, 1, 1, 2, 2, 3, 3, 0},
+        std::vector<std::uint32_t>{0, 1, 1, 2, 2, 3}};
+    for (unsigned mode = 0; mode < 4; ++mode) {
+        document["meshes"][0]["primitives"][0]["mode"] = mode;
+        write(path, document.dump());
+        auto const  staged = tajs::assets::load_gltf(path);
+        auto const& points_or_lines = *staged.meshes.at(0);
+        require(points_or_lines.topology == (mode == 0 ? tajs::assets::MeshTopology::Points : tajs::assets::MeshTopology::Lines) &&
+                    points_or_lines.indices == expected_indices[mode] && points_or_lines.vertices.size() == 4 &&
+                    points_or_lines.shading == tajs::assets::MeshShading::Unlit,
+                "glTF point/line topology, source vertex order and missing-normal material policy must survive native staging.");
+    }
+    document["nodes"][0]["extensions"]["KHR_node_visibility"]["visible"] = "false";
+    write(path, document.dump());
+    check_rejected(path, "must be a boolean");
+}
+
+void check_compressed_geometry(std::filesystem::path const& directory) {
+    auto  document = nlohmann::json::parse(R"({"asset":{"version":"2.0"},
+        "extensionsUsed":["KHR_draco_mesh_compression"],"extensionsRequired":["KHR_draco_mesh_compression"],
+        "scene":0,"scenes":[{"nodes":[0]}],"nodes":[{"mesh":0}],
+        "buffers":[{"byteLength":124}],"bufferViews":[{"buffer":0,"byteLength":99},
+            {"buffer":0,"byteOffset":100,"byteLength":24}],
+        "accessors":[{"componentType":5126,"count":3,"type":"VEC3","min":[0,0,1],"max":[2,1,1]},
+            {"componentType":5121,"count":3,"type":"VEC4","normalized":true},
+            {"componentType":5123,"count":3,"type":"SCALAR"},
+            {"bufferView":1,"componentType":5126,"count":3,"type":"VEC2"}],
+        "meshes":[{"primitives":[{"attributes":{"POSITION":0,"COLOR_0":1,"TEXCOORD_0":3},"indices":2,
+            "extensions":{"KHR_draco_mesh_compression":{"bufferView":0,"attributes":{"POSITION":42,"COLOR_0":99}}}}]}]})");
+    Bytes bytes(tajs::test::draco_triangle_id42.begin(), tajs::test::draco_triangle_id42.end());
+    bytes.resize(100U);
+    append(bytes, std::array{0.0F, 0.0F, 1.0F, 0.0F, 0.0F, 1.0F});
+    document["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64(bytes);
+    auto const path = directory / "compressed-geometry.gltf";
+    write(path, document.dump());
+    auto const asset = tajs::assets::load_gltf(path);
+    require(asset.meshes.size() == 1U && asset.meshes[0]->vertices.size() == 3U && asset.meshes[0]->indices.size() == 3U,
+            "Draco geometry must produce a complete native triangle mesh.");
+    for (auto const& vertex : asset.meshes[0]->vertices) {
+        require(vertex.position.z == -1 && near(vertex.normal.z, -1), "Decoded Draco geometry must use native winding and coordinates.");
+        if (vertex.position.x == 2) {
+            require(vertex.uv.x == 1 && vertex.uv.y == 0 && vertex.color.y == 1 && near(vertex.color.w, 128.0F / 255.0F),
+                    "The Draco importer lost normalized color or its separate uncompressed UV accessor.");
+        }
+    }
+    document["accessors"][0]["count"] = 4;
+    write(path, document.dump());
+    check_rejected(path, "glTF document is invalid");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -333,7 +570,11 @@ int wmain(int argc, wchar_t** argv) {
         check_asset(tajs::assets::load_gltf(directory / L"embedded.glb"));
 
         check_material_extensions(directory, external);
+        check_texture_filters(directory, external);
+        check_scattering_extensions(directory, external);
         check_missing_texture_recovery(directory);
+        check_extended_geometry(directory);
+        check_compressed_geometry(directory);
 
         auto blended = external;
         replace(blended, R"("alphaMode": "MASK")", R"("alphaMode": "BLEND")");
@@ -361,13 +602,59 @@ int wmain(int argc, wchar_t** argv) {
         require(tajs::assets::load_gltf(directory / "unlit.gltf").material_sources[0].surface->unlit,
                 "Required unlit must survive import alongside metadata");
 
+        auto advanced = nlohmann::json::parse(external);
+        advanced["extensionsUsed"] = {"KHR_materials_iridescence", "KHR_materials_anisotropy"};
+        advanced["extensionsRequired"] = advanced["extensionsUsed"];
+        advanced["materials"][0]["extensions"] = {
+            {"KHR_materials_iridescence",
+             {{"iridescenceFactor", .7F},
+              {"iridescenceIor", 1.42F},
+              {"iridescenceThicknessMinimum", 800.F},
+              {"iridescenceThicknessMaximum", 40.F},
+              {"iridescenceTexture", {{"index", 0}, {"texCoord", 1}}},
+              {"iridescenceThicknessTexture", {{"index", 0}, {"texCoord", 1}}}}},
+            {"KHR_materials_anisotropy",
+             {{"anisotropyStrength", .85F}, {"anisotropyRotation", -.6F}, {"anisotropyTexture", {{"index", 0}, {"texCoord", 1}}}}}};
+        write(directory / "advanced-materials.gltf", advanced.dump());
+        auto const  advanced_asset = tajs::assets::load_gltf(directory / "advanced-materials.gltf");
+        auto const& advanced_material = *advanced_asset.material_sources[0].surface;
+        require(near(advanced_material.iridescence, .7F) && near(advanced_material.iridescence_ior, 1.42F) &&
+                    near(advanced_material.iridescence_thickness_min_nm, 800.F) &&
+                    near(advanced_material.iridescence_thickness_max_nm, 40.F) && near(advanced_material.anisotropy, .85F) &&
+                    near(advanced_material.anisotropy_rotation, -.6F) &&
+                    advanced_material.iridescence_texture.image == advanced_material.base_color_texture.image &&
+                    advanced_material.iridescence_thickness_texture.texcoord == 1U && advanced_material.anisotropy_texture.image,
+                "Required iridescence/anisotropy must preserve factors, reversed thickness endpoints, images and UV selection.");
+
+        auto legacy = nlohmann::json::parse(external);
+        legacy["extensionsUsed"] = {"KHR_materials_pbrSpecularGlossiness"};
+        legacy["extensionsRequired"] = legacy["extensionsUsed"];
+        legacy["materials"][0]["extensions"] = {{"KHR_materials_pbrSpecularGlossiness",
+                                                 {{"diffuseFactor", {.9F, .6F, .3F, .25F}},
+                                                  {"specularFactor", {.21F, .43F, .65F}},
+                                                  {"glossinessFactor", .8F},
+                                                  {"diffuseTexture", {{"index", 0}, {"texCoord", 1}}},
+                                                  {"specularGlossinessTexture", {{"index", 0}, {"texCoord", 1}}}}}};
+        write(directory / "specular-glossiness.gltf", legacy.dump());
+        auto const  legacy_asset = tajs::assets::load_gltf(directory / "specular-glossiness.gltf");
+        auto const& legacy_material = *legacy_asset.material_sources[0].surface;
+        require(legacy_material.specular_glossiness && near(legacy_material.base_color.x, .9F) && near(legacy_material.opacity, .25F) &&
+                    near(legacy_material.specular_color.y, .43F) && near(legacy_material.glossiness, .8F) &&
+                    legacy_material.metallic == 0 && near(legacy_material.roughness, .2F) &&
+                    !legacy_material.metallic_roughness_texture.image &&
+                    legacy_material.specular_glossiness_texture.image == legacy_material.base_color_texture.image,
+                "The archived workflow must retain measured colored F0 and glossiness instead of a metalness approximation.");
+        advanced["materials"][0]["extensions"]["KHR_materials_iridescence"]["iridescenceIor"] = .5F;
+        write(directory / "bad-film.gltf", advanced.dump());
+        check_rejected(directory / "bad-film.gltf", "out-of-range");
+
         auto malformed = external;
         replace(malformed, "\"byteOffset\": 52", "\"byteOffset\": 18446744073709551600");
         write(directory / L"malformed.gltf", malformed);
         check_rejected(directory / L"malformed.gltf", "buffer view");
 
         auto unsupported = external;
-        replace(unsupported, "\"scene\": 1", "\"extensionsRequired\": [\"KHR_draco_mesh_compression\"], \"scene\": 1");
+        replace(unsupported, "\"scene\": 1", "\"extensionsRequired\": [\"TAJS_unsupported_required\"], \"scene\": 1");
         write(directory / L"unsupported.gltf", unsupported);
         check_rejected(directory / L"unsupported.gltf", "Required glTF extension is unsupported");
         return 0;

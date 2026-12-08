@@ -3,6 +3,7 @@
 #include "engine/scene/components.h"
 
 namespace tajs::scene {
+class AnimationSystem;
 struct EvaluatedStaticMeshSection {
     std::shared_ptr<assets::MeshAsset const> mesh;
     DirectX::XMFLOAT4X4                      transform;
@@ -30,6 +31,9 @@ struct EvaluatedEnvironment {
     float                                            yaw_degrees = 0;
     assets::AssetId                                  texture;
     std::shared_ptr<std::vector<std::uint8_t> const> encoded;
+    // Inverse orientation excluding the legacy yaw control, in xyzw order.
+    std::array<float, 4>                                 world_to_environment{0, 0, 0, 1};
+    std::shared_ptr<assets::ImageBasedEnvironment const> image_based{};
 
     bool operator==(EvaluatedEnvironment const&) const = default;
 };
@@ -43,7 +47,9 @@ struct RenderWorldSnapshot {
     Bounds                                  bounds{.min = {-1, -1, -1}, .max = {1, 1, 1}};
 };
 
-RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {});
-RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database);
+RenderWorldSnapshot extract_render_world(LevelDocument const& document, assets::AssetDatabase const& database = {},
+                                         AnimationSystem* animation = nullptr);
+RenderWorldSnapshot extract_render_world(EntityWorld const& graph, assets::AssetDatabase const& database,
+                                         AnimationSystem* animation = nullptr);
 Bounds evaluated_bounds(RenderWorldSnapshot const& world, EntityId entity, DirectX::XMFLOAT3 position);
 } // namespace tajs::scene

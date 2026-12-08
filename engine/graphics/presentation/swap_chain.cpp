@@ -2,13 +2,16 @@
 
 #include "engine/core/log.h"
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/resources/resource.h"
 
+#include <algorithm>
 #include <stdexcept>
 #include <utility>
 
 namespace tajs::graphics {
 SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12CommandQueue& queue, HWND window, DXGI_FORMAT const format)
-    : device_(device), format_(format), rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast<unsigned>(buffers_.size())) {
+    : device_(device), format_(format), rtvs_(device, D3D12_DESCRIPTOR_HEAP_TYPE_RTV, static_cast<unsigned>(buffers_.size()) + 1U),
+      frame_generation_(std::make_unique<FsrFrameGeneration>(device)) {
     Microsoft::WRL::ComPtr<IDXGIFactory5> presentation;
     BOOL                                  tearing = FALSE;
     if (SUCCEEDED(factory.QueryInterface(IID_PPV_ARGS(&presentation))) &&
@@ -16,20 +19,27 @@ SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12Command
         tearing != FALSE) {
         flags_ = DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING;
     }
-    constexpr UINT                          waitable = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
-    DXGI_SWAP_CHAIN_DESC1                   desc{.Width = 0U,
-                                                 .Height = 0U,
-                                                 .Format = format_,
-                                                 .Stereo = FALSE,
-                                                 .SampleDesc = {.Count = 1U, .Quality = 0U},
-                                                 .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
-                                                 .BufferCount = static_cast<UINT>(buffers_.size()),
-                                                 .Scaling = DXGI_SCALING_STRETCH,
-                                                 .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
-                                                 .AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED,
-                                                 .Flags = flags_ | waitable};
+    constexpr UINT        waitable = DXGI_SWAP_CHAIN_FLAG_FRAME_LATENCY_WAITABLE_OBJECT;
+    DXGI_SWAP_CHAIN_DESC1 desc{.Width = 0U,
+                               .Height = 0U,
+                               .Format = format_,
+                               .Stereo = FALSE,
+                               .SampleDesc = {.Count = 1U, .Quality = 0U},
+                               .BufferUsage = DXGI_USAGE_RENDER_TARGET_OUTPUT,
+                               .BufferCount = static_cast<UINT>(buffers_.size()),
+                               .Scaling = DXGI_SCALING_STRETCH,
+                               .SwapEffect = DXGI_SWAP_EFFECT_FLIP_DISCARD,
+                               .AlphaMode = DXGI_ALPHA_MODE_UNSPECIFIED,
+                               .Flags = flags_ | waitable};
+    // The SDK proxy needs explicit dimensions; DXGI's zero-size HWND inference
+    // happens too late for its replacement buffers and pacing resources.
+    RECT client{};
+    check(GetClientRect(window, &client) ? S_OK : HRESULT_FROM_WIN32(GetLastError()), "Read presentation window dimensions");
+    desc.Width = static_cast<UINT>(std::max(1L, client.right - client.left));
+    desc.Height = static_cast<UINT>(std::max(1L, client.bottom - client.top));
+    proxy_presentation_ = frame_generation_->create_swap_chain(factory, queue, window, desc, swap_chain_);
     Microsoft::WRL::ComPtr<IDXGISwapChain1> swap_chain;
-    HRESULT                                 result = factory.CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, &swap_chain);
+    HRESULT result = proxy_presentation_ ? S_OK : factory.CreateSwapChainForHwnd(&queue, window, &desc, nullptr, nullptr, &swap_chain);
     if (result == DXGI_ERROR_UNSUPPORTED || result == DXGI_ERROR_INVALID_CALL || result == E_INVALIDARG) {
         HRESULT const waitable_error = result;
         desc.Flags = flags_;
@@ -42,7 +52,9 @@ SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12Command
     check(result, "Create window swap chain");
     flags_ = desc.Flags;
     check(factory.MakeWindowAssociation(window, d3d_uint<DXGI_MWA_NO_ALT_ENTER>()), "Set window association");
-    check(swap_chain.As(&swap_chain_), "Get the swap chain interface");
+    if (!proxy_presentation_) {
+        check(swap_chain.As(&swap_chain_), "Get the swap chain interface");
+    }
     if ((flags_ & waitable) != 0U) {
         check(swap_chain_->SetMaximumFrameLatency(1U), "Limit the presentation queue");
         frame_ready_event_.reset(swap_chain_->GetFrameLatencyWaitableObject());
@@ -54,11 +66,25 @@ SwapChain::SwapChain(ID3D12Device& device, IDXGIFactory2& factory, ID3D12Command
     acquire_buffers(desc.Width, desc.Height);
 }
 
+SwapChain::~SwapChain() {
+    // The device's direct-queue fence does not retire the proxy's presentation
+    // queues. Retire those before releasing UI targets or replacement buffers.
+    frame_generation_->reset_for_resize();
+    frame_generation_ui_.Reset();
+    buffers_ = {};
+    frame_ready_event_.reset();
+    swap_chain_.Reset();
+    frame_generation_.reset();
+}
+
 void SwapChain::resize(unsigned const width, unsigned const height) {
     if (!needs_resize(width, height)) {
         return;
     }
-    // The Device only permits resize after command and present retirement.
+    // The Device retires its own submission; the proxy has additional queues.
+    frame_generation_->reset_for_resize();
+    frame_generation_ui_.Reset();
+    ui_recording_ = false;
     buffers_ = {};
     width_ = 0U;
     height_ = 0U;
@@ -70,11 +96,49 @@ bool SwapChain::needs_resize(unsigned const width, unsigned const height) const 
     return width != 0U && height != 0U && (width != width_ || height != height_);
 }
 
-HRESULT SwapChain::present(bool const vsync) const {
+HRESULT SwapChain::present(bool const vsync) {
+    if (ui_recording_) {
+        throw std::logic_error("End frame-generation UI composition before presenting.");
+    }
     constexpr UINT allow_tearing = static_cast<UINT>(DXGI_SWAP_CHAIN_FLAG_ALLOW_TEARING);
     UINT const     flags = !vsync && (flags_ & allow_tearing) != 0U ? DXGI_PRESENT_ALLOW_TEARING : 0U;
-    return swap_chain_->Present(vsync ? 1U : 0U, flags);
+    return proxy_presentation_ ? frame_generation_->present(vsync ? 1U : 0U, flags) : swap_chain_->Present(vsync ? 1U : 0U, flags);
 }
+
+bool SwapChain::prepare_frame_generation(ID3D12GraphicsCommandList& commands, FrameGenerationInput const& input, RECT viewport) {
+    return frame_generation_->prepare(commands, input, viewport, width_, height_);
+}
+
+D3D12_CPU_DESCRIPTOR_HANDLE SwapChain::begin_frame_generation_ui(ID3D12GraphicsCommandList& commands) {
+    if (ui_recording_ || !frame_generation_->status().active) {
+        throw std::logic_error("Prepare frame generation before beginning its UI composition.");
+    }
+    constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    auto const     rtv = rtvs_.cpu(static_cast<unsigned>(buffers_.size()));
+    if (!frame_generation_ui_) {
+        D3D12_CLEAR_VALUE const clear{.Format = format_, .Color = {0, 0, 0, 0}};
+        frame_generation_ui_ = create_texture_2d(device_, width_, height_, format_, D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET, readable,
+                                                 &clear, L"FSR editor UI");
+        device_.CreateRenderTargetView(frame_generation_ui_.Get(), nullptr, rtv);
+    }
+    Device::transition(commands, *frame_generation_ui_.Get(), readable, D3D12_RESOURCE_STATE_RENDER_TARGET);
+    ui_recording_ = true;
+    return rtv;
+}
+
+bool SwapChain::end_frame_generation_ui(ID3D12GraphicsCommandList& commands) {
+    if (!ui_recording_) {
+        throw std::logic_error("No frame-generation UI composition is open.");
+    }
+    constexpr auto readable = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE | D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
+    Device::transition(commands, *frame_generation_ui_.Get(), D3D12_RESOURCE_STATE_RENDER_TARGET, readable);
+    ui_recording_ = false;
+    return frame_generation_->register_ui(*frame_generation_ui_.Get());
+}
+
+void SwapChain::disable_frame_generation() { frame_generation_->disable(); }
+void SwapChain::wait_for_presents() { frame_generation_->wait_for_presents(); }
+FrameGenerationStatus SwapChain::frame_generation_status() const { return frame_generation_->status(); }
 
 ID3D12Resource& SwapChain::back_buffer() const {
     auto const& buffer = buffers_[swap_chain_->GetCurrentBackBufferIndex()];

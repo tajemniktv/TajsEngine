@@ -13,7 +13,8 @@
         "CMAKE_CXX_COMPILER": "clang-cl",
         "CMAKE_EXPORT_COMPILE_COMMANDS": "ON",
         "CMAKE_LINKER_TYPE": "LLD",
-        "TAJS_CPU_TARGET": "zen3"
+        "TAJS_CPU_TARGET": "zen3",
+        "CMAKE_C_COMPILER": "clang-cl"
       }
     },
     {
@@ -49,25 +50,35 @@
       "cacheVariables": {
         "CMAKE_CXX_COMPILER": "cl",
         "CMAKE_LINKER_TYPE": "DEFAULT",
-        "TAJS_CPU_TARGET": "x64"
+        "TAJS_CPU_TARGET": "x64",
+        "CMAKE_C_COMPILER": "cl"
       }
     },
     {
       "name": "msvc-debug",
       "displayName": "Debug (MSVC, x64)",
-      "inherits": ["msvc-x64", "debug"],
+      "inherits": [
+        "msvc-x64",
+        "debug"
+      ],
       "binaryDir": "${sourceDir}/cmake-build-debug"
     },
     {
       "name": "msvc-development",
       "displayName": "Development (MSVC, x64)",
-      "inherits": ["msvc-x64", "development"],
+      "inherits": [
+        "msvc-x64",
+        "development"
+      ],
       "binaryDir": "${sourceDir}/cmake-build-development"
     },
     {
       "name": "msvc-release",
       "displayName": "Release (MSVC, x64)",
-      "inherits": ["msvc-x64", "release"],
+      "inherits": [
+        "msvc-x64",
+        "release"
+      ],
       "binaryDir": "${sourceDir}/cmake-build-release"
     }
   ],

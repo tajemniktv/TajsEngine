@@ -194,8 +194,8 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
                                                : "The selected output requires a published ray scene.");
         }
     }
-    while (renderer.probes_pending() != 0U ||
-           (!reference && frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending())) {
+    while (renderer.probes_pending() != 0U || (!reference && frame.output == Output::Lighting &&
+                                               (frame.temporal_antialiasing || frame.fsr_quality != 0U) && renderer.temporal_pending())) {
         renderer.draw(camera, frame);
     }
 
@@ -205,6 +205,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
         .samples_per_pixel = reference ? std::optional{renderer.path_samples()} : std::nullopt,
         .display = stem,
         .camera = camera,
+        .upscaling = renderer.upscaling_status(),
     };
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());

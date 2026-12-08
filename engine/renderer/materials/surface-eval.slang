@@ -3,6 +3,7 @@ module surface_eval;
 import frame.raster_surface;
 import materials.material_sampling;
 import materials.material_layers;
+import materials.bump_map;
 import materials.pbr;
 
 public void require_coverage(Surface input, bool front_face)
@@ -32,7 +33,39 @@ public struct EvaluatedMaterial
     public PbrSurface pbr;
 };
 
-public float3 material_vertex_normal(Surface input, bool front_face)
+public struct SurfaceDerivatives
+{
+    public float3 world_x;
+    public float3 world_y;
+    public float3 normal_x;
+    public float3 normal_y;
+    public float4 uv_x;
+    public float4 uv_y;
+    public bool explicit_gradients;
+};
+
+SurfaceDerivatives raster_derivatives(Surface input)
+{
+    SurfaceDerivatives result;
+    result.world_x = ddx(input.world);
+    result.world_y = ddy(input.world);
+    result.normal_x = ddx(input.normal);
+    result.normal_y = ddy(input.normal);
+    result.uv_x = ddx(input.uv);
+    result.uv_y = ddy(input.uv);
+    result.explicit_gradients = false;
+    return result;
+}
+
+float4 surface_sample(uint binding, Surface input, SurfaceDerivatives derivatives)
+{
+    const float2 uv = texture_uv(binding, input.uv);
+    return derivatives.explicit_gradients ? sample_material_texture_grad(binding, uv,
+            texture_uv(binding, derivatives.uv_x), texture_uv(binding, derivatives.uv_y))
+        : sample_material_texture(binding, uv);
+}
+
+public float3 material_vertex_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
 {
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
     // Procedural primitives have a legacy winding and always use their authored outward normals.
@@ -40,7 +73,7 @@ public float3 material_vertex_normal(Surface input, bool front_face)
     float squared_length = dot(normal, normal);
     if (squared_length <= 1e-20 || !isfinite(squared_length))
     {
-        normal = cross(ddx(input.world), ddy(input.world));
+        normal = cross(derivatives.world_x, derivatives.world_y);
         squared_length = dot(normal, normal);
     }
     normal = squared_length > 1e-20 && isfinite(squared_length) ?
@@ -48,10 +81,32 @@ public float3 material_vertex_normal(Surface input, bool front_face)
     return normal *(front || input.emissive_sided.y == 2u ? 1.0 : -1.0);
 }
 
-public float3 material_geometric_normal(Surface input, bool front_face)
+public float3 material_vertex_normal(Surface input, bool front_face)
 {
-    const float3 vertex = material_vertex_normal(input, front_face);
-    const float3 face = cross(ddx(input.world), ddy(input.world));
+    return material_vertex_normal(input, front_face, raster_derivatives(input));
+}
+
+float3 material_bumped_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    const float3 normal = material_vertex_normal(input, front_face, derivatives);
+    const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
+    const uint binding = advanced.scatter_maps.w;
+    // Height follows the authored surface, even when a two-sided material is
+    // viewed from behind. Only the final shading normal changes its facing.
+    const float orientation = dot(input.normal, normal) >= 0.0 ? 1.0 : -1.0;
+    return material_bump_normal(binding, advanced.scatter_retroreflection.w * orientation,
+            transform_texture_uv(binding, texture_uv(binding, input.uv)), normal,
+            derivatives.world_x, derivatives.world_y,
+            bump_normal_derivative(input.normal, derivatives.normal_x, normal),
+            bump_normal_derivative(input.normal, derivatives.normal_y, normal),
+            texture_uv_gradient(binding, texture_uv(binding, derivatives.uv_x)),
+            texture_uv_gradient(binding, texture_uv(binding, derivatives.uv_y)));
+}
+
+public float3 material_geometric_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    const float3 vertex = material_vertex_normal(input, front_face, derivatives);
+    const float3 face = cross(derivatives.world_x, derivatives.world_y);
     const float squared_length = dot(face, face);
     if (squared_length <= 1e-20 || !isfinite(squared_length))
     {
@@ -62,79 +117,110 @@ public float3 material_geometric_normal(Surface input, bool front_face)
     return face * ((dot(face, vertex) >= 0.0 ? 1.0 : -1.0) * rsqrt(squared_length));
 }
 
-float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
-        bool use_supplied_tangent)
+public float3 material_geometric_normal(Surface input, bool front_face)
 {
-    if (binding == 0u)
-    {
-        return normal;
-    }
+    return material_geometric_normal(input, front_face, raster_derivatives(input));
+}
 
-    const float2 uv = texture_uv(binding, input.uv);
+public float4 material_tangent_frame(Surface input, float3 normal, uint binding,
+        bool use_supplied_tangent, SurfaceDerivatives derivatives)
+{
     float3 tangent = input.tangent.xyz;
     float handedness = input.tangent.w;
-    if (!use_supplied_tangent || handedness == 0.0 ||(binding & 65536u) != 0u)
+    if (!use_supplied_tangent || handedness == 0.0 || texture_uses_second_uv(binding) || texture_has_transform(binding))
     {
-        const float3 dpdx = ddx(input.world);
-        const float3 dpdy = ddy(input.world);
-        const float2 duvdx = ddx(uv);
-        const float2 duvdy = ddy(uv);
+        const float3 dpdx = derivatives.world_x;
+        const float3 dpdy = derivatives.world_y;
+        const float2 duvdx = texture_uv_gradient(binding, texture_uv(binding, derivatives.uv_x));
+        const float2 duvdy = texture_uv_gradient(binding, texture_uv(binding, derivatives.uv_y));
         const float determinant = duvdx.x * duvdy.y - duvdx.y * duvdy.x;
         if (abs(determinant) < 1e-20)
         {
-            return normal;
+            return float4(pbr_reference_tangent(normal), 1.0);
         }
         tangent =(dpdx * duvdy.y - dpdy * duvdx.y) / determinant;
         const float3 bitangent =(dpdy * duvdx.x - dpdx * duvdy.x) / determinant;
         handedness = dot(cross(normal, tangent), bitangent) < 0.0 ? -1.0 : 1.0;
     }
-    tangent -= normal * dot(normal, tangent);
-    const float length_squared = dot(tangent, tangent);
-    if (length_squared < 1e-12)
+    return float4(pbr_project_tangent(normal, tangent), handedness < 0.0 ? -1.0 : 1.0);
+}
+
+float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
+        bool use_supplied_tangent, SurfaceDerivatives derivatives)
+{
+    if (binding == 0u)
     {
         return normal;
     }
-    tangent *= rsqrt(length_squared);
-    const float3 bitangent = cross(normal, tangent) * handedness;
-    float3 map = decode_material_normal(binding, sample_material_texture(binding, uv).xyz);
+    const float4 frame = material_tangent_frame(input, normal, binding, use_supplied_tangent, derivatives);
+    const float3 tangent = frame.xyz;
+    const float3 bitangent = cross(normal, tangent) * frame.w;
+    float3 map = decode_material_normal(binding, surface_sample(binding, input, derivatives).xyz);
     map.xy *= scale;
     const float3 mapped = tangent * map.x + bitangent * map.y + normal * map.z;
     const float mapped_length = dot(mapped, mapped);
     return mapped_length > 1e-12 ? mapped * rsqrt(mapped_length) : normal;
 }
 
+float3 mapped_normal(Surface input, float3 normal, uint binding, float scale, bool use_supplied_tangent)
+{
+    return mapped_normal(input, normal, binding, scale, use_supplied_tangent, raster_derivatives(input));
+}
+
+public float3 shading_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    return mapped_normal(input, material_bumped_normal(input, front_face, derivatives), input.textures.z,
+            input.material_factors.z, true, derivatives);
+}
+
+public float3 material_coat_normal(Surface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    return mapped_normal(input, material_bumped_normal(input, front_face, derivatives), input.maps1.x,
+            input.coat.w, false, derivatives);
+}
+
 public float3 shading_normal(Surface input, bool front_face)
 {
-    return mapped_normal(input, material_vertex_normal(input, front_face), input.textures.z,
-            input.material_factors.z, true);
+    return shading_normal(input, front_face, raster_derivatives(input));
+}
+
+public float2 roughness_metallic(Surface input, SurfaceDerivatives derivatives)
+{
+    const GpuAdvancedMaterial advanced = advanced_materials[input.source_row];
+    if (material_uses_specular_glossiness(advanced))
+    {
+        return float2(1.0 - saturate(advanced.anisotropy_glossiness.z * surface_sample(advanced.maps.w, input, derivatives).a), 0.0);
+    }
+    const float4 packed = surface_sample(input.textures.y, input, derivatives);
+    return saturate(input.material_factors.xy * packed.gb);
 }
 
 public float2 roughness_metallic(Surface input)
 {
-    const float4 packed = sample_material_texture(input.textures.y, texture_uv(input.textures.y,
-                    input.uv));
-    return saturate(input.material_factors.xy * packed.gb);
+    return roughness_metallic(input, raster_derivatives(input));
+}
+
+public EvaluatedMaterial evaluate_material(Surface input, bool front_face, SurfaceDerivatives derivatives)
+{
+    EvaluatedMaterial material;
+    material.base_color = input.color_opacity.rgb * surface_sample(input.textures.x, input, derivatives).rgb;
+    const float2 parameters = roughness_metallic(input, derivatives);
+    material.roughness = parameters.x;
+    material.metallic = parameters.y;
+    material.ao = lerp(1.0, surface_sample(input.textures.w, input, derivatives).r, input.material_factors.w);
+    material.emission = input.emission_cutoff.xyz * surface_sample(input.emissive_sided.x, input, derivatives).rgb;
+    const float3 vertex_normal = material_bumped_normal(input, front_face, derivatives);
+    material.normal = mapped_normal(input, vertex_normal, input.textures.z, input.material_factors.z, true, derivatives);
+    const float3 coat_normal = mapped_normal(input, vertex_normal, input.maps1.x, input.coat.w, false, derivatives);
+    const float4 tangent = material_tangent_frame(input, material.normal, input.textures.z, true, derivatives);
+    material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness,
+            material.metallic,
+            material.normal, coat_normal, input.uv, false, input.source_row, tangent, false,
+            derivatives.uv_x, derivatives.uv_y, derivatives.explicit_gradients);
+    return material;
 }
 
 public EvaluatedMaterial evaluate_material(Surface input, bool front_face)
 {
-    EvaluatedMaterial material;
-    material.base_color = input.color_opacity.rgb *
-        sample_material_texture(input.textures.x, texture_uv(input.textures.x, input.uv)).rgb;
-    const float2 parameters = roughness_metallic(input);
-    material.roughness = parameters.x;
-    material.metallic = parameters.y;
-    material.ao = lerp(1.0, sample_material_texture(input.textures.w, texture_uv(input.textures.w,
-                            input.uv)).r,
-            input.material_factors.w);
-    material.emission = input.emission_cutoff.xyz *
-        sample_material_texture(input.emissive_sided.x, texture_uv(input.emissive_sided.x,
-                    input.uv)).rgb;
-    material.normal = shading_normal(input, front_face);
-    const float3 coat_normal = mapped_normal(input, material_vertex_normal(input, front_face),
-            input.maps1.x, input.coat.w, false);
-    material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness,
-            material.metallic,
-            material.normal, coat_normal, input.uv, false);
-    return material;
+    return evaluate_material(input, front_face, raster_derivatives(input));
 }

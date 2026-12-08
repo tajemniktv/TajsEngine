@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/assets/derived_data_preferences.h"
+#include "engine/scene/material_variants.h"
 
 #include "editor/workspace.h"
 #include "editor/workspace_layout.h"
@@ -305,6 +306,7 @@ struct Workspace::State {
     std::vector<OutlinerRow>                                 outliner;
     std::unordered_map<scene::EntityId, scene::EntityId>     entity_parents;
     std::unordered_map<scene::EntityId, CompositionContext>  composition_context;
+    scene::MaterialVariantOptions                            material_variants;
     ContentBrowser                                           content;
     ui::PointerDrag                                          content_drag;
     std::filesystem::path                                    content_drop;

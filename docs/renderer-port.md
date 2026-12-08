@@ -11,8 +11,11 @@ This document describes the implemented standalone behavior and the remaining
 source capabilities. It complements [architecture](architecture.md),
 [materials](materials.md), [asset authoring](asset-authoring.md), and
 [toolchain](toolchain.md).
-The [verification record](renderer-authoring-validation.md) lists the exercised
-workflows, actual reference imports, and native rendering checks.
+The [verification record](renderer-authoring-validation.md) lists earlier exercised
+workflows, actual reference imports, and native rendering checks. The
+[visibility pipeline](visibility-pipeline.md), [sky and terrain](terrain-and-sky.md),
+[source import contracts](asset-import-formats.md), and
+[frame-generation presentation](frame-generation.md) describe the subsequent ports.
 
 ## Primary visibility and lighting
 
@@ -31,12 +34,17 @@ The Project Settings keys are `software_primary` and `path_transport`. Both defa
 to `false`. Diagnostic outputs remain diagnostic products; turning on Path lighting
 does not replace a requested material, depth, motion, or visibility view with beauty.
 
-**Path Reference always traces its own camera rays.** It does not read the
+**Path Reference traces its own camera rays for triangle scenes.** It does not read the
 composited raster image, screen reflections, probe lighting, ordered layers, or TAA.
 This keeps an independently evaluated comparison available while composable
 providers evolve. Full-ray Final lighting and Path Reference use the same physical
 integrator. A renderer owns one path accumulation history for its current view;
 selecting another output is not a request to create a second independent viewport.
+
+Native points and lines have no authored physical ray thickness. Scenes containing
+these primitives explicitly report raster-primary fallback for full-ray requests;
+they do not establish an independent full-ray comparison. See
+[primitive topology](primitive-topology.md) for the rendering and coverage contract.
 
 Raster-assisted path lighting retains raster visibility and its coverage sampling.
 Its projection advances through a deterministic jitter sequence. When several path
@@ -73,10 +81,13 @@ ordered layers, temporal reconstruction, and display preview. It omits products
 that the requested output does not use. Pass labels and capture keys come from the
 single `stages` table in `frame_options.h`.
 
-The fixed scene descriptor table covers shader registers `t116` through `t143`.
-The bounded material variant reserves 96 texture SRVs, leaving room for the four
-per-pass SRVs and 28 scene SRVs within the Tier 1 pixel-stage limit. Frame slots
-snapshot descriptors before recording consumers. Surface-history, cascade, and
+The fixed scene descriptor table covers shader registers `t116` through `t146`.
+The bounded material variant reserves 93 texture SRVs (including the fallback),
+leaving room for four per-pass SRVs and 31 scene SRVs within the Tier 1
+pixel-stage limit. Extended tables and direct heap indexing use queried device
+capabilities. Tier 4 GPU descriptor publication retains immutable source heaps
+until every queued copy consumer has retired. Frame slots snapshot descriptors
+before recording consumers. Surface-history, cascade, and
 probe metadata refer to the current queue slot, whose previous submission has
 completed. Resize and replacement retire submitted resources through the direct
 queue's fences.
@@ -169,7 +180,7 @@ overlay the view-layer result afterward.
 
 ## Path accumulation and denoising
 
-The **Path tracing** category in Project Settings contains controls shared by Path
+The **Path transport** category in Project Settings contains controls shared by Path
 Lighting and Path Reference:
 
 | Key | Default | Meaning |
@@ -310,12 +321,12 @@ on the RX 5700 XT target. The following source families remain explicit future w
 
 | Family | Current boundary |
 | --- | --- |
-| Compact visibility buffer, fused material resolve, GPU LOD/grouped arenas and occluded replay | Existing raster surfaces, shared primary targets, frustum compaction and indexed indirect draws remain the standalone geometry paths |
+| GPU geometry | Triangle visibility-buffer resolve, depth pyramid, conservative instance occlusion culling, frustum compaction and indexed indirect draws are implemented. Meshlet/cluster LOD, grouped arenas, fused lighting resolve and virtualized geometry remain future work. |
 | Virtualized geometry and fine directional shadow pages | Parked until a measured baseline justifies their memory and scheduling complexity; cascades provide the current directional map path |
-| Terrain, deformation, skinning, blend shapes, particles and GPU placement streams | Require standalone asset/ECS producers and corresponding raster, motion, and ray publication contracts |
-| Native upscaling | Parked; there is no standalone FSR adapter or frame-generation implementation in this port |
+| Terrain and deformation | Editable native heightfields, glTF/FBX skinning and morphs, previous-pose motion and ray publication are implemented. Terrain streaming/clipmaps, particles and GPU placement streams remain future work. |
+| Native upscaling and frame generation | Signed FSR providers are integrated with independent render/display extents, HDR input, depth/motion/history, and a proxy swapchain with separate UI composition. Actual provider availability is reported; SDK version is not an adapter capability. |
 | Separate ray diffuse/specular accumulation budgets and screen-space indirect diffuse | No independent provider histories or SSIL pass have been added; current choices include existing AO/reflection providers, probes, and physical paths |
-| Camera-medium fog, atmosphere and broad Godot postprocessing | The dedicated source's surrounding Godot services have no automatic standalone replacement |
+| Atmosphere and participating media | Native single-scattering procedural sky and material-bound scattering are implemented. General camera/region media, volumetric clouds, multiple-scattering atmosphere and broad Godot postprocessing remain outside the current contract. |
 | Streaming feedback, asynchronous acceleration residency and generalized memory admission | Whole meshes/textures, explicit view ownership, existing resource sharing, and fence retirement remain the load/lifetime model |
 | Additional source material mapping and light masks | Source features such as triplanar adapters and generated shader-material behavior require explicit native schema and rendering support |
 
@@ -338,6 +349,10 @@ The relevant tests specify these contracts:
 | `renderer.light_visibility` | More than eight GPU light rows, warm-versus-fresh camera/caster shadow rendering, local receiver self-shadowing, and independent sun/local shadow controls across primary modes |
 | `renderer.probe_updates`, `renderer.probe_lighting` | Bounded scheduling, retained cells, invalidation, fallback, and incremental/fresh HDR equivalence |
 | `settings.typed_scopes` | New-control persistence, renderer mapping, finite defaults, and quality-profile inheritance |
+| `renderer.visibility_pipeline` | Visibility resolve, depth pyramid, conservative culling, identity and provider controls |
+| `graphics.descriptor_publication`, `graphics.descriptor_tier4` | Descriptor publication, queued snapshot lifetime and Tier 4 GPU-copy execution |
+| `renderer.material_extensions`, `renderer.bump_mapping` | Source material behavior, physical height derivatives and shared raster/visibility/ray normals |
+| `renderer.fsr_upscaling`, `graphics.frame_generation` | Real SDK dispatch, reconstruction history and proxy presentation lifecycle |
 | `tests/renderer_authoring.py` | Actual editor sampling progression, controls and save/reopen, overlay-only selection, settled Output popups, and probe/TAA completion |
 
 Use the repository's development preset and staged shader assets. GPU test programs

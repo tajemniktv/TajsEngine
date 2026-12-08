@@ -1,5 +1,6 @@
 #include "engine/assets/fbx.h"
 #include "engine/platform/image.h"
+#include "thirdparty/ufbx/ufbx.h"
 
 #include <algorithm>
 #include <array>
@@ -8,6 +9,8 @@
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <functional>
+#include <memory>
 #include <set>
 #include <stdexcept>
 #include <string>
@@ -155,8 +158,10 @@ void fixture(Path const& directory) {
     require(source.meshes[0]->max.x == 1 && source.meshes[0]->max.y == 1 && source.meshes[0]->vertices[0].normal.z == -1 &&
                 source.meshes[0]->texcoord_mask == 1,
             "FBX source vertices and normals must normalize to left-handed Y-up meters with valid UVs.");
-    require(std::ranges::any_of(source.diagnostics, [](auto const& d) { return d.find("animation is not imported") != std::string::npos; }),
-            "An animated source must explicitly report that this import captures only the default static pose.");
+    require(source.animation && source.animation->clips.size() == 1 && source.animation->clips[0].name == "Unused take" &&
+                source.nodes[node(source, "Pivoted Panel")].animation_node.has_value() &&
+                source.nodes[node(source, "Pivoted Panel Geometry")].animation_node.has_value(),
+            "FBX takes and geometry-child animation bindings must survive staging, including a rest-only take.");
     frames(source);
 }
 
@@ -301,7 +306,10 @@ void malformed(Path const& directory, std::string const& original) {
     broken = original;
     replace(broken, "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 100,0,0",
             "            P: \"Lcl Scaling\", \"Lcl Scaling\", \"\", \"A\", 0,1,1");
-    rejected(directory, broken, "singular");
+    auto const collapsed = load(directory, broken);
+    require(collapsed.nodes[node(collapsed, "Assembly")].transform._11 == 0 && collapsed.animation &&
+                collapsed.animation->nodes[*collapsed.nodes[node(collapsed, "Assembly")].animation_node].scale.x == 0,
+            "Legal zero-scale FBX poses must retain exact authored collapse, including the animation rest state.");
     broken = original;
     replace(broken, "\"TransparencyFactor\", \"Number\", \"\", \"A\", 0.25", "\"TransparencyFactor\", \"Number\", \"\", \"A\", 2");
     rejected(directory, broken, "[0, 1]");
@@ -367,6 +375,217 @@ void missing_texture_recovery(Path const& directory, std::string const& original
     require(rejected_ambiguity, "Recovery must not choose between ambiguous nearby texture candidates.");
     std::filesystem::remove(directory / "Colors.tga");
 }
+
+void components_and_colors(Path const& directory, std::string original) {
+    replace(original, "    ObjectType: \"Model\" { Count: 4 }",
+            "    ObjectType: \"Model\" { Count: 6 }\n    ObjectType: \"NodeAttribute\" { Count: 2 }");
+    replace(original, "Objects: {", R"(Objects: {
+    NodeAttribute: 701, "NodeAttribute::Camera", "Camera" {
+        Properties70: {
+            P: "NearPlane", "double", "Number", "", 10
+            P: "FarPlane", "double", "Number", "", 100000
+            P: "FieldOfView", "double", "Number", "", 60
+            P: "AspectWidth", "double", "Number", "", 1920
+            P: "AspectHeight", "double", "Number", "", 1080
+        }
+    }
+    NodeAttribute: 702, "NodeAttribute::Spot", "Light" {
+        Properties70: {
+            P: "LightType", "enum", "", "", 2
+            P: "Color", "Color", "", "A", 1,0.5,0.25
+            P: "Intensity", "double", "Number", "", 200
+            P: "InnerAngle", "double", "Number", "", 20
+            P: "OuterAngle", "double", "Number", "", 40
+            P: "DecayType", "enum", "", "", 2
+            P: "CastShadows", "bool", "", "", 0
+        }
+    }
+    Model: 703, "Model::Imported Camera", "Camera" { Version: 232 }
+    Model: 704, "Model::Imported Spot", "Light" { Version: 232 }
+)");
+    replace(original, "Connections: {", R"(Connections: {
+    C: "OO",701,703
+    C: "OO",702,704
+    C: "OO",703,0
+    C: "OO",704,0
+)");
+    replace(original, "        LayerElementNormal: 0 {", R"(        LayerElementColor: 0 {
+            Version: 101
+            Name: "Color"
+            MappingInformationType: "ByPolygonVertex"
+            ReferenceInformationType: "Direct"
+            Colors: *24 { a: 1,0,0,0.5, 0,1,0,1, 0,0,1,1, 1,0,0,0.5, 0,0,1,1, 1,1,1,1 }
+        }
+        LayerElementNormal: 0 {)");
+    replace(
+        original, "            LayerElement: { Type: \"LayerElementNormal\" TypedIndex: 0 }",
+        "            LayerElement: { Type: \"LayerElementNormal\" TypedIndex: 0 }\n            LayerElement: { Type: \"LayerElementColor\" TypedIndex: 0 }");
+    replace(
+        original, "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 100,0,0",
+        "            P: \"Lcl Translation\", \"Lcl Translation\", \"\", \"A\", 100,0,0\n            P: \"Visibility\", \"Visibility\", \"\", \"A\", 0");
+    auto const source = load(directory, original);
+    require(source.cameras.size() == 1 && source.lights.size() == 1 && source.meshes.size() == 2 && source.instances.empty(),
+            "Hidden FBX geometry must remain editable while cameras and lights are retained.");
+    require(source.cameras[0].near_distance_m == .1F && source.cameras[0].far_distance_m == 1000.F &&
+                source.lights[0].kind == assets::ModelLightSource::Kind::Spot && source.lights[0].intensity == 2.F &&
+                !source.lights[0].shadows,
+            "FBX camera unit conversion, spotlight type, intensity, and shadow flag must survive import.");
+    require(!source.nodes.at(node(source, "Assembly")).visible && source.nodes.at(node(source, "Pivoted Panel")).visible,
+            "FBX visibility must retain local state instead of flattening a hidden parent into its children.");
+    require(std::ranges::any_of(source.meshes[0]->vertices,
+                                [](auto const& vertex) { return vertex.color.x == 1 && vertex.color.y == 0 && vertex.color.w == .5F; }),
+            "FBX per-corner vertex color and opacity must survive vertex welding.");
+    frames(source);
+}
+
+std::vector<XMFLOAT4X4> pose_worlds(assets::AnimationSetAsset const& animation, assets::AnimationClip const* clip, float time,
+                                    std::vector<assets::AnimationNode>& nodes) {
+    using namespace DirectX;
+    nodes = animation.nodes;
+    if (clip)
+        for (auto const& track : clip->tracks) {
+            if (track.target != assets::AnimationTarget::Node)
+                continue;
+            std::vector<float> value(track.components);
+            assets::sample_animation_track(track, time, value);
+            auto& node = nodes.at(track.index);
+            if (track.property == "translation")
+                node.translation = {value[0], value[1], value[2]};
+            if (track.property == "rotation")
+                node.rotation = {value[0], value[1], value[2], value[3]};
+            if (track.property == "scale")
+                node.scale = {value[0], value[1], value[2]};
+            if (track.property == "weights")
+                node.morph_weights = std::move(value);
+        }
+    std::vector<XMFLOAT4X4>                worlds(nodes.size());
+    std::vector<bool>                      built(nodes.size());
+    std::function<XMFLOAT4X4(std::size_t)> world = [&](std::size_t index) {
+        if (built[index])
+            return worlds[index];
+        auto const& node = nodes[index];
+        XMFLOAT4X4  local = node.local_transform;
+        if (!node.matrix_authored) {
+            XMStoreFloat4x4(&local, XMMatrixScalingFromVector(XMLoadFloat3(&node.scale)) *
+                                        XMMatrixRotationQuaternion(XMLoadFloat4(&node.rotation)) *
+                                        XMMatrixTranslationFromVector(XMLoadFloat3(&node.translation)));
+        }
+        worlds[index] = node.parent ? multiply(local, world(*node.parent)) : local;
+        built[index] = true;
+        return worlds[index];
+    };
+    for (std::size_t index = 0; index < nodes.size(); ++index)
+        static_cast<void>(world(index));
+    return worlds;
+}
+
+void rig_animation(Path const& directory, char const* filename = "Rig.fbx", bool many_influences = false) {
+    using namespace DirectX;
+    auto const path = directory / filename;
+    auto const source = assets::load_fbx(path);
+    require(source.animation && source.meshes.size() == 1 && source.animation->skins.size() == 1 && source.animation->clips.size() == 2,
+            "FBX rigs need durable rest nodes, skin palettes, morph targets and every source take.");
+    assets::validate_animation_set(*source.animation);
+    auto const  mesh_node = *source.nodes[node(source, "RigMesh Geometry")].animation_node;
+    auto const& mesh = *source.meshes[0];
+    require(mesh.skin_vertices.size() == 3 && mesh.morph_targets.size() == 2 && mesh.vertices[0].position.y == 0 &&
+                source.animation->nodes[mesh_node].morph_weights == std::vector<float>{.5F, 0} &&
+                source.animation->skins[0].joints.size() == (many_influences ? 7 : 3),
+            "FBX staging must retain raw rest vertices, progressive rest weights and an identity fallback for unweighted vertices.");
+    for (auto const& clip : source.animation->clips)
+        require(near_value(clip.duration_seconds, 1), "FBX nonzero take starts must trim to native clip time zero.");
+
+    ufbx_load_opts options{};
+    options.target_axes = ufbx_axes_right_handed_y_up;
+    options.target_unit_meters = 1;
+    options.handedness_conversion_axis = UFBX_MIRROR_AXIS_Z;
+    options.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY;
+    options.geometry_transform_handling = UFBX_GEOMETRY_TRANSFORM_HANDLING_PRESERVE;
+    options.inherit_mode_handling = UFBX_INHERIT_MODE_HANDLING_HELPER_NODES;
+    options.evaluate_skinning = true;
+    options.generate_missing_normals = true;
+    ufbx_error                                              error{};
+    auto const                                              source_path = path.string();
+    std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)> reference(ufbx_load_file(source_path.c_str(), &options, &error),
+                                                                      &ufbx_free_scene);
+    require(reference != nullptr, "The original FBX rig fixture must load in the reference evaluator.");
+    auto compare = [&](assets::AnimationClip const* clip, float time) {
+        auto const*                                             reference_scene = reference.get();
+        std::unique_ptr<ufbx_scene, decltype(&ufbx_free_scene)> evaluated(nullptr, &ufbx_free_scene);
+        if (clip) {
+            auto const* stack = ufbx_find_anim_stack(reference.get(), clip->name.c_str());
+            require(stack != nullptr, "A native FBX clip lost its source take name.");
+            ufbx_evaluate_opts evaluation{};
+            evaluation.evaluate_skinning = true;
+            evaluated.reset(ufbx_evaluate_scene(reference.get(), stack->anim, stack->time_begin + time, &evaluation, &error));
+            require(evaluated != nullptr, "The reference FBX evaluator must produce a posed scene.");
+            reference_scene = evaluated.get();
+        }
+        std::vector<assets::AnimationNode> nodes;
+        auto const                         worlds = pose_worlds(*source.animation, clip, time, nodes);
+        auto const&                        skin = source.animation->skins[*nodes[mesh_node].skin];
+        auto const                         inverse_mesh = XMMatrixInverse(nullptr, XMLoadFloat4x4(&worlds[mesh_node]));
+        std::vector<XMFLOAT4X4>            palette(skin.joints.size());
+        for (std::size_t joint = 0; joint < palette.size(); ++joint) {
+            XMStoreFloat4x4(&palette[joint], XMLoadFloat4x4(&skin.inverse_bind_matrices[joint]) *
+                                                 XMLoadFloat4x4(&worlds[skin.joints[joint]]) * inverse_mesh);
+        }
+        auto const  deformed = assets::deform_mesh(mesh, nodes[mesh_node].morph_weights, palette);
+        auto const* object = ufbx_find_node(reference_scene, "RigMesh");
+        require(object && object->mesh && object->mesh->skinned_position.exists, "The reference needs evaluated skin/morph vertices.");
+        auto const& reference_mesh = *object->mesh;
+        for (std::size_t vertex = 0; vertex < mesh.vertices.size(); ++vertex) {
+            auto const          position = mesh.vertices[vertex].position;
+            std::uint32_t const point = position.x == 1 ? 1 : position.y == 1 ? 2 : 0;
+            auto const          found = std::find(reference_mesh.vertex_indices.begin(), reference_mesh.vertex_indices.end(), point);
+            require(found != reference_mesh.vertex_indices.end(), "The reference control point must exist.");
+            auto expected = ufbx_get_vertex_vec3(&reference_mesh.skinned_position,
+                                                 static_cast<std::size_t>(found - reference_mesh.vertex_indices.begin()));
+            if (reference_mesh.skinned_is_local)
+                expected = ufbx_transform_position(&object->geometry_to_world, expected);
+            XMFLOAT3 actual;
+            XMStoreFloat3(&actual,
+                          XMVector3TransformCoord(XMLoadFloat3(&deformed.vertices[vertex].position), XMLoadFloat4x4(&worlds[mesh_node])));
+            require(
+                near_value(actual.x, static_cast<float>(expected.x), .0002F) &&
+                    near_value(actual.y, static_cast<float>(expected.y), .0002F) &&
+                    near_value(actual.z, static_cast<float>(-expected.z), .0002F),
+                "Native FBX morph-before-skin, geometric transforms, in-between targets and arbitrary weights must match source evaluation.");
+        }
+    };
+    compare(nullptr, 0);
+    for (auto const& clip : source.animation->clips)
+        for (float time : {0.F, .25F, .5F, .75F, .9999F, 1.F})
+            compare(&clip, time);
+}
+
+void rig_edge_cases(Path const& directory) {
+    auto source = read(directory / "Rig.fbx");
+    replace(source, "KeyAttrFlags: *2 { a: 4,4 }", "KeyAttrFlags: *2 { a: 2,2 }");
+    for (auto const& [from, to] :
+         std::array<std::pair<std::string_view, std::string_view>, 2>{{{"92372316000", "-46186158000"}, {"138558474000", "0"}}}) {
+        while (source.find(from) != std::string::npos)
+            replace(source, from, to);
+    }
+    replace(source, "Weights: *1 { a: 0.75 }", "Weights: *1 { a: 0.15 }");
+    std::string clusters, connections;
+    for (unsigned id = 403; id < 407; ++id) {
+        auto const number = std::to_string(id);
+        clusters += "  Deformer: " + number + ", \"SubDeformer::Cluster" + number +
+                    "\", \"Cluster\" {\n"
+                    "    Version: 100\n    Indexes: *1 { a: 1 }\n    Weights: *1 { a: 0.15 }\n"
+                    "    Transform: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,1,1 }\n"
+                    "    TransformLink: *16 { a: 1,0,0,0, 0,1,0,0, 0,0,1,0, 2,0,0,1 }\n  }\n";
+        connections += "  C: \"OO\"," + number + ",400\n  C: \"OO\",302," + number + "\n";
+    }
+    replace(source, "  Geometry: 501,", clusters + "  Geometry: 501,");
+    replace(source, "Connections: {", "Connections: {\n" + connections);
+    write(directory / "RigEdges.fbx", source);
+    rig_animation(directory, "RigEdges.fbx", true);
+    auto const loaded = assets::load_fbx(directory / "RigEdges.fbx");
+    require(std::ranges::any_of(loaded.meshes[0]->skin_vertices, [](auto const& range) { return range.count == 6; }),
+            "Native FBX skinning must retain more than four influences per vertex.");
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -383,6 +602,9 @@ int main(int argc, char** argv) {
         images_and_pbr(directory, original);
         malformed(directory, original);
         missing_texture_recovery(directory, original);
+        components_and_colors(directory, original);
+        rig_animation(directory);
+        rig_edge_cases(directory);
         return 0;
     } catch (std::exception const& error) {
         std::cerr << error.what() << '\n';

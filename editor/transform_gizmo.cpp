@@ -390,25 +390,31 @@ void draw_component_guides(scene::LevelDocument const& document, scene::EntityId
     auto const world = transforms.world(*index);
     auto const position = world.r[3];
     if (camera_component) {
-        auto const       camera = scene::evaluate_entity_camera(document, entity);
-        auto const       forward = camera.forward();
-        auto const       right = XMVector3Normalize(XMVector3Cross(XMVectorSet(0, 1, 0, 0), forward));
-        auto const       up = XMVector3Cross(forward, right);
-        float const      distance = std::min(3.5F, camera.far_distance_m);
-        float const      half_height = distance * std::tan(XMConvertToRadians(camera.vertical_fov_degrees * .5F));
-        auto const       horizontal = right * (aspect * half_height);
+        auto const  camera = scene::evaluate_entity_camera(document, entity);
+        auto const  forward = camera.forward();
+        auto const  inverse_view = XMMatrixInverse(nullptr, camera.view());
+        auto const  right = inverse_view.r[0];
+        auto const  up = inverse_view.r[1];
+        bool const  orthographic = camera.projection_kind == scene::CameraProjection::Orthographic;
+        float const distance = camera.far_distance_m == 0.0F ? 3.5F : std::min(3.5F, camera.far_distance_m);
+        float const half_height =
+            orthographic ? camera.orthographic_height_m * 0.5F : distance * std::tan(XMConvertToRadians(camera.vertical_fov_degrees * .5F));
+        auto const       horizontal = right * (orthographic ? camera.orthographic_width_m * 0.5F
+                                                            : (camera.aspect_ratio > 0.0F ? camera.aspect_ratio : aspect) * half_height);
         auto const       vertical = up * half_height;
         auto const       tip = position + distance * forward;
         std::array const corners{tip - horizontal - vertical, tip - horizontal + vertical, tip + horizontal + vertical,
                                  tip + horizontal - vertical};
         for (unsigned i = 0U; i < corners.size(); ++i) {
-            line(position, corners[i], 0xffeeaa8cU);
+            line(orthographic ? corners[i] - distance * forward : position, corners[i], 0xffeeaa8cU);
             line(corners[i], corners[(i + 1U) % corners.size()], 0xffeeaa8cU);
         }
     }
     if (auto const* light = light_component) {
         constexpr std::uint32_t color = 0xff8ce5e5U;
-        float const             extent = light->kind == scene::LightKind::Directional ? 1.7F : std::min(2.5F, light->properties.range);
+        float const             extent = light->kind == scene::LightKind::Directional ? 1.7F
+                                         : light->properties.range == 0.0F            ? 2.5F
+                                                                                      : std::min(2.5F, light->properties.range);
         if (light->kind == scene::LightKind::Point) {
             for (unsigned axis = 0U; axis < 3U; ++axis) {
                 auto const ray = XMVector3Normalize(world.r[axis]) * extent;

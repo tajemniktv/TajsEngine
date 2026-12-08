@@ -28,6 +28,7 @@ enum class AssetAction {
     Reimport,
     Place,
     AssignMaterial,
+    ApplyMaterialVariant,
     SetMaterialParent,
     SetMaterialParameter,
     SetMaterialTexture,
@@ -47,12 +48,17 @@ enum class AssetAction {
     RevertCompositionOverrides,
     DetachComposition,
     SetEntityProperty,
+    PreviewAnimation,
     CreateSlotInstance,
     SetMeshCollision,
     FindReferences,
     NavigateReference,
     Relink,
     SetMeshBuildSetting,
+    SetTerrainParameter,
+    SculptTerrain,
+    ImportTerrainHeightmap,
+    SetSkyParameter,
     BrowseRefresh,
     BrowseOpen,
     BrowseCreateFolder,
@@ -79,6 +85,7 @@ struct AssetEvent {
     std::optional<core::Point>                 viewport_drop{};
     std::optional<scene::ProjectReference>     project_reference{};
     ViewId                                     view = 0;
+    std::optional<assets::TerrainBrush>        terrain_brush{};
 };
 
 enum class DocumentAction { Open, Activate, Close, Save, Detach, Dock };

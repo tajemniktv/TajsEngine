@@ -1,5 +1,7 @@
 #pragma once
 
+#include "engine/graphics/descriptors/descriptor_heap.h"
+
 #include <d3d12.h>
 #include <DirectXMath.h>
 #include <wrl/client.h>
@@ -13,6 +15,7 @@ class Device;
 }
 
 namespace tajs::renderer {
+class DepthPyramid;
 struct CullingBounds {
     DirectX::XMFLOAT3 min;
     DirectX::XMFLOAT3 max;
@@ -39,13 +42,18 @@ public:
     Publication prepare(std::span<CullingBounds const> bounds, std::span<CullingBatch const> batches);
     [[nodiscard]] std::array<ID3D12Resource*, 4> retired_resources(Publication const& publication) const;
     void publish(Publication publication);
-    // The input enters and leaves in VERTEX_AND_CONSTANT_BUFFER state. Record once per view before drawing.
-    void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, ID3D12Resource& instances);
+    // The source enters/leaves VERTEX_AND_CONSTANT_BUFFER | PIXEL_SHADER_RESOURCE.
+    // Optional current-frame depth augments frustum culling without changing stable order.
+    void record(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
+                DepthPyramid const* depth = nullptr, bool frustum = true);
     [[nodiscard]] D3D12_VERTEX_BUFFER_VIEW vertex_view() const;
     void draw(ID3D12GraphicsCommandList& list, unsigned batch_index) const;
+    // Explicit diagnostics only: submits one aggregate readback, never used by normal frames.
+    [[nodiscard]] std::vector<unsigned> capture_counts();
 
 private:
     graphics::Device&                              device_;
+    graphics::DescriptorHeap                       null_depth_;
     unsigned                                       instance_stride_;
     unsigned                                       stream_bytes_ = 0;
     unsigned                                       batch_count_ = 0;

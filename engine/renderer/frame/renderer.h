@@ -1,6 +1,7 @@
 #pragma once
 
 #include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/presentation/fsr_frame_generation.h"
 #include "engine/graphics/descriptors/descriptor_heap.h"
 #include "engine/graphics/diagnostics/gpu_timestamps.h"
 #include "engine/platform/hdr_image.h"
@@ -11,7 +12,9 @@
 #include "engine/renderer/geometry/render_scene.h"
 #include "engine/renderer/indirect/diffuse_probes.h"
 #include "engine/renderer/reconstruction/view_history.h"
+#include "engine/renderer/reconstruction/fsr_upscaler.h"
 #include "engine/renderer/shadows/shadow_system.h"
+#include "engine/renderer/visibility/depth_pyramid.h"
 
 #include <array>
 #include <span>
@@ -32,6 +35,8 @@ public:
     SceneUploadStats set_world(scene::RenderWorldSnapshot world, bool ray_queries);
     // Resize scene products between lists. The application's swap chain has an independent size.
     void resize(unsigned width, unsigned height);
+    // Resolve internal rendering size and reconstruction resources before opening a list.
+    void prepare(scene::Camera const& camera, FrameOptions const& requested);
     // Record one scene frame into the Device's active direct list. Submit that list once, in order.
     // Scene publication and resizes take place between lists.
     void record(scene::Camera const& camera, FrameOptions requested, scene::Bounds const* selection = nullptr,
@@ -43,20 +48,30 @@ public:
     // Re-query after a resize, which returns an empty view until the new target has been recorded.
     // Recorded references on the direct queue outlive resize via fence retirement.
     PreviewTexture preview_texture() const;
+    PreviewTexture hudless_texture() const;
+    // Transparent display-encoded RGBA with premultiplied RGB.
+    PreviewTexture overlay_texture() const;
+    std::optional<graphics::FrameGenerationInput> frame_generation_inputs() const;
     void draw(scene::Camera const& camera, FrameOptions requested, FrameExecution execution = FrameExecution::Wait,
               scene::Bounds const* selection = nullptr, std::span<OverlayTriangle const> overlay = {});
     void reset_surface_history();
+    void camera_moved();
     std::vector<std::uint8_t> capture();
     SurfaceIdImage capture_surface_ids();
+    // Optional aggregate diagnostic readback of the latest indirect camera draws.
+    std::vector<unsigned> capture_culling_counts();
+    // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }
-    bool temporal_pending() const { return history_.temporal_pending(); }
+    bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
+    UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
     PassTimings const& timings() const { return timings_; }
     FramePlan const& frame_plan() const { return last_plan_; }
 
 private:
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants) const;
+    void draw_camera_depth(ID3D12GraphicsCommandList& list, FramePlan const& plan);
     void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& view_projection) const;
@@ -72,21 +87,24 @@ private:
     struct PreviewInputs {
         DirectX::XMFLOAT4X4 view_projection;
         float               near_distance_m, far_distance_m;
+        float               orthographic = 0.0F;
         unsigned            source;
     };
 
+    enum class PreviewLayer { Complete, Scene, Overlay };
     void draw_preview(ID3D12GraphicsCommandList& list, FramePlan const& plan, PreviewInputs const& inputs, scene::Bounds const* selection,
-                      std::span<OverlayTriangle const> overlay) const;
+                      std::span<OverlayTriangle const> overlay, PreviewLayer layer = PreviewLayer::Complete) const;
 
     graphics::Device&                graphics_;
     std::shared_ptr<RenderResources> resources_;
     PassTimings                      timings_;
     FramePlan                        last_plan_;
     PreviewInputs                    last_preview_inputs_{};
+    scene::Camera                    last_camera_{};
 
     struct FrameSlot {
         graphics::GpuTimestamps                               timestamps;
-        Microsoft::WRL::ComPtr<ID3D12Resource>                constants;
+        Microsoft::WRL::ComPtr<ID3D12Resource>                constants, preview_constants;
         std::array<bool, static_cast<unsigned>(Stage::Count)> stages{};
         bool                                                  submitted = false;
 
@@ -101,8 +119,10 @@ private:
     ShadowSystem              shadows_;
     FramePipelines            pipelines_;
     FrameTargets              targets_;
+    DepthPyramid              depth_pyramid_;
     DiffuseProbes             probes_;
     ViewHistory               history_;
+    FsrUpscaler               fsr_;
     DirectX::XMFLOAT4X4       previous_surface_view_{};
     bool                      previous_surface_valid_ = false;
     bool                      camera_culling_ = false;

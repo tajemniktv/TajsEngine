@@ -1,6 +1,6 @@
 cmake_minimum_required(VERSION 4.4)
 set(CMAKE_MSVC_DEBUG_INFORMATION_FORMAT Embedded CACHE STRING "MSVC ABI object debug information format")
-project(TajsEngine LANGUAGES CXX)
+project(TajsEngine LANGUAGES C CXX)
 
 add_library(tajs_ecs INTERFACE)
 add_library(Tajs::ECS ALIAS tajs_ecs)
@@ -43,6 +43,8 @@ endif()
 
 include(cmake/TajsToolchain.cmake)
 include(cmake/TajsGraphicsToolchain.cmake)
+include(cmake/TajsFsr.cmake)
+include(cmake/asset_codecs.cmake)
 
 add_subdirectory(engine)
 
@@ -88,6 +90,8 @@ endif()
 
 tajs_graphics_runtime(TajsGraphicsRuntime TajsEngine)
 add_dependencies(TajsEngine TajsGraphicsRuntime)
+tajs_fsr_runtime(TajsFsrRuntime TajsEngine)
+add_dependencies(TajsEngine TajsFsrRuntime)
 
 set(shader_renderer_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer")
 set(shader_frame_dir "${shader_renderer_dir}/frame")
@@ -131,10 +135,32 @@ set(viewer_assets
     "${shader_notices}"
 )
 
+foreach(notice IN ITEMS
+    "meshoptimizer/LICENSE.md"
+    "draco/LICENSE"
+    "basis_universal/LICENSE"
+    "basis_universal/zstd/LICENSE"
+    "libwebp/COPYING"
+    "libwebp/PATENTS"
+    "tinyexr/LICENSE"
+    "tinyexr/LICENSE-APACHE-2.0.txt"
+    "tinyexr/NOTICE"
+    "pbrt_spectra/LICENSE.txt")
+    string(REPLACE "/" "-" notice_name "${notice}")
+    configure_file("thirdparty/${notice}" "${CMAKE_CURRENT_BINARY_DIR}/generated/${notice_name}.txt" COPYONLY)
+    list(APPEND viewer_assets "${CMAKE_CURRENT_BINARY_DIR}/generated/${notice_name}.txt")
+endforeach()
+
 function(tajs_shader source entry stage)
     set(variant "")
     set(shader_defines "")
-    if(ARGN)
+    if("${ARGN}" STREQUAL "BINDLESS")
+        set(variant "-bindless")
+        set(shader_defines "-DTAJS_DIRECT_MATERIAL_BINDINGS=1")
+    elseif("${ARGN}" STREQUAL "WAVE")
+        set(variant "-wave")
+        set(shader_defines "-DTAJS_WAVE_CULLING=1")
+    elseif(ARGN)
         set(variant "-extended")
         set(shader_defines "-DTAJS_EXTENDED_MATERIAL_BINDINGS=1")
     endif()
@@ -159,8 +185,9 @@ function(tajs_shader source entry stage)
         VERBATIM
     )
     list(APPEND viewer_assets "${output}")
-    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|HybridReflections|TraceReference|Shade|ShadeViewLayer|ViewLayerDepth)$")
+    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|HybridReflections|TraceReference|Shade|ShadeViewLayer|ViewLayerDepth|VisibilityIdentity|VisibilityDepth|ResolveVisibility|ResolveVisibilityShared)$")
         tajs_shader("${source}" "${entry}" "${stage}" EXTENDED)
+        tajs_shader("${source}" "${entry}" "${stage}" BINDLESS)
     endif()
     set(viewer_assets ${viewer_assets} PARENT_SCOPE)
 endfunction()
@@ -186,6 +213,16 @@ tajs_shader("${shader_frame_dir}/primary-lighting.slang" ShadePrimary fragment)
 tajs_shader("${shader_frame_dir}/primary-visibility.slang" PrimaryVisibility fragment)
 tajs_shader("${shader_frame_dir}/primary-material.slang" PrimaryMaterial fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute WAVE)
+set(visibility_source "${shader_renderer_dir}/visibility/visibility-buffer.slang")
+tajs_shader("${visibility_source}" VisibilityVertex vertex)
+tajs_shader("${visibility_source}" VisibilityIdentity fragment)
+tajs_shader("${visibility_source}" VisibilityDepth fragment)
+set(visibility_resolve_source "${shader_renderer_dir}/visibility/visibility-resolve.slang")
+tajs_shader("${visibility_resolve_source}" ResolveVisibility fragment)
+tajs_shader("${visibility_resolve_source}" ResolveVisibilityShared fragment)
+tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" CopyCameraDepth compute)
+tajs_shader("${shader_renderer_dir}/visibility/depth-pyramid.slang" ReduceCameraDepth compute)
 tajs_shader("${shader_frame_dir}/material_preview.slang" MaterialPreview fragment)
 tajs_shader("${shader_frame_dir}/sky_preview.slang" SkyPreview fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/hybrid_reflections.slang" HybridReflections fragment)
@@ -194,6 +231,11 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-den
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReference fragment)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/fsr-inputs.slang" PrepareFsrInputs compute)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/descriptor_publication.slang" DescriptorPublication compute)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_sampling.slang" TextureSampling compute)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/texture_sampling.slang" TextureSampling compute BINDLESS)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/tests/volume_sampling.slang" VolumeSampling compute)
 tajs_shader("${shader_frame_dir}/compose-radiance.slang" ComposeRadiance fragment)
 tajs_shader("${shader_frame_dir}/view-layers.slang" ShadeViewLayer fragment)
 tajs_shader("${shader_frame_dir}/view-layers.slang" ViewLayerDepth fragment)
@@ -215,6 +257,14 @@ add_custom_target(TajsEngineAssets
     VERBATIM
 )
 add_dependencies(TajsEngine TajsEngineAssets)
+
+add_custom_target(TajsImportTools
+    COMMAND "${CMAKE_COMMAND}" -E make_directory "$<TARGET_FILE_DIR:TajsEngine>/tools/import"
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+        "${PROJECT_SOURCE_DIR}/tools/import/blender_bridge.py" "$<TARGET_FILE_DIR:TajsEngine>/tools/import/blender_bridge.py"
+    VERBATIM)
+add_dependencies(TajsEngine TajsImportTools)
+install(FILES tools/import/blender_bridge.py DESTINATION tools/import)
 
 install(TARGETS TajsEngine RUNTIME DESTINATION .)
 install(FILES ${viewer_assets} DESTINATION assets)

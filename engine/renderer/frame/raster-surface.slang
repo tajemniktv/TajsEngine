@@ -6,10 +6,12 @@ import materials.material_layers;
 public struct Vertex
 {
     public float3 position : POSITION;
+    public float3 previous_position : POSITION1;
     public float3 normal : NORMAL0;
     public float2 uv : TEXCOORD0;
     public float4 tangent : TANGENT;
     public float2 uv1 : TEXCOORD1;
+    public float4 color : COLOR1;
     public float3 axis_x : TRANSFORM0;
     public float3 axis_y : TRANSFORM1;
     public float3 axis_z : TRANSFORM2;
@@ -42,7 +44,9 @@ public struct Surface
     public float4 uv : TEXCOORD2;
     public float4 tangent : TEXCOORD3;
     public nointerpolation float orientation : TEXCOORD4;
-    public nointerpolation float4 color_opacity : COLOR0;
+    public nointerpolation uint source_row : TEXCOORD9;
+    public float4 color_opacity : COLOR0;
+    public float4 vertex_color : COLOR1;
     public nointerpolation float4 material_factors : MATERIAL0;
     public nointerpolation float4 emission_cutoff : MATERIAL1;
     public nointerpolation uint4 textures : MATERIAL2;
@@ -81,9 +85,11 @@ public Surface instance_surface(Vertex input)
             input.normal.z * input.normal_z);
     output.uv = float4(input.uv, input.uv1);
     output.orientation =(input.source_row_orientation & 0x80000000u) != 0u ? -1.0 : 1.0;
+    output.source_row = input.source_row_orientation & 0x7fffffffu;
     output.tangent = float4(instance_direction(input, input.tangent.xyz),
             input.tangent.w * output.orientation);
-    output.color_opacity = input.color_opacity;
+    output.color_opacity = input.color_opacity * input.color;
+    output.vertex_color = input.color;
     output.material_factors = input.material_factors;
     output.emission_cutoff = input.emission_cutoff;
     output.textures = input.textures;

@@ -4,6 +4,7 @@
 #include "engine/graphics/memory/texture_upload.h"
 #include "engine/renderer/emitters/lights.h"
 #include "engine/renderer/frame/frame_options.h"
+#include "engine/renderer/geometry/primitive_pipeline.h"
 #include "engine/renderer/materials/material_textures.h"
 #include "engine/renderer/transport/ray_scene.h"
 #include "engine/renderer/visibility/frustum_culling.h"
@@ -33,17 +34,23 @@ public:
     RenderScene(RenderResources& resources, std::filesystem::path const& assets, graphics::DescriptorHeap const& srvs,
                 unsigned material_capacity);
     ScenePublication publish(scene::RenderWorldSnapshot world, bool ray_queries, ShadowSystem& shadows);
-    void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection);
+    void prepare_visibility(ID3D12GraphicsCommandList& list);
+    void cull(ID3D12GraphicsCommandList& list, DirectX::XMFLOAT4X4 const& view_projection, DepthPyramid const* depth = nullptr,
+              bool frustum = true);
     // Prepare after the command slot's fence has completed.
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();
     void reset_surface_history();
     void draw(ID3D12GraphicsCommandList& list, bool use_culling, bool include_view_layers = false) const;
+    void draw(ID3D12GraphicsCommandList& list, bool use_culling, PrimitivePipelines const& pipelines, bool include_view_layers = false,
+              bool nontriangles_only = false) const;
     // Draw rows retain source correspondence and are valid until the next publication.
     [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
-    void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row) const;
+    void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row, PrimitivePipelines const& pipelines) const;
     void draw_shadows(ID3D12GraphicsCommandList& list) const;
+    [[nodiscard]] std::vector<unsigned> capture_culling_counts() { return culling_.capture_counts(); }
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
+    [[nodiscard]] bool has_nontriangles() const;
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
@@ -66,12 +73,15 @@ private:
     RayScene                                 rays_;
     Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
-    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling,
-                      bool opaque_only = false) const;
+    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling, bool opaque_only = false,
+                      PrimitivePipelines const* pipelines = nullptr, bool nontriangles_only = false) const;
+    std::shared_ptr<RenderVisibilityGeometry const>                           visibility_geometry_;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
     std::vector<SceneInstance>                                                instances_;
     std::vector<InstanceData>                                                 instance_data_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                    advanced_material_buffer_;
+    std::vector<GpuAdvancedMaterial>                                          advanced_materials_;
     std::vector<CullingBatch>                                                 batches_;
     std::vector<CullingBatch>                                                 shadow_batches_;
     std::vector<unsigned>                                                     view_layers_;

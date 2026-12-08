@@ -7,6 +7,9 @@ public cbuffer Frame : register(b0)
     public float4 direction_to_light;
     public float4 camera_position;
     public float reflection_distance;
+    public uint material_descriptor_base;
+    public uint material_sampler_base;
+    public uint frame_padding;
     public float4 environment_controls;
     public uint4 path_options;
     public float4 ambient_controls;
@@ -19,7 +22,44 @@ public cbuffer Frame : register(b0)
     public row_major float4x4 previous_surface_view_projection;
     public float4 surface_controls; // inverse viewport dimensions, previous raster view valid, reserved
     public row_major float4x4 surface_inverse_view_projection;
+    public float4 environment_rotation;
+    public float4 environment_irradiance[9];
 };
+
+// All primary providers use the same projected near plane. Far zero denotes
+// an infinite perspective projection; orthographic depth is affine.
+public float camera_linear_depth(float depth)
+{
+    if (camera_clip_distances.z != 0.0)
+        return lerp(camera_clip_distances.x, camera_clip_distances.y, depth);
+    if (camera_clip_distances.y == 0.0)
+        return camera_clip_distances.x / max(1.0 - depth, 1e-8);
+    return camera_clip_distances.x * camera_clip_distances.y /
+        max(camera_clip_distances.y - depth * (camera_clip_distances.y - camera_clip_distances.x), 1e-8);
+}
+
+public void camera_primary_ray(float2 uv, row_major float4x4 centered_inverse_projection,
+        out float3 origin, out float3 direction, out float near_distance, out float far_distance)
+{
+    const float2 ndc = uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+    const float4 a = mul(float4(ndc, 0.0, 1.0), centered_inverse_projection);
+    const float4 b = mul(float4(ndc, 0.5, 1.0), centered_inverse_projection);
+    const float3 near_point = a.xyz / a.w;
+    direction = normalize(b.xyz / b.w - near_point);
+    if (camera_clip_distances.z != 0.0)
+    {
+        origin = camera_position.xyz + near_point;
+        near_distance = 0.0;
+        far_distance = camera_clip_distances.y - camera_clip_distances.x;
+    }
+    else
+    {
+        origin = camera_position.xyz;
+        near_distance = length(near_point);
+        far_distance = camera_clip_distances.y > 0.0 ?
+            near_distance * (camera_clip_distances.y / camera_clip_distances.x) : 3.402823466e+38;
+    }
+}
 
 public float world_ray_bias(float3 position)
 {

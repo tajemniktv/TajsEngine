@@ -2,6 +2,8 @@
 
 #include <array>
 #include <cstddef>
+#include <cstdint>
+#include <string>
 
 namespace tajs::scene {
 struct RenderSettings;
@@ -33,6 +35,9 @@ enum class Output {
 enum class Stage : unsigned {
     Culling,
     Shadow,
+    DepthPrepass,
+    DepthPyramid,
+    OcclusionCulling,
     Surface,
     Visibility,
     Occlusion,
@@ -45,6 +50,8 @@ enum class Stage : unsigned {
     Composition,
     ViewLayers,
     Reconstruction,
+    Upscaling,
+    PresentationInputs,
     Preview,
     Count
 };
@@ -55,11 +62,26 @@ struct StageInfo {
 };
 
 inline constexpr std::array stages{
-    StageInfo{"culling", L"Culling"},          StageInfo{"shadow", L"Shadow map"},         StageInfo{"surfaces", L"Surface"},
-    StageInfo{"visibility", L"Visibility"},    StageInfo{"ao", L"Ambient occlusion"},      StageInfo{"probes", L"Diffuse probes"},
-    StageInfo{"lighting", L"Lighting"},        StageInfo{"reflections", L"Reflections"},   StageInfo{"materials", L"Materials"},
-    StageInfo{"reference", L"Path reference"}, StageInfo{"denoise", L"Path denoising"},    StageInfo{"composition", L"HDR composition"},
-    StageInfo{"view_layers", L"View layers"},  StageInfo{"temporal", L"Temporal resolve"}, StageInfo{"preview", L"Display preview"},
+    StageInfo{"culling", L"Culling"},
+    StageInfo{"shadow", L"Shadow map"},
+    StageInfo{"depth_prepass", L"Depth prepass"},
+    StageInfo{"depth_pyramid", L"Depth pyramid"},
+    StageInfo{"occlusion_culling", L"Occlusion culling"},
+    StageInfo{"surfaces", L"Surface"},
+    StageInfo{"visibility", L"Visibility"},
+    StageInfo{"ao", L"Ambient occlusion"},
+    StageInfo{"probes", L"Diffuse probes"},
+    StageInfo{"lighting", L"Lighting"},
+    StageInfo{"reflections", L"Reflections"},
+    StageInfo{"materials", L"Materials"},
+    StageInfo{"reference", L"Path reference"},
+    StageInfo{"denoise", L"Path denoising"},
+    StageInfo{"composition", L"HDR composition"},
+    StageInfo{"view_layers", L"View layers"},
+    StageInfo{"temporal", L"Temporal resolve"},
+    StageInfo{"upscaling", L"FSR upscaling"},
+    StageInfo{"presentation_inputs", L"Frame generation inputs"},
+    StageInfo{"preview", L"Display preview"},
 };
 static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
@@ -78,6 +100,8 @@ struct FrameOptions {
     float     reflection_strength = 0.35F;
     float     shadow_filter_scale = 1;
     bool      gpu_frustum_culling = true;
+    bool      gpu_occlusion_culling = false;
+    bool      visibility_buffer = false;
     unsigned  reference_samples = 32;
     bool      continuous_reference = false;
     unsigned  reference_bounces = 3;
@@ -90,9 +114,25 @@ struct FrameOptions {
     bool      software_primary = false;
     bool      path_transport = false;
     unsigned  probe_updates_per_frame = 64;
+    unsigned  fsr_quality = 0;
+    float     fsr_sharpness = 0.2F;
+    bool      frame_generation = false;
 };
 
+inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};
+
 FrameOptions frame_options(scene::RenderSettings const& settings);
+
+struct UpscalingStatus {
+    unsigned      requested_quality = 0;
+    unsigned      effective_quality = 0;
+    unsigned      render_width = 0, render_height = 0;
+    unsigned      display_width = 0, display_height = 0;
+    unsigned      jitter_phases = 0;
+    std::uint64_t frames = 0, resets = 0;
+    std::string   provider;
+    std::string   unavailable_reason;
+};
 
 struct SceneUploadStats {
     unsigned    meshes_in_use = 0;

@@ -8,8 +8,11 @@ offscreen rendering share the same native world model. See the [TajsECS guide](d
 extension points, and the portable core build.
 
 The [renderer port](docs/renderer-port.md) describes the native primary, lighting, transparency, and reconstruction paths and their
-current limits. The [engine/editor verification record](docs/renderer-authoring-validation.md) records the exercised authoring workflows,
-reference imports, Radeon captures, and packaging checks.
+current limits. See [visibility and device capabilities](docs/visibility-pipeline.md), [source import contracts](docs/asset-import-formats.md),
+[sky and terrain](docs/terrain-and-sky.md), and [frame-generation presentation](docs/frame-generation.md) for their implementation boundaries.
+The [expansion validation record](docs/engine-expansion-validation.md) reports the recovered continuation's builds, source corpora,
+hardware and editor checks, with separate implementation and qualification gaps. The
+[earlier authoring verification record](docs/renderer-authoring-validation.md) retains its original workflow and capture evidence.
 
 ## Build on Windows x64
 
@@ -37,7 +40,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 
 | Input                                     | Action                                                                                                                                         |
 |-------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF, GLB, OBJ, or static FBX                                                                        |
+| File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF, GLB, OBJ, FBX, Blender, or PBRT scenes                                                         |
 | Level tabs and +                          | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it                          |
 | Outliner → Add / right-click blank space  | Create an entity, light, camera, or primitive directly in the Level                                                                            |
 | Right-click an entity → Add child        | Create a child at its parent's origin; Set parent reparents while preserving world placement                                                   |
@@ -110,7 +113,7 @@ Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON repor
 effective providers, pass execution, timings, and artifact paths.
 
 Use `--open FILE` to open a project or native level. Captures require an explicit input. A `.tproject` selects its startup level, and
-`--all-levels` captures the project's levels. Import glTF, GLB, OBJ, or static FBX through the Content Browser to create native assets that work even after
+`--all-levels` captures the project's levels. Import supported model sources through the Content Browser to create native assets that work even after
 moving the original source. The Lab's native textured level shows two placements of one
 mesh. [Asset and level authoring](docs/asset-authoring.md)
 
@@ -160,17 +163,27 @@ The reference capture writes a display PNG and a scene-linear PFM. For raster ex
 `--output` with an output file stem such as `lighting` or `visibility`. Add `--linear` to save the raster lighting as a PFM.
 `--no-gpu-culling` selects the direct-draw control for capture.
 
+Project Settings groups Geometry, Shadows, Global illumination, Reflections, Ambient occlusion, Path transport, Reconstruction, and
+Display. Project defaults and sparse quality profiles persist in `.tproject` and participate in Undo, Save, Override, and Reset.
+Geometry controls include the triangle visibility buffer and depth-pyramid occlusion culling. Reconstruction offers native TAA,
+FSR temporal upscaling/antialiasing, sharpness, and presentation frame generation. Effective-provider diagnostics report unavailable
+features or incompatible views. The SDK's selected provider determines the supported implementation on the actual adapter.
+
 ### Imported assets
 
 See [Author materials](docs/materials.md) for texture channels, inheritance, and scene format options.
 
-Model imports retain static geometry, affine hierarchy placement, material sections, and supported source material properties. Texture
-imports support PNG/JPEG, TGA, and the documented DDS variants. Opaque, masked, and alpha-blended coverage are separate from physical
-transmission. See [supported formats and recovery](docs/asset-authoring.md#supported-source-formats) for exact format boundaries.
-Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 95 on Tier 1, in addition to the reserved
-fallback view. Raster material textures use trilinear filtering and authored wrap modes. Animation, skinning, and morph import remain
-future work. `--no-ao` starts with ambient occlusion
-disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is
-installed. Levels support Static Mesh, camera, environment, directional light, point light, and spotlight components. Software ray shadows
-and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera
-image. See the [renderer and project notes](docs/architecture.md) for implementation details.
+glTF/GLB imports retain animation, skins, morph targets, material variants, primitive topology, compression, and supported source material
+properties. FBX includes native clips, skins, and morphs; Blender uses an installed Blender evaluator for an active-frame snapshot. PBRT v4
+has a native, explicitly bounded RGB scene converter. Texture formats include PNG/JPEG, TGA, documented DDS variants, Basis/KTX2, WebP,
+Radiance HDR, OpenEXR, and PFM. Opaque, masked, and alpha-blended coverage are separate from physical transmission.
+See [source import contracts](docs/asset-import-formats.md) for exact format boundaries and conversion diagnostics.
+
+Material bindings support 16,383 usable typed texture views in the extended table or 92 in the bounded Tier 1 table, in addition to one
+reserved fallback view. Direct heap indexing and GPU descriptor copies are selected from the adapter's queried capabilities. Material
+textures preserve authored UV sets, transforms, filtering, and wrap modes. Native sky and editable heightfield terrain assets publish
+through the same Level and Composition model. Software ray shadows and reference paths share mesh BLASes and a refittable instance TLAS.
+Zero-area point/line primitives use raster primary visibility; a requested full-ray reference explicitly reports this fallback.
+
+`--no-ao` starts with ambient occlusion disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU
+validation when Windows Graphics Tools is installed. See the [renderer and project notes](docs/architecture.md) for implementation details.

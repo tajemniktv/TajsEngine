@@ -15,9 +15,11 @@ class Device;
 namespace tajs::renderer {
 inline constexpr auto no_local_shadow_slice = std::numeric_limits<std::uint32_t>::max();
 
-// In scene order, reserve six contiguous views per point light and one per spot.
+// In scene order, reserve six contiguous views per point/wide spot, one per
+// narrow spot, and one bounds-fitted view per additional directional emitter.
 // Only the supplied lights change. The caller can stage their GPU records before committing the atlas.
-std::vector<DirectX::XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget);
+std::vector<DirectX::XMFLOAT4X4> plan_local_shadow_matrices(std::span<AnalyticLight> lights, unsigned layer_budget,
+                                                            scene::Bounds const* bounds = nullptr);
 
 class LocalShadowMaps {
 public:

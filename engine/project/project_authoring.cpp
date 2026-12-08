@@ -57,6 +57,9 @@ void collect_entity_references(ProjectLevelDraft const& draft, assets::AssetId c
                 }
             }
         }
+        if (auto const* animation = world.try_get<AnimationPlayerComponent>(entity)) {
+            add(animation->source, "Animation source");
+        }
         if (auto const* environment = world.try_get<Environment>(entity)) {
             add(environment->texture, "Environment texture");
         }

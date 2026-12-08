@@ -4,11 +4,13 @@
 #include "engine/scene/components.h"
 #include "engine/scene/document_validation.h"
 #include "engine/scene/primitive_authoring.h"
+#include "engine/scene/procedural_authoring.h"
 #include "engine/platform/image.h"
 #include <cwchar>
 #include "engine/core/units.h"
 
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 #include <format>
 #include <stdexcept>
@@ -40,11 +42,16 @@ constexpr std::array camera_properties{
     NumericComponentProperty<CameraComponent>{"camera.near", &CameraComponent::near_distance_m, true},
     NumericComponentProperty<CameraComponent>{"camera.far", &CameraComponent::far_distance_m, true},
     NumericComponentProperty<CameraComponent>{"camera.fov", &CameraComponent::vertical_fov_degrees},
+    NumericComponentProperty<CameraComponent>{"camera.aspect", &CameraComponent::aspect_ratio},
+    NumericComponentProperty<CameraComponent>{"camera.width", &CameraComponent::orthographic_width_m, true},
+    NumericComponentProperty<CameraComponent>{"camera.height", &CameraComponent::orthographic_height_m, true},
 };
 
 constexpr std::array environment_properties{
     NumericComponentProperty<Environment>{"environment.strength", &Environment::strength},
     NumericComponentProperty<Environment>{"environment.yaw", &Environment::yaw_degrees},
+    NumericComponentProperty<Environment>{"environment.pitch", &Environment::pitch_degrees},
+    NumericComponentProperty<Environment>{"environment.roll", &Environment::roll_degrees},
 };
 
 template <class Component, std::size_t Count>
@@ -92,6 +99,82 @@ bool set_local_position_component(EntityWorld& document, EntityId const entity, 
 }
 
 bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
+    if (edit.property.starts_with("animation.") || edit.property.starts_with("animation_node.")) {
+        auto const boolean = [](std::string_view value) {
+            if (value != "true" && value != "false") {
+                throw std::invalid_argument("Enter true or false.");
+            }
+            return value == "true";
+        };
+        auto const index = [](std::string_view value) {
+            std::uint32_t result{};
+            auto const [end, error] = std::from_chars(value.data(), value.data() + value.size(), result);
+            if (error != std::errc{} || end != value.data() + value.size()) {
+                throw std::invalid_argument("Enter a nonnegative whole index.");
+            }
+            return result;
+        };
+        if (edit.property.starts_with("animation_node.")) {
+            auto next = document.get<AnimationNodeComponent>(edit.entity);
+            if (edit.property == "animation_node.weights") {
+                next.morph_weights.reset();
+                if (edit.value && !edit.value->empty()) {
+                    next.morph_weights.emplace();
+                    std::string_view remaining = *edit.value;
+                    for (;;) {
+                        auto const comma = remaining.find(',');
+                        next.morph_weights->push_back(parse_finite_number(remaining.substr(0, comma)));
+                        if (comma == std::string_view::npos) {
+                            break;
+                        }
+                        remaining.remove_prefix(comma + 1U);
+                    }
+                }
+            } else if (edit.value && edit.property == "animation_node.index") {
+                next.index = index(*edit.value);
+            } else if (edit.value && edit.property == "animation_node.transform") {
+                next.apply_transform = boolean(*edit.value);
+            } else {
+                throw std::invalid_argument("Unsupported Animation Node property.");
+            }
+            if (next == document.get<AnimationNodeComponent>(edit.entity)) {
+                return false;
+            }
+            document.set<AnimationNodeComponent>(edit.entity, std::move(next));
+        } else {
+            if (!edit.value) {
+                throw std::invalid_argument("Animation Player properties need a value.");
+            }
+            auto        next = document.get<AnimationPlayerComponent>(edit.entity);
+            auto const& value = *edit.value;
+            if (edit.property == "animation.source") {
+                next.source = assets::parse_asset_id(value);
+                next.clip = 0;
+                next.time_seconds = 0;
+            } else if (edit.property == "animation.clip") {
+                next.clip = index(value);
+                next.time_seconds = 0;
+            } else if (edit.property == "animation.time") {
+                next.time_seconds = parse_finite_number(value);
+                if (next.time_seconds < 0) {
+                    throw std::invalid_argument("Start time cannot be negative.");
+                }
+            } else if (edit.property == "animation.speed") {
+                next.speed = parse_finite_number(value);
+            } else if (edit.property == "animation.playing") {
+                next.playing = boolean(value);
+            } else if (edit.property == "animation.loop") {
+                next.loop = boolean(value);
+            } else {
+                throw std::invalid_argument("Unsupported Animation Player property.");
+            }
+            if (next == document.get<AnimationPlayerComponent>(edit.entity)) {
+                return false;
+            }
+            document.set<AnimationPlayerComponent>(edit.entity, std::move(next));
+        }
+        return true;
+    }
     if (auto const mesh_property = std::ranges::find(static_mesh_properties, edit.property, &StaticMeshProperty::key);
         mesh_property != static_mesh_properties.end()) {
         auto const* mesh = document.try_get<StaticMeshComponent>(edit.entity);
@@ -111,6 +194,18 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
     }
     if (edit.value) {
         auto const& value = *edit.value;
+        if (edit.property == "visibility.visible") {
+            if (value != "true" && value != "false") {
+                throw std::invalid_argument("Visibility must be true or false.");
+            }
+            bool const  next = value == "true";
+            auto const* previous = document.try_get<VisibilityComponent>(edit.entity);
+            if ((!previous && next) || (previous && previous->visible == next)) {
+                return false;
+            }
+            document.set<VisibilityComponent>(edit.entity, {next});
+            return true;
+        }
         if (edit.property == "name") {
             return set_entity_name(document, edit.entity, value);
         }
@@ -127,6 +222,26 @@ bool apply_property_edit(EntityWorld& document, PropertyEdit const& edit) {
         if (auto const scale = std::ranges::find(local_scale_properties, edit.property); scale != local_scale_properties.end()) {
             return set_local_scale_axis(document, edit.entity, static_cast<unsigned>(scale - local_scale_properties.begin()),
                                         parse_finite_number(value));
+        }
+        if (edit.property == "camera.projection") {
+            auto staged = document.get<CameraComponent>(edit.entity);
+            if (value != "perspective" && value != "orthographic") {
+                throw std::invalid_argument("Camera projection must be perspective or orthographic.");
+            }
+            auto const projection = value == "orthographic" ? CameraProjection::Orthographic : CameraProjection::Perspective;
+            if (staged.projection_kind == projection) {
+                return false;
+            }
+            staged.projection_kind = projection;
+            if (projection == CameraProjection::Orthographic && staged.far_distance_m == 0.0F) {
+                staged.far_distance_m = std::max(Camera::far_clip, staged.near_distance_m * 2.0F);
+            }
+            if (projection == CameraProjection::Perspective && staged.near_distance_m == 0.0F) {
+                staged.near_distance_m = std::min(Camera::near_clip, staged.far_distance_m * 0.5F);
+            }
+            validate_camera_clip(staged);
+            document.set<CameraComponent>(edit.entity, staged);
+            return true;
         }
         if (edit.property.starts_with("camera.")) {
             return edit_component_number(document, edit.entity, camera_properties, edit.property, value, validate_camera_clip);
@@ -205,6 +320,19 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
         assets::AssetId mesh;
         if (descriptor.primitive) {
             mesh = ensure_primitive_asset(database, *descriptor.primitive);
+        } else if (kind == EntityTemplate::Terrain) {
+            std::string name = "Terrain";
+            for (unsigned copy = 2U; std::ranges::any_of(
+                     database.records(),
+                     [&](auto const& record) {
+                         return record.folder == L"Meshes/Terrain" &&
+                                _wcsicmp(std::filesystem::path(std::u8string(record.name.begin(), record.name.end())).c_str(),
+                                         std::filesystem::path(std::u8string(name.begin(), name.end())).c_str()) == 0;
+                     });
+                 ++copy) {
+                name = std::format("Terrain {}", copy);
+            }
+            mesh = create_terrain_asset(database, std::move(name));
         }
         attach_component(entity.components, *component, mesh);
         if (kind == EntityTemplate::Column) {
@@ -296,6 +424,28 @@ EntityId place_asset(EntityWorld& document, assets::AssetDatabase const& databas
         return place_composition_instance(document, database, id, position);
     }
     throw std::invalid_argument("Select a Static Mesh or Composition to place.");
+}
+
+EntityId place_asset(LevelDocument& document, assets::AssetDatabase const& database, assets::AssetId id, DirectX::XMFLOAT3 position) {
+    auto       staged = document;
+    auto const entity = place_asset(static_cast<EntityWorld&>(staged), database, id, position);
+    if (staged.active_environment == 0 && staged.has<CompositionInstance>(entity)) {
+        // Resolve this new instance separately: editor transactions may already
+        // be projections, and should not expand unrelated inherited roots twice.
+        EntityWorld isolated;
+        auto        root = staged.record(entity);
+        root.parent = 0;
+        isolated.insert(std::move(root));
+        auto const resolved = resolve_compositions(isolated, database);
+        for (auto const member : resolved.graph.entities()) {
+            if (resolved.graph.has<Environment>(member)) {
+                staged.active_environment = member;
+                break;
+            }
+        }
+    }
+    document = std::move(staged);
+    return entity;
 }
 
 bool assign_entity_mesh(EntityWorld& document, assets::AssetDatabase const& database, EntityId const entity, assets::AssetId const mesh) {
@@ -435,6 +585,10 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
                 result.selected = database.create(value, assets::MaterialAsset{}, L"Materials");
             } else if (edit.kind == assets::AssetKind::MaterialInstance) {
                 result.selected = database.create(value, assets::MaterialInstanceAsset{.parent = edit.reference}, L"Materials");
+            } else if (edit.kind == assets::AssetKind::StaticMesh && edit.property == "terrain") {
+                result.selected = create_terrain_asset(database, value);
+            } else if (edit.kind == assets::AssetKind::EnvironmentTexture && edit.property == "sky") {
+                result.selected = create_sky_asset(database, value);
             } else {
                 throw std::invalid_argument("Import meshes and textures from source.");
             }
@@ -536,6 +690,12 @@ AssetEditResult apply_asset_edit(assets::AssetDatabase& database, AssetEdit cons
             database.replace(edit.asset, std::move(mesh));
             break;
         }
+        case SetTerrainParameter:
+        case SculptTerrain:
+        case ImportTerrainHeightmap:
+            return edit_terrain_asset(database, edit);
+        case SetSkyParameter:
+            return edit_sky_asset(database, edit);
         case SetTextureColorSpace:
         case SetTextureCompression:
         case SetTextureMipmaps: {

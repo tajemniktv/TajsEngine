@@ -22,4 +22,5 @@ public struct PrimaryTargets
     public uint2 material_reference : SV_Target4;
     public float4 coordinates : SV_Target5;
     public float4 coat_normal : SV_Target6;
+    public float4 vertex_modulation : SV_Target7;
 };

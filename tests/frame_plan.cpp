@@ -202,6 +202,87 @@ void verify_primary_modes() {
             "Unavailable physical path transport must not silently substitute composited lighting or stale reconstruction.");
 }
 
+void verify_visibility_modes() {
+    FrameAvailability const present{.has_instances = true};
+    FrameOptions            options;
+    options.output = Output::Normals;
+    options.visibility_buffer = true;
+    auto plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::VisibilityBufferSurfaces && plan.executes(Stage::DepthPrepass) &&
+                !plan.executes(Stage::DepthPyramid) && !plan.executes(Stage::OcclusionCulling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::PrimitiveVisibility | Product::CameraDepth) &&
+                !frame_needs_ray_scene(options),
+            "Visibility decoding must have an explicit coverage producer and must not require ray acceleration geometry.");
+    options.gpu_occlusion_culling = true;
+    options.gpu_frustum_culling = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(!plan.executes(Stage::Culling) && plan.executes(Stage::DepthPyramid) && plan.executes(Stage::OcclusionCulling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::OcclusionVisibleInstances),
+            "Current-depth occlusion must remain independently selectable from the preserved frustum control.");
+    options.visibility_buffer = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::CameraSurfaces && plan.executes(Stage::DepthPrepass) &&
+                !includes(plan.pass(Stage::DepthPrepass).writes, Product::PrimitiveVisibility),
+            "Direct raster surfaces must be able to consume conservative depth culling without visibility-buffer decoding.");
+    options.visibility_buffer = true;
+    options.software_primary = true;
+    plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
+    verify_dependencies(plan);
+    require(plan.effective.software_primary && !plan.effective.visibility_buffer && !plan.effective.gpu_occlusion_culling &&
+                !plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::DepthPyramid),
+            "Software primary rays must not execute or report unrelated camera raster culling work.");
+    for (auto output : viewport_outputs) {
+        options.output = output;
+        for (bool software : {false, true}) {
+            options.software_primary = software;
+            for (auto ray : {RaySceneStatus::Unavailable, RaySceneStatus::Empty, RaySceneStatus::Populated}) {
+                verify_dependencies(make_frame_plan(options, {.ray_scene = ray, .has_instances = true, .has_view_layers = true}));
+            }
+        }
+    }
+    options.software_primary = false;
+    options.output = Output::PathReference;
+    plan = make_frame_plan(options, {.ray_scene = RaySceneStatus::Populated, .has_instances = true});
+    require(!plan.executes(Stage::DepthPrepass) && !plan.executes(Stage::OcclusionCulling) && !plan.raster_path_primary,
+            "The independent path reference must not quietly replace its primary rays with raster visibility.");
+}
+
+void verify_upscaling() {
+    FrameOptions options{};
+    options.fsr_quality = 2U;
+    options.temporal_antialiasing = true;
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true};
+    auto              plan = make_frame_plan(options, available);
+    require(plan.executes(Stage::Upscaling) && !plan.executes(Stage::Reconstruction) && plan.executes(Stage::Composition) &&
+                plan.output_product == Product::UpscaledRadiance && plan.output_producer.effective == FrameProvider::FsrUpscaling,
+            "FSR must reconstruct composited HDR once, before display conversion.");
+    verify_dependencies(plan);
+    available.fsr_available = false;
+    plan = make_frame_plan(options, available);
+    require(!plan.executes(Stage::Upscaling) && plan.executes(Stage::Reconstruction) && plan.effective.fsr_quality == 0U &&
+                plan.output_producer.fallback == FrameFallback::UpscalerUnavailable,
+            "Unavailable FSR must retain native rendering and report its actual fallback.");
+    verify_dependencies(plan);
+    available.fsr_available = true;
+    available.perspective_camera = false;
+    plan = make_frame_plan(options, available);
+    require(plan.reconstruction.fallback == FrameFallback::OrthographicUpscaling && !plan.executes(Stage::Upscaling),
+            "Orthographic depth must not be silently treated as perspective depth by FSR.");
+    options.path_transport = true;
+    plan = make_frame_plan(options, available);
+    require(plan.reconstruction.fallback == FrameFallback::ProgressiveUpscaling && !plan.executes(Stage::Upscaling),
+            "Progressive reference accumulation must retain its original sample estimator.");
+    verify_dependencies(plan);
+    options.path_transport = false;
+    options.output = Output::Normals;
+    plan = make_frame_plan(options, available);
+    require(!plan.executes(Stage::Upscaling) && plan.effective.fsr_quality == 0U,
+            "Diagnostic outputs must retain native pixel identities.");
+}
+
 void verify_combinations() {
     for (unsigned option = 0; option < 32; ++option) {
         for (const auto output : viewport_outputs) {
@@ -239,6 +320,26 @@ void verify_combinations() {
         }
     }
 }
+
+void verify_nontriangle_primary() {
+    FrameAvailability available{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_nontriangles = true};
+    for (bool visibility : {false, true}) {
+        FrameOptions options;
+        options.output = Output::PathReference;
+        options.visibility_buffer = visibility;
+        options.software_primary = true;
+        auto const plan = make_frame_plan(options, available);
+        require(plan.raster_path_primary && plan.shared_surfaces && !plan.effective.software_primary &&
+                    plan.effective.visibility_buffer == visibility && plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
+                "Zero-area point/line primitives need explicit raster primary coverage in a path frame.");
+        verify_dependencies(plan);
+        options.output = Output::Lighting;
+        auto const software = make_frame_plan(options, available);
+        require(software.effective.software_primary && software.shared_surfaces,
+                "Software camera visibility can retain its triangle provider while rasterizing point/line primary guides.");
+        verify_dependencies(software);
+    }
+}
 } // namespace
 
 int main() {
@@ -248,6 +349,9 @@ int main() {
         verify_ray_availability();
         verify_temporal_inputs();
         verify_primary_modes();
+        verify_visibility_modes();
+        verify_upscaling();
+        verify_nontriangle_primary();
         verify_combinations();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -66,9 +66,8 @@ float4 PreviewPixel(PreviewVertexOutput input) : SV_Target
         {
             return float4(0.0, 0.0, 0.0, 1.0);
         }
-        const float distance =
-        camera_near * camera_far /(camera_far - value.r *(camera_far - camera_near));
-        const float shade = saturate(1.0 - log2(1.0 + distance) / log2(1.0 + camera_far));
+        const float distance = camera_linear_depth(value.r);
+        const float shade = saturate(1.0 - log2(1.0 + distance) / log2(1.0 + (camera_far > 0.0 ? camera_far : 1000.0)));
         return float4(shade.xxx, 1.0);
     }
     if (preview_mode == 3)

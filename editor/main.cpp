@@ -371,11 +371,18 @@ void write_property_list(std::ostream& out) {
             out << key << "\tnumber\t-\tfalse\n";
         }
     }
-    out << "camera.near\tnumber\tm\tfalse\n"
+    out << "visibility.visible\tboolean\t-\tfalse\n"
+           "camera.near\tnumber\tm\tfalse\n"
            "camera.far\tnumber\tm\tfalse\n"
            "camera.fov\tnumber\tdegrees\tfalse\n"
+           "camera.projection\tstring\t-\tfalse\n"
+           "camera.aspect\tnumber\t-\tfalse\n"
+           "camera.width\tnumber\tm\tfalse\n"
+           "camera.height\tnumber\tm\tfalse\n"
            "environment.strength\tnumber\tcd/m2\tfalse\n"
            "environment.yaw\tnumber\tdegrees\tfalse\n"
+           "environment.pitch\tnumber\tdegrees\tfalse\n"
+           "environment.roll\tnumber\tdegrees\tfalse\n"
            "light.intensity\tnumber\tcd or lx\tfalse\n"
            "light.range\tnumber\tm\tfalse\n"
            "light.inner_angle\tnumber\tdegrees\tfalse\n"
@@ -476,6 +483,8 @@ void write_entities_list(std::filesystem::path const& source) {
         };
         auto const& parts = entity.components;
         component(parts.static_mesh.has_value(), "static-mesh");
+        component(parts.animation_player.has_value(), "animation-player");
+        component(parts.animation_node.has_value(), "animation-node");
         if (parts.light) {
             constexpr std::array light_names{"point-light", "spot-light", "directional-light"};
             component(true, light_names.at(static_cast<unsigned>(parts.light->kind)));
@@ -787,6 +796,14 @@ int wmain(int const argc, wchar_t** argv) {
                                      caps.wave_operations, caps.wave_lane_minimum, caps.wave_lane_maximum, caps.native_16bit_operations,
                                      caps.enhanced_barriers, static_cast<unsigned>(caps.raytracing),
                                      static_cast<unsigned>(caps.mesh_shaders));
+            std::cout << std::format("Direct descriptor-heap indexing: {}\nGPU descriptor copies (Tier 4): {}\n"
+                                     "Pixel barycentrics: {}\n64-bit atomics: {}\nTyped RGBA16 UAV loads: {}\n"
+                                     "Variable-rate shading tier: {}\nConservative rasterization tier: {}\n"
+                                     "Tiled resources tier: {}\nSampler feedback tier: {}\n",
+                                     caps.direct_heap_indexing, caps.gpu_descriptor_copy, caps.barycentrics, caps.int64_atomics,
+                                     caps.typed_uav_rgba16, static_cast<unsigned>(caps.variable_shading_rate),
+                                     static_cast<unsigned>(caps.conservative_rasterization), static_cast<unsigned>(caps.tiled_resources),
+                                     static_cast<unsigned>(caps.sampler_feedback));
             return 0;
         }
         assets::initialize_derived_data_preferences();

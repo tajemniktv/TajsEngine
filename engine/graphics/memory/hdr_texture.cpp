@@ -136,6 +136,53 @@ SampledTexture upload_hdr_texture(Device& device, LinearImage const& image, wcha
     return {.resource = std::move(resource), .srv_format = format, .mip_levels = levels};
 }
 
+SampledTexture upload_hdr_texture_mips(Device& device, std::span<LinearImage const> images, wchar_t const* name) {
+    if (images.empty() || images.size() > max_texture_mip_levels) {
+        throw std::invalid_argument("An authored HDR mip chain must be nonempty.");
+    }
+    auto format = choose_format(images.front());
+    if (images.size() > std::bit_width(std::max(images.front().width, images.front().height))) {
+        throw std::invalid_argument("An authored HDR mip chain has too many levels.");
+    }
+    for (std::size_t mip = 1; mip < images.size(); ++mip) {
+        if (images[mip].width != std::max(1U, images[mip - 1].width / 2U) ||
+            images[mip].height != std::max(1U, images[mip - 1].height / 2U)) {
+            throw std::invalid_argument("Authored HDR mip dimensions must halve at every level.");
+        }
+        if (choose_format(images[mip]) == full_format) {
+            format = full_format;
+        }
+    }
+    unsigned const levels = static_cast<unsigned>(images.size());
+    auto&          native = device.native();
+    auto           resource = create_texture_2d(native, images[0].width, images[0].height, format, D3D12_RESOURCE_FLAG_NONE,
+                                                D3D12_RESOURCE_STATE_COPY_DEST, nullptr, name, levels);
+    auto const     description = resource->GetDesc();
+    std::array<D3D12_PLACED_SUBRESOURCE_FOOTPRINT, max_texture_mip_levels> layouts{};
+    UINT64                                                                 bytes = 0;
+    native.GetCopyableFootprints(&description, 0, levels, 0, layouts.data(), nullptr, nullptr, &bytes);
+    if (bytes == UINT64_MAX) {
+        throw std::length_error("The authored HDR mip upload is too large.");
+    }
+    auto const staging = device.stage_upload(bytes);
+    for (unsigned mip = 0; mip < levels; ++mip) {
+        stage_mip(*staging.Get(), layouts[mip], images[mip], format);
+    }
+    ID3D12Resource* references[]{staging.Get(), resource.Get()};
+    device.retain_upload_targets(references);
+    auto& list = device.begin();
+    for (unsigned mip = 0; mip < levels; ++mip) {
+        D3D12_TEXTURE_COPY_LOCATION const source{
+            .pResource = staging.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_PLACED_FOOTPRINT, .PlacedFootprint = layouts[mip]};
+        D3D12_TEXTURE_COPY_LOCATION const destination{
+            .pResource = resource.Get(), .Type = D3D12_TEXTURE_COPY_TYPE_SUBRESOURCE_INDEX, .SubresourceIndex = mip};
+        list.CopyTextureRegion(&destination, 0, 0, 0, &source, nullptr);
+    }
+    Device::transition(list, *resource.Get(), D3D12_RESOURCE_STATE_COPY_DEST, SampledTexture::read_state);
+    device.submit(false);
+    return {.resource = std::move(resource), .srv_format = format, .mip_levels = levels};
+}
+
 LinearImage read_hdr_texture(Device& device, ID3D12Resource& resource, D3D12_RESOURCE_STATES const current_state, unsigned const mip) {
     auto const description = resource.GetDesc();
     if (description.Dimension != D3D12_RESOURCE_DIMENSION_TEXTURE2D || static_cast<UINT>(description.DepthOrArraySize) != 1U ||

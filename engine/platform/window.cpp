@@ -24,14 +24,17 @@ namespace {
 constexpr auto class_name = L"TajsEngineEditor";
 constexpr auto native_level_filter = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
 constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
-constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tlevel;*.gltf;*.glb;*.obj;*.fbx\0"
+constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tlevel;*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0"
                              L"TajsEngine projects\0*.tproject\0"
                              L"TajsEngine levels\0*.tlevel\0"
-                             L"Models (*.gltf;*.glb;*.obj;*.fbx)\0*.gltf;*.glb;*.obj;*.fbx\0";
+                             L"Models (*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt)\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0";
 constexpr auto capture_filter = L"PNG image (*.png)\0*.png\0";
-constexpr auto environment_filter = L"Radiance HDR (*.hdr)\0*.hdr\0";
-constexpr auto mesh_asset_filter = L"Models (*.gltf, *.glb, *.obj, *.fbx)\0*.gltf;*.glb;*.obj;*.fbx\0";
-constexpr auto texture_filter = L"Images (*.png, *.jpg, *.jpeg, *.tga, *.dds)\0*.png;*.jpg;*.jpeg;*.tga;*.dds\0";
+constexpr auto environment_filter = L"HDR environments (*.hdr, *.pfm, *.exr)\0*.hdr;*.pfm;*.exr\0";
+constexpr auto mesh_asset_filter = L"Models (*.gltf, *.glb, *.obj, *.fbx, *.blend, *.pbrt)\0*.gltf;*.glb;*.obj;*.fbx;*.blend;*.pbrt\0";
+constexpr auto texture_filter =
+    L"Images (*.png, *.jpg, *.jpeg, *.tga, *.dds, *.webp, *.ktx2, *.exr, *.hdr, *.pfm, *.tif, *.bmp)\0*.png;*.jpg;*.jpeg;*.tga;*.dds;*.webp;*.ktx2;*.exr;*.hdr;*.pfm;*.tif;*.tiff;*.bmp\0";
+constexpr auto heightmap_filter =
+    L"Heightmaps (*.png, *.tif, *.tiff, *.pfm, *.hdr, *.exr, *.jpg, *.tga)\0*.png;*.tif;*.tiff;*.pfm;*.hdr;*.exr;*.jpg;*.jpeg;*.tga\0";
 
 bool acquire_pointer_capture(HWND window) {
     // SetCapture returns the previous target. GetCapture confirms the new target.
@@ -267,6 +270,7 @@ std::filesystem::path Window::select_document_file() const { return file_dialog(
 std::filesystem::path Window::select_mesh_asset() const { return file_dialog(false, mesh_asset_filter, L"gltf", {}); }
 
 std::filesystem::path Window::select_material_texture() const { return file_dialog(false, texture_filter, nullptr, {}); }
+std::filesystem::path Window::select_heightmap() const { return file_dialog(false, heightmap_filter, nullptr, {}); }
 
 void Window::wait_for_events(DWORD const timeout) { wait_for_window_messages(timeout); }
 

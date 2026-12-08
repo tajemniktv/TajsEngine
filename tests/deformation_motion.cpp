@@ -1,0 +1,185 @@
+#include "render_fixture.h"
+#include "engine/renderer/visibility/visibility_geometry.h"
+
+#include <array>
+#include <cmath>
+#include <cstring>
+#include <iostream>
+#include <numbers>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+constexpr unsigned        width = 65U, height = 49U;
+constexpr scene::EntityId moving_id = 0x1234'ABCD'8765'0001ULL, static_id = 0x1234'ABCD'8765'0002ULL;
+constexpr std::size_t     center = static_cast<std::size_t>(height / 2U) * width + width / 2U;
+
+void require(bool valid, char const* message) {
+    if (!valid) {
+        throw std::runtime_error(message);
+    }
+}
+
+std::shared_ptr<assets::MeshAsset const> sheet() {
+    auto mesh = std::make_shared<assets::MeshAsset>();
+    mesh->vertices = {{.position = {-2, -2, 0}, .normal = {0, 0, -1}, .uv = {0, 0}},
+                      {.position = {2, -2, 0}, .normal = {0, 0, -1}, .uv = {1, 0}},
+                      {.position = {2, 2, 0}, .normal = {0, 0, -1}, .uv = {1, 1}},
+                      {.position = {-2, 2, 0}, .normal = {0, 0, -1}, .uv = {0, 1}}};
+    mesh->indices = {0, 2, 1, 0, 3, 2};
+    mesh->min = {-2, -2, 0};
+    mesh->max = {2, 2, 0};
+    mesh->texcoord_mask = 1U;
+    return mesh;
+}
+
+std::shared_ptr<assets::MeshAsset const> pose(std::shared_ptr<assets::MeshAsset const> const& rest,
+                                              std::shared_ptr<assets::MeshAsset const> const& previous, float offset, float shear) {
+    auto mesh = std::make_shared<assets::MeshAsset>(*rest);
+    mesh->deformation_active = true;
+    mesh->previous_pose_valid = previous != nullptr;
+    mesh->previous_pose_source = previous;
+    for (auto& vertex : mesh->vertices) {
+        vertex.position.x += offset + shear * vertex.position.y;
+    }
+    if (previous) {
+        for (auto const& vertex : previous->vertices) {
+            mesh->previous_positions.push_back(vertex.position);
+        }
+    }
+    mesh->min.x = -2.0F + offset - 2.0F * std::abs(shear);
+    mesh->max.x = 2.0F + offset + 2.0F * std::abs(shear);
+    return mesh;
+}
+
+void packed_previous_positions(std::shared_ptr<assets::MeshAsset const> const& source) {
+    std::array const                   sources{source, source};
+    renderer::PackedVisibilityGeometry atlas(sources);
+    std::array<std::uint32_t, 6U>      header{};
+    std::memcpy(header.data(), atlas.bytes().data() + atlas.offset(*source), sizeof(header));
+    require(header[5] == sizeof(DirectX::XMFLOAT3) && std::memcmp(atlas.bytes().data() + header[4], source->previous_positions.data(),
+                                                                  source->previous_positions.size() * sizeof(DirectX::XMFLOAT3)) == 0,
+            "Visibility history must retain exact parallel previous-pose positions independently of current geometry.");
+    auto const blas = renderer::build_ray_blas(source->vertices, source->indices, source->previous_positions);
+    for (auto const& triangle : blas->triangles()) {
+        auto const       corners = std::span(source->indices).subspan(static_cast<std::size_t>(triangle.source_triangle) * 3U, 3U);
+        std::array const previous{triangle.previous_a, triangle.previous_b, triangle.previous_c};
+        for (unsigned i = 0U; i < 3U; ++i) {
+            require(std::memcmp(&previous[i], &source->previous_positions[corners[i]], sizeof(DirectX::XMFLOAT3)) == 0,
+                    "BVH leaf reordering must preserve the previous positions of the original indexed triangle.");
+        }
+    }
+}
+
+void check_motion(renderer::Renderer& view, float x, float y, bool valid) {
+    auto const ids = view.capture_surface_ids();
+    auto const motion = view.capture_linear(renderer::Output::MotionVectors);
+    require(ids.pixels[center] == moving_id, "The motion oracle must sample the intended deformed entity.");
+    auto const* pixel = motion.pixels.data() + center * 4U;
+    require(std::isfinite(pixel[0]) && std::isfinite(pixel[1]) && std::abs(pixel[0] - x) < .00015F && std::abs(pixel[1] - y) < .00015F &&
+                (pixel[3] > .5F) == valid,
+            "Deformed motion must use the exact previous mesh-local point and this view's previous instance transform.");
+    unsigned static_pixels = 0U;
+    for (std::size_t i = 0U; i < ids.pixels.size(); ++i) {
+        if (ids.pixels[i] == static_id) {
+            ++static_pixels;
+            require(std::abs(motion.pixels[i * 4U]) < .00015F && std::abs(motion.pixels[i * 4U + 1U]) < .00015F,
+                    "Static meshes sharing a draw list with deformed meshes must keep their native position alias and zero velocity.");
+        }
+    }
+    require(static_pixels != 0U, "The fixture must exercise both static and previous-pose input stream strides.");
+}
+
+void verify_motion(graphics::Device& device, std::filesystem::path const& shader_assets) {
+    auto               resources = std::make_shared<renderer::RenderResources>(device);
+    renderer::Renderer direct(device, shader_assets, resources), visibility(device, shader_assets, resources),
+        software(device, shader_assets, resources);
+    std::array                             views{&direct, &visibility, &software};
+    std::array<renderer::FrameOptions, 3U> options{};
+    for (auto& frame : options) {
+        frame.output = renderer::Output::MotionVectors;
+        frame.ambient_occlusion = false;
+        frame.gpu_frustum_culling = false;
+    }
+    options[1].visibility_buffer = true;
+    options[2].software_primary = true;
+    for (auto* view : views) {
+        view->resize(width, height);
+    }
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    auto rest = sheet();
+    auto moving = test::section(moving_id);
+    moving.mesh = rest;
+    moving.authored_outward_normals = false;
+    auto stationary = test::section(static_id);
+    test::set_scale(stationary, {.5F, .5F, .5F});
+    test::set_translation(stationary, {3.1F, 0, 0});
+    world.sections = {moving, stationary};
+    auto publish = [&](renderer::Renderer& view) { return test::publish(view, world, true); };
+    for (std::size_t i = 0U; i < views.size(); ++i) {
+        static_cast<void>(publish(*views[i]));
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, false);
+    }
+    auto first = pose(rest, rest, .25F, .3F);
+    packed_previous_positions(first);
+    world.sections.front().mesh = first;
+    test::set_translation(world.sections.front(), {.2F, .1F, 0});
+    // At the center ray the current local point is (-.2,-.1,0). Inverting
+    // x_current=x_rest+.25+.3*y_rest gives prior (-.42,-.1,0).
+    float const y_scale = 1.0F / std::tan(scene::Camera::default_vertical_fov_degrees * std::numbers::pi_v<float> / 360.0F);
+    float const x_scale = y_scale * static_cast<float>(height) / width;
+    for (std::size_t i = 0U; i < views.size(); ++i) {
+        static_cast<void>(publish(*views[i]));
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], -.42F * x_scale / 12.0F, .1F * y_scale / 12.0F, true);
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, true);
+    }
+
+    // Two publications between rendered frames must not use the later pose's
+    // immediate predecessor as if this view had actually rendered it.
+    auto second = pose(rest, first, .35F, .2F);
+    world.sections.front().mesh = second;
+    for (auto* view : views) {
+        static_cast<void>(publish(*view));
+    }
+    auto third = pose(rest, second, .45F, .1F);
+    world.sections.front().mesh = third;
+    for (std::size_t i = 0U; i < views.size(); ++i) {
+        static_cast<void>(publish(*views[i]));
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, false);
+        views[i]->draw(world.camera, options[i]);
+        check_motion(*views[i], 0, 0, true);
+    }
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        if (argc < 2) {
+            throw std::invalid_argument("Provide the staged shader asset directory.");
+        }
+        bool warp = true, validation = false;
+        for (int i = 2; i < argc; ++i) {
+            std::wstring_view const option(argv[i]);
+            if (option == L"--hardware") {
+                warp = false;
+            }
+            if (option == L"--validate") {
+                validation = true;
+            }
+        }
+        graphics::Device device(warp, validation);
+        verify_motion(device, argv[1]);
+        device.wait_idle();
+        std::cout << "Raster, visibility and software-primary deformation motion, paused poses and skipped-view invalidation passed.\n";
+        return 0;
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

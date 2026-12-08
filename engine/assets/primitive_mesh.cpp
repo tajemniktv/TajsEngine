@@ -157,13 +157,14 @@ void add_round_surface(std::vector<MeshVertex>& vertices, bool capsule) {
     }
 }
 
-using VertexKey = std::array<std::uint32_t, 14U>;
+using VertexKey = std::array<std::uint32_t, 18U>;
 
 VertexKey vertex_key(MeshVertex const& vertex) {
     auto const bits = [](float const component) { return std::bit_cast<std::uint32_t>(component); };
     return {bits(vertex.position.x), bits(vertex.position.y), bits(vertex.position.z), bits(vertex.normal.x),  bits(vertex.normal.y),
             bits(vertex.normal.z),   bits(vertex.uv.x),       bits(vertex.uv.y),       bits(vertex.tangent.x), bits(vertex.tangent.y),
-            bits(vertex.tangent.z),  bits(vertex.tangent.w),  bits(vertex.uv1.x),      bits(vertex.uv1.y)};
+            bits(vertex.tangent.z),  bits(vertex.tangent.w),  bits(vertex.uv1.x),      bits(vertex.uv1.y),     bits(vertex.color.x),
+            bits(vertex.color.y),    bits(vertex.color.z),    bits(vertex.color.w)};
 }
 
 struct VertexHash {
@@ -201,15 +202,22 @@ std::shared_ptr<MeshAsset const> build_primitive(PrimitiveKind kind) {
 } // namespace
 
 std::shared_ptr<MeshAsset const> weld_mesh_vertices(MeshAsset const& source) {
-    auto mesh = std::make_shared<MeshAsset>(MeshAsset{.vertices = {},
-                                                      .indices = {},
-                                                      .min = source.min,
-                                                      .max = source.max,
-                                                      .source_mesh_name = source.source_mesh_name,
-                                                      .source_primitive_index = source.source_primitive_index,
-                                                      .source_name_unique = source.source_name_unique,
-                                                      .texcoord_mask = source.texcoord_mask,
-                                                      .tangent_texcoord = source.tangent_texcoord});
+    // A rest-position match does not imply matching skin weights or morph deltas.
+    // Preserve the authored deformation topology until it is evaluated.
+    if (!source.skin_vertices.empty() || !source.morph_targets.empty() || !source.previous_positions.empty()) {
+        return std::make_shared<MeshAsset const>(source);
+    }
+    auto mesh = std::make_shared<MeshAsset>();
+    mesh->min = source.min;
+    mesh->max = source.max;
+    mesh->source_mesh_name = source.source_mesh_name;
+    mesh->source_primitive_index = source.source_primitive_index;
+    mesh->source_name_unique = source.source_name_unique;
+    mesh->texcoord_mask = source.texcoord_mask;
+    mesh->tangent_texcoord = source.tangent_texcoord;
+    mesh->recompute_deformed_normals = source.recompute_deformed_normals;
+    mesh->topology = source.topology;
+    mesh->shading = source.shading;
     std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
     lookup.reserve(source.vertices.size());
     mesh->indices.reserve(source.indices.size());

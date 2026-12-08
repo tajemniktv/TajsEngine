@@ -3,6 +3,7 @@
 #include "engine/graphics/d3d12/device.h"
 #include "engine/graphics/resources/resource.h"
 #include "engine/graphics/shaders/bytecode.h"
+#include "engine/renderer/visibility/depth_pyramid.h"
 
 #include <array>
 #include <cmath>
@@ -20,7 +21,7 @@ using DirectX::XMFLOAT4X4;
 using Microsoft::WRL::ComPtr;
 
 constexpr auto argument_stride = graphics::d3d_uint<sizeof(D3D12_DRAW_INDEXED_ARGUMENTS)>();
-constexpr auto original_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER;
+constexpr auto original_state = D3D12_RESOURCE_STATE_VERTEX_AND_CONSTANT_BUFFER | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 constexpr auto compute_input_state = D3D12_RESOURCE_STATE_NON_PIXEL_SHADER_RESOURCE;
 constexpr auto compute_output_state = D3D12_RESOURCE_STATE_UNORDERED_ACCESS;
 constexpr auto indirect_state = D3D12_RESOURCE_STATE_INDIRECT_ARGUMENT;
@@ -32,19 +33,31 @@ static_assert(argument_stride == 20U);
 struct CullConstants {
     std::array<XMFLOAT4, 6U> planes;
     unsigned                 stride;
+    unsigned                 frustum;
+    unsigned                 occlusion;
+    unsigned                 mip_count;
+    XMFLOAT4X4               view_projection;
+    std::array<unsigned, 2U> viewport;
+    std::array<unsigned, 2U> pyramid;
 };
 
 constexpr unsigned constant_count = sizeof(CullConstants) / sizeof(unsigned);
-static_assert(constant_count == 25U);
+static_assert(constant_count == 48U);
 
-CullConstants constants(XMFLOAT4X4 const& m, unsigned const stride) {
+CullConstants constants(XMFLOAT4X4 const& m, unsigned const stride, DepthPyramid const* depth, bool const frustum) {
     // Extract inward clip planes for mul(float4(world, 1), view_projection) and D3D depth [0, w].
     return {.planes = {XMFLOAT4{m._14 + m._11, m._24 + m._21, m._34 + m._31, m._44 + m._41},
                        XMFLOAT4{m._14 - m._11, m._24 - m._21, m._34 - m._31, m._44 - m._41},
                        XMFLOAT4{m._14 + m._12, m._24 + m._22, m._34 + m._32, m._44 + m._42},
                        XMFLOAT4{m._14 - m._12, m._24 - m._22, m._34 - m._32, m._44 - m._42}, XMFLOAT4{m._13, m._23, m._33, m._43},
                        XMFLOAT4{m._14 - m._13, m._24 - m._23, m._34 - m._33, m._44 - m._43}},
-            .stride = stride};
+            .stride = stride,
+            .frustum = frustum ? 1U : 0U,
+            .occlusion = depth ? 1U : 0U,
+            .mip_count = depth ? depth->mip_count() : 0U,
+            .view_projection = m,
+            .viewport = {depth ? depth->width() : 0U, depth ? depth->height() : 0U},
+            .pyramid = {depth ? depth->padded_width() : 0U, depth ? depth->padded_height() : 0U}};
 }
 
 bool valid_bounds(CullingBounds const& box) {
@@ -55,12 +68,25 @@ bool valid_bounds(CullingBounds const& box) {
 } // namespace
 
 FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& assets, unsigned const instance_stride)
-    : device_(device), instance_stride_(instance_stride) {
+    : device_(device), null_depth_(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, 1U, D3D12_DESCRIPTOR_HEAP_FLAG_SHADER_VISIBLE,
+                                   L"Culling fallback depth"),
+      instance_stride_(instance_stride) {
     if (constexpr auto max_element_stride = graphics::d3d_uint<D3D12_REQ_MULTI_ELEMENT_STRUCTURE_SIZE_IN_BYTES>();
         instance_stride_ == 0U || instance_stride_ % 4U != 0U || instance_stride_ > max_element_stride) {
         throw std::invalid_argument("The culling instance stride must be a supported nonzero multiple of four bytes.");
     }
-    constexpr D3D12_ROOT_PARAMETER parameters[]{
+    constexpr D3D12_DESCRIPTOR_RANGE      depth_range{.RangeType = D3D12_DESCRIPTOR_RANGE_TYPE_SRV,
+                                                      .NumDescriptors = 1U,
+                                                      .BaseShaderRegister = 3U,
+                                                      .RegisterSpace = 0U,
+                                                      .OffsetInDescriptorsFromTableStart = 0U};
+    D3D12_SHADER_RESOURCE_VIEW_DESC const depth_view{
+        .Format = DXGI_FORMAT_R32_FLOAT,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
+    device.native().CreateShaderResourceView(nullptr, &depth_view, null_depth_.cpu(0U));
+    D3D12_ROOT_PARAMETER const parameters[]{
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_32BIT_CONSTANTS,
          .Constants = {.ShaderRegister = 0U, .RegisterSpace = 0U, .Num32BitValues = constant_count},
          .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
@@ -79,6 +105,9 @@ FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& asse
         {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_UAV,
          .Descriptor = {.ShaderRegister = 1U, .RegisterSpace = 0U},
          .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
+        {.ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE,
+         .DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &depth_range},
+         .ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL},
     };
     D3D12_ROOT_SIGNATURE_DESC const root_desc{.NumParameters = static_cast<unsigned>(std::size(parameters)),
                                               .pParameters = parameters,
@@ -96,7 +125,8 @@ FrustumCulling::FrustumCulling(Device& device, std::filesystem::path const& asse
     auto& native = device_.native();
     check(native.CreateRootSignature(0U, serialized->GetBufferPointer(), serialized->GetBufferSize(), IID_PPV_ARGS(&root_)),
           "Create frustum culling root signature");
-    auto const                        shader = graphics::load_shader(assets / "CullInstances.dxil");
+    auto const shader =
+        graphics::load_shader(assets / (device.capabilities().wave_operations ? "CullInstances-wave.dxil" : "CullInstances.dxil"));
     D3D12_COMPUTE_PIPELINE_STATE_DESC pipeline{};
     pipeline.pRootSignature = root_.Get();
     pipeline.CS = {.pShaderBytecode = shader.data(), .BytecodeLength = shader.size()};
@@ -180,7 +210,8 @@ void FrustumCulling::publish(Publication publication) {
     }
 }
 
-void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, ID3D12Resource& instances) {
+void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& view_projection, ID3D12Resource& instances,
+                            DepthPyramid const* depth, bool const frustum) {
     if (batch_count_ == 0U) {
         return;
     }
@@ -191,7 +222,9 @@ void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& v
     Device::transition(list, *visible_instances_.Get(), recorded_ ? original_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
     Device::transition(list, *draw_arguments_.Get(), recorded_ ? indirect_state : D3D12_RESOURCE_STATE_COMMON, compute_output_state);
 
-    auto const frame = constants(view_projection, instance_stride_);
+    auto const            frame = constants(view_projection, instance_stride_, depth, frustum);
+    ID3D12DescriptorHeap* heaps[]{depth ? depth->heap() : null_depth_.native()};
+    list.SetDescriptorHeaps(1U, heaps);
     list.SetComputeRootSignature(root_.Get());
     list.SetPipelineState(pipeline_.Get());
     list.SetComputeRoot32BitConstants(0U, constant_count, &frame, 0U);
@@ -200,12 +233,38 @@ void FrustumCulling::record(ID3D12GraphicsCommandList& list, XMFLOAT4X4 const& v
     list.SetComputeRootShaderResourceView(3U, batches_->GetGPUVirtualAddress());
     list.SetComputeRootUnorderedAccessView(4U, visible_instances_->GetGPUVirtualAddress());
     list.SetComputeRootUnorderedAccessView(5U, draw_arguments_->GetGPUVirtualAddress());
+    list.SetComputeRootDescriptorTable(6U, depth ? depth->view() : null_depth_.gpu(0U));
     list.Dispatch(batch_count_, 1U, 1U);
 
     Device::transition(list, instances, compute_input_state, original_state);
     Device::transition(list, *visible_instances_.Get(), compute_output_state, original_state);
     Device::transition(list, *draw_arguments_.Get(), compute_output_state, indirect_state);
     recorded_ = true;
+}
+
+std::vector<unsigned> FrustumCulling::capture_counts() {
+    if (!recorded_ || batch_count_ == 0U) {
+        return {};
+    }
+    auto const bytes = static_cast<std::uint64_t>(batch_count_) * argument_stride;
+    auto       readback = graphics::create_buffer(device_.native(), bytes, D3D12_HEAP_TYPE_READBACK, D3D12_RESOURCE_STATE_COPY_DEST,
+                                                  L"Camera indirect instance count diagnostics");
+    auto&      list = device_.begin();
+    Device::transition(list, *draw_arguments_.Get(), indirect_state, D3D12_RESOURCE_STATE_COPY_SOURCE);
+    list.CopyBufferRegion(readback.Get(), 0U, draw_arguments_.Get(), 0U, bytes);
+    Device::transition(list, *draw_arguments_.Get(), D3D12_RESOURCE_STATE_COPY_SOURCE, indirect_state);
+    device_.submit(true);
+    D3D12_RANGE const range{.Begin = 0U, .End = static_cast<SIZE_T>(bytes)};
+    void*             mapped = nullptr;
+    check(readback->Map(0U, &range, &mapped), "Map indirect instance count diagnostics");
+    auto const*           arguments = static_cast<D3D12_DRAW_INDEXED_ARGUMENTS const*>(mapped);
+    std::vector<unsigned> counts(batch_count_);
+    for (unsigned batch = 0U; batch < batch_count_; ++batch) {
+        counts[batch] = arguments[batch].InstanceCount;
+    }
+    constexpr D3D12_RANGE no_write{.Begin = 0U, .End = 0U};
+    readback->Unmap(0U, &no_write);
+    return counts;
 }
 
 D3D12_VERTEX_BUFFER_VIEW FrustumCulling::vertex_view() const {

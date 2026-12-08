@@ -26,6 +26,12 @@ struct WindowExtent {
     float dpi = 1.0F;
 };
 
+struct FrameGenerationPresentation {
+    graphics::FrameGenerationInput input;
+    ID3D12Resource*                scene = nullptr;
+    ID3D12Resource*                overlay = nullptr;
+};
+
 class EditorWindow {
 public:
     using Clock = std::chrono::steady_clock;
@@ -37,7 +43,7 @@ public:
     void set_frame_limit(unsigned limit);
     void present(graphics::Device& device, ui::D3D12Compositor& compositor, AssetThumbnails& thumbnails,
                  ID3D12GraphicsCommandList& commands, WindowExtent const& extent, std::vector<ui::ImageBinding>& images, bool vsync,
-                 bool rendered_scene, Clock::time_point start);
+                 bool rendered_scene, Clock::time_point start, FrameGenerationPresentation const* generation = nullptr);
 
     WindowRole const                     role;
     HostId const                         host;
@@ -57,7 +63,8 @@ public:
 private:
     friend class EditorWindows;
     [[nodiscard]] ui::Point dip_point(POINT point) const;
-    unsigned frame_limit_ = 0;
+    unsigned    frame_limit_ = 0;
+    std::string frame_generation_diagnostic_;
 };
 
 // Owns the main host and secondary hosts until their presentation submissions retire.

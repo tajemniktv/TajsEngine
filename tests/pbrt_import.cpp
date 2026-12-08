@@ -1,0 +1,606 @@
+#include "engine/assets/pbrt.h"
+#include "engine/assets/pbrt_spectrum.h"
+#include "engine/assets/ply.h"
+#include "engine/assets/native_import.h"
+#include "engine/platform/hdr_image.h"
+#include "engine/platform/image.h"
+#include "engine/platform/pfm_image.h"
+#include "engine/project/project_authoring.h"
+
+#include <algorithm>
+#include <array>
+#include <bit>
+#include <cmath>
+#include <cstring>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <limits>
+#include <set>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+using Path = std::filesystem::path;
+void require(bool condition, std::string_view message) {
+    if (!condition)
+        throw std::runtime_error(std::string(message));
+}
+void write(Path const& path, std::string_view value) {
+    std::filesystem::create_directories(path.parent_path());
+    std::ofstream file(path, std::ios::binary | std::ios::trunc);
+    file.write(value.data(), static_cast<std::streamsize>(value.size()));
+    file.close();
+    require(static_cast<bool>(file), "Could not write PBRT fixture.");
+}
+std::span<std::uint8_t const> bytes(std::string_view value) { return {reinterpret_cast<std::uint8_t const*>(value.data()), value.size()}; }
+template <class F> void rejects(F&& operation, std::string_view expected) {
+    try {
+        operation();
+    } catch (std::exception const& error) {
+        require(std::string_view(error.what()).find(expected) != std::string_view::npos,
+                std::string("Rejection must identify the malformed source contract: ") + error.what());
+        return;
+    }
+    throw std::runtime_error("Malformed PBRT/PLY/PFM input was accepted.");
+}
+void frames(assets::ModelSource const& source) {
+    for (auto const& mesh : source.meshes) {
+        require(!mesh->vertices.empty() && !mesh->indices.empty() && mesh->indices.size() % 3 == 0,
+                "Shapes need nonempty complete triangles.");
+        for (auto const& vertex : mesh->vertices) {
+            auto const n = vertex.normal;
+            auto const t = vertex.tangent;
+            require(std::abs(n.x * n.x + n.y * n.y + n.z * n.z - 1) < .0001F && std::abs(t.x * t.x + t.y * t.y + t.z * t.z - 1) < .0001F &&
+                        std::abs(n.x * t.x + n.y * t.y + n.z * t.z) < .0001F && std::abs(t.w) == 1,
+                    "Imported vertices need orthonormal tangent frames.");
+        }
+    }
+}
+void verify_scene(Path const& root) {
+    write(root / "scene.pbrt", R"(Film "rgb" "integer xresolution" [800] "integer yresolution" [400]
+LookAt 0 1 -5 0 1 0 0 1 0
+Camera "perspective" "float fov" [60]
+WorldBegin
+MakeNamedMaterial "Wall" "string type" ["diffuse"] "rgb reflectance" [.6 .2 .1]
+NamedMaterial "Wall"
+Include "geometry/part.pbrt"
+ObjectBegin "Lamp"
+  Translate 0 2 0
+  AreaLightSource "diffuse" "rgb L" [4 3 2]
+  Shape "sphere" "float radius" [.25]
+ObjectEnd
+AttributeBegin
+  Translate 3 0 0
+  ObjectInstance "Lamp"
+AttributeEnd
+Translate -3 0 0
+ObjectInstance "Lamp"
+LightSource "point" "rgb I" [20 10 5] "point3 from" [0 3 0]
+LightSource "infinite" "rgb L" [.2 .3 .4]
+)");
+    write(root / "geometry/part.pbrt", R"(Shape "plymesh" "string filename" ["models/quad.ply"]
+AttributeBegin
+  Material "coateddiffuse" "rgb reflectance" [.7 .7 .7] "float roughness" [.0625]
+  Translate 0 0 2
+  ReverseOrientation
+  Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+AttributeEnd
+)");
+    write(
+        root / "models/quad.ply",
+        "ply\nformat ascii 1.0\nelement vertex 4\nproperty float x\nproperty float y\nproperty float z\nproperty float u\nproperty float v\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0 0 0\n1 0 0 1 0\n1 1 0 1 1\n0 1 0 0 1\n4 0 1 2 3\n");
+    std::set<Path> observed;
+    auto const     source = assets::load_pbrt(root / "scene.pbrt", [&](Path const& path, auto data) {
+        require(!path.has_root_path() && !data.empty() && observed.insert(path).second,
+                "PBRT observers need each relative dependency exactly once.");
+    });
+    require(source.format == assets::ModelFormat::Pbrt && source.mesh_sources.size() == 3 && source.instances.size() == 4,
+            "PBRT must preserve one reusable mesh behind both object placements.");
+    require(observed == std::set<Path>{"scene.pbrt", "geometry/part.pbrt", "models/quad.ply"},
+            "Includes must resolve dependency paths relative to the initial scene.");
+    require(source.cameras.size() == 1 && source.lights.size() == 1 && source.environments.size() == 1,
+            "PBRT scene entities must survive staging.");
+    require(source.cameras[0].aspect_ratio == 2.F && std::abs(source.cameras[0].vertical_fov_radians - 1.04719755F) < .0001F,
+            "PBRT FOV applies to the shorter image axis.");
+    require(std::abs(source.nodes[0].transform.m[3][2] + 5) < .0001F && std::abs(source.nodes[0].transform.m[3][1] - 1) < .0001F,
+            "PBRT LookAt must become the inverse camera transform.");
+    require(source.meshes[0]->indices.size() == 6 && source.meshes[0]->texcoord_mask == 1, "PLY polygons and UVs must import.");
+    require(source.meshes[1]->vertices[0].normal.z < -.99F, "ReverseOrientation must flip normals and winding.");
+    require(std::abs(source.material_sources[1].surface->coat_roughness - .5F) < .0001F,
+            "PBRT and native GGX roughness widths must agree.");
+    require(source.material_sources[2].surface->emission.x == 4 && !source.material_sources[2].surface->double_sided,
+            "Area emitter radiance and sidedness must become native material properties.");
+    auto const environment = platform::decode_radiance_hdr(source.environments[0].image->encoded);
+    require(std::abs(environment.pixels[0] - .2F) < .004F && std::abs(environment.pixels[2] - .4F) < .004F,
+            "Constant environment radiance must survive RGBE staging.");
+    frames(source);
+    write(root / "loop.pbrt", "WorldBegin\nInclude \"loop.pbrt\"\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "loop.pbrt")); }, "recursion");
+    write(root / "bad.pbrt", "WorldBegin\nAttributeBegin\nObjectBegin \"bad\"\nAttributeEnd\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "mismatched");
+    write(root / "bad.pbrt", "WorldBegin\nShape \"trianglemesh\" \"point3 P\" [0 0 0 1 0 0 0 1 0] \"integer indices\" [0 1 8]\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "index");
+    write(root / "bad.pbrt", "WorldBegin\nMakeNamedMedium \"fog\" \"string type\" [\"homogeneous\"]\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad.pbrt")); }, "participating media");
+    write(root / "missing.pbrt", R"(WorldBegin
+Texture "missing" "spectrum" "imagemap" "string filename" "absent.tga"
+Material "diffuse" "texture reflectance" "missing"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+)");
+    bool typed = false;
+    try {
+        static_cast<void>(assets::load_pbrt(root / "missing.pbrt"));
+    } catch (assets::MissingTextureDependency const&) {
+        typed = true;
+    }
+    require(typed, "Missing PBRT textures need the existing explicit recovery workflow.");
+    auto const recovered = assets::load_pbrt(root / "missing.pbrt", {}, false, {.allow_missing_textures = true});
+    require(recovered.import_options.allow_missing_textures && !recovered.material_sources[0].surface->base_color_texture.image,
+            "Missing-texture recovery must preserve the mesh without inventing an image.");
+}
+void textures(Path const& root) {
+    // Same encoded bytes, two explicitly different native interpretations.
+    std::string tga(18, '\0');
+    tga[2] = 2;
+    tga[12] = 1;
+    tga[14] = 1;
+    tga[16] = 24;
+    tga[17] = 32;
+    tga.append(3, static_cast<char>(128));
+    write(root / "mid.tga", tga);
+    auto const png = platform::encode_texture_png({1, 1, {128, 128, 128, 255}});
+    write(root / "mid.PNG", {reinterpret_cast<char const*>(png.data()), png.size()});
+    write(root / "textures.pbrt", R"(WorldBegin
+Texture "tga-linear" "spectrum" "imagemap" "string filename" "mid.tga"
+Texture "tga-srgb" "spectrum" "imagemap" "string filename" "mid.tga" "string encoding" "sRGB"
+Texture "png-srgb" "spectrum" "imagemap" "string filename" "mid.PNG"
+Texture "png-linear" "spectrum" "imagemap" "string filename" "mid.PNG" "string encoding" "linear"
+Texture "float-png-srgb" "float" "imagemap" "string filename" "mid.PNG"
+Texture "checker" "spectrum" "checkerboard"
+Material "diffuse" "texture reflectance" "tga-linear"
+Shape "sphere"
+Material "diffuse" "texture reflectance" "tga-srgb"
+Shape "sphere"
+Material "diffuse" "texture reflectance" "png-srgb"
+Shape "sphere"
+Material "diffuse" "texture reflectance" "png-linear"
+Shape "sphere"
+)");
+    auto const source = assets::load_pbrt(root / "textures.pbrt");
+    require(source.images.size() == 5 && source.material_sources.size() == 4,
+            "Image identity must include its decoding transfer function without duplicating identical uses.");
+    for (std::size_t i = 0; i < source.material_sources.size(); ++i) {
+        auto const expected = i == 0 || i == 3 ? assets::TextureColorSpace::Linear : assets::TextureColorSpace::SRgb;
+        require(source.images[i].color_space == expected &&
+                    source.material_sources[i].surface->base_color_texture.color_space == expected &&
+                    source.images[i].image == source.material_sources[i].surface->base_color_texture.image,
+                "PBRT image encoding must survive both the source binding and native texture asset metadata.");
+    }
+    require(source.images[0].image != source.images[1].image && source.images[2].image != source.images[3].image &&
+                source.images[0].key != source.images[1].key && source.images[2].key != source.images[3].key,
+            "A shared file imported as linear and sRGB must produce independent stable native texture identities.");
+    require(source.images.back().color_space == assets::TextureColorSpace::SRgb,
+            "Generated checkerboards encode linear reflectance to sRGB exactly once.");
+    write(root / "bad-encoding.pbrt", R"(WorldBegin
+Texture "bad" "spectrum" "imagemap" "string filename" "mid.tga" "string encoding" "gamma 2.2"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "bad-encoding.pbrt")); }, "encoding");
+}
+void material_maps(Path const& root) {
+    auto const save_png = [&](Path const& path, std::vector<std::uint8_t> rgba) {
+        auto const encoded = platform::encode_texture_png({1, 1, std::move(rgba)});
+        write(root / path, {reinterpret_cast<char const*>(encoded.data()), encoded.size()});
+    };
+    save_png("red.png", {255, 0, 0, 255});
+    save_png("alpha.png", {255, 0, 0, 128});
+    write(root / "material-maps.pbrt", R"(WorldBegin
+Texture "channel" "float" "imagemap" "string filename" "red.png" "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125
+Texture "channel" "spectrum" "imagemap" "string filename" "red.png" "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125
+Texture "alpha" "float" "imagemap" "string filename" "alpha.png" "float scale" 2 "bool invert" true "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125
+Texture "product" "float" "scale" "texture tex" "channel" "texture scale" "alpha"
+Texture "mix" "spectrum" "mix" "texture tex1" "channel" "rgb tex2" [0 0 1] "texture amount" "product"
+Material "conductor" "texture reflectance" "channel" "texture roughness" "channel"
+Shape "sphere"
+Material "coateddiffuse" "texture roughness" "alpha" "bool remaproughness" false
+Shape "sphere"
+Material "diffuse" "texture reflectance" "mix"
+Shape "sphere"
+)");
+    auto const  source = assets::load_pbrt(root / "material-maps.pbrt");
+    auto const& metal = *source.material_sources.at(0).surface;
+    require(metal.metallic == 1 && metal.roughness == 1 && metal.metallic_roughness_texture.image,
+            "Mapped conductor roughness needs the native packed map with unit scalar factors.");
+    auto const packed = platform::decode_texture_image(metal.metallic_roughness_texture.image->encoded);
+    require(packed.pixels[0] == 255 && packed.pixels[2] == 255 &&
+                std::abs(float(packed.pixels[1]) / 255.F - std::pow(1.F / 3.F, .25F)) < .004F,
+            "PBRT float RGB average must be converted to native GGX roughness in G while B preserves full metalness.");
+    auto const& transform = metal.metallic_roughness_texture.transform;
+    require(transform.scale == std::array{2.F, 3.F} && transform.offset == std::array{.25F, -2.125F},
+            "Roughness baking must preserve source tiling and the native flipped-V offset.");
+    float const alpha = std::pow((128.F / 255.F + .055F) / 1.055F, 2.4F);
+    float const inverted = 1 - 2 * alpha;
+    auto const& coat = *source.material_sources.at(1).surface;
+    auto const  coat_map = platform::decode_texture_image(coat.coat_roughness_texture.image->encoded);
+    require(coat.coat_roughness == 1 && std::abs(float(coat_map.pixels[1]) / 255.F - std::sqrt(inverted)) < .006F,
+            "Nonopaque float maps select encoded alpha, then scale and invert before roughness conversion.");
+    auto const& mixed = *source.material_sources.at(2).surface;
+    auto const  mixed_map = platform::decode_texture_image(mixed.base_color_texture.image->encoded);
+    require(mixed.base_color_texture.color_space == assets::TextureColorSpace::Linear &&
+                std::abs(float(mixed_map.pixels[0]) / 255.F - (1 - inverted / 3.F)) < .008F && mixed_map.pixels[1] == 0 &&
+                std::abs(float(mixed_map.pixels[2]) / 255.F - inverted / 3.F) < .008F,
+            "Nested scale and mix must evaluate float maps and RGB branches in linear space.");
+    require(std::ranges::any_of(source.diagnostics, [](auto const& message) { return message.find("8-bit") != std::string::npos; }),
+            "Derived-map quantization must be visible in native import diagnostics.");
+    write(root / "incompatible-maps.pbrt", R"(WorldBegin
+Texture "a" "float" "imagemap" "string filename" "red.png"
+Texture "b" "float" "imagemap" "string filename" "red.png" "float uscale" 2
+Texture "bad" "float" "scale" "texture tex" "a" "texture scale" "b"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "incompatible-maps.pbrt")); }, "common map");
+}
+void diffuse_transmission(Path const& root) {
+    write(root / "diffuse-transmission.pbrt", R"(WorldBegin
+Material "diffusetransmission"
+Shape "sphere"
+Material "diffusetransmission" "rgb reflectance" [.1 .2 .3] "rgb transmittance" [.4 .2 .1]
+Shape "sphere"
+Material "diffusetransmission" "rgb reflectance" [0 0 0] "rgb transmittance" [.2 .4 .1]
+Shape "sphere"
+Material "diffusetransmission" "rgb reflectance" [.2 .1 .3] "rgb transmittance" [0 0 0]
+Shape "sphere"
+Texture "color" "spectrum" "imagemap" "string filename" "red.png"
+Material "diffusetransmission" "texture reflectance" "color" "rgb transmittance" [.3 .2 .1] "float scale" .5
+Shape "sphere"
+)");
+    auto const                             source = assets::load_pbrt(root / "diffuse-transmission.pbrt");
+    std::array<DirectX::XMFLOAT3, 5> const expected_r{{{.25F, .25F, .25F}, {.1F, .2F, .3F}, {}, {.2F, .1F, .3F}, {.5F, 0, 0}}};
+    std::array<DirectX::XMFLOAT3, 5> const expected_t{{{.25F, .25F, .25F}, {.4F, .2F, .1F}, {.2F, .4F, .1F}, {}, {.15F, .1F, .05F}}};
+    for (std::size_t i = 0; i < expected_r.size(); ++i) {
+        auto const& material = *source.material_sources[i].surface;
+        auto const  effective = [](DirectX::XMFLOAT3 color, assets::TextureBinding const& binding, float weight) {
+            std::array value{color.x * weight, color.y * weight, color.z * weight};
+            if (binding.image) {
+                auto const image = platform::decode_texture_unorm(binding.image->encoded);
+                for (unsigned c = 0; c < 3; ++c)
+                    value[c] *= image.pixels[c];
+            }
+            return value;
+        };
+        auto const reflected = effective(material.base_color, material.base_color_texture, 1 - material.diffuse_transmission);
+        auto const transmitted =
+            effective(material.diffuse_transmission_color, material.diffuse_transmission_color_texture, material.diffuse_transmission);
+        std::array const r{expected_r[i].x, expected_r[i].y, expected_r[i].z};
+        std::array const t{expected_t[i].x, expected_t[i].y, expected_t[i].z};
+        for (unsigned c = 0; c < 3; ++c)
+            require(std::abs(reflected[c] - r[c]) < .003F && std::abs(transmitted[c] - t[c]) < .003F,
+                    "PBRT diffuse transmission must preserve both effective reflected and transmitted RGB lobes.");
+    }
+    write(root / "diffuse-transmission-limit.pbrt", R"(WorldBegin
+Material "diffusetransmission" "rgb reflectance" [.8 0 0] "rgb transmittance" [0 .8 0]
+Shape "sphere"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "diffuse-transmission-limit.pbrt")); }, "native lobe representation");
+}
+
+void mesh_recovery(Path const& root) {
+    write(root / "mesh-recovery.pbrt", R"(WorldBegin
+Shape "trianglemesh" "point3 P" [0 0 0 2 0 0 0 2 0 1 1 1]
+    "normal N" [0 0 0 0 0 2 0 0 2 0 0 0] "integer indices" [0 1 2 3 3 3]
+ReverseOrientation
+Shape "trianglemesh" "point3 P" [0 0 0 2 0 0 0 2 0 1 1 1]
+    "normal N" [0 0 0 0 0 2 0 0 2 0 0 0] "integer indices" [0 1 2 3 3 3]
+)");
+    auto const source = assets::load_pbrt(root / "mesh-recovery.pbrt");
+    frames(source);
+    require(source.meshes.size() == 2 && source.meshes[0]->indices.size() == 6 && source.meshes[1]->indices.size() == 6 &&
+                source.meshes[0]->vertices[0].normal.z > .99F && source.meshes[1]->vertices[0].normal.z < -.99F,
+            "Zero authored normals and collapsed faces need finite shading frames without changing ordinary-face coverage or orientation.");
+    require(std::ranges::any_of(source.diagnostics, [](auto const& message) { return message.find("zero-length") != std::string::npos; }),
+            "Repairing unusable authored normals must be visible in import diagnostics.");
+    write(root / "shape-displacement.pbrt", R"(WorldBegin
+Shape "plymesh" "string filename" "models/quad.ply" "texture displacement" "height" "float edgelength" .1
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "shape-displacement.pbrt")); }, "adaptive tessellation");
+}
+
+void bump_maps(Path const& root) {
+    core::LinearImage heights{
+        2U, 2U, {-2.F, -2.F, -2.F, 1.F, .125F, .125F, .125F, 1.F, 3.F, 3.F, 3.F, 1.F, -.000125F, -.000125F, -.000125F, 1.F}};
+    auto const encoded = platform::encode_pfm(heights);
+    write(root / "heights.pfm", {reinterpret_cast<char const*>(encoded.data()), encoded.size()});
+    write(root / "bump.pbrt", R"(WorldBegin
+Texture "height" "float" "imagemap" "string filename" "heights.pfm" "float scale" -.5
+    "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125 "string wrap" "clamp"
+Material "diffuse" "texture displacement" "height"
+Shape "sphere"
+Material "diffuse" "float displacement" -.002
+Shape "sphere"
+)");
+    std::set<Path> observed;
+    auto const     source = assets::load_pbrt(root / "bump.pbrt", [&](Path const& path, auto) { observed.insert(path); });
+    require(observed == std::set<Path>{"bump.pbrt", "heights.pfm"}, "Managed bump imports must retain their original height dependency.");
+    auto const& material = *source.material_sources[0].surface;
+    require(material.bump_texture.image && material.bump_texture.color_space == assets::TextureColorSpace::Linear &&
+                material.bump_texture.address_u == assets::TextureAddress::Clamp &&
+                material.bump_texture.address_v == assets::TextureAddress::Clamp &&
+                material.bump_texture.transform.scale == std::array{2.F, 3.F} &&
+                material.bump_texture.transform.offset == std::array{.25F, -2.125F},
+            "Bump import must preserve its linear interpretation, wrap mode and full flipped-V mapping.");
+    auto const restored = platform::decode_pfm(material.bump_texture.image->encoded, false);
+    require(restored.width == 2 && restored.height == 2, "Float bump import must preserve native image resolution.");
+    for (std::size_t i = 0; i < heights.pixels.size(); i += 4)
+        require(restored.pixels[i] * material.bump_scale == -.5F * heights.pixels[i],
+                "Bump heights must retain signed metres and sub-8-bit detail without clamping or unit-UV normal baking.");
+    auto const& constant = *source.material_sources[1].surface;
+    auto const  constant_image = platform::decode_pfm(constant.bump_texture.image->encoded, false);
+    require(constant_image.pixels[0] * constant.bump_scale == -.002F,
+            "A constant signed height must reach the native curvature-aware bump evaluator.");
+    write(root / "conflicting-bump.pbrt", R"(WorldBegin
+Material "diffuse" "string normalmap" "red.png" "float displacement" .1
+Shape "sphere"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "conflicting-bump.pbrt")); }, "either a normal map");
+}
+
+void alpha_maps(Path const& root) {
+    auto const directory = root / "alpha-contract";
+    std::filesystem::remove_all(directory);
+    auto const original = directory / "Original";
+    auto const color = platform::encode_texture_png({2U, 1U, {64, 128, 255, 0, 255, 64, 128, 50}});
+    auto const coverage = platform::encode_texture_png({2U, 1U, {0, 0, 0, 255, 255, 255, 255, 255}});
+    write(original / "color.png", {reinterpret_cast<char const*>(color.data()), color.size()});
+    write(original / "mask.png", {reinterpret_cast<char const*>(coverage.data()), coverage.size()});
+    write(original / "alpha.pbrt", R"(WorldBegin
+Texture "paint" "spectrum" "imagemap" "string filename" "color.png" "string encoding" "linear"
+    "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125 "string wrap" "clamp"
+Texture "mask" "float" "imagemap" "string filename" "mask.png" "string encoding" "linear" "float scale" .5
+    "float uscale" 2 "float vscale" 3 "float udelta" .25 "float vdelta" .125 "string wrap" "clamp"
+MakeNamedMaterial "Paint" "string type" "diffuse" "texture reflectance" "paint"
+NamedMaterial "Paint"
+Shape "sphere" "texture alpha" "mask"
+Shape "sphere" "float alpha" .25
+Shape "sphere"
+Material "diffuse" "rgb reflectance" [.2 .4 .6]
+Shape "sphere" "texture alpha" "mask"
+)");
+    std::set<Path> observed;
+    auto const     source = assets::load_pbrt(original / "alpha.pbrt", [&](Path const& path, auto) { observed.insert(path); });
+    require(observed == std::set<Path>{"alpha.pbrt", "color.png", "mask.png"},
+            "Managed alpha packing must retain both original color and coverage dependencies.");
+    require(source.material_sources.size() == 4 && source.material_sources[0].key != source.material_sources[1].key &&
+                source.material_sources[0].key != source.material_sources[2].key &&
+                source.material_sources[1].key != source.material_sources[2].key,
+            "Different shape alpha scopes must not collide with their shared named material during native import.");
+    for (std::size_t i : {0U, 1U, 3U}) {
+        auto const& material = *source.material_sources[i].surface;
+        auto const  packed = platform::decode_texture_image(material.base_color_texture.image->encoded);
+        require(material.alpha_blend && material.opacity == 1 && packed.width == 2 && packed.height == 1 &&
+                    packed.pixels[3] == (i == 1 ? 64 : 0) && packed.pixels[7] == (i == 1 ? 64 : 128),
+                "PBRT shape coverage must remain independent of the reflectance image's unrelated alpha channel.");
+        require(material.base_color_texture.color_space == assets::TextureColorSpace::Linear &&
+                    material.base_color_texture.transform.scale == std::array{2.F, 3.F} &&
+                    material.base_color_texture.transform.offset == std::array{.25F, -2.125F} &&
+                    material.base_color_texture.address_u == assets::TextureAddress::Clamp &&
+                    material.base_color_texture.address_v == assets::TextureAddress::Clamp,
+                "Native RGBA coverage packing must preserve the exact common UV mapping and wrap mode.");
+        require(i == 3 ? (packed.pixels[0] == 51 && packed.pixels[1] == 102 && packed.pixels[2] == 153)
+                       : (packed.pixels[0] == 64 && packed.pixels[1] == 128 && packed.pixels[2] == 255 && packed.pixels[4] == 255 &&
+                          packed.pixels[5] == 64 && packed.pixels[6] == 128),
+                "Packing coverage must preserve both textured and constant reflectance values.");
+    }
+    require(!source.material_sources[2].surface->alpha_blend,
+            "A shape without authored alpha must remain opaque even if its reflectance image has an alpha channel.");
+    auto const project_file = directory / "Project" / "Alpha.tproject";
+    tajs::scene::create_native_project(project_file, "PBRT shape coverage");
+    tajs::scene::NativeProject project(project_file);
+    auto                       database = project.asset_store().load_catalog();
+    auto const                 baseline = database;
+    auto const                 imported =
+        assets::apply_native_import(database, assets::read_native_import(original / "alpha.pbrt", assets::AssetKind::Composition, true),
+                                    {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed});
+    auto const                   snapshot = database.find(imported.asset)->source;
+    std::vector<assets::AssetId> ids;
+    for (auto const& material : source.material_sources) {
+        auto const* record = database.find(snapshot, "material:" + material.key);
+        require(record, "Every shape coverage scope needs a native material identity.");
+        ids.push_back(record->id);
+    }
+    auto revisions = tajs::scene::project_asset_revisions(project);
+    tajs::scene::write_project_changes(project, baseline, database, revisions);
+    std::filesystem::rename(original, directory / "OriginalOffline");
+    tajs::scene::NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    auto const check_native = [&] {
+        for (std::size_t i = 0; i < ids.size(); ++i) {
+            auto const  material = database.resolve_material(ids[i]);
+            auto const& expected = *source.material_sources[i].surface;
+            auto const* record = database.find(snapshot, "material:" + source.material_sources[i].key);
+            require(record && record->id == ids[i] && material.base_color_texture.image &&
+                        material.base_color_texture.image->encoded == expected.base_color_texture.image->encoded &&
+                        material.base_color_texture.transform == expected.base_color_texture.transform &&
+                        material.alpha_blend == expected.alpha_blend && material.opacity == expected.opacity,
+                    "Offline native reopening and managed reimport must preserve shape-specific coverage images, mappings and identities.");
+        }
+    };
+    check_native();
+    auto const reimported =
+        assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+                                    {.project_root = project_file.parent_path(), .existing = imported.asset, .allow_index_matches = true});
+    require(reimported.asset == imported.asset && !reimported.replace_hierarchy,
+            "An unchanged managed alpha import must preserve its native composition identity and hierarchy.");
+    check_native();
+    write(directory / "incompatible-alpha.pbrt", R"(WorldBegin
+Texture "paint" "spectrum" "imagemap" "string filename" "OriginalOffline/color.png"
+Texture "mask" "float" "imagemap" "string filename" "OriginalOffline/mask.png" "float uscale" 2
+Material "diffuse" "texture reflectance" "paint"
+Shape "sphere" "texture alpha" "mask"
+)");
+    rejects([&] { static_cast<void>(assets::load_pbrt(directory / "incompatible-alpha.pbrt")); }, "common map");
+}
+void ply() {
+    for (bool big : {false, true}) {
+        std::string storage =
+            std::string("ply\nformat ") + (big ? "binary_big_endian" : "binary_little_endian") +
+            " 1.0\nelement vertex 3\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n";
+        auto const append = [&](auto value) {
+            auto data = std::bit_cast<std::array<char, sizeof(value)>>(value);
+            if (big != (std::endian::native == std::endian::big))
+                std::ranges::reverse(data);
+            storage.append(data.data(), data.size());
+        };
+        for (float f : {0.F, 0.F, 0.F, 1.F, 0.F, 0.F, 0.F, 1.F, 0.F})
+            append(f);
+        append(std::uint8_t{3});
+        for (std::int32_t i = 0; i < 3; ++i)
+            append(i);
+        auto const mesh = assets::decode_ply(bytes(storage));
+        require(mesh.vertices.size() == 3 && mesh.indices == std::vector<std::uint32_t>{0, 1, 2},
+                "Both binary PLY byte orders must decode.");
+        storage.pop_back();
+        rejects([&] { static_cast<void>(assets::decode_ply(bytes(storage))); }, "truncated");
+    }
+    auto const concave = assets::decode_ply(bytes(
+        "ply\nformat ascii 1.0\nelement vertex 5\nproperty float x\nproperty float y\nproperty float z\nelement face 1\nproperty list uchar int vertex_indices\nend_header\n0 0 0\n2 0 0\n2 2 0\n1 1 0\n0 2 0\n5 0 1 2 3 4\n"));
+    require(concave.indices.size() == 9, "Concave polygons need ear clipping, not a triangle fan.");
+}
+void pfm() {
+    for (bool big : {false, true}) {
+        std::string storage = std::string("PF\n2 1\n") + (big ? "2\n" : "-2\n");
+        for (float value : {1.F, 2.F, 3.F, .5F, .25F, .125F}) {
+            auto data = std::bit_cast<std::array<char, 4>>(value);
+            if (big != (std::endian::native == std::endian::big))
+                std::ranges::reverse(data);
+            storage.append(data.data(), data.size());
+        }
+        auto const image = platform::decode_pfm(bytes(storage));
+        require(image.width == 2 && image.height == 1 && image.pixels[0] == 2 && image.pixels[2] == 6 && image.pixels[6] == .25F,
+                "PFM scaling and byte order must preserve radiance.");
+        auto const roundtrip = platform::decode_radiance_hdr(platform::encode_radiance_hdr(image));
+        require(roundtrip.width == 2 && std::abs(roundtrip.pixels[2] - 6) < .04F, "HDR encoding must support short legacy scanlines.");
+        storage.pop_back();
+        rejects([&] { static_cast<void>(platform::decode_pfm(bytes(storage))); }, "payload");
+    }
+    core::LinearImage wide{128, 2, std::vector<float>(128U * 2U * 4U, 1.F)};
+    wide.pixels[4] = 1000;
+    auto const restored = platform::decode_radiance_hdr(platform::encode_radiance_hdr(wide));
+    require(restored.width == 128 && restored.height == 2 && std::abs(restored.pixels[4] - 1000) < 4,
+            "HDR encoder needs valid planar RLE scanlines and HDR exponents.");
+    core::LinearImage signed_pixels{1U, 2U, {-2.F, .000000125F, 5.F, 1.F, 17.F, -4.F, .25F, 1.F}};
+    auto const        encoded = platform::encode_pfm(signed_pixels);
+    auto const        decoded = platform::decode_pfm(encoded, false);
+    require(decoded.width == 1 && decoded.height == 2 && decoded.pixels == signed_pixels.pixels,
+            "PFM memory encoding must preserve signed float bits, RGB channels and vertical orientation.");
+    rejects([&] { static_cast<void>(platform::decode_pfm(encoded)); }, "nonnegative");
+    signed_pixels.pixels[0] = std::numeric_limits<float>::infinity();
+    rejects([&] { static_cast<void>(platform::encode_pfm(signed_pixels)); }, "finite");
+    signed_pixels.pixels.pop_back();
+    rejects([&] { static_cast<void>(platform::encode_pfm(signed_pixels)); }, "dimensions");
+}
+
+void spectra(Path const& root) {
+    namespace spectrum = assets::pbrt_spectrum;
+    auto const near = [](auto const& value, std::array<float, 3> expected, float tolerance = .00001F) {
+        return std::abs(value[0] - expected[0]) < tolerance && std::abs(value[1] - expected[1]) < tolerance &&
+               std::abs(value[2] - expected[2]) < tolerance;
+    };
+    require(near(spectrum::to_rgb(spectrum::constant(.5), spectrum::Use::Reflectance), {.5F, .5F, .5F}),
+            "An equal reflectance spectrum must remain neutral under D65.");
+    require(near(spectrum::to_rgb(*spectrum::named("stdillum-D65"), spectrum::Use::Radiance), {1, 1, 1}),
+            "Named illuminants use PBRT's unit-luminance normalization.");
+    require(spectrum::named("stdillum-F12").has_value() && spectrum::named("glass-F11").has_value() &&
+                spectrum::named("canon_eos_100d_r").has_value() && !spectrum::named("made-up-spectrum"),
+            "Named distributions must come from the complete pinned alias registry.");
+    auto const silver = spectrum::conductor_reflectance(*spectrum::named("metal-Ag-eta"), *spectrum::named("metal-Ag-k"));
+    auto const copper = spectrum::conductor_reflectance(*spectrum::named("metal-Cu-eta"), *spectrum::named("metal-Cu-k"));
+    // Independent NumPy integration of the pinned tables using the sRGB xy
+    // primaries. Converting eta/k to RGB before Fresnel misses these by up to
+    // 0.00098 (Ag) / 0.00966 (Cu), well outside the tolerance.
+    require(near(silver, {.97150988F, .95994237F, .91530508F}) && near(copper, {.95531592F, .63758577F, .53815994F}),
+            "Conductor Fresnel must be evaluated spectrally before D65 integration.");
+    require(near(spectrum::conductor_reflectance(spectrum::constant(1.5), spectrum::constant(0)), {.04F, .04F, .04F}),
+            "Constant optical constants need neutral normal-incidence Fresnel reflectance.");
+    std::array const interval{spectrum::Sample{450, .2}, spectrum::Sample{550, .6}};
+    auto const       bounded = spectrum::sampled(interval);
+    require(bounded.values[89] == 0 && std::abs(bounded.values[140] - .4) < 1e-12 && bounded.values[191] == 0,
+            "Authored sampled spectra are linear between samples and zero outside their interval.");
+    std::array const unsorted{spectrum::Sample{550, 1}, spectrum::Sample{450, 1}};
+    rejects([&] { static_cast<void>(spectrum::sampled(unsorted)); }, "strictly increasing");
+    rejects([&] { static_cast<void>(spectrum::blackbody(0)); }, "greater than zero");
+    auto const warm = spectrum::to_rgb(spectrum::blackbody(3000), spectrum::Use::Radiance);
+    require(near(warm, {.736621F, .351237F, .113215F}, .00002F),
+            "PBRT-v4 blackbody spectra preserve peak normalization and warm chromaticity.");
+
+    write(root / "spectra/neutral.spd", "# Reflectance; this file must enter the managed source closure.\n360 .5\n830 .5\n");
+    write(root / "spectra.pbrt", R"(WorldBegin
+Material "conductor" "spectrum eta" "metal-Ag-eta" "spectrum k" "metal-Ag-k"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+Material "conductor"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+Material "diffuse" "spectrum reflectance" "spectra/neutral.spd"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+Material "diffuse" "spectrum reflectance" [360 .5 830 .5]
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+Material "dielectric" "spectrum eta" "glass-BK7"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+Material "conductor" "spectrum eta" "metal-Au-eta" "spectrum k" "metal-Au-k"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+AttributeBegin
+AreaLightSource "diffuse" "blackbody L" 6500 "float scale" 3
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+AttributeEnd
+Material "diffuse" "spectrum reflectance" "spectra/neutral.spd"
+Shape "trianglemesh" "point3 P" [0 0 0 1 0 0 0 1 0]
+LightSource "point" "blackbody I" 3000 "float scale" 2
+LightSource "point" "spectrum I" "stdillum-D65" "float scale" 3
+)");
+    std::set<Path> observed;
+    auto const     source = assets::load_pbrt(root / "spectra.pbrt", [&](Path const& path, auto) { observed.insert(path); });
+    require(observed == std::set<Path>{"spectra.pbrt", "spectra/neutral.spd"},
+            "Spectral files must be observed once and copied with managed source dependencies.");
+    auto const rgb = [](DirectX::XMFLOAT3 v) { return std::array{v.x, v.y, v.z}; };
+    require(source.material_sources.size() == 8 && near(rgb(source.material_sources[0].surface->base_color), silver) &&
+                near(rgb(source.material_sources[1].surface->base_color), copper),
+            "Named Ag and default Cu spectral constants must reach native metallic material F0.");
+    require(near(rgb(source.material_sources[2].surface->base_color), {.5F, .5F, .5F}) &&
+                near(rgb(source.material_sources[3].surface->base_color), {.5F, .5F, .5F}) &&
+                near(rgb(source.material_sources[7].surface->base_color), {.5F, .5F, .5F}),
+            "File and inline sampled reflectance must import consistently, including cached file reuse.");
+    require(std::abs(source.material_sources[4].surface->index_of_refraction - 1.51842F) < .0001F &&
+                source.material_sources[5].surface->base_color.x == 1,
+            "Named glass dispersion and out-of-gamut gold must map to explicit native IOR/RGB approximations.");
+    require(std::ranges::any_of(source.diagnostics, [](auto const& message) { return message.find("gamut") != std::string::npos; }),
+            "Spectral gamut clipping must be reported.");
+    auto const daylight = spectrum::to_rgb(spectrum::blackbody(6500), spectrum::Use::Radiance);
+    require(near(rgb(source.material_sources[6].surface->emission), {3 * daylight[0], 3 * daylight[1], 3 * daylight[2]}) &&
+                source.lights.size() == 2 && near(rgb(source.lights[0].color), warm) && source.lights[0].intensity == 2 &&
+                near(rgb(source.lights[1].color), {1, 1, 1}) && source.lights[1].intensity == 3,
+            "Spectral emitted radiance must retain source scale exactly once for mesh and punctual lights.");
+    write(root / "spectral-error.pbrt", "WorldBegin\nMaterial \"conductor\" \"spectrum eta\" \"metal-missing-eta\"\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "spectral-error.pbrt")); }, "unknown named spectrum");
+    write(root / "spectral-error.pbrt", "WorldBegin\nLightSource \"point\" \"blackbody I\" [3000 2]\n");
+    rejects([&] { static_cast<void>(assets::load_pbrt(root / "spectral-error.pbrt")); }, "one temperature");
+}
+} // namespace
+
+int main(int argc, char** argv) {
+    try {
+        require(argc == 2, "Expected fixture output directory.");
+        verify_scene(Path(argv[1]));
+        textures(Path(argv[1]));
+        material_maps(Path(argv[1]));
+        diffuse_transmission(Path(argv[1]));
+        mesh_recovery(Path(argv[1]));
+        bump_maps(Path(argv[1]));
+        alpha_maps(Path(argv[1]));
+        spectra(Path(argv[1]));
+        ply();
+        pfm();
+        std::cout << "PBRT/PLY/PFM import contracts passed.\n";
+        return 0;
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

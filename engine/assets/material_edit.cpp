@@ -44,6 +44,19 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::dispersion,
     &SurfaceMaterial::unlit,
     &SurfaceMaterial::alpha_blend,
+    &SurfaceMaterial::emission_strength,
+    &SurfaceMaterial::iridescence,
+    &SurfaceMaterial::iridescence_ior,
+    &SurfaceMaterial::iridescence_thickness_min_nm,
+    &SurfaceMaterial::iridescence_thickness_max_nm,
+    &SurfaceMaterial::anisotropy,
+    &SurfaceMaterial::anisotropy_rotation,
+    &SurfaceMaterial::specular_glossiness,
+    &SurfaceMaterial::glossiness,
+    &SurfaceMaterial::retroreflection,
+    &SurfaceMaterial::scatter,
+    &SurfaceMaterial::multiscatter_color,
+    &SurfaceMaterial::scatter_anisotropy,
     &SurfaceMaterial::base_color_texture,
     &SurfaceMaterial::metallic_roughness_texture,
     &SurfaceMaterial::normal_texture,
@@ -60,6 +73,15 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::thickness_texture,
     &SurfaceMaterial::diffuse_transmission_texture,
     &SurfaceMaterial::diffuse_transmission_color_texture,
+    &SurfaceMaterial::iridescence_texture,
+    &SurfaceMaterial::iridescence_thickness_texture,
+    &SurfaceMaterial::anisotropy_texture,
+    &SurfaceMaterial::specular_glossiness_texture,
+    &SurfaceMaterial::retroreflection_texture,
+    &SurfaceMaterial::scatter_texture,
+    &SurfaceMaterial::multiscatter_color_texture,
+    &SurfaceMaterial::bump_texture,
+    &SurfaceMaterial::bump_scale,
 };
 
 template <typename T> bool equal(T const& left, T const& right) { return left == right; }
@@ -86,9 +108,19 @@ void validate(float const amount, MaterialProperty const property) {
                 throw std::runtime_error("Index of refraction must be at least 1, or 0 for the glTF compatibility mode.");
             }
             return;
+        case MaterialPropertyRange::FilmIndexOfRefraction:
+            if (amount < 1.0F) {
+                throw std::runtime_error("The thin-film index of refraction must be at least 1.");
+            }
+            return;
         case MaterialPropertyRange::Nonnegative:
             if (amount < 0.0F) {
                 throw std::runtime_error("This material factor must be nonnegative.");
+            }
+            return;
+        case MaterialPropertyRange::OpenSignedUnit:
+            if (amount <= -1.0F || amount >= 1.0F) {
+                throw std::runtime_error("Scatter anisotropy must be greater than -1 and less than 1.");
             }
             return;
         case MaterialPropertyRange::UnitInterval:
@@ -182,6 +214,11 @@ void material_detail::set_texture_binding(SurfaceMaterial& material, MaterialPro
 
 void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const property, unsigned const texcoord,
                               TextureAddress const address_u, TextureAddress const address_v) {
+    if (mesh.shading != MeshShading::Surface &&
+        (property == MaterialProperty::NormalTexture || property == MaterialProperty::CoatNormalTexture ||
+         property == MaterialProperty::BumpTexture)) {
+        return;
+    }
     if (texcoord > 1U || (mesh.texcoord_mask & (1U << texcoord)) == 0U ||
         (property == MaterialProperty::NormalTexture && texcoord != mesh.tangent_texcoord)) {
         throw std::runtime_error("This mesh has no compatible UV or tangent channel for the selected texture.");
@@ -192,7 +229,7 @@ void validate_texture_mapping(MeshAsset const& mesh, MaterialProperty const prop
 }
 
 void validate_material_geometry(assets::MeshAsset const& mesh, SurfaceMaterial const& material) {
-    for (std::size_t slot = first_texture; slot < members.size(); ++slot) {
+    for (std::size_t slot = first_texture; slot < first_texture + material_texture_count; ++slot) {
         auto const  property = static_cast<MaterialProperty>(slot);
         auto const& binding = material.*texture_member(property);
         if (binding.image) {

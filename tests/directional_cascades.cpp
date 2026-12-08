@@ -71,7 +71,7 @@ void stability_and_rejection() {
     rejected = false;
     try {
         static_cast<void>(renderer::plan_directional_cascades(camera, 1.5F, bounds, {0, 1, 0}));
-    } catch (std::invalid_argument const&) {
+    } catch (std::exception const&) {
         rejected = true;
     }
     require(rejected, "An empty camera clip interval must be rejected.");

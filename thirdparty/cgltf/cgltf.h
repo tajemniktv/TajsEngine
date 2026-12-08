@@ -7590,14 +7590,9 @@ static int cgltf_fixup_pointers(cgltf_data * data)
                                    data->buffer_views,
                                    data->buffer_views_count
                                   );
-                for (cgltf_size m = 0; m < data -> meshes[i] . primitives[j] . draco_mesh_compression . attributes_count; ++m)
-                    {
-                    CGLTF_PTRFIXUP_REQ(
-                                       data->meshes[i].primitives[j].draco_mesh_compression.attributes[m].data,
-                                       data->accessors,
-                                       data->accessors_count
-                                      );
-                    }
+                /* TajsEngine: Draco attribute values are unique IDs in the compressed
+                   stream, not glTF accessor indices. Retain CGLTF_PTRINDEX encoding;
+                   the native decoder reads (uintptr_t)data - 1. */
                 }
 
             for (cgltf_size k = 0; k < data -> meshes[i] . primitives[j] . mappings_count; ++k)

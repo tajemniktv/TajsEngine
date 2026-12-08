@@ -10,18 +10,49 @@ class DescriptorHeap;
 }
 
 namespace tajs::renderer {
+struct RenderMaterialBindingKey {
+    RenderTextureKey         texture;
+    unsigned                 texcoord = 0;
+    unsigned                 sampler = 0;
+    assets::TextureTransform transform{};
+    assets::TextureSampling  sampling{};
+
+    bool operator==(RenderMaterialBindingKey const&) const = default;
+};
+
+struct RenderMaterialBindingKeyHash {
+    std::size_t operator()(RenderMaterialBindingKey const& key) const noexcept;
+};
+
+struct GpuTextureBinding {
+    std::uint32_t     texture = 0; // Relative to the material texture descriptor range.
+    std::uint32_t     sampler = 0;
+    std::uint32_t     flags = 0;     // UV1, BC5 XY normal, nonidentity transform.
+    std::uint32_t     filtering = 0; // Nearest mag/min bits 0/1, mip mode in bits 2..3.
+    DirectX::XMFLOAT3 uv_row0{1, 0, 0};
+    DirectX::XMFLOAT3 uv_row1{0, 1, 0};
+};
+
+static_assert(sizeof(GpuTextureBinding) == 40U);
+static_assert(offsetof(GpuTextureBinding, filtering) == 12U);
+static_assert(offsetof(GpuTextureBinding, uv_row0) == 16U);
+static_assert(offsetof(GpuTextureBinding, uv_row1) == 28U);
+
 class MaterialTextures {
 public:
-    // Tier 1 permits 128 SRVs per shader stage: 32 fixed inputs plus 96 material maps.
-    static constexpr unsigned tier1_capacity = 96;
+    // Tier 1 permits 128 SRVs per shader stage: 35 fixed inputs plus 93 material maps.
+    static constexpr unsigned tier1_capacity = 93;
     static constexpr unsigned extended_capacity = 16'384;
     static unsigned capacity_for(graphics::Device& device);
 
     struct Publication {
         using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;
-        std::vector<std::shared_ptr<RenderTexture const>> entries;
-        Slots                                             slots;
-        unsigned                                          uploads = 0;
+        std::vector<std::shared_ptr<RenderTexture const>>                                         entries;
+        Slots                                                                                     slots;
+        std::unordered_map<RenderMaterialBindingKey, std::uint32_t, RenderMaterialBindingKeyHash> bindings;
+        std::vector<GpuTextureBinding>                                                            gpu_bindings;
+        Microsoft::WRL::ComPtr<ID3D12Resource>                                                    binding_buffer;
+        unsigned                                                                                  uploads = 0;
 
         [[nodiscard]] std::uint32_t binding(assets::TextureBinding const& binding, assets::TextureColorSpace color_space) const;
     };

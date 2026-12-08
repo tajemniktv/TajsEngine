@@ -5,6 +5,7 @@ import frame.primary_targets;
 import materials.surface_eval;
 import materials.material_sampling;
 import materials.material_layers;
+import materials.pbr;
 
 RasterSurface SurfaceVertex(Vertex input)
 {
@@ -56,6 +57,7 @@ PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_I
     output.entity_id = input.entity_id;
     output.material_reference = pack_primary_reference(input.source_row, physical_front, material.base_color);
     output.coordinates = input.surface.uv;
-    output.coat_normal = float4(material.pbr.coat_normal, 0.0);
+    output.coat_normal = float4(material.pbr.coat_normal, pbr_tangent_angle(material.normal, material.pbr.tangent));
+    output.vertex_modulation = input.surface.vertex_color;
     return output;
 }

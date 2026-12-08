@@ -16,9 +16,13 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         uint raster_local_shadows, uint show_probe_diffuse, bool screen_transmission)
 {
     const float3 view = normalize(camera_position.xyz - input.world);
+    // The interactive raster lighting uses the draft's thin-surface volume
+    // approximation. Path transport retains the authored volume boundary.
+    material.pbr.scatter_volume = false;
     if (material.pbr.unlit)
     {
-        return show_probe_diffuse != 0u ? float3(0.0) : material.base_color;
+        return show_probe_diffuse != 0u ? float3(0.0) :
+                material.base_color + (material.pbr.unlit_add_emission ? material.emission : float3(0.0));
     }
     float3 ambient = material_environment(material.pbr, view);
     if (screen_transmission)
@@ -42,7 +46,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
     const float bias = world_ray_bias(input.world);
     const bool sun_shadows = directional_shadows_enabled();
     float directional_visibility = sun_shadows ? visibility : 1.0;
-    if (sun_shadows && material.pbr.diffuse_transmission > 0.0 && dot(geometric_normal,
+    if (sun_shadows && (material.pbr.diffuse_transmission > 0.0 || any(pbr_scatter_albedo(material.pbr, true) > 0.0)) && dot(geometric_normal,
                     direction_to_light.xyz) < 0.0)
     {
         directional_visibility = trace_local_shadows == 0u ||
@@ -67,7 +71,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
         if (light.kind == 0u || local_light_incident(light, input.world, direction, incident, distance))
         {
             const float side = dot(geometric_normal, direction) > 0.0 ? 1.0 : -1.0;
-            if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0)
+            if (side < 0.0 && material.pbr.diffuse_transmission <= 0.0 && !any(pbr_scatter_albedo(material.pbr, true) > 0.0))
             {
                 continue;
             }
@@ -81,7 +85,7 @@ public float3 shade_surface(Surface input, EvaluatedMaterial material, float3 ge
                     direction, 0.0, max(0.0, distance - 2.0 * bias));
             if (!occluded)
             {
-                const float local_visibility = raster_local_shadows != 0u && light.kind != 0u ?
+                const float local_visibility = raster_local_shadows != 0u ?
                 raster_local_visibility(light, input.world, side * geometric_normal,
                         filter_local_shadows) : 1.0;
                 const float3 slab_filter = side < 0.0 ? material_slab_attenuation(material.pbr,

@@ -1,4 +1,5 @@
 #include "engine/assets/fbx.h"
+#include "engine/assets/fbx_animation.h"
 #include "engine/platform/image.h"
 #include "engine/platform/dds_image.h"
 
@@ -94,10 +95,6 @@ XMFLOAT4X4 transform(ufbx_matrix const& m) {
     // vectors and reflect both sides of the affine transform, as for glTF.
     XMFLOAT4X4 result(finite(m.m00), finite(m.m10), finite(-m.m20), 0, finite(m.m01), finite(m.m11), finite(-m.m21), 0, finite(-m.m02),
                       finite(-m.m12), finite(m.m22), 0, finite(m.m03), finite(m.m13), finite(-m.m23), 1);
-    auto const determinant = dot(m.cols[0], cross(m.cols[1], m.cols[2]));
-    if (!std::isfinite(determinant) || determinant == 0) {
-        throw std::invalid_argument("An FBX node has a singular affine transform.");
-    }
     return result;
 }
 
@@ -184,6 +181,8 @@ public:
         options.filename = {filename.data(), filename.size()};
         options.file_format = UFBX_FILE_FORMAT_FBX;
         options.target_axes = ufbx_axes_right_handed_y_up;
+        options.target_camera_axes = ufbx_axes_right_handed_y_up;
+        options.target_light_axes = ufbx_axes_right_handed_y_up;
         options.target_unit_meters = 1;
         options.handedness_conversion_axis = UFBX_MIRROR_AXIS_Z;
         options.space_conversion = UFBX_SPACE_CONVERSION_MODIFY_GEOMETRY;
@@ -192,6 +191,7 @@ public:
         options.pivot_handling = UFBX_PIVOT_HANDLING_RETAIN;
         options.generate_missing_normals = true;
         options.normalize_normals = true;
+        options.evaluate_skinning = false;
         options.use_blender_pbr_material = true;
         options.index_error_handling = UFBX_INDEX_ERROR_HANDLING_ABORT_LOADING;
         options.unicode_error_handling = UFBX_UNICODE_ERROR_HANDLING_ABORT_LOADING;
@@ -215,22 +215,18 @@ public:
         mesh_names_ = name_counts(scene_->meshes);
         material_names_ = name_counts(scene_->materials);
         prepare_mesh_identities();
-        if (scene_->anim_stacks.count || scene_->anim_curves.count) {
-            diagnostic("FBX animation is not imported. Node transforms use the file's default static pose.");
-        }
-        if (scene_->skin_deformers.count || scene_->blend_deformers.count || scene_->cache_deformers.count) {
-            diagnostic(
-                "FBX deformers are not imported. Meshes use undeformed source geometry at the default node transforms; runtime skinning, morphs, and caches are unsupported.");
-        }
-        if (scene_->cameras.count || scene_->lights.count) {
-            diagnostic("FBX camera and light nodes retain their transforms; camera/light components are not imported.");
+        FbxAnimationImport animation(result_, *scene_, [&](std::string message) { diagnostic(std::move(message)); });
+        animation_ = &animation;
+        if (scene_->cache_deformers.count) {
+            diagnostic("FBX external vertex caches are not evaluated; export a baked mesh for matching cache deformation.");
         }
         for (auto const& warning : scene_->metadata.warnings) {
             diagnostic("FBX parser: " + text(warning.description));
         }
         build_nodes();
-        if (result_.instances.empty()) {
-            throw std::invalid_argument("The FBX contains no visible polygon meshes.");
+        animation.finish();
+        if (result_.mesh_sources.empty() && result_.cameras.empty() && result_.lights.empty()) {
+            throw std::invalid_argument("The FBX contains no polygon meshes, cameras, or supported lights.");
         }
         if (include_unused_images) {
             for (auto const& file : scene_->texture_files) {
@@ -790,8 +786,11 @@ private:
     }
 
     struct VertexKey {
-        std::array<std::uint32_t, 14> values;
-        bool                          mirrored;
+        using Values = std::array<std::uint32_t, sizeof(MeshVertex) / sizeof(std::uint32_t)>;
+        static_assert(sizeof(Values) == sizeof(MeshVertex));
+        Values        values;
+        bool          mirrored;
+        std::uint32_t control_point = 0;
         bool operator==(VertexKey const&) const = default;
     };
     struct VertexHash {
@@ -800,12 +799,13 @@ private:
             for (auto value : key.values) {
                 hash ^= std::size_t(value) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
             }
+            hash ^= std::size_t(key.control_point) + 0x9e3779b9U + (hash << 6U) + (hash >> 2U);
             return hash;
         }
     };
 
-    std::shared_ptr<MeshAsset const> primitive(ufbx_mesh const& mesh, ufbx_mesh_part const& part, Material const& material,
-                                               std::string const& name, std::size_t slot, bool unique_name) {
+    std::shared_ptr<MeshAsset const> primitive(ufbx_node const& node, ufbx_mesh const& mesh, ufbx_mesh_part const& part,
+                                               Material const& material, std::string const& name, std::size_t slot, bool unique_name) {
         if (part.num_triangles > (max_vertices - geometry_vertices_) / 3 || mesh.max_face_triangles > max_face_vertices - 2) {
             throw std::invalid_argument("FBX geometry exceeds the importer vertex or polygon size limit.");
         }
@@ -831,6 +831,8 @@ private:
         std::unordered_map<VertexKey, std::uint32_t, VertexHash> lookup;
         std::vector<ufbx_vec3>                                   tangents, bitangents;
         std::vector<std::uint32_t>                               indices(mesh.max_face_triangles * 3);
+        std::vector<std::uint32_t>                               control_points;
+        bool const                                               deformed = mesh.skin_deformers.count || mesh.blend_deformers.count;
         for (auto const face_index : part.face_indices) {
             if (mesh.face_hole.count > face_index && mesh.face_hole.data[face_index]) {
                 throw std::invalid_argument("FBX polygon holes must be triangulated by the source authoring tool.");
@@ -845,10 +847,16 @@ private:
                 std::array<MeshVertex, 3>    vertices{};
                 for (std::size_t i = 0; i < 3; ++i) {
                     auto const index = corners[i];
-                    vertices[i].position = position(ufbx_get_vertex_vec3(&mesh.vertex_position, index));
-                    vertices[i].normal = position(normalize(ufbx_get_vertex_vec3(&mesh.vertex_normal, index)));
+                    auto const point = ufbx_get_vertex_vec3(&mesh.vertex_position, index);
+                    auto const normal = ufbx_get_vertex_vec3(&mesh.vertex_normal, index);
+                    vertices[i].position = position(point);
+                    vertices[i].normal = position(normalize(normal));
                     vertices[i].uv = uv(first_uv, first_mapping, index);
                     vertices[i].uv1 = uv(second_uv, second_mapping, index);
+                    if (mesh.vertex_color.exists) {
+                        auto const color = ufbx_get_vertex_vec4(&mesh.vertex_color, index);
+                        vertices[i].color = {nonnegative(color.x), nonnegative(color.y), nonnegative(color.z), unit(color.w)};
+                    }
                 }
                 auto const a = result->tangent_texcoord == 0 ? vertices[0].uv : vertices[0].uv1;
                 auto const b = result->tangent_texcoord == 0 ? vertices[1].uv : vertices[1].uv1;
@@ -865,13 +873,16 @@ private:
                     tangent = scale(subtract(scale(e1, dv2), scale(e2, dv1)), 1 / determinant);
                     bitangent = scale(subtract(scale(e2, du1), scale(e1, du2)), 1 / determinant);
                 }
-                for (auto const& vertex : vertices) {
-                    VertexKey const key{std::bit_cast<std::array<std::uint32_t, 14>>(vertex), determinant < 0};
+                for (std::size_t corner = 0; corner < vertices.size(); ++corner) {
+                    auto const&     vertex = vertices[corner];
+                    auto const      point = mesh.vertex_indices.data[corners[corner]];
+                    VertexKey const key{std::bit_cast<VertexKey::Values>(vertex), determinant < 0, deformed ? point : 0};
                     auto const [found, inserted] = lookup.try_emplace(key, static_cast<std::uint32_t>(result->vertices.size()));
                     if (inserted) {
                         result->vertices.push_back(vertex);
                         tangents.push_back({});
                         bitangents.push_back({});
+                        control_points.push_back(point);
                     }
                     auto const index = found->second;
                     result->indices.push_back(index);
@@ -898,6 +909,7 @@ private:
             result->min = {std::min(result->min.x, p.x), std::min(result->min.y, p.y), std::min(result->min.z, p.z)};
             result->max = {std::max(result->max.x, p.x), std::max(result->max.y, p.y), std::max(result->max.z, p.z)};
         }
+        animation_->deformers(*result, node, control_points);
         return result;
     }
 
@@ -920,9 +932,6 @@ private:
         if (auto found = meshes_.find(key); found != meshes_.end()) {
             return found->second;
         }
-        if (geometry.vertex_color.exists) {
-            diagnostic("FBX vertex colors are not imported; native materials use texture and scalar/color properties.");
-        }
         if (geometry.subdivision_render_levels || geometry.subdivision_preview_levels) {
             diagnostic("FBX subdivision settings are not applied; the imported mesh contains the source control polygons.");
         }
@@ -934,7 +943,7 @@ private:
                 continue;
             }
             auto const& item = *materials[slot];
-            auto        shape = primitive(geometry, part, item, name, slot, key.starts_with("name:"));
+            auto        shape = primitive(node, geometry, part, item, name, slot, key.starts_with("name:"));
             source.primitives.push_back(result_.meshes.size());
             result_.meshes.push_back(std::move(shape));
             result_.material_sources.push_back({.name = item.name, .key = item.key, .surface = item.surface});
@@ -963,26 +972,89 @@ private:
             auto const  name = clean_name(node.name, "Node " + std::to_string(node.typed_id + 1));
             auto const  local = current.parent ? node.node_to_parent : node.node_to_world;
             auto const  parent = result_.nodes.size();
-            result_.nodes.push_back({.name = name, .parent = current.parent, .mesh = {}, .transform = transform(local)});
+            result_.nodes.push_back(
+                {.name = name, .parent = current.parent, .mesh = {}, .transform = transform(local), .visible = node.visible});
+            animation_->bind_node(result_.nodes.back(), node);
             bool const visible = current.visible && node.visible;
-            if (node.mesh && visible && node.mesh->num_triangles) {
-                auto const asset = mesh(node);
+            if (node.camera) {
+                auto const&       source = *node.camera;
+                ModelCameraSource camera{.name = name, .key = "id:" + std::to_string(source.element_id)};
+                camera.projection = source.projection_mode == UFBX_PROJECTION_MODE_ORTHOGRAPHIC
+                                        ? ModelCameraSource::Projection::Orthographic
+                                        : ModelCameraSource::Projection::Perspective;
+                camera.near_distance_m = source.near_plane > 0 ? finite(source.near_plane) : .01F;
+                if (source.far_plane > camera.near_distance_m)
+                    camera.far_distance_m = finite(source.far_plane);
+                else if (camera.projection == ModelCameraSource::Projection::Orthographic)
+                    camera.far_distance_m = 1e6F;
+                if (source.aspect_ratio > 0)
+                    camera.aspect_ratio = finite(source.aspect_ratio);
+                if (source.field_of_view_deg.y > 0)
+                    camera.vertical_fov_radians = finite(source.field_of_view_deg.y) * .017453292519943295F;
+                if (source.orthographic_size.x > 0 && source.orthographic_size.y > 0) {
+                    camera.orthographic_magnification = {finite(source.orthographic_size.x) * .5F,
+                                                         finite(source.orthographic_size.y) * .5F};
+                }
+                result_.nodes[parent].camera = result_.cameras.size();
+                result_.cameras.push_back(std::move(camera));
+            }
+            if (node.light) {
+                auto const& source = *node.light;
+                if (source.type == UFBX_LIGHT_AREA || source.type == UFBX_LIGHT_VOLUME) {
+                    diagnostic("FBX area/volume light '" + name +
+                               "' retains its transform; convert it to an emissive mesh for native lighting.");
+                } else {
+                    ModelLightSource light{.name = name, .key = "id:" + std::to_string(source.element_id)};
+                    light.kind = source.type == UFBX_LIGHT_DIRECTIONAL ? ModelLightSource::Kind::Directional
+                                 : source.type == UFBX_LIGHT_SPOT      ? ModelLightSource::Kind::Spot
+                                                                       : ModelLightSource::Kind::Point;
+                    light.color = color(source.color, false);
+                    light.intensity = nonnegative(source.intensity);
+                    light.inner_cone_radians = finite(source.inner_angle) * .008726646259971648F;
+                    light.outer_cone_radians = finite(source.outer_angle) * .008726646259971648F;
+                    light.shadows = source.cast_shadows;
+                    if (source.type == UFBX_LIGHT_SPOT && (!(light.outer_cone_radians > 0) || light.outer_cone_radians >= 1.57079632679F ||
+                                                           light.inner_cone_radians > light.outer_cone_radians)) {
+                        throw std::invalid_argument("FBX spotlight cone angles are invalid.");
+                    }
+                    auto const index = result_.lights.size();
+                    result_.lights.push_back(std::move(light));
+                    if (source.cast_light)
+                        result_.nodes[parent].light = index;
+                    else
+                        result_.nodes.push_back({.name = name + " Light",
+                                                 .parent = parent,
+                                                 .mesh = {},
+                                                 .transform = {1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0, 0, 0, 0, 1},
+                                                 .light = index,
+                                                 .visible = false});
+                    diagnostic(
+                        "FBX light intensity is authoring-tool dependent; values are imported on the native candela/lux scale and may need exposure adjustment.");
+                    if (source.type != UFBX_LIGHT_DIRECTIONAL && source.decay != UFBX_LIGHT_DECAY_QUADRATIC) {
+                        diagnostic("FBX non-physical light decay is converted to the native inverse-square falloff.");
+                    }
+                }
+            }
+            if (node.mesh && node.mesh->num_triangles) {
+                auto mesh_node = parent;
                 if (node.has_geometry_transform) {
                     result_.nodes.push_back(
-                        {.name = name + " Geometry", .parent = parent, .mesh = asset, .transform = transform(node.geometry_to_node)});
-                } else {
-                    result_.nodes[parent].mesh = asset;
+                        {.name = name + " Geometry", .parent = parent, .mesh = {}, .transform = transform(node.geometry_to_node)});
+                    mesh_node = result_.nodes.size() - 1;
                 }
+                animation_->bind_mesh(result_.nodes[mesh_node], node, node.has_geometry_transform);
+                auto const asset = mesh(node);
+                result_.nodes[mesh_node].mesh = asset;
                 auto const  world = transform(node.geometry_to_world);
                 auto const& source = result_.mesh_sources[asset];
                 for (auto primitive : source.primitives) {
+                    if (!visible)
+                        continue;
                     result_.instances.push_back(
                         {.name = source.primitives.size() == 1 ? name : name + " / " + result_.material_sources[primitive].name,
                          .mesh = primitive,
                          .transform = world});
                 }
-            } else if (node.mesh && !visible) {
-                diagnostic("Hidden FBX mesh nodes retain their transforms but do not create render geometry.");
             } else if (node.attrib && node.attrib_type != UFBX_ELEMENT_EMPTY && node.attrib_type != UFBX_ELEMENT_BONE &&
                        node.attrib_type != UFBX_ELEMENT_LIGHT && node.attrib_type != UFBX_ELEMENT_CAMERA &&
                        node.attrib_type != UFBX_ELEMENT_MESH && node.attrib_type != UFBX_ELEMENT_LOD_GROUP) {
@@ -999,6 +1071,7 @@ private:
     ModelSourceFile const&                             observer_;
     ModelSource                                        result_;
     ufbx_scene const*                                  scene_ = nullptr;
+    FbxAnimationImport*                                animation_ = nullptr;
     std::size_t                                        read_bytes_ = 0, decoded_image_bytes_ = 0, geometry_vertices_ = 0;
     std::unordered_set<Path>                           observed_;
     std::unordered_map<std::string, Image>             images_;

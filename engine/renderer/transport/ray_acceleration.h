@@ -32,6 +32,9 @@ struct RayGeometryTriangle {
     DirectX::XMFLOAT2 uv0_a, uv0_b, uv0_c;
     DirectX::XMFLOAT2 uv1_a, uv1_b, uv1_c;
     std::uint32_t     normal_c;
+    DirectX::XMFLOAT4 color_a, color_b, color_c;
+    DirectX::XMFLOAT3 previous_a, previous_b, previous_c;
+    std::uint32_t     tangent_a, tangent_b, tangent_c;
 };
 
 struct RayGpuInstance {
@@ -42,10 +45,17 @@ struct RayGpuInstance {
     std::uint32_t       padding = 0;
 };
 
-static_assert(sizeof(RayGeometryTriangle) == 100);
+static_assert(sizeof(RayGeometryTriangle) == 196);
 static_assert(offsetof(RayGeometryTriangle, uv0_a) == 48);
 static_assert(offsetof(RayGeometryTriangle, uv1_a) == 72);
 static_assert(offsetof(RayGeometryTriangle, normal_c) == 96);
+static_assert(offsetof(RayGeometryTriangle, color_a) == 100);
+static_assert(offsetof(RayGeometryTriangle, previous_a) == 148);
+static_assert(offsetof(RayGeometryTriangle, previous_b) == 160);
+static_assert(offsetof(RayGeometryTriangle, previous_c) == 172);
+static_assert(offsetof(RayGeometryTriangle, tangent_a) == 184);
+static_assert(offsetof(RayGeometryTriangle, tangent_b) == 188);
+static_assert(offsetof(RayGeometryTriangle, tangent_c) == 192);
 static_assert(sizeof(RayGpuInstance) == 80);
 static_assert(offsetof(RayGpuInstance, blas_root) == 64);
 static_assert(offsetof(RayGpuInstance, casts_shadows) == 72);
@@ -56,14 +66,17 @@ public:
     [[nodiscard]] std::span<RayGeometryTriangle const> triangles() const { return triangles_; }
 
 private:
-    friend std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const>, std::span<std::uint32_t const>);
+    friend std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const>, std::span<std::uint32_t const>,
+                                                         std::span<DirectX::XMFLOAT3 const>);
     std::vector<RayBvhNode>               nodes_;
     std::vector<RayGeometryTriangle>      triangles_;
 };
 
-std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices);
+std::shared_ptr<RayBlas const> build_ray_blas(std::span<assets::MeshVertex const> vertices, std::span<std::uint32_t const> indices,
+                                              std::span<DirectX::XMFLOAT3 const> previous_positions = {});
 
 struct RayInstanceInput {
+    // Empty BLAS reserves a source/material row for zero-area point/line geometry.
     std::shared_ptr<RayBlas const> blas;
     DirectX::XMFLOAT4X4            local_to_world;
     std::uint64_t                  key = 0; // Optional stable entity identity for detecting order changes.

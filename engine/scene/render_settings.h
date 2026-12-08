@@ -63,14 +63,28 @@ struct RenderSettings {
     bool     path_transport = false;
     unsigned probe_updates_per_frame = 64;
     bool     continuous_reference = false;
+    bool     visibility_buffer = false;
+    bool     gpu_occlusion_culling = false;
+    unsigned fsr_quality = 0;
+    float    fsr_sharpness = 0.2F;
+    bool     frame_generation = false;
 
     bool operator==(RenderSettings const&) const = default;
 };
 
-inline constexpr unsigned render_setting_count = 25;
+inline constexpr unsigned render_setting_count = 30;
 using RenderSettingMask = std::bitset<render_setting_count>;
 
-enum class RenderSettingGroup { Lighting, Indirect, Display, Geometry, Reference };
+enum class RenderSettingGroup {
+    Geometry,
+    Shadows,
+    GlobalIllumination,
+    Reflections,
+    AmbientOcclusion,
+    PathTransport,
+    Reconstruction,
+    Display
+};
 
 enum class RenderSettingScope { EngineDefault, Project, QualityProfile };
 

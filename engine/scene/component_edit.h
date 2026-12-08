@@ -7,8 +7,19 @@
 
 namespace tajs::scene {
 enum class ComponentOperation { Attach, Remove, Activate };
-enum class ComponentKind { StaticMesh, PointLight, SpotLight, DirectionalLight, Camera, Environment, Collider, Script };
-enum class ComponentFamily { StaticMesh, Light, Camera, Environment, Collider, Script };
+enum class ComponentKind {
+    StaticMesh,
+    PointLight,
+    SpotLight,
+    DirectionalLight,
+    Camera,
+    Environment,
+    Collider,
+    Script,
+    AnimationPlayer,
+    AnimationNode
+};
+enum class ComponentFamily { StaticMesh, Light, Camera, Environment, Collider, Script, AnimationPlayer, AnimationNode };
 
 struct ComponentDescriptor {
     ComponentKind    kind;
@@ -27,6 +38,8 @@ inline constexpr std::array component_descriptors{
     ComponentDescriptor{ComponentKind::Environment, ComponentFamily::Environment, "environment", "Environment", true},
     ComponentDescriptor{ComponentKind::Collider, ComponentFamily::Collider, "collider", "Collider"},
     ComponentDescriptor{ComponentKind::Script, ComponentFamily::Script, "script", "Script Reference"},
+    ComponentDescriptor{ComponentKind::AnimationPlayer, ComponentFamily::AnimationPlayer, "animation-player", "Animation Player"},
+    ComponentDescriptor{ComponentKind::AnimationNode, ComponentFamily::AnimationNode, "animation-node", "Animation Node"},
 };
 
 constexpr ComponentDescriptor const& component_descriptor(ComponentKind kind) {

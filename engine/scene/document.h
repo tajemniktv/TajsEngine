@@ -23,5 +23,5 @@ void remove_entity(LevelDocument& document, EntityId entity);
 Bounds mesh_bounds(assets::MeshAsset const& mesh, DirectX::FXMMATRIX transform, bool cylindrical_bounds = false);
 bool is_gltf(std::filesystem::path const& path);
 // Validate active Level selectors along with the reusable graph.
-EntityTransforms validate_level(LevelDocument const& document);
+EntityTransforms validate_level(LevelDocument const& document, TransformValidation validation = TransformValidation::Invertible);
 } // namespace tajs::scene

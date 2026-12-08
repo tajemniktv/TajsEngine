@@ -14,6 +14,7 @@ struct TextureProductSettings {
 
 struct TextureProduct {
     TextureProductSettings settings;
+    bool                   float_pixels = false;
     // Rows are tightly packed, including block rows for compressed formats.
     std::vector<core::TextureMip> mips;
     std::vector<std::uint8_t>     bytes;
@@ -22,4 +23,7 @@ struct TextureProduct {
 void validate_texture_product_input(platform::RgbaImage const& image, TextureProductSettings settings);
 TextureProduct build_texture_product(platform::RgbaImage const& image, TextureProductSettings settings,
                                      DerivedDataOptions const& cache = derived_data_options());
+// Scene-linear float textures keep negative values and HDR range. Mips use area
+// averaging in linear space, including odd-sized edges; no byte quantization.
+TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool generate_mips);
 } // namespace tajs::assets

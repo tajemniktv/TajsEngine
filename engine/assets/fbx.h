@@ -3,8 +3,9 @@
 #include "engine/assets/model_source.h"
 
 namespace tajs::assets {
-// Static FBX geometry, hierarchy, materials, and image dependencies. Animation,
-// skinning, and other unsupported source behavior is reported in diagnostics.
+// FBX geometry, hierarchy, vertex colors, materials, cameras/lights, and image
+// dependencies. Skin/morph defaults are evaluated into static geometry; clips,
+// procedural shader nodes, and other unsupported behavior are diagnosed.
 ModelSource load_fbx(std::filesystem::path const& path, ModelSourceFile const& observe = {}, bool include_unused_images = false,
                      ModelImportOptions options = {});
 } // namespace tajs::assets

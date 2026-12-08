@@ -23,13 +23,24 @@ using assets::AssetRecord;
 
 namespace {
 std::wstring_view kind_label(AssetKind kind) {
-    constexpr std::array labels{L"Static mesh", L"Material", L"Material instance", L"Texture 2D", L"Environment texture", L"Composition"};
+    constexpr std::array labels{L"Static mesh",         L"Material",    L"Material instance", L"Texture 2D",
+                                L"Environment texture", L"Composition", L"Animation set"};
     return labels.at(static_cast<unsigned>(kind));
 }
 
 bool material_kind(AssetKind kind) { return kind == AssetKind::Material || kind == AssetKind::MaterialInstance; }
 
 bool placeable_kind(AssetKind kind) { return kind == AssetKind::StaticMesh || kind == AssetKind::Composition; }
+
+std::array<float, 2> texture_pair(std::wstring_view const text) {
+    auto const value = utf8(text);
+    auto const comma = value.find(',');
+    if (comma == std::string::npos || value.find(',', comma + 1U) != std::string::npos) {
+        throw std::invalid_argument("Enter two finite UV values separated by a comma.");
+    }
+    return {scene::parse_finite_number(std::string_view(value).substr(0U, comma)),
+            scene::parse_finite_number(std::string_view(value).substr(comma + 1U))};
+}
 
 std::wstring asset_name(assets::AssetDatabase const& database, AssetId id, std::wstring_view const empty) {
     if (auto const* record = database.find(id)) {
@@ -62,7 +73,8 @@ std::wstring preview_value(AssetPreviewStatus const& status) {
 void Workspace::State::send_asset(AssetEvent event) {
     if (event.action == AssetAction::AddComponent || event.action == AssetAction::RemoveComponent ||
         event.action == AssetAction::CreateEntity || event.action == AssetAction::Place ||
-        event.action == AssetAction::RevertCompositionOverrides || event.action == AssetAction::DetachComposition) {
+        event.action == AssetAction::ApplyMaterialVariant || event.action == AssetAction::RevertCompositionOverrides ||
+        event.action == AssetAction::DetachComposition) {
         flush_edit();
     }
     event.view = active_view;
@@ -367,13 +379,18 @@ void Workspace::State::open_asset_actions(AssetRecord const& record, Box at) {
 void Workspace::State::open_content_create(Box anchor) {
     auto const destination = content.folder();
     auto const entity = object ? object->id : 0ULL;
-    auto const create = [this, entity](AssetKind kind, std::wstring name) {
-        ask_asset_text(L"Create " + std::wstring(kind_label(kind)), std::move(name), [this, kind, entity](std::wstring value) {
-            send_asset({.action = AssetAction::Create, .kind = kind, .value = std::move(value), .entity = entity});
+    auto const create = [this, entity](AssetKind kind, std::wstring name, std::string property = {}) {
+        auto const title = L"Create " + (property.empty() ? std::wstring(kind_label(kind)) : name);
+        ask_asset_text(title, std::move(name), [this, kind, entity, property = std::move(property)](std::wstring value) {
+            send_asset({.action = AssetAction::Create, .kind = kind, .property = property, .value = std::move(value), .entity = entity});
         });
     };
     std::vector<MenuItem> items{
         {.id = "content.asset_new.material", .label = L"New material", .choose = [create] { create(AssetKind::Material, L"Material"); }},
+        {.id = "content.asset_new.terrain",
+         .label = L"New terrain",
+         .choose = [create] { create(AssetKind::StaticMesh, L"Terrain", "terrain"); }},
+        {.id = "content.asset_new.sky", .label = L"New sky", .choose = [create] { create(AssetKind::EnvironmentTexture, L"Sky", "sky"); }},
         {.id = "content.asset_new.composition",
          .label = L"Composition from selected hierarchy",
          .choose = [create] { create(AssetKind::Composition, L"Composition"); },
@@ -382,7 +399,7 @@ void Workspace::State::open_content_create(Box anchor) {
          .label = L"Import asset",
          .enabled = !assets_busy,
          .children = {{.id = "content.asset_import.mesh",
-                       .label = L"Model (glTF / GLB / OBJ / FBX)",
+                       .label = L"Model (glTF / GLB / OBJ / FBX / Blend / PBRT)",
                        .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); }},
                       {.id = "content.asset_import.image",
                        .label = L"Texture",
@@ -401,7 +418,7 @@ void Workspace::State::open_content_create(Box anchor) {
          .label = L"Import with managed source",
          .enabled = project_open && !assets_busy,
          .children = {{.id = "content.asset_import.managed_mesh",
-                       .label = L"Model (glTF / GLB / OBJ / FBX)",
+                       .label = L"Model (glTF / GLB / OBJ / FBX / Blend / PBRT)",
                        .choose =
                            [this, destination] {
                                send_asset({.action = AssetAction::Import, .managed_source = true, .destination = destination});
@@ -468,6 +485,11 @@ std::vector<Workspace::State::MenuItem> Workspace::State::component_creation_ite
                              [this, family, mesh_asset, send, anchor] {
                                  if (family == scene::ComponentFamily::StaticMesh) {
                                      open_asset_choices("menu.entity.mesh_asset", anchor, mesh_asset, [send](AssetId mesh) { send(mesh); });
+                                 } else if (family == scene::ComponentFamily::AnimationPlayer) {
+                                     open_asset_choices(
+                                         "menu.entity.animation_asset", anchor,
+                                         [](AssetRecord const& record) { return record.kind() == AssetKind::AnimationSet; },
+                                         [send](AssetId animation) { send(animation); });
                                  } else if (family == scene::ComponentFamily::Script) {
                                      ask_asset_text(L"Script source path", {}, [send](std::wstring value) { send({}, std::move(value)); });
                                  } else {
@@ -873,21 +895,42 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                             MaterialProperty::Transmission,
                                             MaterialProperty::Thickness,
                                             MaterialProperty::DiffuseTransmission,
-                                            MaterialProperty::DiffuseTransmissionColor};
+                                            MaterialProperty::DiffuseTransmissionColor,
+                                            MaterialProperty::Iridescence,
+                                            MaterialProperty::IridescenceThicknessMaximum,
+                                            MaterialProperty::Anisotropy,
+                                            MaterialProperty::Glossiness,
+                                            MaterialProperty::Retroreflection,
+                                            MaterialProperty::Scatter,
+                                            MaterialProperty::MultiscatterColor,
+                                            MaterialProperty::BumpScale};
     static_assert(binding_properties.size() == assets::material_texture_count);
     auto const section_for = [](unsigned const index) {
         if (index <= static_cast<unsigned>(assets::MaterialProperty::DoubleSided) ||
             index == static_cast<unsigned>(assets::MaterialProperty::Unlit) ||
-            index == static_cast<unsigned>(assets::MaterialProperty::AlphaBlend)) {
+            index == static_cast<unsigned>(assets::MaterialProperty::AlphaBlend) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::EmissionStrength) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::SpecularGlossiness) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::Glossiness) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::BumpScale)) {
             return 0U;
+        }
+        if (index >= static_cast<unsigned>(assets::MaterialProperty::Iridescence) &&
+            index <= static_cast<unsigned>(assets::MaterialProperty::IridescenceThicknessMaximum)) {
+            return 2U;
+        }
+        if (index == static_cast<unsigned>(assets::MaterialProperty::Anisotropy) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::AnisotropyRotation) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::Retroreflection)) {
+            return 3U;
         }
         return 1U;
     };
     auto const            dependencies = record->dependencies();
     std::vector<unsigned> material_order;
     if (material) {
-        for (unsigned i = 0U; i < first_binding; ++i) {
-            if (i == static_cast<unsigned>(MaterialProperty::AlphaBlend)) {
+        for (unsigned i = 0U; i < assets::material_property_count; ++i) {
+            if (i == static_cast<unsigned>(MaterialProperty::AlphaBlend) || assets::is_material_texture(static_cast<MaterialProperty>(i))) {
                 continue;
             }
             if (i == static_cast<unsigned>(MaterialProperty::Opacity)) {
@@ -934,6 +977,16 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         y += row;
     };
     readout("asset_inspector.folder", L"Folder", record->folder.empty() ? L"Project root" : record->folder.generic_wstring());
+    if (auto const* animation = record->get<assets::AnimationSetAsset>()) {
+        readout("asset_inspector.animation.nodes", L"Nodes", std::to_wstring(animation->nodes.size()));
+        readout("asset_inspector.animation.skins", L"Skins", std::to_wstring(animation->skins.size()));
+        readout("asset_inspector.animation.clips", L"Clips", std::to_wstring(animation->clips.size()));
+        for (std::size_t index = 0; index < animation->clips.size(); ++index) {
+            auto const& clip = animation->clips[index];
+            readout("asset_inspector.animation.clip." + std::to_string(index), wide(clip.name),
+                    number(clip.duration_seconds) + L" s · " + std::to_wstring(clip.tracks.size()) + L" tracks");
+        }
+    }
     if (!record->source.empty()) {
         readout("asset_inspector.source", L"Import source", record->source.filename().wstring());
         tooltips["asset_inspector.source"] = record->source.wstring();
@@ -943,6 +996,143 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                  Icon::Link, false, false, true);
     y += row;
 
+    auto const procedural_parameter = [&](AssetAction action, std::string property, std::wstring title, std::wstring value) {
+        auto const key = "asset_inspector.procedural." + property;
+        label(list, key + ".label", {.x = 3.0F, .y = y, .width = w * .5F - 6.0F, .height = 25.0F}, title);
+        edit_field(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F}, title, std::move(value),
+                   [this, id, action, property = std::move(property)](std::wstring next) {
+                       send_asset({.action = action, .asset = id, .property = property, .value = std::move(next)});
+                   });
+        y += row;
+    };
+    if (mesh && mesh->terrain) {
+        auto const& terrain = *mesh->terrain;
+        label(list, "asset_inspector.terrain.title", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Terrain", text, true);
+        y += row;
+        procedural_parameter(AssetAction::SetTerrainParameter, "columns", L"Samples X", std::to_wstring(terrain.columns));
+        procedural_parameter(AssetAction::SetTerrainParameter, "rows", L"Samples Z", std::to_wstring(terrain.rows));
+        procedural_parameter(AssetAction::SetTerrainParameter, "width_m", L"Width", scene::format_distance_meters(terrain.width_m, meters));
+        procedural_parameter(AssetAction::SetTerrainParameter, "depth_m", L"Depth", scene::format_distance_meters(terrain.depth_m, meters));
+        procedural_parameter(AssetAction::SetTerrainParameter, "height_scale_m", L"Height scale",
+                             scene::format_distance_meters(terrain.height_scale_m, meters));
+        procedural_parameter(AssetAction::SetTerrainParameter, "uv_tile_m", L"Texture tile size",
+                             scene::format_distance_meters(terrain.uv_tile_m, meters));
+        button(list, "asset_inspector.terrain.import", {.x = 0.0F, .y = y, .width = w, .height = 25.0F}, L"Import heightmap…",
+               [this, id] { send_asset({.action = AssetAction::ImportTerrainHeightmap, .asset = id}); });
+        tooltips["asset_inspector.terrain.import"] =
+            L"PNG/TIFF retain 16-bit samples; PFM/HDR/TIFF can retain floating-point heights. Image values are height data.";
+        y += row;
+        label(list, "asset_inspector.terrain.sculpt", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Sculpt", text, true);
+        y += row;
+        constexpr std::array modes{L"Raise", L"Lower", L"Smooth", L"Flatten"};
+        for (unsigned mode = 0U; mode < modes.size(); ++mode) {
+            auto const key = "asset_inspector.terrain.mode." + std::to_string(mode);
+            style_button(
+                button(
+                    list, key, {.x = static_cast<float>(mode) * (w + 3.0F) / 4.0F, .y = y, .width = (w - 9.0F) / 4.0F, .height = 25.0F},
+                    modes[mode],
+                    [this, state = tab.asset_state, mode] {
+                        state->terrain_brush.mode = static_cast<assets::TerrainBrushMode>(mode);
+                        request();
+                    },
+                    true, false, Role::Toggle, view.terrain_brush.mode == static_cast<assets::TerrainBrushMode>(mode) ? L"On" : L"Off"),
+                Icon::None, view.terrain_brush.mode == static_cast<assets::TerrainBrushMode>(mode));
+        }
+        y += row;
+        struct BrushField {
+            char const*    key;
+            wchar_t const* title;
+            float assets::TerrainBrush::* member;
+        };
+        constexpr std::array brush_fields{BrushField{"x", L"Center X", &assets::TerrainBrush::x_m},
+                                          BrushField{"z", L"Center Z", &assets::TerrainBrush::z_m},
+                                          BrushField{"radius", L"Radius", &assets::TerrainBrush::radius_m},
+                                          BrushField{"strength", L"Stroke height", &assets::TerrainBrush::strength_m},
+                                          BrushField{"target", L"Flatten height", &assets::TerrainBrush::target_height_m}};
+        for (auto const& field : brush_fields) {
+            if (field.member == &assets::TerrainBrush::target_height_m && view.terrain_brush.mode != assets::TerrainBrushMode::Flatten) {
+                continue;
+            }
+            auto const key = "asset_inspector.terrain.brush." + std::string(field.key);
+            label(list, key + ".label", {.x = 3.0F, .y = y, .width = w * .5F - 6.0F, .height = 25.0F}, field.title);
+            edit_field(list, key, {.x = w * .5F, .y = y, .width = w * .5F, .height = 25.0F}, field.title,
+                       scene::format_distance_meters(view.terrain_brush.*field.member, meters),
+                       [this, state = tab.asset_state, member = field.member](std::wstring next) {
+                           float const value = scene::parse_distance_meters(utf8(next));
+                           if ((member == &assets::TerrainBrush::radius_m && value <= 0.0F) ||
+                               (member == &assets::TerrainBrush::strength_m && value < 0.0F)) {
+                               throw std::invalid_argument("Brush radius must be positive and stroke height cannot be negative.");
+                           }
+                           state->terrain_brush.*member = value;
+                           request();
+                       });
+            y += row;
+        }
+        auto       map = node("asset_inspector.terrain.map", Role::Image, {.x = 0.0F, .y = y, .width = w, .height = 180.0F},
+                              L"Terrain heightfield — click to sculpt");
+        auto const map_bounds = [width = terrain.width_m, depth = terrain.depth_m](Box const& box) {
+            float const scale = std::min(box.width / width, box.height / depth);
+            return Box{.x = box.x + (box.width - width * scale) * .5F,
+                       .y = box.y + (box.height - depth * scale) * .5F,
+                       .width = width * scale,
+                       .height = depth * scale};
+        };
+        auto source = std::shared_ptr<assets::TerrainSource const>(record->payload_data(), &terrain);
+        map.on_paint = [source, state = tab.asset_state, map_bounds](Item const& item, DrawList& out) {
+            auto const box = map_bounds(item.bounds);
+            surface(out, item.bounds, canvas, true);
+            float minimum = 0.0F, maximum = 0.0F;
+            if (!source->heights.empty()) {
+                auto const extent = std::ranges::minmax(source->heights);
+                minimum = extent.min;
+                maximum = extent.max;
+            }
+            constexpr unsigned samples = 32U;
+            for (unsigned z = 0U; z < samples; ++z) {
+                for (unsigned x = 0U; x < samples; ++x) {
+                    auto const  column = x * (source->columns - 1U) / (samples - 1U);
+                    auto const  row = z * (source->rows - 1U) / (samples - 1U);
+                    float const height =
+                        source->heights.empty() ? 0.0F : source->heights[static_cast<std::size_t>(row) * source->columns + column];
+                    float const value = maximum > minimum ? (height - minimum) / (maximum - minimum) : .5F;
+                    out.rectangle({.x = box.x + box.width * static_cast<float>(x) / samples,
+                                   .y = box.y + box.height * static_cast<float>(z) / samples,
+                                   .width = box.width / samples + .5F,
+                                   .height = box.height / samples + .5F},
+                                  {.r = .15F + .45F * value, .g = .20F + .5F * value, .b = .17F + .4F * value, .a = 1.0F});
+                }
+            }
+            auto const& brush = state->terrain_brush;
+            float const radius = brush.radius_m / source->width_m * box.width;
+            float const x = box.x + (brush.x_m / source->width_m + .5F) * box.width;
+            float const z = box.y + (brush.z_m / source->depth_m + .5F) * box.height;
+            out.push_clip(box);
+            out.rectangle({.x = x - radius, .y = z - radius, .width = radius * 2.0F, .height = radius * 2.0F},
+                          {.r = 0.0F, .g = 0.0F, .b = 0.0F, .a = 0.0F}, radius, accent);
+            out.pop_clip();
+        };
+        map.on_input = [this, id, source, state = tab.asset_state, map_bounds](Item& item, InputEvent const& event) {
+            auto const box = map_bounds(item.bounds);
+            if (event.type == InputType::PointerDown && event.button == PointerButton::Left && box.contains(event.position)) {
+                flush_edit();
+                state->terrain_brush.x_m = ((event.position.x - box.x) / box.width - .5F) * source->width_m;
+                state->terrain_brush.z_m = ((event.position.y - box.y) / box.height - .5F) * source->depth_m;
+                send_asset({.action = AssetAction::SculptTerrain, .asset = id, .terrain_brush = state->terrain_brush});
+                request();
+                return InputReply::Handled;
+            }
+            return InputReply::Ignored;
+        };
+        list.add(std::move(map));
+        y += 187.0F;
+        button(list, "asset_inspector.terrain.stroke", {.x = 0.0F, .y = y, .width = w * .6F - 3.0F, .height = 25.0F}, L"Apply brush",
+               [this, id, state = tab.asset_state] {
+                   send_asset({.action = AssetAction::SculptTerrain, .asset = id, .terrain_brush = state->terrain_brush});
+               });
+        button(list, "asset_inspector.terrain.clear", {.x = w * .6F, .y = y, .width = w * .4F, .height = 25.0F}, L"Clear heights",
+               [this, id] { send_asset({.action = AssetAction::SetTerrainParameter, .asset = id, .property = "clear_heights"}); });
+        y += row;
+    }
     if (mesh) {
         std::size_t triangles = 0;
         for (auto const& primitive : mesh->primitives) {
@@ -1019,7 +1209,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         }
     }
     if (material) {
-        readout("asset_inspector.shading", L"Shading model", authored.surface.unlit ? L"Unlit" : L"Standard PBR");
+        readout("asset_inspector.shading", L"Shading model",
+                authored.surface.unlit                 ? L"Unlit"
+                : authored.surface.specular_glossiness ? L"Specular / glossiness"
+                                                       : L"Metallic / roughness");
         if (instance) {
             style_button(
                 button(list, "asset_inspector.parent", {.x = 0.0F, .y = y, .width = w, .height = 25.0F},
@@ -1035,7 +1228,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 Icon::Link, false, false, false, true);
             y += row;
         }
-        constexpr std::array section_names{L"Surface", L"Optics"};
+        constexpr std::array section_names{L"Surface", L"Optics", L"Thin film", L"Reflection"};
         for (unsigned group = 0U; group < section_names.size(); ++group) {
             bool const open = view.sections[group];
             auto&      section = button(
@@ -1051,7 +1244,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 continue;
             }
             for (auto const i : material_order) {
-                bool const is_binding = i >= first_binding;
+                bool const is_binding = assets::is_material_texture(static_cast<MaterialProperty>(i));
                 auto const owner = is_binding ? static_cast<unsigned>(binding_properties[i - first_binding]) : i;
                 if (section_for(owner) != group) {
                     continue;
@@ -1107,7 +1300,7 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     auto const options_id = widget_id + ".sampling";
                     auto&      options = button(
                         list, options_id, {.x = w - 62.0F, .y = y + 16.0F, .width = 62.0F, .height = 22.0F},
-                        L"UV " + std::to_wstring(binding.texcoord),
+                        L"UV " + std::to_wstring(binding.texcoord) + (binding.transform == assets::TextureTransform{} ? L"" : L" *"),
                         [this, options_id, binding, apply] {
                             auto const* anchor = tree.find(options_id);
                             if (!anchor) {
@@ -1138,6 +1331,74 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                                                     .choose = [apply, v] { apply(v); },
                                                     .enabled = address != binding.address_v});
                             }
+                            constexpr std::array filters{L"Linear", L"Nearest"};
+                            for (unsigned mode = 0U; mode < filters.size(); ++mode) {
+                                auto const filter = static_cast<assets::TextureFilter>(mode);
+                                auto       minification = binding;
+                                minification.sampling.minification = filter;
+                                auto magnification = binding;
+                                magnification.sampling.magnification = filter;
+                                settings.push_back({.id = key("asset.binding.minification", mode),
+                                                    .label = std::wstring(L"Minification · ") + filters[mode],
+                                                    .choose = [apply, minification] { apply(minification); },
+                                                    .enabled = filter != binding.sampling.minification});
+                                settings.push_back({.id = key("asset.binding.magnification", mode),
+                                                    .label = std::wstring(L"Magnification · ") + filters[mode],
+                                                    .choose = [apply, magnification] { apply(magnification); },
+                                                    .enabled = filter != binding.sampling.magnification});
+                            }
+                            constexpr std::array mip_filters{L"Linear", L"Nearest", L"None"};
+                            for (unsigned mode = 0U; mode < mip_filters.size(); ++mode) {
+                                auto value = binding;
+                                value.sampling.mipmaps = static_cast<assets::TextureMipFilter>(mode);
+                                settings.push_back({.id = key("asset.binding.mipmaps", mode),
+                                                    .label = std::wstring(L"Mip filtering · ") + mip_filters[mode],
+                                                    .choose = [apply, value] { apply(value); },
+                                                    .enabled = value.sampling.mipmaps != binding.sampling.mipmaps});
+                            }
+                            settings.push_back({.id = "asset.binding.offset",
+                                                .label = std::format(L"Offset · {:.3g}, {:.3g}…", binding.transform.offset[0],
+                                                                     binding.transform.offset[1]),
+                                                .choose = [this, binding, apply] {
+                                                    ask_asset_text(L"UV offset (U, V)",
+                                                                   std::format(L"{:.9g}, {:.9g}", binding.transform.offset[0],
+                                                                               binding.transform.offset[1]),
+                                                                   [value = binding, apply](std::wstring text_value) mutable {
+                                                                       value.transform.offset = texture_pair(text_value);
+                                                                       apply(value);
+                                                                   });
+                                                }});
+                            settings.push_back(
+                                {.id = "asset.binding.scale",
+                                 .label = std::format(L"Scale · {:.3g}, {:.3g}…", binding.transform.scale[0], binding.transform.scale[1]),
+                                 .choose = [this, binding, apply] {
+                                     ask_asset_text(L"UV scale (U, V)",
+                                                    std::format(L"{:.9g}, {:.9g}", binding.transform.scale[0], binding.transform.scale[1]),
+                                                    [value = binding, apply](std::wstring text_value) mutable {
+                                                        value.transform.scale = texture_pair(text_value);
+                                                        apply(value);
+                                                    });
+                                 }});
+                            settings.push_back(
+                                {.id = "asset.binding.rotation",
+                                 .label = std::format(L"Rotation · {:.3g}°…", DirectX::XMConvertToDegrees(binding.transform.rotation)),
+                                 .choose = [this, binding, apply] {
+                                     ask_asset_text(L"UV rotation (degrees)",
+                                                    std::format(L"{:.9g}", DirectX::XMConvertToDegrees(binding.transform.rotation)),
+                                                    [value = binding, apply](std::wstring text_value) mutable {
+                                                        value.transform.rotation =
+                                                            DirectX::XMConvertToRadians(scene::parse_finite_number(utf8(text_value)));
+                                                        apply(value);
+                                                    });
+                                 }});
+                            settings.push_back({.id = "asset.binding.transform_reset",
+                                                .label = L"Reset UV transform",
+                                                .choose =
+                                                    [value = binding, apply]() mutable {
+                                                        value.transform = {};
+                                                        apply(value);
+                                                    },
+                                                .enabled = binding.transform != assets::TextureTransform{}});
                             open_menu("menu.asset.texture_sampling", anchor->bounds, std::move(settings));
                         },
                         static_cast<bool>(binding.texture));
@@ -1312,6 +1573,27 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
         y += row;
     }
     if (environment_asset) {
+        if (environment_asset->sky) {
+            auto const& sky = *environment_asset->sky;
+            label(list, "asset_inspector.sky.title", {.x = 4.0F, .y = y, .width = w - 8.0F, .height = 25.0F}, L"Atmosphere", text, true);
+            y += row;
+            readout("asset_inspector.sky.sun", L"Illumination", L"Active directional sun");
+            procedural_parameter(AssetAction::SetSkyParameter, "rayleigh_density", L"Air density",
+                                 std::format(L"{:.6g}", sky.rayleigh_density));
+            procedural_parameter(AssetAction::SetSkyParameter, "mie_density", L"Aerosol density", std::format(L"{:.6g}", sky.mie_density));
+            procedural_parameter(AssetAction::SetSkyParameter, "mie_anisotropy", L"Aerosol directionality",
+                                 std::format(L"{:.6g}", sky.mie_anisotropy));
+            procedural_parameter(AssetAction::SetSkyParameter, "observer_altitude_m", L"Observer altitude",
+                                 scene::format_distance_meters(sky.observer_altitude_m, meters));
+            constexpr std::array channels{"ground.r", "ground.g", "ground.b"};
+            constexpr std::array labels{L"Ground red", L"Ground green", L"Ground blue"};
+            for (unsigned channel = 0U; channel < 3U; ++channel) {
+                procedural_parameter(AssetAction::SetSkyParameter, channels[channel], labels[channel],
+                                     std::format(L"{:.6g}", sky.ground_albedo[channel]));
+            }
+            procedural_parameter(AssetAction::SetSkyParameter, "width", L"Bake width", std::to_wstring(sky.width));
+            procedural_parameter(AssetAction::SetSkyParameter, "height", L"Bake height", std::to_wstring(sky.height));
+        }
         readout("asset_inspector.environment_bytes", L"HDR data", std::to_wstring(environment_asset->encoded.size()) + L" bytes");
     }
     if (!dependencies.empty()) {

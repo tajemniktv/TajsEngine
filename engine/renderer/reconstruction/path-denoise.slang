@@ -11,12 +11,7 @@ cbuffer DenoiseOptions : register(b1)
     uint filter_step;
 };
 
-float linear_depth(float depth)
-{
-    const float near_distance = camera_clip_distances.x;
-    const float far_distance = camera_clip_distances.y;
-    return near_distance * far_distance / max(far_distance - depth * (far_distance - near_distance), 1e-8);
-}
+float linear_depth(float depth) { return camera_linear_depth(depth); }
 
 float luminance(float3 color)
 {

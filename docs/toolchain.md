@@ -18,6 +18,19 @@ Developer executable directories receive `D3D12/D3D12Core.dll` and the matching 
 
 The device uses `ID3D12Device16::CheckFeatureSupport1` with the pinned SDK version for D3D12 capability queries. This keeps reported features tied to the headers the engine was compiled against and avoids the older query's deprecation warning in the preview validation layer. [Version-aware feature queries](https://microsoft.github.io/DirectX-Specs/d3d/D3D12CheckFeatureSupportWithSDKVersion.html)
 
+## Running an installed build
+
+Development and Release builds use the Microsoft C and C++ runtime DLLs,
+including when compiled with clang-cl. The target Windows x64 machine needs the
+[Microsoft Visual C++ v14 Redistributable for x64](https://aka.ms/vc14/vc_redist.x64.exe).
+Its version must be at least as recent as the MSVC Build Tools used to build the
+executable; use Microsoft's current supported x64 package. See Microsoft's
+[runtime prerequisites and supported downloads](https://learn.microsoft.com/en-us/cpp/windows/latest-supported-vc-redist/).
+
+The Microsoft runtime is a separate installation prerequisite. `cmake --install`
+stages the editor, shaders, import bridge, third-party notices and application-local
+Agility runtime, plus the signed FSR providers when `TAJS_FSR=ON`.
+
 ## Profiles
 
 Run the configure and build presets from a Visual Studio x64 Developer PowerShell. The main presets use clang-cl and LLD with Zen 3 code generation. The `msvc-` presets use MSVC and the baseline Windows x64 instruction set. Both use the Visual Studio C++ headers and runtime and the Windows SDK.

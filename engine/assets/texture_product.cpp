@@ -6,6 +6,7 @@
 #include <array>
 #include <bit>
 #include <cmath>
+#include <cstring>
 #include <stdexcept>
 
 namespace tajs::assets {
@@ -164,6 +165,57 @@ TextureProduct build_texture_product(RgbaImage const& image, TextureProductSetti
         result.bytes.reserve(end);
         static_cast<void>(result.bytes.insert(result.bytes.end(), image.pixels.begin(), image.pixels.end()));
         static_cast<void>(result.bytes.insert(result.bytes.end(), built.begin(), built.end()));
+    }
+    return result;
+}
+TextureProduct build_hdr_texture_product(core::LinearImage const& image, bool const generate_mips) {
+    if (image.width == 0 || image.height == 0 || image.width > maximum_texture_extent || image.height > maximum_texture_extent ||
+        image.pixels.size() != std::size_t(image.width) * image.height * rgba_components ||
+        !std::ranges::all_of(image.pixels, [](float value) { return std::isfinite(value); })) {
+        throw std::invalid_argument("A float texture needs valid dimensions and finite RGBA samples.");
+    }
+    TextureProduct    result{.settings = {.color_space = TextureColorSpace::Linear, .generate_mips = generate_mips},
+                             .float_pixels = true,
+                             .mips = {},
+                             .bytes = {}};
+    core::LinearImage mip;
+    auto const*       current = &image;
+    for (;;) {
+        auto const offset = result.bytes.size();
+        auto const byte_count = current->pixels.size() * sizeof(float);
+        result.bytes.resize(offset + byte_count);
+        std::memcpy(result.bytes.data() + offset, current->pixels.data(), byte_count);
+        result.mips.push_back({.width = current->width,
+                               .height = current->height,
+                               .row_bytes = current->width * rgba_components * static_cast<unsigned>(sizeof(float)),
+                               .row_count = current->height,
+                               .offset = offset});
+        if (!generate_mips || (current->width == 1 && current->height == 1))
+            break;
+        unsigned const    width = std::max(1U, current->width / 2U), height = std::max(1U, current->height / 2U);
+        core::LinearImage next{width, height, std::vector<float>(std::size_t(width) * height * rgba_components)};
+        double const      area = double(current->width) * current->height;
+        for (unsigned y = 0; y < height; ++y)
+            for (unsigned x = 0; x < width; ++x) {
+                unsigned const                      left = x * current->width, right = left + current->width;
+                unsigned const                      top = y * current->height, bottom = top + current->height;
+                std::array<double, rgba_components> sum{};
+                for (unsigned sy = top / height; sy * height < bottom; ++sy) {
+                    unsigned const covered_y = std::min(bottom, (sy + 1U) * height) - std::max(top, sy * height);
+                    for (unsigned sx = left / width; sx * width < right; ++sx) {
+                        unsigned const covered_x = std::min(right, (sx + 1U) * width) - std::max(left, sx * width);
+                        auto const     at = (std::size_t(sy) * current->width + sx) * rgba_components;
+                        double const   weight = double(covered_x) * covered_y;
+                        for (unsigned c = 0; c < rgba_components; ++c)
+                            sum[c] += current->pixels[at + c] * weight;
+                    }
+                }
+                auto const at = (std::size_t(y) * width + x) * rgba_components;
+                for (unsigned c = 0; c < rgba_components; ++c)
+                    next.pixels[at + c] = static_cast<float>(sum[c] / area);
+            }
+        mip = std::move(next);
+        current = &mip;
     }
     return result;
 }
