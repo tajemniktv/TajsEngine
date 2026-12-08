@@ -9,17 +9,12 @@ assignees: ''
 ## Objective
 
 <!-- What outcome are we trying to achieve? -->
-Area:
-Work type:
-Priority:
 Related capability / parent / prerequisites:
 
-<!-- Use the existing Area options on Project #8.
-     Work type: Feature, Bug, Research, Refactor, Validation, Audit, Decision, Task.
+<!-- Set native issue Area, Type and Priority using the existing options.
+     Type: Feature, Bug, Research, Refactor, Validation, Audit, Decision, Task.
      Priority: P0, P1, P2, P3, Parked.
-     Link the existing capability issue instead of assigning a new custom ID.
-     Apply the matching area: and kind: repository labels, using existing names.
-     Use a native issue type if it accurately matches the work. -->
+     Link existing capability issues, parent issues and dependencies. No new custom IDs. -->
 
 ## Scope
 
