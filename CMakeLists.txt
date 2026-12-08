@@ -42,6 +42,7 @@ if(NOT target_architecture MATCHES "^(x64|x86_64|amd64)$")
 endif()
 
 include(cmake/TajsToolchain.cmake)
+include(cmake/TajsGraphicsToolchain.cmake)
 
 add_subdirectory(engine)
 
@@ -85,9 +86,8 @@ if(MSVC)
     target_compile_options(TajsEngine PRIVATE /W4 /permissive-)
 endif()
 
-find_program(SLANG_COMPILER NAMES slangc REQUIRED
-    DOC "Slang compiler with DXIL target support"
-)
+tajs_graphics_runtime(TajsGraphicsRuntime TajsEngine)
+add_dependencies(TajsEngine TajsGraphicsRuntime)
 
 set(shader_renderer_dir "${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer")
 set(shader_frame_dir "${shader_renderer_dir}/frame")
@@ -123,9 +123,11 @@ THE SOFTWARE.
 
 configure_file(thirdparty/cgltf/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt" COPYONLY)
 configure_file(thirdparty/nlohmann/LICENSE.MIT "${CMAKE_CURRENT_BINARY_DIR}/generated/nlohmann-json.LICENSE.txt" COPYONLY)
+configure_file(thirdparty/ufbx/LICENSE "${CMAKE_CURRENT_BINARY_DIR}/generated/ufbx.LICENSE.txt" COPYONLY)
 set(viewer_assets
     "${CMAKE_CURRENT_BINARY_DIR}/generated/cgltf.LICENSE.txt"
     "${CMAKE_CURRENT_BINARY_DIR}/generated/nlohmann-json.LICENSE.txt"
+    "${CMAKE_CURRENT_BINARY_DIR}/generated/ufbx.LICENSE.txt"
     "${shader_notices}"
 )
 
@@ -146,17 +148,18 @@ function(tajs_shader source entry stage)
     add_custom_command(OUTPUT "${output}"
         ${reflection_byproducts}
         COMMAND "${CMAKE_COMMAND}" -E make_directory "${CMAKE_CURRENT_BINARY_DIR}/shaders"
-        COMMAND "${SLANG_COMPILER}" "${source}" -I "${shader_renderer_dir}"
-            -entry "${entry}" -stage "${stage}" -target dxil -profile sm_6_0
+        COMMAND "${TAJS_SLANG_COMPILER}" "${source}" -I "${shader_renderer_dir}"
+            -dxc-path "${TAJS_DXC_LIBRARY_DIR}"
+            -entry "${entry}" -stage "${stage}" -target dxil -profile "${TAJS_SHADER_PROFILE}"
             ${shader_defines} -matrix-layout-row-major -fp-mode precise
             "-O${tajs_slang_optimization}" "-g${tajs_slang_debug_info}" ${reflection_args}
             -depfile "${output}.d" -o "${output}"
-        DEPENDS "${source}" "${SLANG_COMPILER}"
+        DEPENDS "${source}" "${TAJS_SLANG_COMPILER}" "${TAJS_DXC_LIBRARY_DIR}/dxcompiler.dll"
         DEPFILE "${output}.d"
         VERBATIM
     )
     list(APPEND viewer_assets "${output}")
-    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|MaterialPreview|HybridReflections|TraceReference|Shade)$")
+    if(NOT ARGN AND entry MATCHES "^(ShadowCoverage|HardVisibility|FilteredVisibility|SoftVisibility|RayVisibility|RayAmbientOcclusion|UpdateDiffuseProbes|SurfaceProducts|SurfaceProductsShared|TracePrimary|ShadePrimary|PrimaryVisibility|PrimaryMaterial|MaterialPreview|HybridReflections|TraceReference|Shade|ShadeViewLayer|ViewLayerDepth)$")
         tajs_shader("${source}" "${entry}" "${stage}" EXTENDED)
     endif()
     set(viewer_assets ${viewer_assets} PARENT_SCOPE)
@@ -173,17 +176,27 @@ tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/ray_shadow.sl
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ambient_occlusion.slang" AmbientOcclusion fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/ray_ambient_occlusion.slang" RayAmbientOcclusion fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/diffuse_probes.slang" UpdateDiffuseProbes fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/diffuse_probes.slang" ProbeUpdateVertex vertex)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/screen_reflections.slang" ScreenReflections fragment)
 tajs_shader("${shader_frame_dir}/surface.slang" SurfaceVertex vertex)
 tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProducts fragment)
+tajs_shader("${shader_frame_dir}/surface.slang" SurfaceProductsShared fragment)
+tajs_shader("${shader_frame_dir}/software-primary.slang" TracePrimary fragment)
+tajs_shader("${shader_frame_dir}/primary-lighting.slang" ShadePrimary fragment)
+tajs_shader("${shader_frame_dir}/primary-visibility.slang" PrimaryVisibility fragment)
+tajs_shader("${shader_frame_dir}/primary-material.slang" PrimaryMaterial fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/visibility/frustum_culling.slang" CullInstances compute)
 tajs_shader("${shader_frame_dir}/material_preview.slang" MaterialPreview fragment)
 tajs_shader("${shader_frame_dir}/sky_preview.slang" SkyPreview fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/indirect/hybrid_reflections.slang" HybridReflections fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/temporal_resolve.slang" TemporalResolve fragment)
+tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/reconstruction/path-denoise.slang" DenoisePath fragment)
 tajs_shader("${CMAKE_CURRENT_SOURCE_DIR}/engine/renderer/transport/path_reference.slang" TraceReference fragment)
 tajs_shader("${shader_frame_dir}/lighting.slang" ViewVertex vertex)
 tajs_shader("${shader_frame_dir}/lighting.slang" Shade fragment)
+tajs_shader("${shader_frame_dir}/compose-radiance.slang" ComposeRadiance fragment)
+tajs_shader("${shader_frame_dir}/view-layers.slang" ShadeViewLayer fragment)
+tajs_shader("${shader_frame_dir}/view-layers.slang" ViewLayerDepth fragment)
 tajs_shader("${shader_frame_dir}/preview.slang" PreviewVertex vertex)
 tajs_shader("${shader_frame_dir}/preview.slang" PreviewPixel fragment)
 tajs_shader("${shader_frame_dir}/outline.slang" OutlineVertex vertex)
@@ -205,6 +218,9 @@ add_dependencies(TajsEngine TajsEngineAssets)
 
 install(TARGETS TajsEngine RUNTIME DESTINATION .)
 install(FILES ${viewer_assets} DESTINATION assets)
+install(FILES "${TAJS_AGILITY_RUNTIME_DIR}/D3D12Core.dll" DESTINATION D3D12)
+install(FILES "${TAJS_AGILITY_ROOT}/LICENSE.txt" DESTINATION D3D12 RENAME Agility.LICENSE.txt)
+install(FILES "${TAJS_AGILITY_ROOT}/LICENSE-CODE.txt" DESTINATION D3D12 RENAME Agility.LICENSE-CODE.txt)
 
 if(BUILD_TESTING)
     add_subdirectory(tests)

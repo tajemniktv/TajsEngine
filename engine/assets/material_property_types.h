@@ -32,6 +32,7 @@ enum class MaterialProperty {
     DiffuseTransmissionColor,
     Dispersion,
     Unlit,
+    AlphaBlend,
     BaseColorTexture,
     MetallicRoughnessTexture,
     NormalTexture,

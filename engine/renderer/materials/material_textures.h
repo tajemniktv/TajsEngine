@@ -12,7 +12,8 @@ class DescriptorHeap;
 namespace tajs::renderer {
 class MaterialTextures {
 public:
-    static constexpr unsigned tier1_capacity = 112;
+    // Tier 1 permits 128 SRVs per shader stage: 32 fixed inputs plus 96 material maps.
+    static constexpr unsigned tier1_capacity = 96;
     static constexpr unsigned extended_capacity = 16'384;
     static unsigned capacity_for(graphics::Device& device);
 

@@ -1,0 +1,134 @@
+import frame.frame_data;
+import frame.raster_surface;
+import frame.surface_lighting;
+import frame.surface_history;
+import frame.surface_visibility;
+import materials.surface_eval;
+import materials.material_layers;
+import materials.material_sampling;
+import materials.environment_lighting;
+import materials.pbr;
+import transport.ray_query;
+
+Texture2D<float> opaque_depth : register(t1);
+Texture2D<float4> opaque_radiance : register(t136);
+
+cbuffer ViewLayerOptions : register(b1)
+{
+    uint trace_shadows;
+    uint filter_shadows;
+    uint local_shadow_maps;
+    float filter_scale;
+};
+
+float2 refracted_pixel(Surface input, PbrSurface material, float3 view, float ior)
+{
+    if (material.thickness_m <= 0.0)
+    {
+        return input.position.xy;
+    }
+    const float3 direction = refract(-view, material.normal, 1.0 / max(ior, 1.0));
+    const float3 exit_world = input.world + direction *
+            (material.thickness_m / max(abs(dot(direction, material.normal)), 0.1));
+    const float4 entrance = mul(float4(input.world, 1.0), view_projection);
+    const float4 exit_clip = mul(float4(exit_world, 1.0), view_projection);
+    if (entrance.w <= 1e-6 || exit_clip.w <= 1e-6)
+    {
+        return input.position.xy;
+    }
+    return input.position.xy + (exit_clip.xy / exit_clip.w - entrance.xy / entrance.w) *
+            float2(0.5, -0.5) / surface_controls.xy;
+}
+
+float3 refraction_source(float2 pixel, float2 original_pixel, float receiver_depth, float blur)
+{
+    uint width, height;
+    opaque_radiance.GetDimensions(width, height);
+    const float2 size = float2(width, height);
+    if (any(pixel < 0.5) || any(pixel > size - 0.5) ||
+            opaque_depth.Load(int3(int2(clamp(pixel, 0.5, size - 0.5)), 0)) < receiver_depth)
+    {
+        pixel = original_pixel;
+    }
+    float3 color = opaque_radiance.SampleLevel(point_clamp, pixel / size, 0).rgb;
+    if (blur > 0.5)
+    {
+        const float2 offset = float2(blur, 0.0);
+        color = (2.0 * color +
+                opaque_radiance.SampleLevel(point_clamp, clamp(pixel + offset.xy, 0.5, size - 0.5) / size, 0).rgb +
+                opaque_radiance.SampleLevel(point_clamp, clamp(pixel - offset.xy, 0.5, size - 0.5) / size, 0).rgb +
+                opaque_radiance.SampleLevel(point_clamp, clamp(pixel + offset.yx, 0.5, size - 0.5) / size, 0).rgb +
+                opaque_radiance.SampleLevel(point_clamp, clamp(pixel - offset.yx, 0.5, size - 0.5) / size, 0).rgb) / 6.0;
+    }
+    return color;
+}
+
+float3 screen_transmission(Surface input, PbrSurface material, float3 view)
+{
+    const float nv = saturate(dot(material.normal, view));
+    const float3 direction = refract(-view, material.normal, 1.0 / max(material.ior, 1.0));
+    const float weight = material.transmission * (1.0 - material.metallic) *
+            pbr_dielectric_transmittance(pbr_dielectric(material), nv) *
+            pbr_substrate_transmittance(material, view, direction);
+    if (weight <= 0.0)
+    {
+        return 0.0;
+    }
+    const float blur = material.roughness * material.roughness *
+            min(1.0 / surface_controls.x, 1.0 / surface_controls.y) * 0.015;
+    float3 transmitted = refraction_source(refracted_pixel(input, material, view, material.ior),
+            input.position.xy, input.position.z, blur);
+    if (material.dispersion > 0.0 && material.thickness_m > 0.0)
+    {
+        const float spread = (material.ior - 1.0) * 0.025 * material.dispersion;
+        transmitted.r = refraction_source(refracted_pixel(input, material, view, max(material.ior - spread, 1.0)),
+                input.position.xy, input.position.z, blur).r;
+        transmitted.b = refraction_source(refracted_pixel(input, material, view, material.ior + spread),
+                input.position.xy, input.position.z, blur).b;
+    }
+    const float3 tint = material.thickness_m > 0.0 ? material_slab_attenuation(material, direction) : material.base_color;
+    return transmitted * tint * weight;
+}
+
+struct ViewLayerTargets
+{
+    float4 radiance : SV_Target0;
+    uint2 entity_id : SV_Target1;
+};
+
+float require_view_layer_coverage(Surface input, bool front_face)
+{
+    require_coverage(input, front_face);
+    const GpuMaterialLayers layers = surface_layers(input);
+    const float opacity = material_is_blended(layers) ? saturate(input.color_opacity.w *
+            sample_alpha(input.textures.x, texture_uv(input.textures.x, input.uv))) : 1.0;
+    if (opacity <= 0.0)
+    {
+        discard;
+    }
+    return opacity;
+}
+
+void ViewLayerDepth(RasterSurface raster, bool front_face : SV_IsFrontFace)
+{
+    require_view_layer_coverage(raster.surface, front_face);
+}
+
+ViewLayerTargets ShadeViewLayer(RasterSurface raster, bool front_face : SV_IsFrontFace)
+{
+    const Surface input = raster.surface;
+    const float opacity = require_view_layer_coverage(input, front_face);
+    const EvaluatedMaterial material = evaluate_material(input, front_face);
+    const float3 normal = material_geometric_normal(input, front_face);
+    const float visibility = directional_surface_visibility(input.world, normal, trace_shadows, filter_shadows, filter_scale);
+    float3 radiance = shade_surface(input, material, normal, visibility, 1.0,
+            trace_shadows, filter_shadows, local_shadow_maps, 0u, true);
+    if (!material.pbr.unlit)
+    {
+        radiance += screen_transmission(input, material.pbr, normalize(camera_position.xyz - input.world));
+    }
+    ViewLayerTargets output;
+    output.radiance = float4(radiance * opacity, opacity);
+    output.entity_id = raster.entity_id;
+    return output;
+}

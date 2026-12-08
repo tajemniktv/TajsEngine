@@ -6,6 +6,7 @@
 #include <fstream>
 #include <iostream>
 #include <span>
+#include <set>
 #include <stdexcept>
 #include <string>
 #include <string_view>
@@ -261,6 +262,53 @@ void check_material_extensions(const std::filesystem::path& directory, std::stri
     require(tajs::assets::load_gltf(optical_path).material_sources[0].surface->index_of_refraction == 0,
             "The Khronos IOR-zero compatibility sentinel must survive import");
 }
+
+void check_missing_texture_recovery(std::filesystem::path const& directory) {
+    auto const path = directory / "recover.gltf";
+    auto       source =
+        make_json(R"({"uri": "caf%C3%A9%20image.png"}, {"uri": "absent.png"})", R"({"uri": "caf%C3%A9%20buffer.bin", "byteLength": 96})");
+    replace(source, R"("textures": [{"sampler": 0, "source": 0}])", R"("textures": [{"sampler": 0, "source": 0}, {"source": 1}])");
+    replace(source, R"("baseColorTexture": {"index": 0)", R"("baseColorTexture": {"index": 1)");
+    std::filesystem::remove_all(directory / "absent.png");
+    write(path, source);
+    bool missing = false;
+    try {
+        static_cast<void>(tajs::assets::load_gltf(path));
+    } catch (tajs::assets::MissingTextureDependency const&) {
+        missing = true;
+    }
+    require(missing, "Strict glTF import must classify only the missing image as recoverable.");
+    std::set<std::filesystem::path> files;
+    auto const                      recovered =
+        tajs::assets::load_gltf(path, [&](auto const& name, auto) { files.insert(name); }, true, {.allow_missing_textures = true});
+    auto const& material = *recovered.material_sources[0].surface;
+    require(recovered.import_options.allow_missing_textures && recovered.instances.size() == 2 && recovered.images.size() == 1 &&
+                !material.base_color_texture.image && material.normal_texture.image && near(material.base_color.x, 0.2F) &&
+                near(material.roughness, 0.3F) && files.size() == 3 && !files.contains(std::filesystem::path("absent.png")) &&
+                !recovered.diagnostics.empty(),
+            "Explicit glTF recovery must retain geometry, material factors, valid image maps, and only existing dependency bytes.");
+    write(directory / "absent.png", "corrupt existing image");
+    bool corrupt = false;
+    try {
+        static_cast<void>(tajs::assets::load_gltf(path, {}, true, {.allow_missing_textures = true}));
+    } catch (tajs::assets::MissingTextureDependency const&) {
+        throw std::runtime_error("An existing invalid glTF image was misclassified as missing.");
+    } catch (std::exception const&) {
+        corrupt = true;
+    }
+    require(corrupt, "glTF missing-image recovery must not suppress invalid image data.");
+    replace(source, "caf%C3%A9%20buffer.bin", "absent-buffer.bin");
+    write(path, source);
+    bool buffer = false;
+    try {
+        static_cast<void>(tajs::assets::load_gltf(path, {}, true, {.allow_missing_textures = true}));
+    } catch (tajs::assets::MissingTextureDependency const&) {
+        throw std::runtime_error("A missing glTF geometry buffer was misclassified as an image.");
+    } catch (std::exception const&) {
+        buffer = true;
+    }
+    require(buffer, "glTF texture recovery must never omit required geometry buffers.");
+}
 } // namespace
 
 int wmain(int argc, wchar_t** argv) {
@@ -285,6 +333,23 @@ int wmain(int argc, wchar_t** argv) {
         check_asset(tajs::assets::load_gltf(directory / L"embedded.glb"));
 
         check_material_extensions(directory, external);
+        check_missing_texture_recovery(directory);
+
+        auto blended = external;
+        replace(blended, R"("alphaMode": "MASK")", R"("alphaMode": "BLEND")");
+        write(directory / "blended.gltf", blended);
+        auto const  blended_asset = tajs::assets::load_gltf(directory / "blended.gltf");
+        auto const& blended_surface = *blended_asset.material_sources[0].surface;
+        require(blended_surface.alpha_blend && near(blended_surface.opacity, 0.9F) && blended_surface.alpha_cutoff == 0 &&
+                    blended_surface.transmission == 0 && blended_surface.base_color_texture.image,
+                "glTF BLEND must preserve opacity and the color map independently from physical transmission");
+
+        auto opaque = external;
+        replace(opaque, R"("alphaMode": "MASK")", R"("alphaMode": "OPAQUE")");
+        write(directory / "opaque.gltf", opaque);
+        auto const opaque_asset = tajs::assets::load_gltf(directory / "opaque.gltf");
+        require(!opaque_asset.material_sources[0].surface->alpha_blend && opaque_asset.material_sources[0].surface->alpha_cutoff == 0,
+                "glTF OPAQUE must keep blending and masking disabled despite stored alpha factors");
 
         auto unlit = external;
         replace(unlit, R"("extensionsUsed": ["KHR_materials_emissive_strength"])",

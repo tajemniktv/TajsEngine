@@ -1,0 +1,104 @@
+#include "render_fixture.h"
+
+#include <cmath>
+#include <iostream>
+#include <stdexcept>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+
+void require(bool const condition, char const* message) {
+    if (!condition) {
+        throw std::runtime_error(message);
+    }
+}
+
+void verify_reconstruction(renderer::Renderer& renderer) {
+    auto world = test::world();
+    world.camera.position = {0, 0, -6};
+    world.sun.direction_to_light = {0, 0, -1};
+    world.sun.illuminance = 0.3F;
+    auto receiver = test::section(1);
+    test::set_scale(receiver, {4, 4, 0.2F});
+    receiver.material.roughness = 0.8F;
+    receiver.material.base_color = {0.65F, 0.45F, 0.3F};
+    world.sections.push_back(receiver);
+    static_cast<void>(test::publish(renderer, world, true));
+
+    renderer::FrameOptions frame;
+    frame.output = renderer::Output::PathReference;
+    frame.reference_samples = 5;
+    frame.reference_bounces = 2;
+    frame.reference_samples_per_frame = 3;
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 3, "A path frame must add its authored sample budget.");
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 5, "The last path batch must stop exactly at the capture sample limit.");
+    auto const batched = renderer.capture_linear(renderer::Output::PathReference);
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 5 && !renderer.frame_plan().executes(renderer::Stage::Reference),
+            "A saturated sample budget must preserve its last image without more transport work.");
+    require(renderer.capture_linear(renderer::Output::PathReference).pixels == batched.pixels,
+            "Cached path output must use the latest submitted batch rather than sample-count parity.");
+
+    renderer.reset_surface_history();
+    frame.reference_samples_per_frame = 1;
+    for (unsigned sample = 0; sample < frame.reference_samples; ++sample) {
+        renderer.draw(world.camera, frame);
+    }
+    auto const sequential = renderer.capture_linear(renderer::Output::PathReference);
+    for (std::size_t index = 0; index < batched.pixels.size(); ++index) {
+        auto const value = sequential.pixels[index];
+        require(std::isfinite(value) && std::abs(value - batched.pixels[index]) <= 0.00002F * std::max(1.0F, std::abs(value)),
+                "Grouping the same sample sequence into different frame budgets must preserve accumulated radiance.");
+    }
+
+    renderer.reset_surface_history();
+    frame.reference_samples = 1;
+    renderer.draw(world.camera, frame);
+    auto const raw = renderer.capture_linear(renderer::Output::PathReference);
+    auto const raw_display = renderer.capture();
+    frame.reference_denoise = true;
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 1 && !renderer.frame_plan().executes(renderer::Stage::Reference) &&
+                renderer.frame_plan().executes(renderer::Stage::Denoise),
+            "Enabling display denoising must use existing raw samples without restarting or advancing transport.");
+    require(renderer.capture_linear(renderer::Output::PathReference).pixels == raw.pixels,
+            "Display denoising must never feed its filtered radiance back into raw path accumulation.");
+    require(renderer.capture() != raw_display, "The enabled denoiser must actually filter a noisy path display.");
+    frame.reference_denoise = false;
+    renderer.draw(world.camera, frame);
+    require(renderer.path_samples() == 1 && renderer.capture() == raw_display,
+            "Disabling denoising must recover the exact unfiltered display from the retained raw history.");
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        if (argc < 2) {
+            throw std::invalid_argument("Provide the staged asset directory.");
+        }
+        bool warp = true;
+        bool validate = false;
+        bool debug_layer = false;
+        for (int index = 2; index < argc; ++index) {
+            std::wstring_view const option = argv[index];
+            warp &= option != L"--hardware";
+            validate |= option == L"--validate";
+            debug_layer |= option == L"--debug-layer";
+        }
+        auto const         validation = validate      ? graphics::ValidationMode::Gpu
+                                        : debug_layer ? graphics::ValidationMode::Api
+                                                      : graphics::ValidationMode::Default;
+        graphics::Device   device(warp, validation);
+        renderer::Renderer renderer(device, argv[1]);
+        renderer.resize(41, 31);
+        verify_reconstruction(renderer);
+        device.wait_idle();
+        return 0;
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

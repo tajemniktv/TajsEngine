@@ -122,12 +122,21 @@ void verify_probes(renderer::Renderer& renderer) {
     test::publish(renderer, scene, true);
     auto frame = renderer::frame_options(level.render_settings);
     frame.output = renderer::Output::ProbeDiffuse;
+    frame.probe_updates_per_frame = 64U;
+    auto const finish_probes = [&] {
+        unsigned frames = 0U;
+        while (renderer.probes_pending() != 0U) {
+            require(++frames <= 8U, "The translated probe cache must converge within its bounded update schedule.");
+            renderer.draw(scene.camera, frame);
+        }
+    };
     frame.probe_strength = 0;
     renderer.draw(scene.camera, frame);
     const auto disabled = renderer.capture();
     require(disabled[center_rgba_offset] < 5, "Zero-strength diffuse probes should publish black diffuse radiance.");
     frame.probe_strength = 1;
     renderer.draw(scene.camera, frame);
+    finish_probes();
     const auto lit = renderer.capture();
     require(lit != disabled, "The world probes should contribute diffuse lighting to the Lab.");
     renderer.draw(scene.camera, frame);
@@ -141,8 +150,9 @@ void verify_probes(renderer::Renderer& renderer) {
     }
     test::publish(renderer, scene, true);
     renderer.draw(scene.camera, frame);
-    require(renderer.timings().stage(renderer::Stage::Probes) > 0 && renderer.capture() != lit,
-            "A material-only radiance edit must regenerate the translated probe grid.");
+    require(renderer.timings().stage(renderer::Stage::Probes) > 0, "A material-only radiance edit must schedule new probe rays.");
+    finish_probes();
+    require(renderer.capture() != lit, "A material-only radiance edit must regenerate the translated probe grid.");
     require(renderer.timings().stage(renderer::Stage::Shadow) == 0,
             "A material-only emission edit must keep unchanged shadow maps cached.");
 }

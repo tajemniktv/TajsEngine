@@ -51,12 +51,13 @@ public:
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }
     bool temporal_pending() const { return history_.temporal_pending(); }
+    unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
     PassTimings const& timings() const { return timings_; }
     FramePlan const& frame_plan() const { return last_plan_; }
 
 private:
     void bind_view(ID3D12GraphicsCommandList& list, D3D12_GPU_VIRTUAL_ADDRESS constants) const;
-    void draw_surfaces(ID3D12GraphicsCommandList& list);
+    void draw_surfaces(ID3D12GraphicsCommandList& list, FramePlan const& plan, DirectX::XMMATRIX const& centered_inverse_projection);
     void finish_surface_frame(DirectX::XMFLOAT4X4 const& view_projection);
     void draw_visibility(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& view_projection) const;
     void draw_occlusion(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& projection, DirectX::XMMATRIX const& inverse_view,
@@ -64,7 +65,9 @@ private:
     void draw_lighting(ID3D12GraphicsCommandList& list, FrameOptions const& frame, DirectX::XMMATRIX const& inverse_view) const;
     void draw_sky(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& inverse_view) const;
     void draw_reflections(ID3D12GraphicsCommandList& list, DirectX::XMMATRIX const& view_projection, bool hybrid) const;
-    void draw_material_preview(ID3D12GraphicsCommandList& list, Output output) const;
+    void draw_material_preview(ID3D12GraphicsCommandList& list, FrameOptions const& options) const;
+    void compose_radiance(ID3D12GraphicsCommandList& list, FramePlan const& plan) const;
+    void draw_view_layers(ID3D12GraphicsCommandList& list, FrameOptions const& options, DirectX::XMMATRIX const& camera_view) const;
 
     struct PreviewInputs {
         DirectX::XMFLOAT4X4 view_projection;
@@ -91,17 +94,18 @@ private:
         void read_timings(PassTimings& timings) const;
     };
 
-    std::vector<FrameSlot>   frame_slots_;
-    unsigned const           material_capacity_;
-    graphics::DescriptorHeap rtvs_, dsvs_, srvs_, material_samplers_;
-    RenderScene              scene_;
-    ShadowSystem             shadows_;
-    FramePipelines           pipelines_;
-    FrameTargets             targets_;
-    DiffuseProbes            probes_;
-    ViewHistory              history_;
-    DirectX::XMFLOAT4X4      previous_surface_view_{};
-    bool                     previous_surface_valid_ = false;
-    bool                     camera_culling_ = false;
+    std::vector<FrameSlot>    frame_slots_;
+    unsigned const            material_capacity_;
+    graphics::DescriptorHeap  rtvs_, dsvs_, srvs_, material_samplers_;
+    RenderScene               scene_;
+    ShadowSystem              shadows_;
+    FramePipelines            pipelines_;
+    FrameTargets              targets_;
+    DiffuseProbes             probes_;
+    ViewHistory               history_;
+    DirectX::XMFLOAT4X4       previous_surface_view_{};
+    bool                      previous_surface_valid_ = false;
+    bool                      camera_culling_ = false;
+    D3D12_GPU_VIRTUAL_ADDRESS surface_instances_address_ = 0;
 };
 } // namespace tajs::renderer

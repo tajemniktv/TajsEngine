@@ -52,7 +52,10 @@ public float4 pbr_dielectric(PbrSurface surface)
     // KHR_materials_ior defines zero as the compatibility mode with unit F0.
     const float f0 = surface.ior == 0.0 ? 1.0 :
     surface.ior == 1.5 ? pbr_dielectric_f0 : ratio * ratio;
-    return float4(saturate(f0 * surface.specular_color), 1.0) * surface.specular_factor;
+    // Equal media have no optical interface, including at grazing angles.
+    // Keeping Schlick's unit F90 here would add reflected energy to IOR-one glass.
+    const float f90 = surface.ior == 1.0 ? 0.0 : 1.0;
+    return float4(saturate(f0 * surface.specular_color), f90) * surface.specular_factor;
 }
 
 public float4 pbr_reflectance(PbrSurface surface)

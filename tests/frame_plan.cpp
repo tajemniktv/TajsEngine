@@ -56,13 +56,13 @@ void verify_minimal_views() {
     auto cached = world;
     cached.directional_shadow_cached = true;
     plan = make_frame_plan(options, cached);
-    require(!plan.executes(Stage::Shadow) && includes(plan.published, Product::DirectionalShadow),
+    require(plan.pass(Stage::Shadow).required && !plan.executes(Stage::Shadow) && includes(plan.published, Product::DirectionalShadow),
             "A cached directional shadow must satisfy the preview without an update.");
 
     options.output = Output::BaseColor;
     plan = make_frame_plan(options, world);
     require(plan.executes(Stage::Culling) && plan.executes(Stage::Surface) && plan.executes(Stage::Materials) &&
-                !plan.executes(Stage::Lighting) && !plan.executes(Stage::Shadow),
+                !plan.executes(Stage::Lighting) && !plan.pass(Stage::Shadow).required,
             "A material preview needs camera depth and geometry, with no lighting dependencies.");
 
     options.output = Output::ProbeDiffuse;
@@ -87,8 +87,21 @@ void verify_minimal_views() {
     options.temporal_antialiasing = true;
     plan = make_frame_plan(options, world);
     require(plan.composite_reflections && plan.output_producer.effective == Provider::TemporalLighting &&
-                includes(plan.pass(Stage::Preview).reads, Product::ReconstructedLighting | Product::Reflections),
-            "The display pass must read the resolved lighting and separate reflection output.");
+                includes(plan.pass(Stage::Composition).reads, Product::Lighting | Product::Reflections) &&
+                includes(plan.pass(Stage::Reconstruction).reads, Product::CompositedRadiance) &&
+                plan.pass(Stage::Preview).reads == Product::ReconstructedLighting,
+            "Reflections must enter scene-linear composition before temporal reconstruction and display.");
+    auto layered = world;
+    layered.has_view_layers = true;
+    plan = make_frame_plan(options, layered);
+    require(plan.executes(Stage::ViewLayers) &&
+                includes(plan.pass(Stage::ViewLayers).reads, Product::OpaqueRadiance | Product::CameraDepth | Product::DirectionalShadow),
+            "Ordered layers require an immutable opaque source, opaque depth and their own world-space shadow query.");
+    verify_dependencies(plan);
+    options.output = Output::PathReference;
+    plan = make_frame_plan(options, layered);
+    require(!plan.executes(Stage::ViewLayers) && !plan.executes(Stage::Composition),
+            "Physical path transport must not overlay view-only alpha/refraction a second time.");
 }
 
 void verify_ray_availability() {
@@ -146,8 +159,47 @@ void verify_temporal_inputs() {
     current.ao_radius = 2;
     current.probe_strength = 0.6f;
     require(same_temporal_lighting_inputs(current, previous), "Display edits and disabled providers must keep the accumulated lighting.");
+    current.screen_reflections = true;
+    require(!same_temporal_lighting_inputs(current, previous), "Enabling composited reflection radiance must invalidate temporal history.");
+    current.screen_reflections = false;
     current.diffuse_probes = true;
     require(!same_temporal_lighting_inputs(current, previous), "Changing a diffuse provider must invalidate lighting history.");
+}
+
+void verify_primary_modes() {
+    FrameOptions options;
+    options.software_primary = true;
+    FrameAvailability const present{.ray_scene = RaySceneStatus::Populated, .has_instances = true, .has_local_shadow_views = true};
+    auto                    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.primary.effective == Provider::SoftwarePrimary && plan.shared_surfaces && !plan.executes(Stage::Culling) &&
+                includes(plan.pass(Stage::Surface).reads, Product::RayScene) &&
+                includes(plan.pass(Stage::Lighting).reads, Product::SurfaceMaterial | Product::RayScene),
+            "Software visibility must publish shared primary interactions for deferred lighting without raster camera culling.");
+    plan = make_frame_plan(options, {.has_instances = true});
+    verify_dependencies(plan);
+    require(plan.available() && !plan.effective.software_primary &&
+                plan.primary == ProviderChoice{Provider::SoftwarePrimary, Provider::CameraSurfaces, FrameFallback::RaySceneUnavailable},
+            "A missing software primary scene must explicitly fall back to available raster visibility.");
+    options.path_transport = true;
+    options.software_primary = false;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(plan.raster_path_primary && plan.shared_surfaces && plan.output_producer.effective == Provider::RasterPath &&
+                includes(plan.pass(Stage::Reference).reads, Product::SurfaceMaterial | Product::CameraDepth) &&
+                !plan.executes(Stage::Lighting) && !plan.executes(Stage::ViewLayers),
+            "Raster-assisted path lighting must consume the shared first interaction and never overlay raster lighting afterward.");
+    options.software_primary = true;
+    options.reference_denoise = true;
+    plan = make_frame_plan(options, present);
+    verify_dependencies(plan);
+    require(!plan.raster_path_primary && plan.primary.effective == Provider::SoftwarePrimary && plan.executes(Stage::Denoise) &&
+                plan.output_product == Product::DenoisedRadiance,
+            "Software path lighting and its display filter require physical primary guides.");
+    plan = make_frame_plan(options, {});
+    verify_dependencies(plan);
+    require(!plan.available() && !plan.executes(Stage::Reference) && !plan.executes(Stage::Denoise),
+            "Unavailable physical path transport must not silently substitute composited lighting or stale reconstruction.");
 }
 
 void verify_combinations() {
@@ -170,7 +222,8 @@ void verify_combinations() {
                                                   .directional_shadow_cached = option % 2 == 0,
                                                   .local_shadows_cached = option % 3 == 0,
                                                   .probes_cached = option % 5 == 0,
-                                                  .reference_saturated = option % 7 == 0};
+                                                  .reference_saturated = option % 7 == 0,
+                                                  .has_view_layers = option % 2 != 0};
                     const auto              plan = make_frame_plan(options, world);
                     verify_dependencies(plan);
                     if (ray_scene != RaySceneStatus::Unavailable) {
@@ -194,6 +247,7 @@ int main() {
         verify_minimal_views();
         verify_ray_availability();
         verify_temporal_inputs();
+        verify_primary_modes();
         verify_combinations();
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

@@ -24,14 +24,14 @@ namespace {
 constexpr auto class_name = L"TajsEngineEditor";
 constexpr auto native_level_filter = L"TajsEngine level (*.tlevel)\0*.tlevel\0";
 constexpr auto native_project_filter = L"TajsEngine project (*.tproject)\0*.tproject\0";
-constexpr auto open_filter = L"TajsEngine files and glTF\0*.tproject;*.tlevel;*.gltf;*.glb\0"
+constexpr auto open_filter = L"TajsEngine files and models\0*.tproject;*.tlevel;*.gltf;*.glb;*.obj;*.fbx\0"
                              L"TajsEngine projects\0*.tproject\0"
                              L"TajsEngine levels\0*.tlevel\0"
-                             L"glTF scene (*.gltf;*.glb)\0*.gltf;*.glb\0";
+                             L"Models (*.gltf;*.glb;*.obj;*.fbx)\0*.gltf;*.glb;*.obj;*.fbx\0";
 constexpr auto capture_filter = L"PNG image (*.png)\0*.png\0";
 constexpr auto environment_filter = L"Radiance HDR (*.hdr)\0*.hdr\0";
-constexpr auto mesh_asset_filter = L"glTF mesh asset (*.gltf, *.glb)\0*.gltf;*.glb\0";
-constexpr auto texture_filter = L"PNG or JPEG image (*.png, *.jpg, *.jpeg)\0*.png;*.jpg;*.jpeg\0";
+constexpr auto mesh_asset_filter = L"Models (*.gltf, *.glb, *.obj, *.fbx)\0*.gltf;*.glb;*.obj;*.fbx\0";
+constexpr auto texture_filter = L"Images (*.png, *.jpg, *.jpeg, *.tga, *.dds)\0*.png;*.jpg;*.jpeg;*.tga;*.dds\0";
 
 bool acquire_pointer_capture(HWND window) {
     // SetCapture returns the previous target. GetCapture confirms the new target.

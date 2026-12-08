@@ -39,9 +39,9 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
     output.color = pass_input.Load(int3(pixel, 0));
     const float depth = current_depth.Load(int3(pixel, 0));
     const uint2 entity = current_entity.Load(int3(pixel, 0));
-    output.surface = uint4(asuint(depth), entity, 0u);
+    output.surface = uint4(asuint(depth), entity, asuint(saturate(output.color.a)));
     if (!(temporal_controls.x > 0.0) || !geometry_depth(depth) ||
-            !any(entity != 0u) || !all(isfinite(output.color.rgb)))
+            !any(entity != 0u) || !all(isfinite(output.color.rgb)) || output.color.a > 0.0)
     {
         return output;
     }
@@ -83,7 +83,7 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             }
             const uint4 surface = previous_surface.Load(int3(tap, 0));
             const float tap_depth = asfloat(surface.x);
-            if (any(surface.yz != entity) || !geometry_depth(tap_depth) || abs(
+            if (any(surface.yz != entity) || asfloat(surface.w) > 0.0 || !geometry_depth(tap_depth) || abs(
                             tap_depth - motion.z) > tolerance)
             {
                 continue;
@@ -124,8 +124,9 @@ TemporalTargets TemporalResolve(float4 position : SV_Position, float2 uv : TEXCO
             {
                 continue;
             }
-            const float3 color = pass_input.Load(int3(tap, 0)).rgb;
-            if (all(isfinite(color)))
+            const float4 neighbor = pass_input.Load(int3(tap, 0));
+            const float3 color = neighbor.rgb;
+            if (neighbor.a == 0.0 && all(isfinite(color)))
             {
                 minimum = min(minimum, color);
                 maximum = max(maximum, color);

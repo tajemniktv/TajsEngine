@@ -12,9 +12,20 @@ namespace tajs::renderer {
 class ShadowSystem;
 
 struct ScenePublication {
-    SceneUploadStats stats;
-    bool             radiance_changed = false;
-    bool             temporal_changed = false;
+    SceneUploadStats           stats;
+    bool                       radiance_changed = false;
+    bool                       temporal_changed = false;
+    bool                       probes_full_invalidation = false;
+    std::vector<scene::Bounds> probe_dirty_bounds;
+    float                      probe_shadow_range = 0;
+};
+
+enum class ViewLayerKind { Blend, Refraction, BlendedRefraction };
+
+struct ViewLayerDraw {
+    unsigned      row;
+    float         depth;
+    ViewLayerKind kind;
 };
 
 class RenderScene {
@@ -27,11 +38,17 @@ public:
     D3D12_GPU_VIRTUAL_ADDRESS surface_instances(unsigned frame_slot);
     void finish_surface_frame();
     void reset_surface_history();
-    void draw(ID3D12GraphicsCommandList& list, bool use_culling) const;
+    void draw(ID3D12GraphicsCommandList& list, bool use_culling, bool include_view_layers = false) const;
+    // Draw rows retain source correspondence and are valid until the next publication.
+    [[nodiscard]] std::vector<ViewLayerDraw> view_layers(DirectX::XMMATRIX const& camera_view) const;
+    void draw_view_layer(ID3D12GraphicsCommandList& list, unsigned row) const;
     void draw_shadows(ID3D12GraphicsCommandList& list) const;
     [[nodiscard]] bool has_instances() const { return instance_buffer_ != nullptr; }
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
+    [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
+    [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
+    [[nodiscard]] bool has_blended_refractive_layers() const { return blended_refractive_layers_; }
     [[nodiscard]] scene::Bounds const& bounds() const { return world_bounds_; }
     [[nodiscard]] bool has_environment() const { return environment_texture_ != nullptr; }
     [[nodiscard]] scene::EvaluatedEnvironment const& environment() const { return environment_; }
@@ -47,15 +64,19 @@ private:
     scene::Bounds                            world_bounds_{};
     std::vector<AnalyticLight>               lights_;
     RayScene                                 rays_;
-    Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, local_shadow_matrices_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>   light_buffer_, light_tree_buffer_, local_shadow_matrices_;
 
-    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling) const;
+    void draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> batches, bool use_culling,
+                      bool opaque_only = false) const;
     std::unordered_map<assets::MeshAsset const*, std::shared_ptr<RenderMesh>> meshes_;
     Microsoft::WRL::ComPtr<ID3D12Resource>                                    instance_buffer_;
     std::vector<SceneInstance>                                                instances_;
     std::vector<InstanceData>                                                 instance_data_;
     std::vector<CullingBatch>                                                 batches_;
     std::vector<CullingBatch>                                                 shadow_batches_;
+    std::vector<unsigned>                                                     view_layers_;
+    bool                                                                      refractive_layers_ = false;
+    bool                                                                      blended_refractive_layers_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;

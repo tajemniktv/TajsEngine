@@ -16,6 +16,18 @@ public struct GpuMaterialLayers
     public uint4 maps2;
 };
 
+// The final scalar is an exact float-encoded bitset, shared with gpu_instance.
+// Keep coverage separate from the BSDF and the existing sidedness encoding.
+public bool material_is_unlit(GpuMaterialLayers layers)
+{
+    return (uint(layers.diffuse_transmission.w) & 1u) != 0u;
+}
+
+public bool material_is_blended(GpuMaterialLayers layers)
+{
+    return (uint(layers.diffuse_transmission.w) & 2u) != 0u;
+}
+
 float4 layer_sample(uint binding, float4 uv, bool trace)
 {
     const float2 coordinates = texture_uv(binding, uv);
@@ -54,6 +66,6 @@ public PbrSurface evaluate_layers(GpuMaterialLayers layers, float3 base_color, f
                     trace).a);
     result.diffuse_transmission_color = layers.diffuse_transmission.rgb * layer_sample(
             layers.maps2.z, uv, trace).rgb;
-    result.unlit = layers.diffuse_transmission.w != 0;
+    result.unlit = material_is_unlit(layers);
     return result;
 }

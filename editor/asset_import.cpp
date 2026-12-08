@@ -36,12 +36,16 @@ std::optional<std::filesystem::path> AssetImport::begin(scene::ProjectAuthoringS
         .relink = relink,
         .destination_folder = std::move(destination_folder),
     };
-    auto const managed_source = assets::native_import_reads_managed_source(*session.database(), path, options);
-    request_.emplace(Request{.source = path,
-                             .options = std::move(options),
-                             .generation = generation,
-                             .result = std::async(std::launch::async, assets::read_native_import, path, kind, managed_source)});
+    start(session, {.source = path, .kind = kind, .options = std::move(options), .generation = generation});
+    retry_.reset();
     return path;
+}
+
+void AssetImport::start(scene::ProjectAuthoringSession const& session, Context context) {
+    auto const managed_source = assets::native_import_reads_managed_source(*session.database(), context.source, context.options);
+    auto const model_options = assets::native_import_model_options(*session.database(), context.source, context.options);
+    auto result = std::async(std::launch::async, assets::read_native_import, context.source, context.kind, managed_source, model_options);
+    request_.emplace(Request{.context = std::move(context), .model_options = model_options, .result = std::move(result)});
 }
 
 bool AssetImport::ready() const { return request_ && request_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready; }
@@ -52,14 +56,38 @@ std::optional<ImportDraft> AssetImport::take(scene::ProjectAuthoringSession cons
     }
     auto request = std::move(request_.value());
     request_.reset();
-    if (request.generation != generation) {
+    if (request.context.generation != generation) {
         return std::nullopt;
     }
-    auto catalog = *session.database();
-    auto result = assets::apply_native_import(catalog, request.result.get(), request.options);
-    if (request.options.existing) {
-        result.asset = request.options.existing;
+    try {
+        auto catalog = *session.database();
+        auto result = assets::apply_native_import(catalog, request.result.get(), request.context.options);
+        if (request.context.options.existing) {
+            result.asset = request.context.options.existing;
+        }
+        return ImportDraft{std::move(catalog), std::move(result), std::move(request.context.source), request.context.options.refresh};
+    } catch (assets::MissingTextureDependency const&) {
+        if (!request.model_options.allow_missing_textures) {
+            retry_ = std::move(request.context);
+        }
+        throw;
     }
-    return ImportDraft{std::move(catalog), std::move(result), std::move(request.source), request.options.refresh};
+}
+
+std::optional<std::filesystem::path> AssetImport::retry_without_missing_textures(scene::ProjectAuthoringSession const& session,
+                                                                                 std::uint64_t const                   generation) {
+    if (pending() || !retry_) {
+        return std::nullopt;
+    }
+    if (retry_->generation != generation) {
+        retry_.reset();
+        return std::nullopt;
+    }
+    auto context = *retry_;
+    context.options.allow_missing_textures = true;
+    auto const path = context.source;
+    start(session, std::move(context));
+    retry_.reset();
+    return path;
 }
 } // namespace tajs::editor

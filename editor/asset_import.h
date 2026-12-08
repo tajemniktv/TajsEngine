@@ -26,14 +26,26 @@ public:
     [[nodiscard]] bool pending() const { return request_.has_value(); }
     [[nodiscard]] bool ready() const;
     [[nodiscard]] std::optional<ImportDraft> take(scene::ProjectAuthoringSession const& session, std::uint64_t generation);
+    [[nodiscard]] bool missing_texture_retry_available() const { return retry_.has_value(); }
+    [[nodiscard]] std::optional<std::filesystem::path> retry_without_missing_textures(scene::ProjectAuthoringSession const& session,
+                                                                                      std::uint64_t                         generation);
+    void discard_retry() { retry_.reset(); }
 
 private:
+    struct Context {
+        std::filesystem::path       source;
+        assets::AssetKind           kind;
+        assets::NativeImportOptions options;
+        std::uint64_t               generation;
+    };
     struct Request {
-        std::filesystem::path                   source;
-        assets::NativeImportOptions             options;
-        std::uint64_t                           generation;
+        Context                                 context;
+        assets::ModelImportOptions              model_options;
         std::future<assets::NativeImportSource> result;
     };
+    void start(scene::ProjectAuthoringSession const& session, Context context);
+
     std::optional<Request> request_;
+    std::optional<Context> retry_;
 };
 } // namespace tajs::editor

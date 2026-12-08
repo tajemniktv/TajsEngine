@@ -43,6 +43,7 @@ constexpr std::array<Member, material_property_count> members{
     &SurfaceMaterial::diffuse_transmission_color,
     &SurfaceMaterial::dispersion,
     &SurfaceMaterial::unlit,
+    &SurfaceMaterial::alpha_blend,
     &SurfaceMaterial::base_color_texture,
     &SurfaceMaterial::metallic_roughness_texture,
     &SurfaceMaterial::normal_texture,

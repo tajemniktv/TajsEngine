@@ -25,8 +25,11 @@ struct FrameTargets {
     graphics::DescriptorHeap const &       rtvs_, &dsvs_, &srvs_;
     unsigned                               width_ = 0, height_ = 0;
     Microsoft::WRL::ComPtr<ID3D12Resource> view_depth_, visibility_, lighting_, occlusion_, preview_, normals_, geometric_normals_,
-        reflections_, material_preview_, motion_, surface_id_;
+        reflections_, material_preview_, motion_, surface_id_, opaque_radiance_, composited_radiance_;
+    Microsoft::WRL::ComPtr<ID3D12Resource> primary_material_, primary_uv_, primary_coat_, view_layer_depth_, blended_refraction_depth_;
 
     bool resize(unsigned width, unsigned height);
+    void prepare_primary();
+    void prepare_composition(bool view_layers, bool refractive_layers, bool blended_refraction);
 };
 } // namespace tajs::renderer

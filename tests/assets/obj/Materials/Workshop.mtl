@@ -1,0 +1,20 @@
+# Original TajsEngine test material definitions.
+newmtl Painted
+Kd 0.8 0.6 0.4
+Ks 0.5 0.5 0.5
+Ns 30
+Ni 1.5
+d 0.8
+illum 2
+map_Kd -clamp on ../Textures/Colors.tga
+map_d -clamp on -imfchan r ../Textures/Opacity.tga
+bump -s 2 2 1 -clamp on -bm 0.03 ../Textures/Height.tga
+
+newmtl Brushed
+Kd 0.7 0.75 0.8
+Pr 0.65
+Pm 0.9
+Ke 0.1 0.05 0.02
+illum 2
+map_Pr -imfchan g ../Textures/RoughMetal.tga
+map_Pm -imfchan b ../Textures/RoughMetal.tga

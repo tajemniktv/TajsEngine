@@ -61,7 +61,7 @@ std::optional<scene::LightKind> light_kind(scene::EntityRecord const& object) {
     return object.components.light ? std::optional(object.components.light->kind) : std::nullopt;
 }
 
-constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Path Reference"};
+constexpr std::array category_names{L"Lighting", L"Indirect lighting", L"Display", L"Geometry", L"Path tracing"};
 static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Reference) + 1U);
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
@@ -83,8 +83,6 @@ constexpr std::array<std::string_view, static_cast<unsigned>(Field::Count)> fiel
                                                                                              scene::local_scale_properties[0ULL],
                                                                                              scene::local_scale_properties[1ULL],
                                                                                              scene::local_scale_properties[2ULL]};
-constexpr std::array stage_names{L"Culling",  L"Shadow map",  L"Surface",   L"Visibility",   L"Ambient occlusion", L"Diffuse probes",
-                                 L"Lighting", L"Reflections", L"Materials", L"Path tracing", L"Reconstruction",    L"Preview"};
 
 std::wstring color_code(DirectX::XMFLOAT3 color) {
     auto const convert = [](float linear) {
@@ -1220,7 +1218,7 @@ void Workspace::State::build_diagnostics(Item& root, Box b) {
         auto const x = 12.0F + static_cast<float>(column) * w;
         auto const y = 60.0F + static_cast<float>(row) * 23.0F;
         auto const ms = timings.milliseconds[stage];
-        label(dock, key("diagnostics.pass", stage), {.x = x, .y = y, .width = w - 75.0F, .height = 23.0F}, stage_names[stage]);
+        label(dock, key("diagnostics.pass", stage), {.x = x, .y = y, .width = w - 75.0F, .height = 23.0F}, renderer::stages[stage].label);
         label(dock, key("diagnostics.time", stage), {.x = x + w - 73.0F, .y = y, .width = 72.0F, .height = 23.0F},
               std::format(L"{:.2f} ms", ms), live);
         auto bar = node(key("diagnostics.bar", stage), Role::None, {.x = x, .y = y + 22.0F, .width = w - 8.0F, .height = 1.0F});
@@ -1840,11 +1838,21 @@ void Workspace::State::build_modal(Item& root) {
             dialog, "modal.confirm", {.x = w - 169.0F, .y = button_y, .width = 74.0F, .height = 27.0F}, modal->confirm_button,
             [this] { finish_modal(0U); }, true, true);
     } else if (!pick && !text_prompt) {
+        bool const alternate = !modal->alternate_button.empty();
+        auto const accept_width = std::max(70.0F, std::ceil(TextLine(modal->accept_button, 27.0F).width()) + 20.0F);
+        auto const alternate_width =
+            alternate ? std::max(75.0F, std::ceil(TextLine(modal->alternate_button, 27.0F).width()) + 20.0F) : 0.0F;
+        auto const  available = std::max(0.0F, w - 32.0F - 72.0F - (alternate ? 16.0F : 8.0F));
+        auto const  scale = std::min(1.0F, available / (accept_width + alternate_width));
+        float const alternate_x = w - 87.0F - 8.0F - alternate_width * scale;
+        float const accept_x = alternate_x - (alternate ? 8.0F : 0.0F) - accept_width * scale;
         button(
-            dialog, "modal.save", {.x = w - 247.0F, .y = button_y, .width = 70.0F, .height = 27.0F}, modal->accept_button,
+            dialog, "modal.save", {.x = accept_x, .y = button_y, .width = accept_width * scale, .height = 27.0F}, modal->accept_button,
             [this] { finish_modal(0U); }, true, true);
-        button(dialog, "modal.discard", {.x = w - 170.0F, .y = button_y, .width = 75.0F, .height = 27.0F}, modal->alternate_button,
-               [this] { finish_modal(1U); });
+        if (alternate) {
+            button(dialog, "modal.discard", {.x = alternate_x, .y = button_y, .width = alternate_width * scale, .height = 27.0F},
+                   modal->alternate_button, [this] { finish_modal(1U); });
+        }
     } else {
         button(
             dialog, "modal.apply", {.x = w - 169.0F, .y = button_y, .width = 74.0F, .height = 27.0F}, L"Apply",

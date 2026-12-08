@@ -17,6 +17,7 @@ struct FrameAvailability {
     bool           probes_cached = false;
     bool           reference_saturated = false;
     bool           probe_grid_valid = true;
+    bool           has_view_layers = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -46,6 +47,10 @@ enum class FrameProduct : std::uint32_t {
     ReferenceRadiance = 1U << 17,
     ReconstructedLighting = 1U << 18,
     DisplayImage = 1U << 19,
+    OpaqueRadiance = 1U << 20,
+    CompositedRadiance = 1U << 21,
+    DenoisedRadiance = 1U << 22,
+    SurfaceMaterial = 1U << 23,
 };
 
 constexpr FrameProduct operator|(FrameProduct left, FrameProduct right) {
@@ -73,7 +78,9 @@ enum class FrameProvider {
     RasterMaterial,
     EnvironmentDiffuse,
     DiffuseProbes,
-    SoftwarePath
+    SoftwarePath,
+    SoftwarePrimary,
+    RasterPath
 };
 
 enum class FrameFallback { None, RaySceneUnavailable, InvalidProbeGrid };
@@ -105,10 +112,15 @@ struct FramePlan {
     ProviderChoice occlusion;
     ProviderChoice reflections;
     ProviderChoice diffuse;
+    ProviderChoice primary;
     bool           uses_probes = false;
     bool           update_directional_shadow = false;
     bool           update_local_shadows = false;
     bool           composite_reflections = false;
+    bool           composite_radiance = false;
+    bool           path_transport = false;
+    bool           shared_surfaces = false;
+    bool           raster_path_primary = false;
 
     [[nodiscard]] FramePass const& pass(Stage stage) const { return passes[static_cast<unsigned>(stage)]; }
     [[nodiscard]] bool executes(Stage const stage) const { return pass(stage).execute; }
@@ -119,6 +131,7 @@ struct FramePlan {
 
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability);
 bool frame_needs_ray_scene(FrameOptions requested);
+bool frame_uses_path_transport(FrameOptions const& requested);
 bool same_temporal_lighting_inputs(FrameOptions const& left, FrameOptions const& right);
 std::wstring_view provider_label(FrameProvider provider);
 std::wstring_view fallback_label(FrameFallback fallback_reason);

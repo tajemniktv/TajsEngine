@@ -1,0 +1,332 @@
+#include "engine/assets/native_import.h"
+#include "engine/entity_graph/native_graph.h"
+#include "engine/platform/image.h"
+#include "engine/platform/native_file_transaction.h"
+#include "engine/project/project_authoring.h"
+#include "engine/scene/composition.h"
+#include "engine/scene/render_world.h"
+
+#include <algorithm>
+#include <array>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <iterator>
+#include <set>
+#include <stdexcept>
+#include <string>
+#include <string_view>
+
+namespace {
+using namespace tajs;
+using namespace tajs::scene;
+using Path = std::filesystem::path;
+
+void require(bool condition, std::string_view message) {
+    if (!condition) {
+        throw std::runtime_error(std::string(message));
+    }
+}
+
+std::string read(Path const& path) {
+    std::ifstream input(path, std::ios::binary);
+    require(static_cast<bool>(input), "Could not open OBJ project test source.");
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+void write(Path const& path, std::string_view value) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output.write(value.data(), static_cast<std::streamsize>(value.size()));
+    output.close();
+    require(static_cast<bool>(output), "Could not write OBJ project test source.");
+}
+
+void replace(std::string& text, std::string_view before, std::string_view after) {
+    auto const index = text.find(before);
+    require(index != std::string::npos, "OBJ fixture replacement target is missing.");
+    text.replace(index, before.size(), after);
+}
+
+bool same_database(assets::AssetDatabase const& a, assets::AssetDatabase const& b) {
+    if (a.records().size() != b.records().size()) {
+        return false;
+    }
+    return std::ranges::all_of(a.records(), [&](auto const& record) {
+        auto const* match = b.find(record.id);
+        return match && same_authored_asset(record, *match);
+    });
+}
+
+void windows_path_spellings() {
+    using namespace project::native_files;
+    Path const native = LR"(E:\Models\Chair.obj)";
+    Path const generic = L"e:/models/CHAIR.OBJ";
+    Path const moved = L"E:/Moved/Chair.obj";
+    require(same_path(native, generic) && same_path(L"//Server/Share/Chair.obj", LR"(\\server\share\CHAIR.OBJ)"),
+            "Windows path comparison must ignore separator spelling and case for drive and UNC paths.");
+    require(!same_path(native, moved) && !same_path(L"E:/Models/../Chair.obj", L"E:/Chair.obj") &&
+                !same_path(L"E:Chair.obj", L"E:/Chair.obj"),
+            "Path spelling comparison must preserve distinct locators without lexical or filesystem resolution.");
+    PathLess const                 less;
+    std::set<Path, PathLess> const paths{native, generic, moved};
+    require(!less(native, generic) && !less(generic, native) && paths.size() == 2 && paths.contains(L"E:/MODELS/Chair.obj"),
+            "Path ordering must use the same case/separator equivalence as equality.");
+    std::array const edits{
+        FileEdit{.previous = {}, .destination = LR"(E:\Content\Chair.tasset)", .contents = {}},
+        FileEdit{.previous = {}, .destination = L"e:/content/CHAIR.TASSET", .contents = {}},
+    };
+    bool rejected = false;
+    try {
+        check_edits(edits);
+    } catch (std::invalid_argument const&) {
+        rejected = true;
+    }
+    require(rejected, "A transaction must reject duplicate destinations written with different Windows path spellings.");
+}
+
+void standalone_locator_workflow(Path const& directory, Path const& fixture) {
+    auto const root = directory / "source-locators";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    auto const original = root / "Original";
+    std::filesystem::copy(fixture, original, std::filesystem::copy_options::recursive);
+    auto const project_file = root / "Project/Locators.tproject";
+    create_native_project(project_file, "Source locators");
+    NativeProject project(project_file);
+    auto          revisions = project_asset_revisions(project);
+    auto          database = project.asset_store().load_catalog();
+    auto const    baseline = database;
+    auto const    source = original / "Workshop.obj";
+    auto const    imported = assets::apply_native_import(database, assets::read_native_import(source, assets::AssetKind::Composition),
+                                                         {.project_root = project_file.parent_path()});
+    auto const    composition = imported.asset;
+    auto const    group = database.find(composition)->import_provenance->group;
+    write_project_changes(project, baseline, database, revisions);
+
+    NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    auto const saved = database;
+    auto const saved_source = database.find(composition)->source;
+    auto const original_source = database.find(composition)->import_provenance->original_source;
+    require(saved_source.native().contains(L'/') && original_source.native().contains(L'/'),
+            "The regression must reopen external source locators using the generic separators serialized in native assets.");
+    auto spelling = saved_source.native();
+    for (auto& character : spelling) {
+        if (character == L'/') {
+            character = L'\\';
+        } else if (character >= L'a' && character <= L'z') {
+            character = static_cast<wchar_t>(character - L'a' + L'A');
+        }
+    }
+    Path const canonical_spelling = std::filesystem::weakly_canonical(Path(spelling));
+    require(canonical_spelling.native().contains(L'\\'), "The reimport request must use native Windows separators.");
+    auto const same_identities = [&](assets::AssetDatabase const& current) {
+        return current.records().size() == saved.records().size() && std::ranges::all_of(saved.records(), [&](auto const& record) {
+                   auto const* match = current.find(record.id);
+                   return match && match->source_key == record.source_key &&
+                          match->import_provenance.has_value() == record.import_provenance.has_value() &&
+                          (!record.import_provenance || match->import_provenance->group == record.import_provenance->group);
+               });
+    };
+    auto const reimported =
+        assets::apply_native_import(database, assets::read_native_import(canonical_spelling, assets::AssetKind::Composition),
+                                    {.project_root = project_file.parent_path(), .existing = composition});
+    require(reimported.asset == composition && !reimported.replace_hierarchy && same_identities(database),
+            "Save/reopen then Reimport with equivalent Windows separators and case must retain every native identity and import group.");
+
+    auto       dropped = saved;
+    auto const repeated =
+        assets::apply_native_import(dropped, assets::read_native_import(canonical_spelling, assets::AssetKind::Composition),
+                                    {.project_root = project_file.parent_path()});
+    require(repeated.asset == composition && same_identities(dropped),
+            "Repeated path import after reopening must find the existing source group without a selected asset.");
+
+    auto const relocated = root / "Relocated";
+    std::filesystem::copy(fixture, relocated, std::filesystem::copy_options::recursive);
+    auto const before_relocation = database;
+    bool       rejected = false;
+    try {
+        assets::apply_native_import(database, assets::read_native_import(relocated / "Workshop.obj", assets::AssetKind::Composition),
+                                    {.project_root = project_file.parent_path(), .existing = composition});
+    } catch (std::invalid_argument const& error) {
+        rejected = std::string_view(error.what()).contains("Use Relink source");
+    }
+    require(rejected && same_database(database, before_relocation),
+            "A genuinely relocated source must still require Relink and leave the catalog unchanged when rejected.");
+    auto const relinked =
+        assets::apply_native_import(database, assets::read_native_import(relocated / "Workshop.obj", assets::AssetKind::Composition),
+                                    {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
+    require(relinked.asset == composition && same_identities(database) && database.find(composition)->import_provenance->group == group &&
+                project::native_files::same_path(database.find(composition)->source, relocated / "Workshop.obj"),
+            "An explicit source relink must accept the new locator while preserving native identities.");
+}
+
+void check_render(LevelDocument const& level, assets::AssetDatabase const& database, float panel_width) {
+    auto const rendered = extract_render_world(level, database);
+    require(rendered.sections.size() == 3, "The placed OBJ Composition must publish all three render sections.");
+    auto const painted =
+        std::ranges::find_if(rendered.sections, [](auto const& section) { return section.mesh->source_mesh_name == "Panel"; });
+    require(painted != rendered.sections.end() && painted->mesh->max.x == panel_width && painted->material.roughness == 0.22F &&
+                painted->material.opacity == 0.6F && painted->material.alpha_blend && painted->material.transmission == 0 &&
+                painted->material.base_color_texture.image && painted->material.normal_texture.image,
+            "Render extraction must resolve edited native materials, generated maps, and refreshed geometry without source files.");
+    auto const pixels = platform::decode_texture_image(painted->material.base_color_texture.image->encoded);
+    require(pixels.width == 2 && pixels.height == 2 && pixels.pixels[7] == 128,
+            "Native texture bulk must preserve the imported packed opacity channel after reopening.");
+}
+
+void project_workflow(Path const& directory, Path const& fixture) {
+    auto const root = directory / "obj-project";
+    std::filesystem::remove_all(root);
+    std::filesystem::create_directories(root);
+    auto const original = root / "Original";
+    std::filesystem::copy(fixture, original, std::filesystem::copy_options::recursive);
+    auto const project_file = root / "Project/Workshop.tproject";
+    create_native_project(project_file, "OBJ workflow");
+    NativeProject project(project_file);
+    auto          revisions = project_asset_revisions(project);
+    auto          database = project.asset_store().load_catalog();
+    auto const    baseline = database;
+    auto const    source = original / "Workshop.obj";
+    require(assets::is_model_source(source) && assets::is_model_source("WORKSHOP.OBJ") && assets::is_model_source("model.glb") &&
+                !assets::is_model_source("material.mtl"),
+            "Generic model dispatch must recognize OBJ case-insensitively without treating MTL sidecars as models.");
+    auto const folder = project.asset_store().asset_folder(project_file.parent_path() / "Content/Models");
+    auto const imported = assets::apply_native_import(
+        database, assets::read_native_import(source, assets::AssetKind::Composition, true),
+        {.project_root = project_file.parent_path(), .mode = assets::ImportSourceMode::Managed, .destination_folder = folder});
+    auto const  composition = imported.asset;
+    auto const& record = *database.find(composition);
+    auto const  snapshot = record.source;
+    auto const  group = record.import_provenance->group;
+    auto const  material_id = database.find(snapshot, "material:name:Painted")->id;
+    auto const  mesh_id = database.find(snapshot, "mesh:name:Panel")->id;
+    auto const  corner_id = database.find(snapshot, "mesh:name:Corner")->id;
+    auto const  original_corner = *database.find(corner_id)->get<assets::StaticMeshAsset>();
+    auto const  composition_graph = encode_native_graph(record.get<assets::CompositionAsset>()->graph);
+    require(record.import_provenance->importer == "obj" && record.import_provenance->fingerprint.size() == 64 && group &&
+                std::filesystem::is_regular_file(snapshot.parent_path() / "Materials/Workshop.mtl") &&
+                std::filesystem::is_regular_file(snapshot.parent_path() / "Textures/Height.tga") && !imported.diagnostics.empty(),
+            "Managed OBJ import must retain its importer identity, complete material/image closure, and conversion diagnostics.");
+    auto       material = *database.find(material_id)->get<assets::MaterialAsset>();
+    auto const texture_id = material.textures[0].texture;
+    require(texture_id && material.surface.alpha_blend && material.surface.opacity == 0.8F,
+            "Native OBJ materials must replace image pointers with native texture asset IDs and preserve blend mode.");
+    material.surface.base_color = {0.2F, 0.3F, 0.4F};
+    material.surface.roughness = 0.22F;
+    material.surface.opacity = 0.6F;
+    database.replace(material_id, std::move(material));
+    LevelDocument level;
+    auto const    placement = place_composition_instance(level, database, composition, {3, 1, 0});
+    require(level.size() == 1 && level.get<CompositionInstance>(placement).source == composition,
+            "A native imported OBJ must place as one linked Composition root in the ECS document.");
+    auto const level_path = project.levels_directory() / "Workshop.tlevel";
+    auto       saved = save_project_level(project, level_path, level, nullptr, baseline, database, revisions);
+    std::filesystem::rename(original, root / "Original offline");
+
+    NativeProject reopened(project_file);
+    database = reopened.asset_store().load_catalog();
+    auto opened = open_level(level_path);
+    check_render(opened.document, opened.assets, 2);
+    require(database.find(material_id)->get<assets::MaterialAsset>()->textures[0].texture == texture_id &&
+                database.find(composition)->import_provenance->group == group &&
+                std::ranges::all_of(database.records(),
+                                    [&](auto const& member) {
+                                        return !member.import_provenance || member.import_provenance->group != group ||
+                                               member.folder == folder;
+                                    }),
+            "Reopening must retain every native ID, group provenance, and requested content folder.");
+    auto repeat = assets::apply_native_import(database, assets::read_native_import(snapshot, assets::AssetKind::Composition, true),
+                                              {.project_root = project_file.parent_path(), .existing = composition});
+    require(repeat.asset == composition && !repeat.replace_hierarchy &&
+                encode_native_graph(database.find(composition)->get<assets::CompositionAsset>()->graph) == composition_graph,
+            "Reimport from the owned source closure must preserve unchanged ECS hierarchy identities.");
+
+    auto const replacement = root / "Replacement";
+    std::filesystem::copy(root / "Original offline", replacement, std::filesystem::copy_options::recursive);
+    auto changed = read(replacement / "Workshop.obj");
+    replace(changed, "v 2 0 0", "v 3 0 0");
+    replace(changed, "v 2 2 0", "v 3 2 0");
+    replace(changed, "usemtl Brushed\nf 6/1 7/2 8/3\nusemtl Painted\nf 6/4 9/5 7/6",
+            "usemtl Painted\nf 6/4 9/5 7/6\nusemtl Brushed\nf 6/1 7/2 8/3");
+    write(replacement / "Workshop.obj", changed);
+    auto const before_refresh = database;
+    auto       refreshed = assets::apply_native_import(
+        database, assets::read_native_import(replacement / "Workshop.obj", assets::AssetKind::Composition, true),
+        {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
+    require(refreshed.asset == composition && !refreshed.replace_hierarchy &&
+                database.find(database.find(composition)->source, "mesh:name:Panel")->id == mesh_id &&
+                database.find(database.find(composition)->source, "material:name:Painted")->id == material_id &&
+                database.find(material_id)->get<assets::MaterialAsset>()->surface.roughness == 0.22F,
+            "OBJ source relink must refresh geometry while preserving native IDs, hierarchy, and authored material values.");
+    auto const& corner = *database.find(corner_id)->get<assets::StaticMeshAsset>();
+    require(corner.slots.size() == original_corner.slots.size() &&
+                std::ranges::equal(corner.slots, original_corner.slots,
+                                   [](auto const& a, auto const& b) {
+                                       return a.id == b.id && a.source_key == b.source_key && a.material == b.material;
+                                   }) &&
+                corner.slots[corner.primitives[0].slot].source_key == "name:Painted" &&
+                corner.slots[corner.primitives[1].slot].source_key == "name:Brushed",
+            "Reordered OBJ usemtl sections must follow named material identities without retargeting native slot edits.");
+    check_render(opened.document, database, 3);
+    auto const current_revisions = project_asset_revisions(reopened);
+    revisions = current_revisions;
+    saved = save_project_level(reopened, level_path, opened.document, &saved, before_refresh, database, revisions);
+    std::filesystem::rename(replacement, root / "Replacement offline");
+    auto const saved_opened = open_level(level_path);
+    check_render(saved_opened.document, saved_opened.assets, 3);
+
+    auto const before_failure = database;
+    write(root / "broken.obj", "mtllib absent.mtl\nv 0 0 0\n");
+    bool failed = false;
+    try {
+        assets::apply_native_import(database, assets::read_native_import(root / "broken.obj", assets::AssetKind::Composition), {});
+    } catch (std::exception const&) {
+        failed = true;
+    }
+    require(failed && same_database(database, before_failure), "A failed OBJ source read must leave the native catalog unchanged.");
+
+    auto const drift = root / "Drift";
+    std::filesystem::copy(root / "Replacement offline", drift, std::filesystem::copy_options::recursive);
+    // A previously owned snapshot can safely satisfy an identical fingerprint
+    // without rereading its old external locator. Force a new snapshot here.
+    write(drift / "Workshop.obj", read(drift / "Workshop.obj") + "\n# fresh managed snapshot\n");
+    auto pending = assets::read_native_import(drift / "Workshop.obj", assets::AssetKind::Composition, true);
+    write(drift / "Materials/Workshop.mtl", read(drift / "Materials/Workshop.mtl") + "\n# changed after source preparation\n");
+    failed = false;
+    try {
+        assets::apply_native_import(database, std::move(pending),
+                                    {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
+    } catch (std::exception const& error) {
+        failed = std::string_view(error.what()).find("changed") != std::string_view::npos;
+    }
+    require(failed && same_database(database, before_failure),
+            "A source dependency changing during managed copy must reject the entire staged native asset transaction.");
+
+    auto other_format = assets::read_native_import(database.find(composition)->source, assets::AssetKind::Composition, true);
+    std::get<assets::ModelSource>(other_format.payload).format = assets::ModelFormat::Gltf;
+    failed = false;
+    try {
+        assets::apply_native_import(database, std::move(other_format),
+                                    {.project_root = project_file.parent_path(), .existing = composition, .relink = true});
+    } catch (std::invalid_argument const& error) {
+        failed = std::string_view(error.what()).find("source format") != std::string_view::npos;
+    }
+    require(failed && same_database(database, before_failure),
+            "Relinking must not combine incompatible OBJ and glTF source-identity namespaces.");
+}
+} // namespace
+
+int wmain(int argc, wchar_t** argv) {
+    try {
+        require(argc == 3, "Expected OBJ project output and fixture directories.");
+        windows_path_spellings();
+        standalone_locator_workflow(std::filesystem::absolute(argv[1]).lexically_normal(),
+                                    std::filesystem::absolute(argv[2]).lexically_normal());
+        project_workflow(std::filesystem::absolute(argv[1]).lexically_normal(), std::filesystem::absolute(argv[2]).lexically_normal());
+        return 0;
+    } catch (std::exception const& error) {
+        std::cerr << error.what() << '\n';
+        return 1;
+    }
+}

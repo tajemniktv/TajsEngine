@@ -1,4 +1,5 @@
 import frame.frame_data;
+import frame.primary_surface;
 import transport.ray_query;
 import transport.ray_surface;
 import transport.path_dielectric;
@@ -6,6 +7,7 @@ import transport.path_scattering;
 import emitters.environment;
 import emitters.lights;
 import materials.pbr;
+import materials.material_sampling;
 
 cbuffer ReferenceCamera : register(b1)
 {
@@ -64,12 +66,12 @@ PathMedium path_material_medium(PbrSurface material, uint instance, float ior)
 }
 
 float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundary boundary,
-        PathMedium incident_medium, PathMedium opposite_medium, float3 view, float bias)
+        PathMedium incident_medium, PathMedium opposite_medium, float3 view, float bias, uint coverage_seed)
 {
     float3 result = 0.0;
-    uint light_count, stride;
-    scene_lights.GetDimensions(light_count, stride);
-    [loop] for (uint index = 0u; index < light_count; ++index)
+    LightIterator iterator = light_iterator(hit.position);
+    uint index;
+    [loop] while (next_light(iterator, index))
     {
         const AnalyticLight light = scene_lights[index];
         float3 outgoing = light.direction;
@@ -95,7 +97,7 @@ float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundar
         }
         const float3 origin = hit.position +(material.geometric_normal * side + outgoing) * bias;
         if (light.shadows != 0u && ray_shadowed(origin, outgoing, 0.0, max(0.0,
-                                distance - 2.0 * bias)))
+                                distance - 2.0 * bias), coverage_seed ^ coverage_hash(index)))
         {
             continue;
         }
@@ -106,7 +108,7 @@ float3 path_direct_lighting(RayHit hit, RaySurfaceMaterial material, PathBoundar
 }
 
 float3 path_sample(float3 origin, float3 direction, float primary_minimum, float primary_maximum,
-        uint bounce_limit, inout uint random_state)
+        uint bounce_limit, inout uint random_state, bool raster_primary, int2 pixel)
 {
     float3 radiance = 0.0;
     float3 throughput = 1.0;
@@ -116,10 +118,26 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
     int color_channel = -1;
     [loop] for (uint bounce = 0u; bounce < bounce_limit; ++bounce)
     {
-        RayHit hit;
-        if (path_options.z == 0u ||
-                !ray_nearest(origin, direction, bounce == 0u ? primary_minimum : 0.0,
-                        bounce == 0u ? primary_maximum : path_infinity, hit, true))
+        RayHit hit = {};
+        RaySurfaceMaterial material = {};
+        bool found = false;
+        if (bounce == 0u && raster_primary)
+        {
+            PrimarySurface primary;
+            found = load_primary(pixel, primary);
+            hit = primary.hit;
+            material = primary.material;
+        }
+        else
+        {
+            found = path_options.z != 0u && ray_nearest(origin, direction, bounce == 0u ? primary_minimum : 0.0,
+                    bounce == 0u ? primary_maximum : path_infinity, hit, true, random_state);
+            if (found)
+            {
+                material = ray_surface_material(hit, -direction);
+            }
+        }
+        if (!found)
         {
             if (medium_count == 0u)
             {
@@ -129,9 +147,10 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         }
 
         const float3 view = -direction;
-        RaySurfaceMaterial material = ray_surface_material(hit, view);
         const float bias = reference_ray_bias(hit, material.geometric_normal, direction);
-        const bool closed = material.pbr.thickness_m > 0.0;
+        // Unlit surfaces terminate transport without introducing an optical medium.
+        // Attenuation from an already-tracked surrounding medium still applies below.
+        const bool closed = !material.pbr.unlit && material.pbr.thickness_m > 0.0;
         const bool exiting = closed && !hit.front_face;
         const float material_ior = material.pbr.ior;
         const bool optical_valid =
@@ -202,10 +221,10 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
         // Delta lights are sampled explicitly. Emissive triangles and the
         // environment are reached by BSDF sampling.
         radiance += throughput *(boundary.fraction == 0.0 && medium_count == 0u && !(closed && transmits) ?
-                ray_surface_direct(hit, material, view, bias) :
+                ray_surface_direct(hit, material, view, bias, random_state) :
                 path_direct_lighting(hit, material, boundary, incident_medium, opposite_medium,
                         view,
-                        bias));
+                        bias, random_state));
         if (bounce + 1u == bounce_limit)
         {
             break;
@@ -265,28 +284,36 @@ float3 path_sample(float3 origin, float3 direction, float primary_minimum, float
 float4 TraceReference(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_Target0
 {
     const uint2 pixel = uint2(position.xy);
-    const uint sample_index = path_options.x;
-    uint random_state = path_hash(pixel.x ^ path_hash(pixel.y) ^ path_hash(sample_index + 1u));
+    const uint first_sample = path_options.x;
+    const uint sample_count = clamp(path_options.w, 1u, 16u);
     uint width, height;
     pass_input.GetDimensions(width, height);
-    const float jitter_x = path_random(random_state);
-    const float jitter_y = path_random(random_state);
-    const float2 jitter = float2(jitter_x, jitter_y) - 0.5;
-    const float2 sample_uv = uv + jitter / float2(width, height);
-    const float2 ndc = sample_uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
-    // The inverse matrix has no camera translation. Its homogeneous xyz describes
-    // a direction at unit view depth, even when projected far-plane depth rounds to 1.
-    const float3 ray = mul(float4(ndc, 0.0, 1.0), inverse_view_projection).xyz;
-    const float ray_length = length(ray);
-    const float3 direction = ray / ray_length;
     const uint bounce_limit = clamp(path_options.y, 1u, path_max_bounces);
-    const float3 sample = path_sample(camera_position.xyz, direction,
-            camera_clip_distances.x * ray_length,
-            camera_clip_distances.y * ray_length, bounce_limit, random_state);
-    if (sample_index == 0u)
+    const bool raster_primary = temporal_controls.y != 0.0;
+    float3 sum = 0.0;
+    [loop] for (uint offset = 0u; offset < sample_count; ++offset)
     {
-        return float4(sample, 1.0);
+        const uint sample_index = first_sample + offset;
+        uint random_state = path_hash(pixel.x ^ path_hash(pixel.y) ^ path_hash(sample_index + 1u));
+        const float jitter_x = path_random(random_state);
+        const float jitter_y = path_random(random_state);
+        const float2 jitter = float2(jitter_x, jitter_y) - 0.5;
+        const float2 sample_uv = raster_primary ? uv : uv + jitter / float2(width, height);
+        const float2 ndc = sample_uv * float2(2.0, -2.0) + float2(-1.0, 1.0);
+        // Camera-centered inverse projection remains stable when the far plane rounds to one.
+        const float3 ray = mul(float4(ndc, 0.0, 1.0), inverse_view_projection).xyz;
+        const float ray_length = length(ray);
+        const float3 direction = ray / ray_length;
+        sum += path_sample(camera_position.xyz, direction,
+                camera_clip_distances.x * ray_length,
+                camera_clip_distances.y * ray_length, bounce_limit, random_state, raster_primary, int2(pixel));
+    }
+    const float3 batch = sum / float(sample_count);
+    if (first_sample == 0u)
+    {
+        return float4(batch, 1.0);
     }
     const float3 previous = pass_input.Load(int3(pixel, 0)).rgb;
-    return float4(previous +(sample - previous) /(float(sample_index) + 1.0), 1.0);
+    const float weight = float(sample_count) / (float(first_sample) + float(sample_count));
+    return float4(lerp(previous, batch, weight), 1.0);
 }

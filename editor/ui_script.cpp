@@ -137,6 +137,12 @@ std::optional<std::uint64_t> counter(UiScriptState const& state, std::string_vie
     if (name == "path_samples") {
         return state.path_samples;
     }
+    if (name == "probes_pending") {
+        return state.probes_pending;
+    }
+    if (name == "temporal_pending") {
+        return state.temporal_pending ? 1ULL : 0ULL;
+    }
     if (name == "resident_render_views") {
         return state.resident_render_views;
     }
@@ -216,12 +222,15 @@ UiScript::UiScript(std::filesystem::path const& path, std::ostream& output) : ou
         Syntax{.name = "edit-activate", .operation = Operation::EditActivate, .min_fields = 4ULL, .max_fields = 6ULL},
         Syntax{.name = "click", .operation = Operation::Click, .min_fields = 2ULL, .max_fields = 3ULL},
         Syntax{.name = "drag", .operation = Operation::Drag, .min_fields = 3ULL, .max_fields = 5ULL},
+        Syntax{.name = "drop-file", .operation = Operation::DropFile, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "key", .operation = Operation::Key, .min_fields = 2ULL, .max_fields = 4ULL},
         Syntax{.name = "assert", .operation = Operation::Assert, .min_fields = 4ULL, .max_fields = 4ULL},
         Syntax{.name = "assert-missing", .operation = Operation::AssertMissing, .min_fields = 2ULL, .max_fields = 2ULL},
         Syntax{.name = "remember", .operation = Operation::Remember, .min_fields = 3ULL, .max_fields = 3ULL},
         Syntax{.name = "assert-state", .operation = Operation::AssertState, .min_fields = 4ULL, .max_fields = 4ULL},
-        Syntax{.name = "wait", .operation = Operation::Wait, .min_fields = 2ULL, .max_fields = 2ULL}};
+        Syntax{.name = "wait", .operation = Operation::Wait, .min_fields = 2ULL, .max_fields = 2ULL},
+        Syntax{.name = "wait-for", .operation = Operation::WaitFor, .min_fields = 4ULL, .max_fields = 4ULL},
+        Syntax{.name = "wait-state", .operation = Operation::WaitState, .min_fields = 4ULL, .max_fields = 4ULL}};
     std::ifstream input(path, std::ios::binary);
     if (!input) {
         fail(0ULL, "Could not open script.");
@@ -266,11 +275,77 @@ std::chrono::milliseconds UiScript::delay_remaining(Clock::time_point now) const
     return now < resume_at_ ? std::chrono::ceil<std::chrono::milliseconds>(resume_at_ - now) : std::chrono::milliseconds::zero();
 }
 
-bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now) {
+UiScript::StateCondition UiScript::state_condition(Command const& command, UiScriptState const& state) const {
+    auto const& fields = command.fields;
+    auto const  actual = counter(state, fields[1ULL]);
+    auto        expected = unsigned_number(fields[3ULL]);
+    if (fields[3ULL].starts_with('$')) {
+        if (auto const variable = variables_.find(std::string_view(fields[3ULL]).substr(1ULL)); variable != variables_.end()) {
+            expected = variable->second;
+        }
+    }
+    if (!actual || !expected) {
+        fail(command.line, "Expected a valid telemetry field and an unsigned integer or saved variable.");
+    }
+    auto const matched = compare(*actual, fields[2ULL], *expected);
+    if (!matched) {
+        fail(command.line, std::format("Unknown comparison {}.", json_quote(fields[2ULL])));
+    }
+    return {*actual, *expected, *matched};
+}
+
+bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now,
+                    FileDrop const& file_drop) {
     if (done() || waiting_for_frame(state.presented) || now < resume_at_) {
         return false;
     }
-    execute(commands_[position_], tree, state, detached_asset, now);
+    auto const& command = commands_[position_];
+    if (command.operation == Operation::WaitFor) {
+        auto const&                fields = command.fields;
+        auto const                 nodes = tree.semantics();
+        auto const                 widget = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
+        bool const                 prefix = fields[2ULL] == "label-prefix" || fields[2ULL] == "value-prefix";
+        std::string_view const     field = prefix ? std::string_view(fields[2ULL]).substr(0, fields[2ULL].size() - 7U) : fields[2ULL];
+        bool                       matched = false;
+        std::optional<std::string> actual;
+        if (widget != nodes.end()) {
+            actual = field_value(*widget, field);
+            if (!actual) {
+                fail(command.line, std::format("Unknown semantic field {}.", fields[2ULL]));
+            }
+            matched = prefix ? actual->starts_with(fields[3ULL]) : *actual == fields[3ULL];
+        }
+        if (!matched) {
+            if (!condition_deadline_) {
+                condition_deadline_ = now + std::chrono::seconds(30);
+            }
+            if (now >= *condition_deadline_) {
+                fail(command.line,
+                     std::format("Timed out waiting for widget {} to have {} {}; current value is {}.", json_quote(fields[1ULL]),
+                                 fields[2ULL], json_quote(fields[3ULL]), actual ? json_quote(*actual) : "widget missing"));
+            }
+            resume_at_ = now + std::chrono::milliseconds(16);
+            return false;
+        }
+        condition_deadline_.reset();
+    }
+    if (command.operation == Operation::WaitState) {
+        auto const condition = state_condition(command, state);
+        if (!condition.matched) {
+            if (!condition_deadline_) {
+                condition_deadline_ = now + std::chrono::seconds(30);
+            }
+            if (now >= *condition_deadline_) {
+                auto const& fields = command.fields;
+                fail(command.line, std::format("Timed out waiting for telemetry {} {} {}; current value is {}.", fields[1ULL], fields[2ULL],
+                                               condition.expected, condition.actual));
+            }
+            resume_at_ = now + std::chrono::milliseconds(16);
+            return false;
+        }
+        condition_deadline_.reset();
+    }
+    execute(command, tree, state, detached_asset, file_drop, now);
     last_presented_ = state.presented;
     ++position_;
     if (done()) {
@@ -280,9 +355,28 @@ bool UiScript::step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTre
 }
 
 void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
-                       Clock::time_point now) {
+                       FileDrop const& file_drop, Clock::time_point now) {
     auto const& fields = command.fields;
     switch (command.operation) {
+        case Operation::DropFile: {
+            auto const nodes = tree.semantics();
+            auto const target = std::ranges::find(nodes, fields[1ULL], &ui::SemanticNode::id);
+            if (target == nodes.end() || !target->enabled || target->bounds.width <= 0.0F || target->bounds.height <= 0.0F || !file_drop) {
+                fail(command.line, "The file-drop target is unavailable.");
+            }
+            ui::Point const center{target->bounds.x + target->bounds.width * 0.5F, target->bounds.y + target->bounds.height * 0.5F};
+            if (!file_drop(std::filesystem::path(wide_text(fields[2ULL])), center)) {
+                fail(command.line, "The content target rejected the file drop.");
+            }
+            report("drop-file", command, state, std::format(R"(,"id":{},"path":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL])));
+            break;
+        }
+        case Operation::WaitFor: {
+            report("wait-for", command, state,
+                   std::format(R"(,"id":{},"field":{},"value":{})", json_quote(fields[1ULL]), json_quote(fields[2ULL]),
+                               json_quote(fields[3ULL])));
+            break;
+        }
         case Operation::Snapshot: {
             auto       details = std::format(R"(,"label":{},"nodes":[)", json_quote(fields.size() == 2ULL ? fields[1ULL] : ""));
             auto const nodes = tree.semantics();
@@ -466,27 +560,16 @@ void UiScript::execute(Command const& command, ui::Tree& tree, UiScriptState con
             report("remember", command, state, std::format(R"(,"variable":{},"value":{})", json_quote(fields[1ULL]), *actual));
             break;
         }
-        case Operation::AssertState: {
-            auto const actual = counter(state, fields[1ULL]);
-            auto       expected = unsigned_number(fields[3ULL]);
-            if (fields[3ULL].starts_with('$')) {
-                if (auto const variable = variables_.find(std::string_view(fields[3ULL]).substr(1ULL)); variable != variables_.end()) {
-                    expected = variable->second;
-                }
+        case Operation::AssertState:
+        case Operation::WaitState: {
+            auto const condition = state_condition(command, state);
+            if (!condition.matched) {
+                fail(command.line,
+                     std::format("Telemetry {} is {}, expected {} {}.", fields[1ULL], condition.actual, fields[2ULL], condition.expected));
             }
-            if (!actual || !expected) {
-                fail(command.line, "Expected a valid telemetry field and an unsigned integer or saved variable.");
-            }
-            auto const accepted = compare(*actual, fields[2ULL], *expected);
-            if (!accepted) {
-                fail(command.line, std::format("Unknown comparison {}.", json_quote(fields[2ULL])));
-            }
-            if (!*accepted) {
-                fail(command.line, std::format("Telemetry {} is {}, expected {} {}.", fields[1ULL], *actual, fields[2ULL], *expected));
-            }
-            report("assert-state", command, state,
+            report(command.operation == Operation::WaitState ? "wait-state" : "assert-state", command, state,
                    std::format(R"(,"field":{},"comparison":{},"expected":{},"actual":{})", json_quote(fields[1ULL]),
-                               json_quote(fields[2ULL]), *expected, *actual));
+                               json_quote(fields[2ULL]), condition.expected, condition.actual));
             break;
         }
         case Operation::Wait: {
@@ -508,11 +591,11 @@ void UiScript::report(std::string_view const operation, Command const& command, 
     auto const& composition = state.composition;
     output_
         << std::format(
-               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
-               json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, state.resident_render_views,
-               workspace.rebuilds, workspace.rebuild_ms, workspace.draws, workspace.draw_ms, text.hits, text.misses, text.creation_ms,
-               composition.glyphs, composition.atlas_pages, composition.batches, composition.frames, composition.cpu_ms,
-               composition.gpu_samples, composition.gpu_ms, extra)
+               R"({{"op":{},"line":{},"presented":{},"scene_frames":{},"path_samples":{},"probes_pending":{},"temporal_pending":{},"resident_render_views":{},"ui":{{"rebuilds":{},"rebuild_ms":{:.4f},"draws":{},"draw_ms":{:.4f},"layout_hits":{},"layout_misses":{},"layout_creation_ms":{:.4f},"glyphs":{},"atlas_pages":{},"batches":{},"compose_frames":{},"compose_cpu_ms":{:.4f},"compose_gpu_samples":{},"compose_gpu_ms":{:.4f}}}{}}})",
+               json_quote(operation), command.line, state.presented, state.scene_frames, state.path_samples, state.probes_pending,
+               state.temporal_pending, state.resident_render_views, workspace.rebuilds, workspace.rebuild_ms, workspace.draws,
+               workspace.draw_ms, text.hits, text.misses, text.creation_ms, composition.glyphs, composition.atlas_pages,
+               composition.batches, composition.frames, composition.cpu_ms, composition.gpu_samples, composition.gpu_ms, extra)
         << '\n'
         << std::flush;
 }

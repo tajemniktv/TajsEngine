@@ -203,9 +203,8 @@ EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, E
     entity.position = position;
     if (auto const component = descriptor.component) {
         assets::AssetId mesh;
-        if (*component == ComponentKind::StaticMesh) {
-            mesh = ensure_primitive_asset(database,
-                                          kind == EntityTemplate::Column ? assets::PrimitiveKind::Column : assets::PrimitiveKind::Box);
+        if (descriptor.primitive) {
+            mesh = ensure_primitive_asset(database, *descriptor.primitive);
         }
         attach_component(entity.components, *component, mesh);
         if (kind == EntityTemplate::Column) {

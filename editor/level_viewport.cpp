@@ -89,6 +89,9 @@ void LevelViewport::set_camera(LevelDocumentViewState& view, scene::Camera next)
 
 void LevelViewport::set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                                renderer::Output output) {
+    if (frame_.output == output) {
+        return;
+    }
     auto frame = frame_;
     frame.output = output;
     if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
@@ -106,13 +109,21 @@ ViewportWork LevelViewport::plan(graphics::Device const& device, SIZE viewport, 
     if (moving || viewport.cx != extent_.cx || viewport.cy != extent_.cy) {
         dirty_ = true;
     }
-    bool const ready = renderer_->preview_texture().resource != nullptr;
-    bool const changed = dirty_;
+    bool const     ready = renderer_->preview_texture().resource != nullptr;
+    bool const     changed = dirty_;
+    bool const     available = renderer_->frame_plan().available();
+    bool const     path = renderer::frame_uses_path_transport(frame_);
+    unsigned const limit = frame_.continuous_reference ? std::numeric_limits<unsigned>::max() : std::max(1U, frame_.reference_samples);
+    bool const     path_pending = available && path && renderer_->path_samples() < limit;
+    bool const     temporal_pending =
+        available && !path && frame_.output == renderer::Output::Lighting && frame_.temporal_antialiasing && renderer_->temporal_pending();
+    bool const scene_pending = !ready || changed || path_pending || temporal_pending || renderer_->probes_pending() != 0U;
     bool const can_record = device.submission_complete(submission_);
     bool const urgent = (changed && moving) || waiting_for_ui;
-    return {.render = can_record && (!ready || urgent || !ui_pending),
+    return {.render = can_record && scene_pending && (!ready || urgent || !ui_pending),
             .refresh_overlay = overlay_dirty_ && ready && !changed && can_record,
-            .waiting_for_submission = !can_record};
+            .waiting_for_submission = !can_record && (scene_pending || overlay_dirty_),
+            .pending = scene_pending || overlay_dirty_};
 }
 
 void LevelViewport::resize(SIZE viewport) { renderer_->resize(static_cast<unsigned>(viewport.cx), static_cast<unsigned>(viewport.cy)); }

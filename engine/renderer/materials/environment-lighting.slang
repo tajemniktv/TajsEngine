@@ -48,7 +48,7 @@ public float3 material_slab_attenuation(PbrSurface material, float3 direction)
             slab_distance / material.attenuation_distance_m);
 }
 
-float3 transmitted_environment(PbrSurface material, float3 view)
+public float3 material_environment_transmission(PbrSurface material, float3 view)
 {
     const float transmission = material.transmission *(1.0 - material.metallic);
     if (transmission <= 0.0 || material.ior < 1.0)
@@ -115,5 +115,5 @@ public float3 material_environment(PbrSurface material, float3 view)
                        filtered_environment(material.normal, 0.85);
         }
     }
-    return ambient + transmitted_environment(material, view);
+    return ambient + material_environment_transmission(material, view);
 }

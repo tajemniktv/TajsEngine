@@ -3,9 +3,23 @@ module material_sampling;
 #ifdef TAJS_EXTENDED_MATERIAL_BINDINGS
 Texture2D<float4> material_textures[] : register(t0, space1);
 #else
-Texture2D<float4> material_textures[112] : register(t0, space1);
+Texture2D<float4> material_textures[96] : register(t0, space1);
 #endif
 SamplerState material_samplers[9] : register(s1);
+
+public uint coverage_hash(uint value)
+{
+    value ^= value >> 16u;
+    value *= 0x7feb352du;
+    value ^= value >> 15u;
+    value *= 0x846ca68bu;
+    return value ^ (value >> 16u);
+}
+
+public float coverage_sample(uint key)
+{
+    return float(coverage_hash(key) >> 8u) * (1.0 / 16777216.0);
+}
 
 public float2 texture_uv(uint binding, float4 uv)
 {

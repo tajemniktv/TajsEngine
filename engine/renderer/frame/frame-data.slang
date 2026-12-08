@@ -18,6 +18,7 @@ public cbuffer Frame : register(b0)
     public float4 camera_clip_distances;
     public row_major float4x4 previous_surface_view_projection;
     public float4 surface_controls; // inverse viewport dimensions, previous raster view valid, reserved
+    public row_major float4x4 surface_inverse_view_projection;
 };
 
 public float world_ray_bias(float3 position)

@@ -44,7 +44,7 @@ template <class Work> void run_with_gpu_held(graphics::Device& device, Work work
     require(status == std::future_status::ready, "Scene publication drained a queue with free submission slots.");
 }
 
-void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
+void run(const std::filesystem::path& assets_dir, bool warp, graphics::ValidationMode validation) {
     auto document = test::open_source_world(test::lab_directory / "Sources" / "Textured.gltf");
     require(document.sections.size() == 2 && document.sections[0].mesh, "Resource fixture must have shared textured geometry.");
     auto alternate = document.sections[0].material.metallic_roughness_texture.image;
@@ -52,7 +52,7 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
             "Resource fixture must contain a second image for typed view replacement.");
     document.camera = {};
     document.camera.position = {0, 0, -6};
-    graphics::Device device(warp, validate);
+    graphics::Device device(warp, validation);
     bool             overflow_rejected = false;
     try {
         graphics::GpuTimestamps timestamps(device, std::numeric_limits<unsigned>::max());
@@ -72,8 +72,8 @@ void run(const std::filesystem::path& assets_dir, bool warp, bool validate) {
 
     D3D12_FEATURE_DATA_FORMAT_SUPPORT planar_support{
         .Format = DXGI_FORMAT_NV12, .Support1 = D3D12_FORMAT_SUPPORT1_NONE, .Support2 = D3D12_FORMAT_SUPPORT2_NONE};
-    if (SUCCEEDED(device.native().CheckFeatureSupport(D3D12_FEATURE_FORMAT_SUPPORT, &planar_support,
-                                                      graphics::d3d_uint<sizeof(planar_support)>())) &&
+    if (SUCCEEDED(
+            device.check_feature_support(D3D12_FEATURE_FORMAT_SUPPORT, &planar_support, graphics::d3d_uint<sizeof(planar_support)>())) &&
         (planar_support.Support1 & D3D12_FORMAT_SUPPORT1_TEXTURE2D) != D3D12_FORMAT_SUPPORT1_NONE) {
         const auto planar = graphics::create_texture_2d(device.native(), 8, 8, DXGI_FORMAT_NV12, D3D12_RESOURCE_FLAG_NONE,
                                                         D3D12_RESOURCE_STATE_COPY_SOURCE, nullptr, L"Multi-plane readback test");
@@ -287,15 +287,21 @@ int wmain(int argc, wchar_t** argv) {
         }
         bool warp = true;
         bool validate = false;
+        bool debug_layer = false;
         for (int i = 2; i < argc; ++i) {
             const std::wstring_view option = argv[i];
             if (option == L"--hardware") {
                 warp = false;
             } else if (option == L"--validate") {
                 validate = true;
+            } else if (option == L"--debug-layer") {
+                debug_layer = true;
             }
         }
-        run(argv[1], warp, validate);
+        auto const validation = validate      ? graphics::ValidationMode::Gpu
+                                : debug_layer ? graphics::ValidationMode::Api
+                                              : graphics::ValidationMode::Default;
+        run(argv[1], warp, validation);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

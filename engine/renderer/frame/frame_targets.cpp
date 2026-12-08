@@ -47,9 +47,24 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     if (preview_ != nullptr) {
         // CPU-only RTVs/DSVs are copied during recording. Earlier command lists keep their
         // own shader-visible descriptor versions, plus these backing resources until the fence.
-        ID3D12Resource* retired[] = {view_depth_.Get(),       visibility_.Get(), lighting_.Get(),          occlusion_.Get(),
-                                     preview_.Get(),          normals_.Get(),    geometric_normals_.Get(), reflections_.Get(),
-                                     material_preview_.Get(), motion_.Get(),     surface_id_.Get()};
+        ID3D12Resource* retired[] = {view_depth_.Get(),
+                                     visibility_.Get(),
+                                     lighting_.Get(),
+                                     occlusion_.Get(),
+                                     preview_.Get(),
+                                     normals_.Get(),
+                                     geometric_normals_.Get(),
+                                     reflections_.Get(),
+                                     material_preview_.Get(),
+                                     motion_.Get(),
+                                     surface_id_.Get(),
+                                     opaque_radiance_.Get(),
+                                     composited_radiance_.Get(),
+                                     primary_material_.Get(),
+                                     primary_uv_.Get(),
+                                     primary_coat_.Get(),
+                                     view_layer_depth_.Get(),
+                                     blended_refraction_depth_.Get()};
         graphics_.defer_release(retired);
     }
     view_depth_ = std::move(view_depth);
@@ -63,6 +78,26 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     material_preview_ = std::move(material_preview);
     motion_ = std::move(motion);
     surface_id_ = std::move(surface_id);
+    opaque_radiance_.Reset();
+    composited_radiance_.Reset();
+    primary_material_.Reset();
+    primary_uv_.Reset();
+    primary_coat_.Reset();
+    view_layer_depth_.Reset();
+    blended_refraction_depth_.Reset();
+    D3D12_SHADER_RESOURCE_VIEW_DESC null_primary{
+        .Format = DXGI_FORMAT_R32G32_UINT,
+        .ViewDimension = D3D12_SRV_DIMENSION_TEXTURE2D,
+        .Shader4ComponentMapping = D3D12_DEFAULT_SHADER_4_COMPONENT_MAPPING,
+        .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_material_srv));
+    null_primary.Format = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_uv_srv));
+    null_primary.Format = scene_color_format;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(primary_coat_srv));
+    null_primary.Format = lighting_format;
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(opaque_radiance_srv));
+    device.CreateShaderResourceView(nullptr, &null_primary, srvs_.cpu(composited_radiance_srv));
     D3D12_DEPTH_STENCIL_VIEW_DESC depth_view{
         .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
     device.CreateDepthStencilView(view_depth_.Get(), &depth_view, dsvs_.cpu(1U));
@@ -94,9 +129,88 @@ bool FrameTargets::resize(unsigned width, unsigned height) {
     shader_view(device, *occlusion_.Get(), visibility_format, srvs_.cpu(static_cast<unsigned>(Output::Occlusion)));
     shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(static_cast<unsigned>(Output::Depth)));
     shader_view(device, *normals_.Get(), scene_color_format, srvs_.cpu(static_cast<unsigned>(Output::Normals)));
+    shader_view(device, *view_depth_.Get(), DXGI_FORMAT_R32_FLOAT, srvs_.cpu(primary_depth_srv));
+    shader_view(device, *normals_.Get(), scene_color_format, srvs_.cpu(primary_normal_srv));
     shader_view(device, *reflections_.Get(), lighting_format, srvs_.cpu(static_cast<unsigned>(Output::Reflections)));
     width_ = width;
     height_ = height;
     return true;
+}
+
+void FrameTargets::prepare_primary() {
+    if (primary_material_ != nullptr) {
+        return;
+    }
+    auto&          device = graphics_.native();
+    constexpr auto writable = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    constexpr auto material_clear = color_clear(DXGI_FORMAT_R32G32_UINT, empty_background);
+    constexpr auto uv_clear = color_clear(DXGI_FORMAT_R32G32B32A32_FLOAT, empty_background);
+    constexpr auto coat_clear = color_clear(scene_color_format, empty_background);
+    auto           material = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32_UINT, writable, sampled, &material_clear,
+                                                L"Primary material identity");
+    auto           uv = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32G32B32A32_FLOAT, writable, sampled, &uv_clear,
+                                          L"Primary material coordinates");
+    auto coat = create_texture_2d(device, width_, height_, scene_color_format, writable, sampled, &coat_clear, L"Primary coat normal");
+    device.CreateRenderTargetView(material.Get(), nullptr, rtvs_.cpu(primary_material_rtv));
+    device.CreateRenderTargetView(uv.Get(), nullptr, rtvs_.cpu(primary_uv_rtv));
+    device.CreateRenderTargetView(coat.Get(), nullptr, rtvs_.cpu(primary_coat_rtv));
+    shader_view(device, *material.Get(), DXGI_FORMAT_R32G32_UINT, srvs_.cpu(primary_material_srv));
+    shader_view(device, *uv.Get(), DXGI_FORMAT_R32G32B32A32_FLOAT, srvs_.cpu(primary_uv_srv));
+    shader_view(device, *coat.Get(), scene_color_format, srvs_.cpu(primary_coat_srv));
+    primary_material_ = std::move(material);
+    primary_uv_ = std::move(uv);
+    primary_coat_ = std::move(coat);
+}
+
+void FrameTargets::prepare_composition(bool const view_layers, bool const refractive_layers, bool const blended_refraction) {
+    if (composited_radiance_ != nullptr && (!view_layers || opaque_radiance_ != nullptr) &&
+        (!refractive_layers || view_layer_depth_ != nullptr) && (!blended_refraction || blended_refraction_depth_ != nullptr)) {
+        return;
+    }
+    auto&          device = graphics_.native();
+    constexpr auto writable = D3D12_RESOURCE_FLAG_ALLOW_RENDER_TARGET;
+    constexpr auto sampled = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+    auto           composed = composited_radiance_;
+    auto           opaque = opaque_radiance_;
+    auto           layer_depth = view_layer_depth_;
+    auto           blended_depth = blended_refraction_depth_;
+    if (composed == nullptr) {
+        composed = create_texture_2d(device, width_, height_, lighting_format, writable, sampled, nullptr,
+                                     L"Composited radiance and reactive coverage");
+    }
+    if (view_layers && opaque == nullptr) {
+        opaque =
+            create_texture_2d(device, width_, height_, lighting_format, writable, sampled, nullptr, L"Opaque radiance before view layers");
+    }
+    constexpr D3D12_CLEAR_VALUE depth_clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
+    if (refractive_layers && layer_depth == nullptr) {
+        layer_depth = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                                        D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Nearest refractive view-layer depth");
+    }
+    if (blended_refraction && blended_depth == nullptr) {
+        blended_depth = create_texture_2d(device, width_, height_, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
+                                          D3D12_RESOURCE_STATE_DEPTH_WRITE, &depth_clear, L"Blended refractive section depth");
+    }
+    device.CreateRenderTargetView(composed.Get(), nullptr, rtvs_.cpu(composited_radiance_rtv));
+    shader_view(device, *composed.Get(), lighting_format, srvs_.cpu(composited_radiance_srv));
+    if (opaque != nullptr) {
+        device.CreateRenderTargetView(opaque.Get(), nullptr, rtvs_.cpu(opaque_radiance_rtv));
+        shader_view(device, *opaque.Get(), lighting_format, srvs_.cpu(opaque_radiance_srv));
+    }
+    if (layer_depth != nullptr) {
+        D3D12_DEPTH_STENCIL_VIEW_DESC const depth_view{
+            .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
+        device.CreateDepthStencilView(layer_depth.Get(), &depth_view, dsvs_.cpu(view_layer_depth_dsv));
+    }
+    if (blended_depth != nullptr) {
+        D3D12_DEPTH_STENCIL_VIEW_DESC const depth_view{
+            .Format = depth_format, .ViewDimension = D3D12_DSV_DIMENSION_TEXTURE2D, .Flags = D3D12_DSV_FLAG_NONE, .Texture2D = {0U}};
+        device.CreateDepthStencilView(blended_depth.Get(), &depth_view, dsvs_.cpu(blended_refraction_depth_dsv));
+    }
+    composited_radiance_ = std::move(composed);
+    opaque_radiance_ = std::move(opaque);
+    view_layer_depth_ = std::move(layer_depth);
+    blended_refraction_depth_ = std::move(blended_depth);
 }
 } // namespace tajs::renderer

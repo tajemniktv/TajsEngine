@@ -512,7 +512,19 @@ void AssetDatabase::insert(AssetRecord record) {
 
 AssetId AssetDatabase::create(std::string name, AssetPayload payload, std::filesystem::path folder, std::filesystem::path const& source,
                               std::string source_key, std::optional<ImportProvenance> import_provenance) {
-    auto const  id = new_asset_id();
+    return create_with_id(new_asset_id(), std::move(name), std::move(payload), std::move(folder), source, std::move(source_key),
+                          std::move(import_provenance));
+}
+
+AssetId AssetDatabase::create_with_id(AssetId const id, std::string name, AssetPayload payload, std::filesystem::path folder,
+                                      std::filesystem::path const& source, std::string source_key,
+                                      std::optional<ImportProvenance> import_provenance) {
+    if (!id) {
+        throw std::invalid_argument("An asset needs a nonempty persistent ID.");
+    }
+    if (find(id)) {
+        throw std::invalid_argument("An asset with that persistent ID already exists.");
+    }
     AssetRecord record{.id = id,
                        .name = std::move(name),
                        .folder = normalized_folder(std::move(folder)),

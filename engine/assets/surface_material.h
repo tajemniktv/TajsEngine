@@ -30,8 +30,8 @@ struct TextureBinding {
 };
 
 struct SurfaceMaterial {
-    DirectX::XMFLOAT3 base_color{0.55F, 0.45F, 0.35F};
-    float             roughness = 0.62F;
+    DirectX::XMFLOAT3 base_color{0.5F, 0.5F, 0.5F};
+    float             roughness = 0.5F;
     float             metallic = 0;
     float             opacity = 1;
     float             alpha_cutoff = 0;
@@ -57,6 +57,7 @@ struct SurfaceMaterial {
     DirectX::XMFLOAT3 diffuse_transmission_color{1, 1, 1};
     float             dispersion = 0;
     bool              unlit = false;
+    bool              alpha_blend = false;
 
     TextureBinding specular_texture, specular_color_texture;
     TextureBinding coat_texture, coat_roughness_texture, coat_normal_texture;

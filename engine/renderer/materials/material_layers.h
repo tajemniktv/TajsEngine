@@ -13,7 +13,7 @@ struct GpuMaterialLayers {
     DirectX::XMFLOAT4             sheen{};
     DirectX::XMFLOAT4             transmission{};
     DirectX::XMFLOAT4             attenuation{};
-    DirectX::XMFLOAT4             diffuse_transmission{};
+    DirectX::XMFLOAT4             diffuse_transmission{}; // RGB tint; W holds float-encoded flags: unlit=1, alpha blend=2.
     std::array<std::uint32_t, 12> maps{};
 };
 

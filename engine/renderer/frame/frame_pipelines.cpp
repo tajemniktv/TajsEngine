@@ -324,7 +324,8 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
                                                  .OffsetInDescriptorsFromTableStart = 0U};
     parameters[8].ParameterType = D3D12_ROOT_PARAMETER_TYPE_DESCRIPTOR_TABLE;
     parameters[8].DescriptorTable = {.NumDescriptorRanges = 1U, .pDescriptorRanges = &scene_views};
-    parameters[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_PIXEL;
+    // Probe update vertices read the bounded request buffer in this shared table.
+    parameters[8].ShaderVisibility = D3D12_SHADER_VISIBILITY_ALL;
     parameters[surface_instances_root].ParameterType = D3D12_ROOT_PARAMETER_TYPE_SRV;
     parameters[surface_instances_root].Descriptor = {.ShaderRegister = 0U, .RegisterSpace = 2U};
     parameters[surface_instances_root].ShaderVisibility = D3D12_SHADER_VISIBILITY_VERTEX;
@@ -397,6 +398,10 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const local_shadow_vs = load_shader(assets / "LocalShadowVertex.dxil");
     auto const view_vs = load_shader(assets / "ViewVertex.dxil");
     auto const lighting_ps = load_material_shader("Shade.dxil");
+    auto const view_layer_ps = load_material_shader("ShadeViewLayer.dxil");
+    auto const view_layer_depth_ps = load_material_shader("ViewLayerDepth.dxil");
+    auto const composition_ps = load_shader(assets / "ComposeRadiance.dxil");
+    auto const path_denoise_ps = load_shader(assets / "DenoisePath.dxil");
     auto const preview_vs = load_shader(assets / "PreviewVertex.dxil");
     auto const preview_ps = load_shader(assets / "PreviewPixel.dxil");
     auto const outline_vs = load_shader(assets / "OutlineVertex.dxil");
@@ -407,10 +412,16 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const ray_ao_ps = load_material_shader("RayAmbientOcclusion.dxil");
     auto const surface_vs = load_shader(assets / "SurfaceVertex.dxil");
     auto const surface_ps = load_material_shader("SurfaceProducts.dxil");
+    auto const shared_surface_ps = load_material_shader("SurfaceProductsShared.dxil");
+    auto const software_primary_ps = load_material_shader("TracePrimary.dxil");
+    auto const primary_lighting_ps = load_material_shader("ShadePrimary.dxil");
+    auto const primary_visibility_ps = load_material_shader("PrimaryVisibility.dxil");
+    auto const primary_material_ps = load_material_shader("PrimaryMaterial.dxil");
     auto const reflections_ps = load_shader(assets / "ScreenReflections.dxil");
     auto const hybrid_reflections_ps = load_material_shader("HybridReflections.dxil");
     auto const temporal_ps = load_shader(assets / "TemporalResolve.dxil");
     auto const probes_ps = load_material_shader("UpdateDiffuseProbes.dxil");
+    auto const probes_vs = load_shader(assets / "ProbeUpdateVertex.dxil");
     auto const material_ps = load_material_shader("MaterialPreview.dxil");
     auto const sky_ps = load_shader(assets / "SkyPreview.dxil");
     auto const path_ps = load_material_shader("TraceReference.dxil");
@@ -432,6 +443,21 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.RTVFormats[2] = motion_format;
     desc.RTVFormats[3] = surface_id_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&surface_pipeline_)), "Create camera surface pipeline");
+
+    auto shared_surface = desc;
+    shared_surface.PS = bytecode(shared_surface_ps);
+    shared_surface.NumRenderTargets = 7U;
+    shared_surface.RTVFormats[4] = DXGI_FORMAT_R32G32_UINT;
+    shared_surface.RTVFormats[5] = DXGI_FORMAT_R32G32B32A32_FLOAT;
+    shared_surface.RTVFormats[6] = scene_color_format;
+    check(device.CreateGraphicsPipelineState(&shared_surface, IID_PPV_ARGS(&shared_surface_pipeline_)),
+          "Create shared raster primary pipeline");
+    shared_surface.VS = bytecode(preview_vs);
+    shared_surface.PS = bytecode(software_primary_ps);
+    shared_surface.InputLayout = {};
+    shared_surface.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_ALWAYS;
+    check(device.CreateGraphicsPipelineState(&shared_surface, IID_PPV_ARGS(&software_primary_pipeline_)),
+          "Create software primary pipeline");
 
     desc.VS = bytecode(view_vs);
     desc.NumRenderTargets = 1U;
@@ -459,6 +485,58 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.RTVFormats[0] = lighting_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&lighting_pipeline_)), "Create lighting pipeline");
 
+    auto layer_desc = desc;
+    layer_desc.VS = bytecode(surface_vs);
+    layer_desc.PS = bytecode(view_layer_ps);
+    layer_desc.NumRenderTargets = 2U;
+    layer_desc.RTVFormats[1] = surface_id_format;
+    layer_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    layer_desc.BlendState.IndependentBlendEnable = TRUE;
+    auto& layer_blend = layer_desc.BlendState.RenderTarget[0];
+    layer_blend.BlendEnable = TRUE;
+    layer_blend.SrcBlend = D3D12_BLEND_ONE;
+    layer_blend.DestBlend = D3D12_BLEND_INV_SRC_ALPHA;
+    layer_blend.SrcBlendAlpha = D3D12_BLEND_ONE;
+    layer_blend.DestBlendAlpha = D3D12_BLEND_INV_SRC_ALPHA;
+    check(device.CreateGraphicsPipelineState(&layer_desc, IID_PPV_ARGS(&view_layer_pipeline_)), "Create ordered view-layer pipeline");
+    auto blended_refraction_desc = layer_desc;
+    blended_refraction_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_EQUAL;
+    check(device.CreateGraphicsPipelineState(&blended_refraction_desc, IID_PPV_ARGS(&blended_refraction_pipeline_)),
+          "Create nearest blended refraction pipeline");
+    auto layer_depth_desc = layer_desc;
+    layer_depth_desc.PS = bytecode(view_layer_depth_ps);
+    layer_depth_desc.NumRenderTargets = 0U;
+    layer_depth_desc.BlendState.IndependentBlendEnable = FALSE;
+    layer_depth_desc.BlendState.RenderTarget[0] = opaque_target;
+    for (auto& format : layer_depth_desc.RTVFormats) {
+        format = DXGI_FORMAT_UNKNOWN;
+    }
+    layer_depth_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    layer_depth_desc.DepthStencilState.DepthFunc = D3D12_COMPARISON_FUNC_LESS_EQUAL;
+    check(device.CreateGraphicsPipelineState(&layer_depth_desc, IID_PPV_ARGS(&blended_refraction_depth_pipeline_)),
+          "Create blended refractive section depth pipeline");
+    // Full-coverage refraction represents the nearest boundary of a section. A
+    // separate depth copy prevents an arbitrary later back face replacing it.
+    // Fractional-alpha shading retains the depth-write-off pipelines above.
+    layer_desc.DepthStencilState.DepthWriteMask = D3D12_DEPTH_WRITE_MASK_ALL;
+    check(device.CreateGraphicsPipelineState(&layer_desc, IID_PPV_ARGS(&refractive_layer_pipeline_)),
+          "Create nearest refractive view-layer pipeline");
+
+    auto primary = desc;
+    primary.VS = bytecode(preview_vs);
+    primary.PS = bytecode(primary_lighting_ps);
+    primary.InputLayout = {};
+    primary.DepthStencilState.DepthEnable = FALSE;
+    primary.DSVFormat = DXGI_FORMAT_UNKNOWN;
+    check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_lighting_pipeline_)),
+          "Create primary surface lighting pipeline");
+    primary.PS = bytecode(primary_material_ps);
+    check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_material_pipeline_)),
+          "Create primary material preview pipeline");
+    primary.PS = bytecode(primary_visibility_ps);
+    primary.RTVFormats[0] = visibility_format;
+    check(device.CreateGraphicsPipelineState(&primary, IID_PPV_ARGS(&primary_visibility_pipeline_)), "Create primary visibility pipeline");
+
     desc.PS = bytecode(material_ps);
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&material_pipeline_)), "Create material preview pipeline");
 
@@ -477,12 +555,18 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.PS = bytecode(sky_ps);
     desc.RTVFormats[0] = lighting_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&sky_pipeline_)), "Create HDR sky pipeline");
+    desc.PS = bytecode(composition_ps);
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&composition_pipeline_)), "Create scene-linear composition pipeline");
+    desc.PS = bytecode(path_denoise_ps);
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&path_denoise_pipeline_)), "Create path display denoising pipeline");
     desc.PS = bytecode(path_ps);
     desc.RTVFormats[0] = reference_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&path_pipeline_)), "Create software reference pipeline");
     desc.PS = bytecode(probes_ps);
+    desc.VS = bytecode(probes_vs);
     desc.RTVFormats[0] = lighting_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&probe_pipeline_)), "Create diffuse probe pipeline");
+    desc.VS = bytecode(preview_vs);
     desc.PS = bytecode(reflections_ps);
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&reflections_pipeline_)), "Create screen reflection pipeline");
     desc.PS = bytecode(hybrid_reflections_ps);

@@ -1,5 +1,8 @@
 #include "engine/assets/native_import.h"
 #include "engine/assets/native_asset_codec.h"
+#include "engine/assets/obj.h"
+#include "engine/assets/fbx.h"
+#include "engine/platform/dds_image.h"
 
 #include "engine/platform/atomic_file.h"
 #include "engine/platform/hdr_image.h"
@@ -20,6 +23,8 @@ namespace tajs::assets {
 namespace {
 namespace fs = std::filesystem;
 constexpr auto gltf_importer = "gltf";
+constexpr auto obj_importer = "obj";
+constexpr auto fbx_importer = "fbx";
 constexpr auto image_importer = "image";
 // Existing imports use this opaque subobject key to resolve the composition's asset ID.
 constexpr auto composition_source_key = "prefab";
@@ -137,6 +142,13 @@ AssetId store(AssetDatabase& database, ImportRun const& run, std::string key, st
 
 AssetId import_image(AssetDatabase& database, ImportRun& run, std::string key, std::string name, Texture2DAsset texture,
                      bool const refresh) {
+    if (platform::is_dds_image(texture.image->encoded)) {
+        auto const info = platform::dds_image_info(texture.image->encoded);
+        if (info.block_compressed && info.channels == 2 && info.extent.width % 4U == 0 && info.extent.height % 4U == 0) {
+            texture.color_space = TextureColorSpace::Linear;
+            texture.compression = TextureCompression::BC5;
+        }
+    }
     if (auto const* record = database.find(run.source, key)) {
         if (!refresh || run.preserve_existing(record->import_provenance, key)) {
             return record->id;
@@ -301,7 +313,7 @@ CompositionAsset build_gltf_composition(fs::path const& input, GltfAsset const& 
 }
 } // namespace
 
-std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
+std::vector<AssetId> import_model_assets(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
     auto      staged = database;
     ImportRun run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto      imported = import_gltf_meshes(staged, gltf, run);
@@ -310,7 +322,7 @@ std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const&
     return imported;
 }
 
-AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
+AssetId import_model_composition(AssetDatabase& database, fs::path const& input, ModelSource const& gltf, bool const reimport) {
     auto       staged = database;
     ImportRun  run{.source = fs::weakly_canonical(fs::absolute(input)), .refresh = reimport};
     auto const meshes = import_gltf_meshes(staged, gltf, run);
@@ -327,6 +339,14 @@ AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, 
     staged.validate();
     database = std::move(staged);
     return result;
+}
+
+std::vector<AssetId> import_gltf_assets(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
+    return import_model_assets(database, input, gltf, reimport);
+}
+
+AssetId import_gltf_composition(AssetDatabase& database, fs::path const& input, GltfAsset const& gltf, bool const reimport) {
+    return import_model_composition(database, input, gltf, reimport);
 }
 
 namespace {
@@ -466,7 +486,28 @@ AssetId import_texture_asset(AssetDatabase& database, fs::path const& input, Ass
     return import_image_source(database, std::move(payload), run);
 }
 
-NativeImportSource read_native_import(fs::path const& input, AssetKind kind, bool const managed) {
+bool is_model_source(fs::path const& path) {
+    auto const extension = path.extension().wstring();
+    return _wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0 ||
+           _wcsicmp(extension.c_str(), L".obj") == 0 || _wcsicmp(extension.c_str(), L".fbx") == 0;
+}
+
+ModelSource load_model_source(fs::path const& path, ModelSourceFile const& observe, bool const include_unused_images,
+                              ModelImportOptions options) {
+    auto const extension = path.extension().wstring();
+    if (_wcsicmp(extension.c_str(), L".obj") == 0) {
+        return load_obj(path, observe, include_unused_images, options);
+    }
+    if (_wcsicmp(extension.c_str(), L".fbx") == 0) {
+        return load_fbx(path, observe, include_unused_images, options);
+    }
+    if (_wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0) {
+        return load_gltf(path, observe, include_unused_images, options);
+    }
+    throw std::invalid_argument("A model source must be glTF, GLB, OBJ, or FBX.");
+}
+
+NativeImportSource read_native_import(fs::path const& input, AssetKind kind, bool const managed, ModelImportOptions options) {
     NativeImportSource source{};
     source.path = fs::weakly_canonical(fs::absolute(input));
     std::map<fs::path, std::string> files;
@@ -477,9 +518,12 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
         }
     };
     auto const extension = source.path.extension().wstring();
-    if (_wcsicmp(extension.c_str(), L".gltf") == 0 || _wcsicmp(extension.c_str(), L".glb") == 0) {
-        source.payload = load_gltf(source.path, observe, managed);
+    if (is_model_source(source.path)) {
+        source.payload = load_model_source(source.path, observe, managed, options);
     } else {
+        if (options.allow_missing_textures) {
+            throw std::invalid_argument("Missing-texture recovery applies only to model imports.");
+        }
         if (_wcsicmp(extension.c_str(), L".hdr") == 0) {
             kind = AssetKind::EnvironmentTexture;
         } else if (kind == AssetKind::StaticMesh) {
@@ -489,7 +533,8 @@ NativeImportSource read_native_import(fs::path const& input, AssetKind kind, boo
         observe(source.path.filename(), bytes);
         source.payload = decode_texture_source(std::move(bytes), kind);
     }
-    std::string manifest;
+    // Preserve legacy strict fingerprints; recovery policy is part of a recovered snapshot identity.
+    std::string manifest = options.allow_missing_textures ? "allow_missing_textures 1\n" : "";
     for (auto const& [path, hash] : files) {
         auto const name = path_text(path);
         manifest.append(std::to_string(name.size())).append(" ").append(name).append(" ").append(hash).push_back('\n');
@@ -508,13 +553,25 @@ bool native_import_reads_managed_source(AssetDatabase const& database, fs::path 
     return owner != nullptr && owner->import_provenance && owner->import_provenance->mode == ImportSourceMode::Managed;
 }
 
+ModelImportOptions native_import_model_options(AssetDatabase const& database, fs::path const& source, NativeImportOptions const& options) {
+    if (options.allow_missing_textures) {
+        return {.allow_missing_textures = *options.allow_missing_textures};
+    }
+    auto const* owner =
+        options.existing ? database.find(options.existing) : import_owner(database, {}, fs::weakly_canonical(fs::absolute(source)));
+    return {.allow_missing_textures = owner != nullptr && owner->import_provenance && owner->import_provenance->allow_missing_textures};
+}
+
 NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options) {
     auto const* selected = import_owner(database, options.existing, source.path);
     if (options.existing && (selected == nullptr || selected->source.empty())) {
         throw std::invalid_argument("Select an asset with an import source.");
     }
-    auto const* gltf = std::get_if<GltfAsset>(&source.payload);
-    auto const  importer = gltf != nullptr ? gltf_importer : image_importer;
+    auto const* gltf = std::get_if<ModelSource>(&source.payload);
+    auto const  importer = gltf == nullptr                    ? image_importer
+                           : gltf->format == ModelFormat::Obj ? obj_importer
+                           : gltf->format == ModelFormat::Fbx ? fbx_importer
+                                                              : gltf_importer;
     if (selected != nullptr && !options.relink && !imports_from(*selected, source.path)) {
         throw std::invalid_argument("Use Relink source to change the import locator.");
     }
@@ -524,11 +581,26 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         if (selected_is_gltf != (gltf != nullptr)) {
             throw std::invalid_argument("The new source must use the original importer.");
         }
+        if (gltf != nullptr) {
+            auto const expected = selected->import_provenance                                    ? selected->import_provenance->importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".obj") == 0 ? obj_importer
+                                  : _wcsicmp(selected->source.extension().c_str(), L".fbx") == 0 ? fbx_importer
+                                                                                                 : gltf_importer;
+            if (expected != importer) {
+                throw std::invalid_argument("Relinking a model must preserve its source format.");
+            }
+        }
         if (gltf == nullptr && std::get<AssetPayload>(source.payload).index() != static_cast<std::size_t>(selected->kind())) {
             throw std::invalid_argument("The new source must match the imported texture type.");
         }
     }
     auto const old = selected != nullptr ? selected->import_provenance : std::nullopt;
+    bool const allow_missing = options.allow_missing_textures.value_or(
+        old ? old->allow_missing_textures : gltf != nullptr && gltf->import_options.allow_missing_textures);
+    if ((gltf != nullptr && gltf->import_options.allow_missing_textures != allow_missing) || (gltf == nullptr && allow_missing)) {
+        throw std::invalid_argument(
+            "The prepared source must use the selected missing-texture recovery policy; read it again with native_import_model_options.");
+    }
     auto const group = old ? old->group : new_asset_id();
     auto const mode = options.mode.value_or(old ? old->mode : ImportSourceMode::Standalone);
     auto const original = selected != nullptr && old.has_value() && !options.relink ? old->original_source : source.path;
@@ -576,12 +648,16 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
                                                  .fingerprint = source.fingerprint,
                                                  .original_source = original,
                                                  .mode = mode,
-                                                 .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches)},
+                                                 .allow_index_matches = options.allow_index_matches || (old && old->allow_index_matches),
+                                                 .allow_missing_textures = allow_missing},
                   .destination_folder = std::move(destination),
                   .refresh = options.refresh || options.existing || options.relink};
 
     auto               staged = database;
     NativeImportResult result;
+    if (gltf != nullptr) {
+        result.diagnostics = gltf->diagnostics;
+    }
     auto const keys = gltf != nullptr
                           ? source_objects(*gltf)
                           : std::unordered_set<std::string>{
@@ -598,13 +674,15 @@ NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSour
         if (!keys.contains(record.source_key)) {
             result.diagnostics.push_back("Source object missing, retained " + record.name + " (" + record.source_key + ").");
         }
-        if (!same_path(effective, record.source)) {
+        if (!same_path(effective, record.source) ||
+            (record.import_provenance && record.import_provenance->allow_missing_textures != allow_missing)) {
             auto moved = record.import_provenance.value_or(*run.provenance);
             if (!record.import_provenance.has_value()) {
                 moved.fingerprint.clear();
             }
             moved.original_source = original;
             moved.mode = mode;
+            moved.allow_missing_textures = allow_missing;
             staged.set_import_source(record.id, effective, std::move(moved));
         }
     }

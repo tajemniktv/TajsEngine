@@ -701,7 +701,7 @@ void Workspace::State::build_viewport(Item& root) {
 
     constexpr float footer_width = 72.0F;
     constexpr float sample_width = 124.0F;
-    bool const      path = frame.output == renderer::Output::PathReference;
+    bool const      path = renderer::frame_uses_path_transport(frame);
     bool const      compact_footer = path && available < footer_width + 2.0F * (sample_width + gap);
     float const     bottom_row = v.bottom() - inset - band;
     auto&           bottom = group("viewport.footer",
@@ -1258,7 +1258,7 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
     s.provider = provider;
     std::wstring gpu_timing = L"GPU —";
     std::wstring sample_progress;
-    if (plan.available() && plan.requested.output == renderer::Output::PathReference) {
+    if (plan.available() && plan.path_transport) {
         sample_progress = std::format(L"{} spp", samples);
     }
     if (plan.available() && s.gpu_timings) {
@@ -1267,7 +1267,7 @@ void Workspace::set_timings(renderer::PassTimings const& timings, renderer::Fram
         }
     }
     std::wstring fallback;
-    for (auto const& choice : {plan.output_producer, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse}) {
+    for (auto const& choice : {plan.output_producer, plan.primary, plan.visibility, plan.occlusion, plan.reflections, plan.diffuse}) {
         if (choice.fallback != renderer::FrameFallback::None) {
             fallback = renderer::fallback_label(choice.fallback);
             break;
@@ -1423,23 +1423,26 @@ void Workspace::show_add_menu() {
 }
 
 std::vector<Workspace::State::MenuItem> Workspace::State::entity_creation_items(scene::EntityId const parent) {
-    std::vector<MenuItem> items;
+    std::vector<MenuItem> items, primitives;
     items.reserve(scene::entity_template_descriptors.size() + 1U);
+    primitives.reserve(assets::primitive_descriptors.size());
     for (auto const& descriptor : scene::entity_template_descriptors) {
-        items.push_back({.id = "create.entity." + std::string(descriptor.key),
-                         .label = wide(descriptor.label),
-                         .choose = [this, parent, key = descriptor.key] {
-                             auto& view = level_view();
-                             graph_input_focus = GraphInputFocus::Outliner;
-                             view.expand_objects = true;
-                             view.collapsed_entities.erase(parent);
-                             view.selected_component.clear();
-                             send_asset({.action = AssetAction::CreateEntity, .property = std::string(key), .entity = parent});
-                         }});
+        MenuItem item{.id = "create.entity." + std::string(descriptor.key),
+                      .label = wide(descriptor.label),
+                      .choose = [this, parent, key = descriptor.key] {
+                          auto& view = level_view();
+                          graph_input_focus = GraphInputFocus::Outliner;
+                          view.expand_objects = true;
+                          view.collapsed_entities.erase(parent);
+                          view.selected_component.clear();
+                          send_asset({.action = AssetAction::CreateEntity, .property = std::string(key), .entity = parent});
+                      }};
+        (descriptor.primitive ? primitives : items).push_back(std::move(item));
     }
+    items.insert(items.begin() + 1, {.id = "create.primitives", .label = L"Primitives", .children = std::move(primitives)});
     if (!parent) {
         items.push_back({.id = "add.import_mesh",
-                         .label = L"Import glTF / GLB\u2026",
+                         .label = L"Import model\u2026",
                          .choose = [this] { send_asset({.action = AssetAction::Import, .kind = assets::AssetKind::StaticMesh}); },
                          .enabled = !assets_busy});
     }

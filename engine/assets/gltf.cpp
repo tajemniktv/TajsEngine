@@ -194,10 +194,10 @@ Bytes decode_data_uri(std::string_view uri, std::size_t const limit) {
 
 class SourcePayload {
 public:
-    explicit SourcePayload(std::filesystem::path directory, GltfSourceFile const& observe)
-        : directory_(std::move(directory)), observe_(observe) {}
+    explicit SourcePayload(std::filesystem::path directory, GltfSourceFile const& observe, ModelImportOptions options)
+        : directory_(std::move(directory)), observe_(observe), options_(options) {}
 
-    Bytes read(char const* value) {
+    Bytes read(char const* value, bool image_dependency = false) {
         auto const uri = decoded_json_string(value);
         if (uri.starts_with("data:")) {
             auto bytes = decode_data_uri(uri, remaining_);
@@ -205,7 +205,10 @@ public:
             return bytes;
         }
         auto const path = relative_uri_path(uri);
-        auto       bytes = read_bytes(directory_ / path, remaining_);
+        if (image_dependency && !std::filesystem::is_regular_file(directory_ / path)) {
+            throw MissingTextureDependency("glTF image dependency is missing: " + utf8_path(path));
+        }
+        auto bytes = read_bytes(directory_ / path, remaining_);
         if (observe_) {
             auto const name = path.lexically_normal();
             observe_(name, bytes);
@@ -214,6 +217,24 @@ public:
         remaining_ -= bytes.size();
         return bytes;
     }
+
+    std::optional<Bytes> read_image(char const* value) {
+        try {
+            return read(value, true);
+        } catch (MissingTextureDependency const& error) {
+            if (!options_.allow_missing_textures) {
+                throw;
+            }
+            auto message = std::string(error.what()) +
+                           ". Imported without this texture; repair its native material binding or relink a complete source.";
+            if (!std::ranges::contains(diagnostics_, message)) {
+                diagnostics_.push_back(std::move(message));
+            }
+            return std::nullopt;
+        }
+    }
+
+    std::vector<std::string> const& diagnostics() const { return diagnostics_; }
 
     Bytes copy(std::uint8_t const* data, std::size_t const size) {
         if (size > remaining_) {
@@ -229,7 +250,7 @@ public:
             return;
         }
         if (auto const path = relative_uri_path(uri).lexically_normal(); !observed_.contains(path)) {
-            static_cast<void>(read(value));
+            static_cast<void>(read_image(value));
         }
     }
 
@@ -238,6 +259,8 @@ private:
     GltfSourceFile const&                     observe_;
     std::unordered_set<std::filesystem::path> observed_;
     std::size_t                               remaining_ = max_payload_bytes;
+    ModelImportOptions                        options_;
+    std::vector<std::string>                  diagnostics_;
 };
 
 void load_buffers(cgltf_data& data, SourcePayload& payload, std::vector<Bytes>& buffers) {
@@ -388,7 +411,8 @@ TextureAddress address_mode(cgltf_wrap_mode wrap) {
 
 class MaterialReader {
 public:
-    MaterialReader(cgltf_data const& data, SourcePayload& payload) : data_(data), payload_(payload), images_(data.images_count) {}
+    MaterialReader(cgltf_data const& data, SourcePayload& payload)
+        : data_(data), payload_(payload), images_(data.images_count), missing_images_(data.images_count) {}
 
     [[nodiscard]] auto const& images() const { return images_; }
 
@@ -401,9 +425,6 @@ public:
         if (source == nullptr) {
             return material;
         }
-        if (source->alpha_mode == cgltf_alpha_mode_blend) {
-            throw std::runtime_error("glTF alpha BLEND materials are unsupported.");
-        }
         if (source->has_pbr_specular_glossiness != 0) {
             throw std::runtime_error("The archived glTF specular-glossiness material workflow is unsupported.");
         }
@@ -413,6 +434,7 @@ public:
         material.roughness = pbr.roughness_factor;
         material.metallic = pbr.metallic_factor;
         material.double_sided = source->double_sided != 0;
+        material.alpha_blend = source->alpha_mode == cgltf_alpha_mode_blend;
         material.alpha_cutoff = source->alpha_mode == cgltf_alpha_mode_mask ? source->alpha_cutoff : 0.0F;
         material.normal_scale = source->normal_texture.texture != nullptr ? source->normal_texture.scale : 1.0F;
         material.occlusion_strength = source->occlusion_texture.texture != nullptr ? source->occlusion_texture.scale : 1.0F;
@@ -522,11 +544,20 @@ private:
     }
 
     std::shared_ptr<ImageAsset const> image(cgltf_image const& source) {
-        auto& entry = images_[cgltf_image_index(&data_, &source)];
+        auto const index = cgltf_image_index(&data_, &source);
+        auto&      entry = images_[index];
+        if (missing_images_[index]) {
+            return {};
+        }
         if (entry == nullptr) {
             auto value = std::make_shared<ImageAsset>();
             if (source.uri != nullptr && source.buffer_view == nullptr) {
-                value->encoded = payload_.read(source.uri);
+                auto encoded = payload_.read_image(source.uri);
+                if (!encoded) {
+                    missing_images_[index] = true;
+                    return {};
+                }
+                value->encoded = std::move(*encoded);
             } else if (source.uri == nullptr && source.buffer_view != nullptr && source.buffer_view->size != 0U) {
                 value->encoded = payload_.copy(cgltf_buffer_view_data(source.buffer_view), source.buffer_view->size);
             } else {
@@ -565,6 +596,7 @@ private:
     cgltf_data const&                              data_;
     SourcePayload&                                 payload_;
     std::vector<std::shared_ptr<ImageAsset const>> images_;
+    std::vector<bool>                              missing_images_;
 };
 
 XMVECTOR normalized_or(XMVECTOR value, XMVECTOR fallback) {
@@ -962,7 +994,8 @@ GltfAsset read_scene(cgltf_data const& data, MaterialReader& materials) {
 }
 } // namespace
 
-GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe, bool include_unused_external_images) try {
+GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& observe, bool include_unused_external_images,
+                    ModelImportOptions import_options) try {
     auto const bytes = read_bytes(path, max_payload_bytes);
     if (observe) {
         observe(path.filename(), bytes);
@@ -1011,7 +1044,7 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
         })) {
         core::log(core::LogLevel::Warning, "assets", "glTF IOR zero uses reflection-only compatibility mode for specular transmission.");
     }
-    SourcePayload payload(path.parent_path(), observe);
+    SourcePayload payload(path.parent_path(), observe, import_options);
     load_buffers(*data, payload, buffers);
     check_accessors(*data);
     if (auto const result = cgltf_validate(data.get()); result != cgltf_result_success) {
@@ -1024,6 +1057,8 @@ GltfAsset load_gltf(std::filesystem::path const& path, GltfSourceFile const& obs
             payload.include_external(image.uri);
         }
     }
+    asset.import_options = import_options;
+    asset.diagnostics.insert(asset.diagnostics.end(), payload.diagnostics().begin(), payload.diagnostics().end());
     core::log_path(core::LogLevel::Info, "assets", "Loaded glTF asset", path);
     return asset;
 } catch (std::exception const& error) {

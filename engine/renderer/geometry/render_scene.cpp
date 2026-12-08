@@ -6,6 +6,7 @@
 #include "engine/graphics/resources/resource.h"
 #include "engine/renderer/frame/frame_layout.h"
 #include "engine/renderer/shadows/shadow_system.h"
+#include "engine/renderer/emitters/light_tree.h"
 
 #include <algorithm>
 #include <bit>
@@ -34,6 +35,14 @@ std::array<graphics::StaticBufferUpload, 2U> mesh_uploads(std::span<Vertex const
 
 bool same_mesh(SceneInstance const& left, SceneInstance const& right) { return left.mesh == right.mesh; }
 
+bool refractive(SceneInstance const& instance) {
+    auto const& material = instance.material;
+    bool const  constant_metal = material.metallic == 1.0F && material.metallic_roughness_texture.image == nullptr;
+    return !material.unlit && !constant_metal && material.transmission > 0.0F && material.index_of_refraction >= 1.0F;
+}
+
+bool view_layer(SceneInstance const& instance) { return instance.material.alpha_blend || refractive(instance); }
+
 bool same_geometry(SceneInstance const& left, SceneInstance const& right) {
     static_assert(sizeof(XMFLOAT4X4) == 16U * sizeof(float));
     static_assert(sizeof(scene::Bounds) == 6U * sizeof(float));
@@ -57,7 +66,8 @@ bool same_shadow_caster(SceneInstance const& left, SceneInstance const& right) {
     auto const& a = left.material;
     auto const& b = right.material;
     return same_geometry(left, right) && sidedness(left) == sidedness(right) && a.alpha_cutoff == b.alpha_cutoff &&
-           (a.alpha_cutoff == 0.0F || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
+           a.alpha_blend == b.alpha_blend &&
+           ((!a.alpha_blend && a.alpha_cutoff == 0.0F) || (a.opacity == b.opacity && a.base_color_texture == b.base_color_texture));
 }
 
 std::vector<CullingBatch> caster_batches(std::span<CullingBatch const> const batches, std::span<SceneInstance const> const sections) {
@@ -141,7 +151,7 @@ InstanceData gpu_instance(SceneInstance const& instance, MaterialTextures::Publi
         .sheen = {sheen.x, sheen.y, sheen.z, m.sheen_roughness},
         .transmission = {m.transmission, m.thickness_m, m.attenuation_distance_m, m.dispersion},
         .attenuation = {attenuation.x, attenuation.y, attenuation.z, m.diffuse_transmission},
-        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, m.unlit ? 1.0F : 0.0F},
+        .diffuse_transmission = {diffuse.x, diffuse.y, diffuse.z, static_cast<float>((m.unlit ? 1U : 0U) | (m.alpha_blend ? 2U : 0U))},
         .maps = {textures.binding(m.specular_texture, TextureColorSpace::Linear),
                  textures.binding(m.specular_color_texture, TextureColorSpace::SRgb),
                  textures.binding(m.coat_texture, TextureColorSpace::Linear),
@@ -172,6 +182,7 @@ RenderScene::RenderScene(RenderResources& resources, std::filesystem::path const
         .Texture2D = {.MostDetailedMip = 0U, .MipLevels = 1U, .PlaneSlice = 0U, .ResourceMinLODClamp = 0.0F}};
     device.CreateShaderResourceView(nullptr, &null_environment, srvs_.cpu(environment_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(AnalyticLight)>(), srvs_.cpu(lights_srv));
+    structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
     structured_view(device, nullptr, 1U, graphics::d3d_uint<sizeof(XMFLOAT4X4)>(), srvs_.cpu(local_matrices_srv));
     core::log_format(core::LogLevel::Info, "renderer", "Render scene ready with {} material texture slots", material_capacity);
 }
@@ -202,13 +213,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     if (environment_source_changed && pending_environment.encoded) {
         next_environment = resources_.environment(pending_environment.encoded);
     }
-    auto                                                  local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
-    auto&                                                 local_shadows = shadows.local_maps();
-    auto const                                            light_bytes = std::as_bytes(std::span(lights));
-    auto const                                            current_light_bytes = std::as_bytes(std::span(lights_));
-    bool const                                            lights_changed = !std::ranges::equal(light_bytes, current_light_bytes);
-    SceneUploadStats                                      stats;
-    decltype(meshes_)                                     new_meshes;
+    auto              local_shadow_views = plan_local_shadow_matrices(lights, shadows.layer_budget());
+    auto&             local_shadows = shadows.local_maps();
+    auto const        light_bytes = std::as_bytes(std::span(lights));
+    auto const        current_light_bytes = std::as_bytes(std::span(lights_));
+    bool const        lights_changed = !std::ranges::equal(light_bytes, current_light_bytes);
+    auto const        light_tree = lights_changed ? build_light_tree(lights) : std::vector<LightTreeNode>{};
+    SceneUploadStats  stats;
+    decltype(meshes_) new_meshes;
     std::vector<std::shared_ptr<assets::MeshAsset const>> new_mesh_sources;
     std::vector<graphics::StaticBufferUpload>             mesh_requests;
     for (auto const& instance : sections) {
@@ -240,12 +252,14 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     stats.mesh_uploads = static_cast<unsigned>(new_mesh_sources.size());
     stats.meshes_in_use = static_cast<unsigned>(new_meshes.size());
     bool const geometry_changed = !std::ranges::equal(instances_, sections, same_geometry);
+    bool const layer_flags_changed = !std::ranges::equal(instances_, sections, {}, view_layer, view_layer);
+    bool const batches_changed = geometry_changed || layer_flags_changed;
     bool const casters_changed = !std::ranges::equal(instances_, sections, same_shadow_caster);
     bool const caster_flags_changed =
         !std::ranges::equal(instances_, sections, {}, &SceneInstance::casts_shadows, &SceneInstance::casts_shadows);
     std::vector<CullingBounds> culling_bounds;
     std::vector<CullingBatch>  batches;
-    if (geometry_changed) {
+    if (batches_changed) {
         culling_bounds.reserve(sections.size());
         for (auto const& instance : sections) {
             culling_bounds.push_back({.min = instance.bounds.min, .max = instance.bounds.max});
@@ -254,7 +268,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         while (first < sections.size()) {
             std::size_t end = first + 1U;
             auto const& instance = sections[first];
-            while (end < sections.size() && same_mesh(instance, sections[end])) {
+            while (end < sections.size() && same_mesh(instance, sections[end]) && view_layer(instance) == view_layer(sections[end])) {
                 ++end;
             }
             auto const& mesh = new_meshes.at(instance.mesh.get());
@@ -265,8 +279,19 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         }
     }
     std::vector<CullingBatch> shadow_batches;
-    if (geometry_changed || caster_flags_changed) {
-        shadow_batches = caster_batches(geometry_changed ? batches : batches_, sections);
+    if (batches_changed || caster_flags_changed) {
+        shadow_batches = caster_batches(batches_changed ? batches : batches_, sections);
+    }
+    std::vector<unsigned> view_layers;
+    bool                  refractive_layers = false;
+    bool                  blended_refractive_layers = false;
+    view_layers.reserve(sections.size());
+    for (unsigned row = 0U; row < sections.size(); ++row) {
+        if (view_layer(sections[row])) {
+            view_layers.push_back(row);
+            refractive_layers |= !sections[row].material.alpha_blend;
+            blended_refractive_layers |= sections[row].material.alpha_blend && refractive(sections[row]);
+        }
     }
     auto textures = material_textures_.prepare(sections);
     stats.texture_uploads = textures.uploads;
@@ -278,6 +303,52 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const surfaces_changed = !std::ranges::equal(instances_, sections, same_surface);
     bool const materials_changed = !std::ranges::equal(instance_data_, new_data, same_gpu_material) || stats.texture_uploads != 0U;
     bool const temporal_changed = surfaces_changed || materials_changed || lights_changed || environment_changed || caster_flags_changed;
+
+    bool probes_full_invalidation = materials_changed || lights_changed || environment_changed || caster_flags_changed;
+    std::vector<scene::Bounds> probe_dirty_bounds;
+    float                      probe_shadow_range = 0.0F;
+    if (geometry_changed && !probes_full_invalidation) {
+        bool       changed_caster = false;
+        auto const append_bound = [&](SceneInstance const& instance) {
+            auto const& bound = instance.bounds;
+            if (!std::isfinite(bound.min.x) || !std::isfinite(bound.min.y) || !std::isfinite(bound.min.z) || !std::isfinite(bound.max.x) ||
+                !std::isfinite(bound.max.y) || !std::isfinite(bound.max.z) || bound.min.x > bound.max.x || bound.min.y > bound.max.y ||
+                bound.min.z > bound.max.z) {
+                probes_full_invalidation = true;
+                return;
+            }
+            probe_dirty_bounds.push_back(bound);
+            changed_caster |= instance.casts_shadows;
+        };
+        for (std::size_t row = 0U; row < std::max(instances_.size(), sections.size()); ++row) {
+            if (row < instances_.size() && row < sections.size() && same_geometry(instances_[row], sections[row])) {
+                continue;
+            }
+            if (row < instances_.size()) {
+                append_bound(instances_[row]);
+            }
+            if (row < sections.size()) {
+                append_bound(sections[row]);
+            }
+        }
+        if (changed_caster) {
+            for (auto const& light : lights) {
+                if (light.shadows == 0U) {
+                    continue;
+                }
+                // A changed caster can affect first-hit lighting beyond a probe's own
+                // trace segment. Directional or unknown shadow reach is unbounded.
+                if (light.kind == 0U || !std::isfinite(light.range) || light.range <= 0.0F) {
+                    probes_full_invalidation = true;
+                    break;
+                }
+                probe_shadow_range = std::max(probe_shadow_range, light.range);
+            }
+        }
+    }
+    if (probes_full_invalidation) {
+        probe_dirty_bounds.clear();
+    }
 
     bool const                    instance_count_changed = instances_.size() != sections.size();
     std::vector<RayInstanceInput> placements;
@@ -326,6 +397,9 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     bool const local_views_changed = !std::ranges::equal(local_shadow_bytes, std::as_bytes(local_shadows.matrices()));
     if (lights_changed) {
         uploads.push_back({.bytes = light_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Scene lights"});
+        uploads.push_back({.bytes = std::as_bytes(std::span(light_tree)),
+                           .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE,
+                           .name = L"Spatial light tree"});
         if (has_local_views) {
             uploads.push_back(
                 {.bytes = local_shadow_bytes, .final_state = D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, .name = L"Local shadow matrices"});
@@ -343,7 +417,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         static_cast<void>(pending_atlas.emplace(graphics_, std::exchange(local_shadow_views, {})));
     }
     std::optional<FrustumCulling::Publication> culling_publication;
-    if (geometry_changed) {
+    if (batches_changed) {
         culling_publication = culling_.prepare(culling_bounds, batches);
     }
     std::optional<decltype(previous_surfaces_)> still_present;
@@ -372,6 +446,7 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     if (lights_changed) {
         retiring.push_back(light_buffer_.Get());
+        retiring.push_back(light_tree_buffer_.Get());
         retiring.push_back(local_shadow_matrices_.Get());
         if (pending_atlas) {
             retiring.push_back(&local_shadows.resource());
@@ -438,12 +513,15 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
     }
     world_bounds_ = world.bounds;
 
-    if (geometry_changed) {
+    if (batches_changed) {
         batches_ = std::move(batches);
     }
-    if (geometry_changed || caster_flags_changed) {
+    if (batches_changed || caster_flags_changed) {
         shadow_batches_ = std::move(shadow_batches);
     }
+    view_layers_ = std::move(view_layers);
+    refractive_layers_ = refractive_layers;
+    blended_refractive_layers_ = blended_refractive_layers;
     material_textures_.publish(std::move(textures));
     meshes_ = std::move(new_meshes);
     if (lights_changed) {
@@ -455,7 +533,10 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
         light_buffer_ = std::move(buffers[light_buffer_index]);
         structured_view(graphics_.native(), light_buffer_.Get(), static_cast<unsigned>(lights.size()),
                         graphics::d3d_uint<sizeof(AnalyticLight)>(), srvs_.cpu(lights_srv));
-        local_shadow_matrices_ = has_local_views ? std::move(buffers[light_buffer_index + 1U]) : ComPtr<ID3D12Resource>{};
+        light_tree_buffer_ = std::move(buffers[light_buffer_index + 1U]);
+        structured_view(graphics_.native(), light_tree_buffer_.Get(), static_cast<unsigned>(light_tree.size()),
+                        graphics::d3d_uint<sizeof(LightTreeNode)>(), srvs_.cpu(lighting_extension_srv));
+        local_shadow_matrices_ = has_local_views ? std::move(buffers[light_buffer_index + 2U]) : ComPtr<ID3D12Resource>{};
         structured_view(graphics_.native(), local_shadow_matrices_.Get(),
                         std::max(1U, static_cast<unsigned>(local_shadows.matrices().size())), graphics::d3d_uint<sizeof(XMFLOAT4X4)>(),
                         srvs_.cpu(local_matrices_srv));
@@ -476,17 +557,27 @@ ScenePublication RenderScene::publish(scene::RenderWorldSnapshot world, bool ray
 
     shadows.publish(world_bounds_, direction_to_light, world.camera.near_distance_m, casters_changed,
                     local_views_changed || (lights_changed && local_storage_changed));
-    return {.stats = stats, .radiance_changed = radiance_changed, .temporal_changed = temporal_changed};
+    return {.stats = stats,
+            .radiance_changed = radiance_changed,
+            .temporal_changed = temporal_changed,
+            .probes_full_invalidation = probes_full_invalidation,
+            .probe_dirty_bounds = std::move(probe_dirty_bounds),
+            .probe_shadow_range = probe_shadow_range};
 }
 
 D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_slot) {
-    auto& slot = surface_slots_.at(frame_slot);
-    if (slot.current_revision == surface_revision_ && slot.previous_revision == previous_surface_revision_) {
+    auto&      slot = surface_slots_.at(frame_slot);
+    auto const record_count = std::max<std::uint64_t>(1U, instances_.size());
+    auto const publish = [&] {
+        structured_view(graphics_.native(), slot.buffer.Get(), static_cast<unsigned>(record_count),
+                        graphics::d3d_uint<sizeof(GpuSurfaceInstance)>(), srvs_.cpu(primary_instances_srv));
         return slot.buffer->GetGPUVirtualAddress();
+    };
+    if (slot.current_revision == surface_revision_ && slot.previous_revision == previous_surface_revision_) {
+        return publish();
     }
 
     // Bind a real buffer even for an empty scene; no vertex shader reads that placeholder record.
-    auto const record_count = std::max<std::uint64_t>(1U, instances_.size());
     auto const bytes = record_count * sizeof(GpuSurfaceInstance);
     if (bytes > slot.capacity) {
         auto const capacity = std::bit_ceil(record_count) * sizeof(GpuSurfaceInstance);
@@ -514,7 +605,7 @@ D3D12_GPU_VIRTUAL_ADDRESS RenderScene::surface_instances(unsigned const frame_sl
     slot.buffer->Unmap(0U, &written);
     slot.current_revision = surface_revision_;
     slot.previous_revision = previous_surface_revision_;
-    return slot.buffer->GetGPUVirtualAddress();
+    return publish();
 }
 
 void RenderScene::finish_surface_frame() {
@@ -538,11 +629,44 @@ void RenderScene::reset_surface_history() {
     previous_surface_revision_ = 0U;
 }
 
-void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling) const { draw_batches(list, batches_, use_culling); }
+void RenderScene::draw(ID3D12GraphicsCommandList& list, bool const use_culling, bool const include_view_layers) const {
+    draw_batches(list, batches_, use_culling, !include_view_layers);
+}
+
+std::vector<ViewLayerDraw> RenderScene::view_layers(XMMATRIX const& camera_view) const {
+    std::vector<ViewLayerDraw> layers;
+    layers.reserve(view_layers_.size());
+    for (auto const row : view_layers_) {
+        auto const& instance = instances_[row];
+        auto const& bounds = instance.bounds;
+        auto const  center = XMVectorScale(XMVectorAdd(XMLoadFloat3(&bounds.min), XMLoadFloat3(&bounds.max)), 0.5F);
+        auto const  kind = !instance.material.alpha_blend ? ViewLayerKind::Refraction
+                           : refractive(instance)         ? ViewLayerKind::BlendedRefraction
+                                                          : ViewLayerKind::Blend;
+        // Tajs cameras look along +Z. Preserve document order at equal depth.
+        layers.push_back({.row = row, .depth = XMVectorGetZ(XMVector3TransformCoord(center, camera_view)), .kind = kind});
+    }
+    std::ranges::sort(
+        layers, [](ViewLayerDraw const& a, ViewLayerDraw const& b) { return a.depth == b.depth ? a.row < b.row : a.depth > b.depth; });
+    return layers;
+}
+
+void RenderScene::draw_view_layer(ID3D12GraphicsCommandList& list, unsigned const row) const {
+    auto const&                    instance = instances_.at(row);
+    auto const&                    mesh = meshes_.at(instance.mesh.get());
+    D3D12_VERTEX_BUFFER_VIEW const instance_view{.BufferLocation = instance_buffer_->GetGPUVirtualAddress(),
+                                                 .SizeInBytes = static_cast<UINT>(instances_.size() * sizeof(InstanceData)),
+                                                 .StrideInBytes = graphics::d3d_uint<sizeof(InstanceData)>()};
+    list.IASetVertexBuffers(1U, 1U, &instance_view);
+    list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
+    list.IASetIndexBuffer(&mesh->index_view);
+    list.DrawIndexedInstanced(static_cast<UINT>(mesh->index_view.SizeInBytes / sizeof(std::uint32_t)), 1U, 0U, 0, row);
+}
 
 void RenderScene::draw_shadows(ID3D12GraphicsCommandList& list) const { draw_batches(list, shadow_batches_, false); }
 
-void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, bool const use_culling) const {
+void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<CullingBatch const> const batches, bool const use_culling,
+                               bool const opaque_only) const {
     if (batches.empty()) {
         return;
     }
@@ -555,6 +679,9 @@ void RenderScene::draw_batches(ID3D12GraphicsCommandList& list, std::span<Cullin
     for (unsigned index = 0U; index < batches.size(); ++index) {
         auto const& batch = batches[index];
         auto const& instance = instances_[batch.first];
+        if (opaque_only && view_layer(instance)) {
+            continue;
+        }
         auto const& mesh = meshes_.at(instance.mesh.get());
         list.IASetVertexBuffers(0U, 1U, &mesh->vertex_view);
         list.IASetIndexBuffer(&mesh->index_view);

@@ -12,6 +12,7 @@
 #include <functional>
 #include <iostream>
 #include <map>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -21,6 +22,8 @@ struct UiScriptState {
     std::uint64_t        presented = 0;
     std::uint64_t        scene_frames = 0;
     unsigned             path_samples = 0;
+    unsigned             probes_pending = 0;
+    bool                 temporal_pending = false;
     std::uint64_t        resident_render_views = 0;
     Workspace::Profile   workspace;
     ui::TextLayoutStats  text;
@@ -38,10 +41,27 @@ public:
     [[nodiscard]] bool waiting_for_frame(std::uint64_t presented) const { return !done() && presented <= last_presented_; }
     [[nodiscard]] std::chrono::milliseconds delay_remaining(Clock::time_point now = Clock::now()) const;
     using DetachedAssetTree = std::function<ui::Tree*(assets::AssetId)>;
-    bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now());
+    using FileDrop = std::function<bool(std::filesystem::path const&, ui::Point)>;
+    bool step(ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset, Clock::time_point now = Clock::now(),
+              FileDrop const& file_drop = {});
 
 private:
-    enum class Operation { Snapshot, Perform, EditActivate, Click, Drag, Key, Assert, AssertMissing, Remember, AssertState, Wait };
+    enum class Operation {
+        Snapshot,
+        Perform,
+        EditActivate,
+        Click,
+        Drag,
+        DropFile,
+        Key,
+        Assert,
+        AssertMissing,
+        Remember,
+        AssertState,
+        Wait,
+        WaitFor,
+        WaitState
+    };
 
     struct Command {
         Operation                operation;
@@ -49,9 +69,16 @@ private:
         std::vector<std::string> fields;
     };
 
+    struct StateCondition {
+        std::uint64_t actual;
+        std::uint64_t expected;
+        bool          matched;
+    };
+
     [[noreturn]] void fail(std::size_t line, std::string_view message) const;
+    StateCondition state_condition(Command const& command, UiScriptState const& state) const;
     void execute(Command const& command, ui::Tree& tree, UiScriptState const& state, DetachedAssetTree const& detached_asset,
-                 Clock::time_point now);
+                 FileDrop const& file_drop, Clock::time_point now);
     void report(std::string_view operation, Command const& command, UiScriptState const& state, std::string_view extra = {}) const;
 
     std::ostream&                                     output_;
@@ -61,5 +88,6 @@ private:
     std::size_t                                       position_ = 0;
     std::uint64_t                                     last_presented_ = 0;
     Clock::time_point                                 resume_at_{};
+    std::optional<Clock::time_point>                  condition_deadline_;
 };
 } // namespace tajs::editor

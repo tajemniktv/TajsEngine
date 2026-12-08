@@ -111,10 +111,7 @@ std::uint32_t MaterialTextures::Publication::binding(assets::TextureBinding cons
 }
 
 unsigned MaterialTextures::capacity_for(graphics::Device& device) {
-    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
-    graphics::check(device.native().CheckFeatureSupport(D3D12_FEATURE_D3D12_OPTIONS, &options, graphics::d3d_uint<sizeof(options)>()),
-                    "Read D3D12 resource binding tier");
-    return options.ResourceBindingTier >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
+    return device.capabilities().resource_binding >= D3D12_RESOURCE_BINDING_TIER_2 ? extended_capacity : tier1_capacity;
 }
 
 MaterialTextures::MaterialTextures(RenderResources& resources, graphics::DescriptorHeap const& heap, unsigned const first_slot,

@@ -2,6 +2,7 @@
 
 #include "engine/graphics/d3d12/device.h"
 #include "engine/renderer/frame/frame_plan.h"
+#include "engine/scene/document.h"
 
 #include <filesystem>
 #include <iosfwd>
@@ -38,6 +39,7 @@ struct FrameReport {
     std::optional<unsigned> samples_per_pixel;
     std::filesystem::path   display;
     std::filesystem::path   linear{};
+    scene::Camera           camera;
 };
 
 struct SceneReport {

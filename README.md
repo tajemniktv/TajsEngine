@@ -7,11 +7,15 @@ Scenes use **TajsECS**, the engine's dependency-free C++23 entity/component stor
 offscreen rendering share the same native world model. See the [TajsECS guide](docs/tajs-ecs.md) for API examples, lifetime contracts,
 extension points, and the portable core build.
 
+The [renderer port](docs/renderer-port.md) describes the native primary, lighting, transparency, and reconstruction paths and their
+current limits. The [engine/editor verification record](docs/renderer-authoring-validation.md) records the exercised authoring workflows,
+reference imports, Radeon captures, and packaging checks.
+
 ## Build on Windows x64
 
-Use CMake 4.4 or newer, Ninja, the Windows SDK, the Visual Studio C++ tools, and `slangc` with DXIL support. The Vulkan SDK ships the shader
-compiler used for local builds. Put it on `PATH` or configure with `-DSLANG_COMPILER=C:/path/to/slangc.exe`. Run the following commands in a
-Visual Studio x64 Developer PowerShell.
+Use CMake 4.4 or newer, Ninja, the Windows SDK, and the Visual Studio C++ tools. Configure downloads verified, pinned Agility SDK, Slang,
+and DXC archives into the project-local graphics cache. See the [toolchain reference](docs/toolchain.md) for an offline cache setup.
+Run the following commands in a Visual Studio x64 Developer PowerShell.
 
 ```powershell
 cmake --preset development
@@ -21,9 +25,9 @@ cmake --build --preset development
 
 Choose `debug`, `development` (`RelWithDebInfo` with assertions), or `release` for clang-cl and LLD targeting Zen 3. Install the **C++ Clang
 tools for Windows** Visual Studio component or put `clang-cl` and `lld-link` on `PATH`. Use `msvc-debug`, `msvc-development`, or
-`msvc-release` for baseline x64 builds with MSVC. Each preset has its own Ninja build directory. CMake compiles Slang to Shader Model 6.0
-DXIL and packages the bytecode with the editor. The [toolchain reference](docs/toolchain.md) lists profile settings, overrides, and
-measurements.
+`msvc-release` for baseline x64 builds with MSVC. Each preset has its own Ninja build directory. CMake compiles Slang to Shader Model 6.8
+DXIL and packages the bytecode and matching D3D12 runtime with the editor. Startup requires SM 6.8; `--graphics-info` reports the selected
+adapter's capabilities. The toolchain reference lists profile settings, overrides, and historical measurements.
 
 ```powershell
 cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\TajemnikTV\TajsEngine"
@@ -33,7 +37,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 
 | Input                                     | Action                                                                                                                                         |
 |-------------------------------------------|------------------------------------------------------------------------------------------------------------------------------------------------|
-| File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF/GLB                                                                                            |
+| File → Open                               | Open a `.tproject` or `.tlevel`, or import glTF, GLB, OBJ, or static FBX                                                                        |
 | Level tabs and +                          | Switch or start a level. Close the active tab to return to another level, or use the project levels menu to reopen it                          |
 | Outliner → Add / right-click blank space  | Create an entity, light, camera, or primitive directly in the Level                                                                            |
 | Right-click an entity → Add child        | Create a child at its parent's origin; Set parent reparents while preserving world placement                                                   |
@@ -50,7 +54,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | Transform handles, L, or X                | Drag an axis or ring, switch world/local axes, or toggle snapping. The center handle moves in the selected XZ plane or scales uniformly        |
 | F or Outliner double-click                | Frame the selected object with the editor camera                                                                                               |
 | Details                                   | Edit entity transforms and components. Open a Material or Material Instance from its mesh slot to edit shading                                 |
-| Ctrl+S, Ctrl+Shift+S                      | Save the level or save a copy                                                                                                                  |
+| Ctrl+S, Ctrl+Shift+S                      | Save the focused document and required dependencies, or save a Level copy                                                                       |
 | Ctrl+Z, Ctrl+Y                            | Undo or redo changes. A drag counts as one edit                                                                                                |
 | Right mouse drag, WASD, Q/E               | Look, fly, and descend or ascend. Hold Shift to move faster                                                                                    |
 | Camera component                          | Look through or align the selected Camera. Set the active Level camera for offscreen captures                                                  |
@@ -58,7 +62,7 @@ cmake --install cmake-build-clang-release --prefix "$env:LOCALAPPDATA\Programs\T
 | Settings or Ctrl+,                       | Open the settings window. Use Project for render defaults and quality profiles or Editor for preferences and cache controls   |
 | View mode or F7                           | Browse the Scene, Lighting, Geometry, and Materials groups. Search by name or alias, then use the arrow keys and Enter to switch views         |
 | 1–9                                       | Switch directly to the views with a numbered shortcut. Press 1 to return to Final lighting                                                     |
-| Save PNG or F12                           | Save the selected output as a PNG                                                                                                              |
+| Save PNG or F12                           | Save the current viewport output as a PNG; use offscreen capture for a completed finite render                                                  |
 
 [TajsEngine Lab](projects/Lab/README.md) is a standalone reference project in the repository. Open `projects/Lab/Lab.tproject` with **File →
 Open** or `--open` to start in Cornell. The same project layout and commands apply when creating and authoring your own project. Project
@@ -80,11 +84,13 @@ restores its authored visibility. Hiding a parent hides its subtree.
 The workspace and detached asset editors share a D3D12 device. See the [editor UI contracts](docs/editor-ui.md) for editing behavior and
 the [TajsUI reference](docs/tajs-ui.md#editor-automation) for semantic inspection and automation with `--ui-script`.
 
-The visible Level viewport always renders in real time. VSync is enabled by default. Use the Editor tab in Settings to cap scene
-rendering. A limit of 0 leaves pacing to the graphics device and VSync setting. Menus and other UI can present using the current viewport image.
+The Level viewport renders scene and camera changes immediately and continues unfinished refinement. A settled view reuses its completed
+image while menus and other UI present. VSync is enabled by default. Use the Editor tab in Settings to cap each editor window's
+presentation rate; a limit of 0 leaves pacing to the graphics device and VSync setting.
 
 The viewport shows editor presentation FPS, the last completed renderer GPU time, and any effective renderer fallback separately.
-Path Reference keeps accumulating samples while the Level viewport is visible. The project sample limit applies to offscreen captures.
+Path Lighting and Path Reference stop at the authored sample limit by default. Enable **Continuous path accumulation** in Project Settings
+for ongoing interactive refinement. Offscreen captures always finish their finite sample budget.
 
 Editor and capture sessions write a UTF-8 log under `%LOCALAPPDATA%\Programs\TajemnikTV\TajsEngine\logs`. Logs include application, asset,
 scene, renderer, and D3D12 diagnostics. Use `--validate` to include debug entries.
@@ -104,11 +110,11 @@ Use `--capture-report FILE` with `--capture-dir` to save a [versioned JSON repor
 effective providers, pass execution, timings, and artifact paths.
 
 Use `--open FILE` to open a project or native level. Captures require an explicit input. A `.tproject` selects its startup level, and
-`--all-levels` captures the project's levels. Import glTF/GLB through the Content Browser to create native assets that work even after
+`--all-levels` captures the project's levels. Import glTF, GLB, OBJ, or static FBX through the Content Browser to create native assets that work even after
 moving the original source. The Lab's native textured level shows two placements of one
 mesh. [Asset and level authoring](docs/asset-authoring.md)
 
-Use `--list-properties` to discover keys for file-based authoring. Find entity IDs in the Level's `graph.entities` array. Repeat
+Use `--list-properties` to discover keys for file-based authoring and `--open FILE --list-entities` to inspect resolved entity IDs. Repeat
 `--set-property` and `--reset-property` to apply a batch before writing the result.
 
 ```powershell
@@ -117,8 +123,9 @@ Use `--list-properties` to discover keys for file-based authoring. Find entity I
 
 See [file-based authoring](docs/editor-ui.md#file-based-authoring) for supported keys and value formats.
 
-Use **File → Save Project** to persist changes to the asset catalog. **Reimport** refreshes geometry and inherited material properties on
-matching instances in the active scene. It preserves authored instance properties. Child position fields are relative to the parent.
+Use **Save All** to persist pending Level, asset, and project edits together. **Reimport** refreshes matching source assets while preserving
+their IDs, authored material edits, and instance overrides. Structural hierarchy changes require an explicit Preserve or Replace choice.
+Child position fields are relative to the parent.
 Deleting a parent promotes its children while preserving their world placement.
 
 ### Units
@@ -134,8 +141,9 @@ in EV changes the display mapping. Linear PFM capture records computed luminance
 ### Rendering and capture
 
 Lab’s Cornell scene combines point and spotlights with matte, metallic, and emissive surfaces. Select **Path reference** to accumulate
-scene-linear radiance. The Project tab in Settings controls the capture sample limit and the shared bounce limit. The Environment component controls its Radiance HDR texture. The reference covers the
-current opaque and cutout BRDF with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the
+scene-linear radiance. Project Settings controls the finite sample limit, batch size, bounce limit, and optional display denoising.
+The Environment component controls its Radiance HDR texture. The independent reference traces native material layers, alpha coverage,
+and transmission with analytic lights, emissive geometry, and an environment. Repeated captures on the same backend use the
 same sample stream. Emissive geometry and the environment are sampled through BSDF bounces, so small or bright sources may require many
 samples. The bounce limit truncates transport, and ray texture sampling uses mip level zero.
 
@@ -156,10 +164,12 @@ The reference capture writes a display PNG and a scene-linear PFM. For raster ex
 
 See [Author materials](docs/materials.md) for texture channels, inheritance, and scene format options.
 
-The importer handles static indexed or unindexed triangles, affine node placement, PNG/JPEG images, core metallic-roughness materials, and
-opaque or alpha-masked surfaces. The editor exposes base color, roughness, metallic, and emission previews. Material bindings support up to
-16,383 typed texture views on D3D12 Binding Tier 2 and above, or 111 on Tier 1. Raster material textures use trilinear filtering and glTF
-wrap modes. Animated, blended, and compressed geometry or textures require additional support. `--no-ao` starts with ambient occlusion
+Model imports retain static geometry, affine hierarchy placement, material sections, and supported source material properties. Texture
+imports support PNG/JPEG, TGA, and the documented DDS variants. Opaque, masked, and alpha-blended coverage are separate from physical
+transmission. See [supported formats and recovery](docs/asset-authoring.md#supported-source-formats) for exact format boundaries.
+Material bindings support up to 16,383 typed texture views on D3D12 Binding Tier 2 and above, or 95 on Tier 1, in addition to the reserved
+fallback view. Raster material textures use trilinear filtering and authored wrap modes. Animation, skinning, and morph import remain
+future work. `--no-ao` starts with ambient occlusion
 disabled in final lighting. `--warp` selects software rendering and `--validate` enables D3D12 GPU validation when Windows Graphics Tools is
 installed. Levels support Static Mesh, camera, environment, directional light, point light, and spotlight components. Software ray shadows
 and reference paths share reusable mesh BLASes and a refittable instance TLAS. Screen-space reflections resolve hits from the current camera

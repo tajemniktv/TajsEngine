@@ -41,10 +41,27 @@ enum class Stage : unsigned {
     Reflections,
     Materials,
     Reference,
+    Denoise,
+    Composition,
+    ViewLayers,
     Reconstruction,
     Preview,
     Count
 };
+
+struct StageInfo {
+    char const*    key;
+    wchar_t const* label;
+};
+
+inline constexpr std::array stages{
+    StageInfo{"culling", L"Culling"},          StageInfo{"shadow", L"Shadow map"},         StageInfo{"surfaces", L"Surface"},
+    StageInfo{"visibility", L"Visibility"},    StageInfo{"ao", L"Ambient occlusion"},      StageInfo{"probes", L"Diffuse probes"},
+    StageInfo{"lighting", L"Lighting"},        StageInfo{"reflections", L"Reflections"},   StageInfo{"materials", L"Materials"},
+    StageInfo{"reference", L"Path reference"}, StageInfo{"denoise", L"Path denoising"},    StageInfo{"composition", L"HDR composition"},
+    StageInfo{"view_layers", L"View layers"},  StageInfo{"temporal", L"Temporal resolve"}, StageInfo{"preview", L"Display preview"},
+};
+static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
 struct FrameOptions {
     Technique technique = Technique::Hard;
@@ -64,10 +81,15 @@ struct FrameOptions {
     unsigned  reference_samples = 32;
     bool      continuous_reference = false;
     unsigned  reference_bounces = 3;
+    unsigned  reference_samples_per_frame = 1;
+    bool      reference_denoise = false;
     bool      diffuse_probes = false;
     float     probe_spacing = 1.25F;
     float     probe_radius = 12.0F;
     float     probe_strength = 1.0F;
+    bool      software_primary = false;
+    bool      path_transport = false;
+    unsigned  probe_updates_per_frame = 64;
 };
 
 FrameOptions frame_options(scene::RenderSettings const& settings);

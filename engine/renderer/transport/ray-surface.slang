@@ -131,16 +131,16 @@ public float ray_surface_bias(float3 position)
     return world_ray_bias(position);
 }
 
-public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias)
+public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3 view, float bias, uint coverage_seed = 0u)
 {
     float3 result = 0.0;
     if (material.pbr.unlit)
     {
         return result;
     }
-    uint light_count, stride;
-    scene_lights.GetDimensions(light_count, stride);
-    [loop] for (uint index = 0u; index < light_count; ++index)
+    LightIterator iterator = light_iterator(hit.position);
+    uint index;
+    [loop] while (next_light(iterator, index))
     {
         const AnalyticLight light = scene_lights[index];
         float3 direction = light.direction;
@@ -165,7 +165,7 @@ public float3 ray_surface_direct(RayHit hit, RaySurfaceMaterial material, float3
         {
             const float3 shadow_origin =
             hit.position +(side * material.geometric_normal + direction) * bias;
-            if (ray_shadowed(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias)))
+            if (ray_shadowed(shadow_origin, direction, 0.0, max(0.0, distance - 2.0 * bias), coverage_seed ^ coverage_hash(index)))
             {
                 continue;
             }

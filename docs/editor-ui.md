@@ -47,13 +47,26 @@ Viewport navigation and camera bookmarks belong to the Level view. Activating a 
 
 **Add entity** makes a new entity from a template. **Add component** attaches a capability to the selected entity while keeping its ID and transform. An entity can carry one component of each family. The light variants share one Light component slot. Details shows attached components in collapsible sections. Open an assigned Material or Material Instance to author its surface properties. Opening or closing a section is local UI state and leaves Level history intact.
 
+**Add → Primitives** provides Box, Plane, Sphere, Cylinder, Cone, Capsule, and the legacy Column. Creation selects the new entity and prepares its shared mesh and default Material automatically. Adding from an entity's context menu creates a child at that parent's local origin. Root creation uses the viewport placement point with ground clearance. Primitive meshes and the default Material retain stable IDs after rename or move; creating another placement reuses them. Deliberately edited built-in geometry is preserved instead of being overwritten.
+
+| Primitive | Default dimensions | Origin |
+| --- | --- | --- |
+| Box | 1 × 1 × 1 m | Center |
+| Plane | 1 × 1 m in XZ | Center |
+| Sphere | 1 m diameter | Center |
+| Cylinder / Cone | 1 m diameter, 1 m height | Center |
+| Capsule | 1 m diameter, 2 m total height | Center |
+| Legacy Column | 1 m diameter, 1.8 m height when created | Base |
+
+The legacy Column keeps its existing entity scale `(0.5, 1.8, 0.5)` on a 2 m diameter, 1 m high mesh.
+
 Expand an Outliner entity to see its child entities and component rows. Selecting a component row selects its owning entity and focuses that component's section in Details. A component row has no separate transform or persistent identity. Delete on a selected component removes that component; entity deletion acts on the entity selection. The same selection behavior applies inside dedicated Composition editors and to linked members in Levels.
 
-The material editor places texture bindings beside their related **Surface** and **Optics** parameters. The texture picker assigns, clears or resets the reference. Use the adjacent UV control for sampling options. Normalized values such as roughness and metallic offer sliders and precise numeric input. Lavender labels mark overrides.
+The material editor places texture bindings beside their related **Surface** and **Optics** parameters. The texture picker assigns, clears or resets the reference. Use the adjacent UV control for sampling options. Numeric properties such as roughness and metallic use precise text input. Lavender labels mark overrides.
 
-Color fields expose linear RGB numbers and a display-space swatch. Click the swatch to open the TajsUI color editor. The linear channels retain HDR values. Distance fields follow the editor's units preference.
+Material color fields show linear RGB numbers and a display-space swatch. Click a color field to enter its linear RGB channels. Emission retains HDR values. Distance fields follow the editor's units preference.
 
-Numeric and color channel fields commit on Enter or focus loss and restore their last accepted value with Escape. Save and Close process pending field edits before examining the draft. Invalid values report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same authoring transaction path.
+Numeric fields commit on Enter or focus loss and restore their last accepted value with Escape. Color entry dialogs use **Apply** to commit or **Cancel** to discard their changes. Save and Close process pending field edits before examining the draft. Invalid values report the validation error in the editor status. A value with no effective change adds no undo entry. Texture pickers and boolean edits use the same authoring transaction path.
 
 Details edits carry the document identity and, for entity fields, the target entity ID. The project authoring session validates and commits the draft. The renderer consumes the committed changes that affect its view. A viewport drag previews the transform, commits once when released, and rolls back on Escape or canceled capture. Closing or reopening the project ends that project authoring session.
 
@@ -67,9 +80,15 @@ Use `--open FILE --list-entities` to list the resolved hierarchy, including sele
 
 Drag Outliner and Details tabs onto either side of the viewport or onto a side dock's tab strip. Content can also dock in the bottom drawer. Place Content, Output Log, and Diagnostics in the same drawer area and switch between them from the drawer strip. Drag a tab onto another tab to reorder it. Drag a divider to resize the area. **Focus view** temporarily hides the panels. The Preferences menu can restore the default layout.
 
-The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes. The viewport displays editor presentation FPS, completed renderer GPU time and Path Reference sample progress separately. The editor frame limit caps each window's presentation rate, including frames that only update the UI. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
+The footer shows total CPU utilization and utilization on the rendering adapter. GPU utilization reports the busiest engine on that adapter across processes. The viewport displays editor presentation FPS, completed renderer GPU time and sample progress for both Path Lighting and Path Reference separately. The editor frame limit caps each window's presentation rate, including frames that only update the UI. **Diagnostics** shows the effective provider and timings for the last completed frame. [Windows GPU utilization](https://devblogs.microsoft.com/directx/gpus-in-the-task-manager/)
 
 The top-right cog opens **Settings**. **Editor** (Ctrl+,) manages personal preferences and local cache settings through its Apply button. **Project** is available when a project is open. It edits rendering defaults and quality profiles in the project draft. Valid edits take effect immediately and participate in project Undo, Save Document, and Save All.
+
+Project Settings separates **Software primary visibility** from **Path lighting**. Its **Path tracing** category exposes the sample limit, samples per frame, bounce limit, display denoising, and **Continuous path accumulation** for either path mode. Interactive paths now default to the finite sample limit, including existing projects without an explicit continuous setting. Enable continuous accumulation to refine beyond that limit. Offscreen CLI captures always use a finite budget, and denoising preserves raw path radiance. [Renderer modes and controls](renderer-port.md)
+
+Static views stop recording scene frames after their path budget or active probe and TAA updates finish. Opening and closing **Output** reuses a settled viewport image without changing its extent or sample count. Selection can update display overlays without resampling the scene. Camera movement, authored changes, and output changes request the necessary scene work; continuous path views keep refining while enabled.
+
+**Save PNG** renders one frame from the current viewport state and saves it without editor overlays. It does not wait for the path sample limit or remaining probe and TAA updates. Offscreen CLI captures complete their configured finite path budget and applicable probe/TAA refinement before saving.
 
 Dock rectangles and splitters belong to `workspace_layout`. The Outliner and Content drawer realize only visible rows or cards with overscan. Workspace layout is saved with editor preferences independently of Level save and undo.
 
@@ -81,7 +100,7 @@ Choose **Refresh content** in the **…** menu to pick up changes written by ano
 
 Save drafts before renaming or moving a folder that contains native documents. Open Levels and native asset references follow the move. Use the individual asset and Level commands to duplicate or delete native documents. A source file moved with its folder may need **Relink source** before reimport.
 
-Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB and supported images.
+Drag a mesh or Composition into the viewport to place it. Drag a compatible Material or Texture onto its corresponding slot or binding. Drag an Outliner entity onto another entity to reparent it while retaining world placement. Content accepts source-file drops from Windows for glTF, GLB, OBJ, static FBX, and supported images.
 
 Composition assets offer **Place linked instance**. Selecting a linked instance or member exposes its **Source**, **Edit source**, **Revert overrides**, and **Detach instance** actions in Details and the Outliner context menu. **Edit source** opens the dedicated source Composition editor. **Revert overrides** clears a selected member's local property overrides; on the authored instance root it clears all of that instance's overrides. Root name and placement stay local. **Detach instance** bakes the outer authored instance containing the selection into ordinary local entities, preserving shared mesh and material references.
 
@@ -107,5 +126,7 @@ there is no separate asset editing mode in Level Details.
 - `editor.command_queue`: dialog ordering and rejection of commands queued for an earlier project.
 - `editor.material_pending_save` (interactive): Browser selection stays separate from editor activation; one Save persists pending text from either host; Cancel, Discard, and Save-close target the Material without writing the Level.
 - `editor.composition_authoring` (interactive): component selection, pending Details edits followed by a gizmo drag, source edits in docked and detached hosts, local overrides, reopen, Revert, and Detach use an isolated project.
+
+The script runner supports `wait-for WIDGET FIELD VALUE` for semantic widget conditions and `wait-state FIELD COMPARISON VALUE` for telemetry conditions. Both yield to the ordinary editor loop, poll at 16 ms intervals, and fail after 30 seconds with the current value. Telemetry comparisons share `assert-state` syntax, including saved `$variables`; `probes_pending` and `temporal_pending` expose the active view's remaining refinement work. Renderer authoring checks wait for actual completion before asserting that popup and selection changes preserve scene-frame and sample counts.
 
 Native cross-window dragging and mixed-DPI hosting still require desktop input checks. The script runner exercises application behavior but does not simulate OS capture or focus transfer.

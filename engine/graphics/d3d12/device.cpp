@@ -10,9 +10,62 @@
 #include <format>
 #include <stdexcept>
 
+// This translation unit is pulled into every executable that constructs a Device.
+// The D3D12 loader reads these exports from the executable, not from a dependent DLL.
+extern "C" {
+__declspec(dllexport) extern UINT const  D3D12SDKVersion = TAJS_D3D12_SDK_VERSION;
+__declspec(dllexport) extern char const* D3D12SDKPath = ".\\D3D12\\";
+}
+
 namespace tajs::graphics {
 namespace {
 using Microsoft::WRL::ComPtr;
+
+DeviceCapabilities read_capabilities(Device const& device) {
+    DeviceCapabilities result;
+    // Older runtimes reject a newer enum value, rather than returning their maximum.
+    for (auto const requested : {D3D_SHADER_MODEL_6_10, D3D_SHADER_MODEL_6_9, D3D_SHADER_MODEL_6_8}) {
+        D3D12_FEATURE_DATA_SHADER_MODEL model{.HighestShaderModel = requested};
+        auto const status = device.check_feature_support(D3D12_FEATURE_SHADER_MODEL, &model, d3d_uint<sizeof(model)>());
+        if (status == E_INVALIDARG) {
+            continue;
+        }
+        check(status, "Query shader model");
+        result.shader_model = model.HighestShaderModel;
+        break;
+    }
+    if (result.shader_model < D3D_SHADER_MODEL_6_8) {
+        throw std::runtime_error(
+            std::format("TajsRenderer requires Shader Model 6.8; this adapter reports {}.{}. Update its graphics driver or use --warp.",
+                        static_cast<unsigned>(result.shader_model) >> 4U, static_cast<unsigned>(result.shader_model) & 15U));
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS options{};
+    check(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS, &options, d3d_uint<sizeof(options)>()), "Query resource binding tier");
+    result.resource_binding = options.ResourceBindingTier;
+    D3D12_FEATURE_DATA_D3D12_OPTIONS1 waves{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS1, &waves, d3d_uint<sizeof(waves)>()))) {
+        result.wave_operations = waves.WaveOps != FALSE;
+        result.wave_lane_minimum = waves.WaveLaneCountMin;
+        result.wave_lane_maximum = waves.WaveLaneCountMax;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS4 arithmetic{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS4, &arithmetic, d3d_uint<sizeof(arithmetic)>()))) {
+        result.native_16bit_operations = arithmetic.Native16BitShaderOpsSupported != FALSE;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS5 rays{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS5, &rays, d3d_uint<sizeof(rays)>()))) {
+        result.raytracing = rays.RaytracingTier;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS7 meshes{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS7, &meshes, d3d_uint<sizeof(meshes)>()))) {
+        result.mesh_shaders = meshes.MeshShaderTier;
+    }
+    D3D12_FEATURE_DATA_D3D12_OPTIONS12 barriers{};
+    if (SUCCEEDED(device.check_feature_support(D3D12_FEATURE_D3D12_OPTIONS12, &barriers, d3d_uint<sizeof(barriers)>()))) {
+        result.enhanced_barriers = barriers.EnhancedBarriersSupported != FALSE;
+    }
+    return result;
+}
 }
 
 void check(HRESULT const result, char const* operation) {
@@ -23,23 +76,29 @@ void check(HRESULT const result, char const* operation) {
     }
 }
 
-Device::Device(bool const warp, bool const validation) {
-    bool debug_layer = false;
-    bool request_debug_layer = validation;
+Device::Device(bool const warp, bool const validation) : Device(warp, validation ? ValidationMode::Gpu : ValidationMode::Default) {}
+
+Device::Device(bool const warp, ValidationMode const validation) {
+    bool const validate_api = validation != ValidationMode::Default;
+    bool const validate_gpu = validation == ValidationMode::Gpu;
+    bool       debug_layer = false;
+    bool       request_debug_layer = validate_api;
 #ifdef TAJS_D3D12_DEBUG_LAYER_DEFAULT
     request_debug_layer = true;
 #endif
     if (request_debug_layer) {
         ComPtr<ID3D12Debug1> debug;
         HRESULT const        result = D3D12GetDebugInterface(IID_PPV_ARGS(&debug));
-        if (validation) {
+        if (validate_api) {
             check(result, "Enable D3D12 Graphics Tools");
         }
         if (SUCCEEDED(result)) {
             debug->EnableDebugLayer();
             debug_layer = true;
-            if (validation) {
-                debug->SetEnableGPUBasedValidation(TRUE);
+            if (validate_api) {
+                debug->SetEnableGPUBasedValidation(validate_gpu ? TRUE : FALSE);
+            }
+            if (validate_gpu) {
                 enable_device_removed_diagnostics();
             }
         } else {
@@ -54,19 +113,26 @@ Device::Device(bool const warp, bool const validation) {
     }
     check(D3D12CreateDevice(warp_adapter.Get(), D3D_FEATURE_LEVEL_11_0, IID_PPV_ARGS(&device_)),
           warp ? "Create WARP device" : "Create D3D12 device");
+    capabilities_ = read_capabilities(*this);
     HRESULT const adapter_result =
         warp ? warp_adapter.As(&adapter_) : factory_->EnumAdapterByLuid(device_->GetAdapterLuid(), IID_PPV_ARGS(&adapter_));
     if (FAILED(adapter_result)) {
         core::log_format(core::LogLevel::Warning, "d3d12", "Adapter details unavailable (HRESULT 0x{:08X}).",
                          static_cast<unsigned>(adapter_result));
     }
-    if (validation) {
+    if (validate_api) {
         check(device_.As(&info_), "Get D3D12 debug messages");
     }
 
     static_cast<void>(commands_.emplace(*device_.Get()));
     core::log_format(core::LogLevel::Info, "d3d12", "{} device ready | debug layer {} | GPU validation {}", warp ? "WARP" : "Hardware",
-                     debug_layer ? "on" : "off", validation ? "on" : "off");
+                     debug_layer ? "on" : "off", validate_gpu ? "on" : "off");
+    core::log_format(core::LogLevel::Info, "d3d12",
+                     "Agility SDK {} | Shader Model {}.{} (compiled 6.8) | binding tier {} | waves {} ({}-{} lanes) | DXR {} | mesh {}",
+                     TAJS_D3D12_SDK_VERSION, static_cast<unsigned>(capabilities_.shader_model) >> 4U,
+                     static_cast<unsigned>(capabilities_.shader_model) & 15U, static_cast<unsigned>(capabilities_.resource_binding),
+                     capabilities_.wave_operations ? "on" : "off", capabilities_.wave_lane_minimum, capabilities_.wave_lane_maximum,
+                     static_cast<unsigned>(capabilities_.raytracing), static_cast<unsigned>(capabilities_.mesh_shaders));
     DXGI_ADAPTER_DESC description{};
     if (adapter_ != nullptr && SUCCEEDED(adapter_->GetDesc(&description))) {
         constexpr unsigned mib = 1024U * 1024U;
@@ -83,6 +149,12 @@ Device::~Device() {
             // GPU removal has already invalidated the queued work.
         }
     }
+}
+
+HRESULT Device::check_feature_support(D3D12_FEATURE const feature, void* const data, UINT const size) const {
+    // The application owns and ships this exact runtime version. Version-aware
+    // queries preserve tier growth without relying on deprecated capability clamping.
+    return device_->CheckFeatureSupport1(feature, data, size, TAJS_D3D12_SDK_VERSION);
 }
 
 std::uint64_t Device::timestamp_frequency() const { return commands_->timestamp_frequency(); }
@@ -270,7 +342,7 @@ std::vector<std::uint8_t> Device::read_texture_2d(ID3D12Resource& image, D3D12_R
         throw std::invalid_argument("Readback requires an uncompressed 2D texture.");
     }
     D3D12_FEATURE_DATA_FORMAT_INFO format_info{.Format = desc.Format, .PlaneCount = 0U};
-    check(device_->CheckFeatureSupport(D3D12_FEATURE_FORMAT_INFO, &format_info, d3d_uint<sizeof(format_info)>()),
+    check(check_feature_support(D3D12_FEATURE_FORMAT_INFO, &format_info, d3d_uint<sizeof(format_info)>()),
           "Read texture format plane count");
     if (static_cast<UINT>(format_info.PlaneCount) != 1U) {
         throw std::invalid_argument("Readback requires a single-plane 2D texture.");

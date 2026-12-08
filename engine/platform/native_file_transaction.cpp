@@ -26,7 +26,14 @@ std::string path_text(fs::path const& path) {
 
 fs::path utf8_path(std::string_view text) { return {std::u8string(text.begin(), text.end())}; }
 
-static int compare_paths(fs::path const& a, fs::path const& b) { return CompareStringOrdinal(a.c_str(), -1, b.c_str(), -1, TRUE); }
+static int compare_paths(fs::path const& a, fs::path const& b) {
+    // Native manifests use generic separators. Compare Windows spellings without resolving filesystem identity.
+    auto left = a;
+    auto right = b;
+    left.make_preferred();
+    right.make_preferred();
+    return CompareStringOrdinal(left.c_str(), -1, right.c_str(), -1, TRUE);
+}
 
 bool same_path(fs::path const& a, fs::path const& b) { return compare_paths(a, b) == CSTR_EQUAL; }
 

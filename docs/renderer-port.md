@@ -1,0 +1,368 @@
+# TajsRenderer behavior port
+
+The standalone renderer adopts the primary-visibility, lighting, view-layer, and
+reconstruction contracts of TajsRenderer in `E:\dev\Godot\TajsGodot`. Its owners are
+ordinary TajsEngine C++ objects and Slang modules. TajsECS remains the scene owner;
+the renderer receives immutable `RenderWorldSnapshot` values with retained asset
+references and durable entity IDs. Godot scene storage, `RID` handles, RenderingDevice
+objects, material generators, and global renderer services are not required.
+
+This document describes the implemented standalone behavior and the remaining
+source capabilities. It complements [architecture](architecture.md),
+[materials](materials.md), [asset authoring](asset-authoring.md), and
+[toolchain](toolchain.md).
+The [verification record](renderer-authoring-validation.md) lists the exercised
+workflows, actual reference imports, and native rendering checks.
+
+## Primary visibility and lighting
+
+Primary visibility determines the first camera interaction. Lighting determines
+what happens at that interaction. The settings select these independently:
+
+| Output | Software primary visibility | Path lighting | Executed behavior |
+| --- | --- | --- | --- |
+| Final lighting | Off | Off | Raster surfaces with composable lighting, shadow, AO, probe, and reflection providers |
+| Final lighting | On | Off | Software triangle queries produce shared surfaces; composable lighting consumes them |
+| Final lighting | Off | On | Raster surfaces supply the first interaction; the path integrator follows subsequent interactions |
+| Final lighting | On | On | The path integrator traces the camera interaction and subsequent interactions |
+| Path Reference | Either | Either | Independent full-ray camera and path integration |
+
+The Project Settings keys are `software_primary` and `path_transport`. Both default
+to `false`. Diagnostic outputs remain diagnostic products; turning on Path lighting
+does not replace a requested material, depth, motion, or visibility view with beauty.
+
+**Path Reference always traces its own camera rays.** It does not read the
+composited raster image, screen reflections, probe lighting, ordered layers, or TAA.
+This keeps an independently evaluated comparison available while composable
+providers evolve. Full-ray Final lighting and Path Reference use the same physical
+integrator. A renderer owns one path accumulation history for its current view;
+selecting another output is not a request to create a second independent viewport.
+
+Raster-assisted path lighting retains raster visibility and its coverage sampling.
+Its projection advances through a deterministic jitter sequence. When several path
+samples are submitted in one frame, they share that frame's raster interaction and
+sample subsequent transport independently. Consequently, changing the batch size
+can change raster camera sampling. This mode is useful for comparing the cost and
+appearance of primary visibility methods, but it is not an identical sample
+sequence to the full-ray reference.
+
+Software primary visibility uses the existing software BLAS/TLAS triangle queries.
+It does not require hardware ray-tracing instructions. The camera depth,
+geometric/shading normals, roughness, motion, durable surface identity, material
+reference, texture coordinates, and coat normal have explicit shared-product
+contracts. Extra primary targets are allocated only when a consumer requires them.
+Material evaluation remains in the shared material modules.
+
+`FramePlan` records requested and effective providers, required passes, inputs,
+outputs, and concrete fallback reasons. An unavailable software primary can select
+and report raster primary. An unavailable physical path scene reports an unavailable
+path output. It does not display raster lighting under a successful path label.
+The editor warning includes primary-provider fallbacks; capture reports expose the
+primary choice alongside lighting providers.
+
+## Frame and resource ownership
+
+`Renderer` coordinates publication and pass execution. `RenderScene` owns per-view
+GPU scene bindings; `RenderResources` shares immutable geometry and textures between
+views on the same device. `FrameTargets`, `ShadowSystem`, `DiffuseProbes`, and
+`ViewHistory` own their respective targets and caches.
+
+The frame plan orders shadow preparation, primary surfaces, visibility/AO/probes,
+composable lighting or physical paths, optional path denoising, HDR composition,
+ordered layers, temporal reconstruction, and display preview. It omits products
+that the requested output does not use. Pass labels and capture keys come from the
+single `stages` table in `frame_options.h`.
+
+The fixed scene descriptor table covers shader registers `t116` through `t143`.
+The bounded material variant reserves 96 texture SRVs, leaving room for the four
+per-pass SRVs and 28 scene SRVs within the Tier 1 pixel-stage limit. Frame slots
+snapshot descriptors before recording consumers. Surface-history, cascade, and
+probe metadata refer to the current queue slot, whose previous submission has
+completed. Resize and replacement retire submitted resources through the direct
+queue's fences.
+
+New full-resolution products are lazy:
+
+- Software primary and raster-assisted paths request the extra shared material
+  targets.
+- TAA, reflections, or ordered layers request composed HDR radiance. An opaque view
+  without those consumers uses its existing lighting target directly.
+- Ordered layers additionally request an immutable opaque-radiance source.
+  Full-coverage refractive sections request a depth copy. Alpha-blended refractive
+  sections request a reusable section-depth scratch target. Each is one 32-bit
+  depth texture and is allocated only when its consumer exists; neither widens
+  the shader descriptor table.
+- Display path denoising requests its own two filtering targets and retains the
+  raw path history.
+- Directional cascades allocate and prepare only when the frame requires raster
+  shadow products. A cached shadow pass remains *required*, so a camera change can
+  invalidate its projections before deciding whether depth rendering is necessary.
+
+These resources are retained for reuse until their owner resizes or is destroyed.
+Lazy creation is not a general memory-admission or idle-trimming system.
+
+## Coverage, ordered layers, and refraction
+
+Material coverage and physical transmission are separate inputs. `alpha_blend`
+enables fractional coverage; opacity is the base texture alpha multiplied by the
+authored opacity. A nonzero alpha cutoff still applies independently. Camera,
+shadow, ray, and CPU-picking coverage use explicit level-zero sampling with the
+authored texture coordinate and addressing rules. CPU picking rejects uncovered
+texels deterministically; fractional ray coverage uses seeded stochastic acceptance.
+
+Blended sections and lit materials with active transmission and a physical IOR
+enter the composable view-layer pass. Unlit materials and provably constant fully
+metallic materials ignore retained physical-transmission settings. The IOR-zero
+compatibility reflector remains in the opaque path. Layer classification participates in batch rebuilding, so a
+material-only edit can move a section between opaque and ordered draws without
+requiring a mesh edit.
+
+Ordered sections are sorted far to near by their bounds centers in the current
+camera view, with document row as the tie-breaker. The pass uses premultiplied
+alpha-over composition and does not write opaque depth. Full-coverage refractive
+sections test and write a separate depth copy initialized from opaque depth. This
+retains the nearest surface of each refractive section regardless of triangle
+submission order, so a closed mesh's far face cannot overwrite its entrance
+refraction.
+
+An alpha-blended refractive section first copies the current full-coverage depth
+into a reusable scratch target, then runs a depth-only coverage pass for that
+section. Its color pass tests equal depth and blends the nearest covered surface
+without writing depth. A unique nearest boundary contributes once; duplicate or
+coincident triangles at exactly the same depth can still contribute more than once.
+Both passes use the same zero-opacity, cutoff, texture
+sampling, and sidedness rules. The scratch depth never becomes global occlusion,
+so partial coverage cannot hide later layers. This costs one depth copy and one
+additional geometry draw per such section. If no full-coverage refractive section
+exists, the scratch starts from opaque camera depth directly.
+
+Ordinary non-refractive alpha sections retain their existing no-depth-write
+accumulation, including both faces of a two-sided mesh. Two-sided refractive
+sheets also remain supported without face culling. Zero coverage discards. The
+nearest drawn covered layer publishes its durable surface ID. GPU surface
+identity and editor CPU picking have separate implementations; updating the
+identity target alone would not make editor picking coverage-aware.
+
+Screen refraction samples the immutable opaque scene color. It estimates slab exit
+projection, attenuation, roughness blur, and dispersion. An offscreen central
+sample or one occluded by foreground opaque geometry falls back to the original
+pixel in that opaque image. The four additional roughness taps clamp their image
+coordinates but do not separately reject foreground depth, so foreground color
+can bleed into rough transmission near silhouettes. The corresponding environment
+transmission term is replaced when scene color is used, avoiding a second copy of
+that radiance. Interface reflection and emission remain separate contributions.
+The matched-index case has no interface Fresnel reflection.
+
+The layer pass also publishes reactive coverage. Temporal reconstruction rejects
+current reactive pixels and reactive history taps, and excludes them from ordinary
+neighborhood clamping. This prevents the previous opaque or transparent result
+from lingering when coverage moves.
+
+The ordering has explicit limits: it is per section, not per triangle; intersecting
+transparent surfaces can require a different order at different pixels. Refraction
+represents one nearest boundary per section; disconnected refractive shells that
+must contribute independently need separate sections. It sees the opaque source,
+not a recursively refracted stack of already blended layers.
+There is no authorable layer-priority field or order-independent transparency in
+this pass. Physical path transport traces these materials directly and does not
+overlay the view-layer result afterward.
+
+## Path accumulation and denoising
+
+The **Path tracing** category in Project Settings contains controls shared by Path
+Lighting and Path Reference:
+
+| Key | Default | Meaning |
+| --- | --- | --- |
+| `reference_samples` | 32 | Finite samples-per-pixel limit; offscreen CLI captures always respect it |
+| `reference_bounces` | 3 | Maximum scattering bounces |
+| `reference_samples_per_frame` | 1 | Samples submitted per pixel in one frame, from 1 through 16 |
+| `reference_denoise` | `false` | Filter the displayed path result |
+| `continuous_reference` | `false` | Keep interactive path views accumulating beyond the finite limit |
+
+The finite default is a deliberate change from the previous editor behavior,
+which forced continuous accumulation. Existing projects without the new key use
+the finite default. Enable **Continuous path accumulation** when an interactive
+view should continue refining. Offscreen CLI capture explicitly disables continuous mode,
+independently of the project's interactive setting.
+
+The final finite batch is shortened to reach the exact limit. Sample count and
+ping-pong frame parity are tracked separately: a three-sample frame advances the
+sample mean by three and the history target by one. The unjittered camera, clip
+interval, bounce setting, scene radiance, and raster/full-ray estimator identity
+govern history validity. Display exposure and the denoise switch do not alter raw
+accumulated radiance. Increasing the finite limit can continue a valid history;
+reducing it stops further sampling without truncating samples already accumulated.
+
+The display denoiser performs three spatial à-trous iterations with increasing
+steps. It uses depth, normal, durable entity identity, material row, compact albedo,
+and local luminance variation to reduce cross-surface filtering. The albedo guide
+shares the existing primary-reference word with the physical face bit. Denoising
+requires physical first-hit guides even when a full-ray path view otherwise needs
+no separate primary-surface pass.
+
+Filtered radiance never feeds the running path mean. `capture_linear` for physical
+Lighting or Path Reference returns raw accumulated radiance, while the preview and
+display capture may show the denoised version. This is a spatial display filter;
+it has no learned model, temporal denoising history, or external denoiser dependency.
+Its quality should be judged separately from the raw estimator.
+
+## Light visibility and indirect lighting
+
+### Analytic light tree
+
+The CPU constructs a preorder hierarchy of conservative local-light range bounds.
+Nodes contain a subtree escape index, so the shader can skip disjoint ranges without
+a traversal stack. Leaves retain the original light-table row, preserving shadow
+metadata and stable indexing. Directional and exceptional unbounded lights remain
+uncullable. The shader uses a complete linear scan for tables of eight lights or
+fewer, or when spatial publication is unavailable.
+
+The tree reduces candidate visits; it does not cap the number of lights or replace
+the exact point/spot range and cone tests. Composable lighting, shared ray surface
+lighting, and Path Reference use the same iterator. The authored scene still has a
+selected directional sun plus point and spot lights; this port does not introduce
+multiple authored directional-light groups or source light-layer masks.
+
+### Directional cascades
+
+Four 1024-square directional cascades cover camera-depth intervals. Their XY fits
+are snapped to shadow texels, include a guard band, and overlap for transition
+blending. The light-space depth interval includes scene caster bounds, including
+casters outside the camera slice. Camera-dependent matrices and caster changes
+invalidate the appropriate cached depth. Hard, filtered, and contact-hardening
+sampling share the cascade implementation.
+
+The existing scene-bounds directional map remains the **Shadow map** diagnostic.
+It is not a visualization of all four cascade layers. Cached point/spot maps and
+software-ray shadow visibility remain available. Fine directional pages and
+distance-based near-ray/far-raster hybrid shadows are not implemented by these
+cascades.
+
+The selected sun's **Shadows** setting gates directional visibility in all four
+shadow techniques, both primary modes, ordered layers, and backside diffuse
+transmission. Disabling it leaves the sun's illumination and local-light shadow
+controls intact. Shadow-map scheduling remains independent of that shading flag.
+Point and spot maps use a projected receiver-plane depth correction for each
+comparison tap, with the actual triangle normal, to avoid false self-shadowing on
+sloped surfaces. Smooth and normal-mapped shading retains its material normals.
+
+### Bounded camera-near probes
+
+Each renderer retains two neighborhoods of `8 × 8 × 8` world cells. One is active
+for the current camera; the second can preserve a previously visited neighborhood.
+Toroidal slot reuse retains overlapping world cells, and a distant view can use
+the other cache. Coordinate stamps distinguish unwritten or overwritten cells
+from valid radiance.
+
+`probe_updates_per_frame` defaults to 64 and accepts 1 through 512. The update draw
+visits only that batch's cells and their six directional lobes. World-coordinate
+sampling seeds make incremental updates and a fresh full batch evaluate the same
+directions. Returning to retained cells does not fabricate work or overwrite them
+merely because their atlas slot differs from another neighborhood.
+
+Missing valid coverage falls back to environment diffuse. Valid occluded cells
+remain occluded; darkness is not treated as an unwritten cache entry. Coverage
+fades near the active neighborhood boundary. Invalid grid parameters select an
+explicit environment fallback for composable lighting; the isolated Probe diffuse
+output reports unavailable rather than claiming to show a valid cache.
+
+Geometry publication can invalidate cells influenced by old and new surface
+bounds. Trace radius and finite local-shadow influence expand that region.
+Material, light, environment, uncertain, or unbounded directional-shadow changes
+use conservative full invalidation. Both retained neighborhoods receive relevant
+invalidations. The probe cache estimates diffuse radiance with limited directional
+and spatial resolution; it is not a converged multi-bounce transport solution.
+
+`Renderer::probes_pending()` exposes unfinished active work. Each actual probe batch
+restarts composable temporal lighting history, preserving raw path history. After
+the last batch, the normal eight-phase TAA sequence finishes. The offscreen capture host waits
+for probe and applicable TAA completion. `capture_linear(Output::ProbeDiffuse)`
+reads the actual HDR diagnostic only when the current frame produced it.
+
+The editor's **Save PNG** action saves the current viewport after drawing its next
+frame. It does not drive the remaining path budget, probe updates, or TAA sequence
+to completion. Use offscreen CLI capture when a finished finite render is needed.
+
+## Editor scheduling
+
+`LevelViewport` requests a scene frame for changed scene/view data, a missing
+preview, unfinished path sampling, unfinished active probes, or pending TAA phases.
+An unavailable provider does not create an endless refinement loop. Continuous
+paths keep requesting frames until disabled or the view changes.
+
+UI presentation and scene recording remain separate. A settled view reuses its
+preview while an Output popup opens, searches, paints, or closes. Selection changes
+can redraw overlays from completed scene products without adding path samples.
+UI-priority presentation does not discard pending scene refinement; detached views
+retain that demand until their fence and presentation slot permit recording.
+
+Both physical Lighting and Path Reference display samples per pixel. Sampling,
+denoising, and continuous accumulation stay accessible in Project Settings while
+either mode is selected. Project defaults and quality profiles use the existing
+typed schema, override/reset behavior, codec, and project transaction history.
+
+## Remaining source capabilities and boundaries
+
+The current pass follows the project's priority of complete authoring, trustworthy
+renderer controls, independent physical reference, and clean scene-linear beauty
+on the RX 5700 XT target. The following source families remain explicit future work:
+
+| Family | Current boundary |
+| --- | --- |
+| Compact visibility buffer, fused material resolve, GPU LOD/grouped arenas and occluded replay | Existing raster surfaces, shared primary targets, frustum compaction and indexed indirect draws remain the standalone geometry paths |
+| Virtualized geometry and fine directional shadow pages | Parked until a measured baseline justifies their memory and scheduling complexity; cascades provide the current directional map path |
+| Terrain, deformation, skinning, blend shapes, particles and GPU placement streams | Require standalone asset/ECS producers and corresponding raster, motion, and ray publication contracts |
+| Native upscaling | Parked; there is no standalone FSR adapter or frame-generation implementation in this port |
+| Separate ray diffuse/specular accumulation budgets and screen-space indirect diffuse | No independent provider histories or SSIL pass have been added; current choices include existing AO/reflection providers, probes, and physical paths |
+| Camera-medium fog, atmosphere and broad Godot postprocessing | The dedicated source's surrounding Godot services have no automatic standalone replacement |
+| Streaming feedback, asynchronous acceleration residency and generalized memory admission | Whole meshes/textures, explicit view ownership, existing resource sharing, and fence retirement remain the load/lifetime model |
+| Additional source material mapping and light masks | Source features such as triplanar adapters and generated shader-material behavior require explicit native schema and rendering support |
+
+The reference source itself also contains limits: unsupported multiview and several
+baking/collider paths, a bounded fine-shadow cache, and no working FSR3 frame
+generation. Its presence in the source tree is not proof of a finished feature or
+a reason to promise that behavior in the standalone engine.
+
+## Verification entry points
+
+The relevant tests specify these contracts:
+
+| Test | Checks |
+| --- | --- |
+| `renderer.frame_plan` | Product dependencies, requested/effective providers, minimal passes, and the four primary/transport choices |
+| `renderer.primary_modes` | Shared material/identity output, inactive optical settings on unlit materials, software motion, raster-assisted accumulation, estimator switches, and missing-ray fallback |
+| `renderer.view_layers` | Alpha order and two-face accumulation, cutoff and zero coverage, classification, opaque occlusion, reactive history, matched-index and IOR-1.52 closed-slab refraction, absorption, triangle-order independence, and partial coverage |
+| `renderer.path_reconstruction` | Exact finite batch accounting, ping-pong parity, raw history preservation, and display filtering |
+| `renderer.light_tree`, `renderer.directional_cascades` | CPU light-bound traversal and cascade geometry/stability |
+| `renderer.light_visibility` | More than eight GPU light rows, warm-versus-fresh camera/caster shadow rendering, local receiver self-shadowing, and independent sun/local shadow controls across primary modes |
+| `renderer.probe_updates`, `renderer.probe_lighting` | Bounded scheduling, retained cells, invalidation, fallback, and incremental/fresh HDR equivalence |
+| `settings.typed_scopes` | New-control persistence, renderer mapping, finite defaults, and quality-profile inheritance |
+| `tests/renderer_authoring.py` | Actual editor sampling progression, controls and save/reopen, overlay-only selection, settled Output popups, and probe/TAA completion |
+
+Use the repository's development preset and staged shader assets. GPU test programs
+default to WARP and accept `--hardware` and `--validate` after their asset-directory
+argument. `--validate` enables both the D3D12 debug layer and GPU-based shader
+validation; it continues to treat reported warnings and errors as failures.
+
+The `primary_modes`, `view_layers`, `path_reconstruction`, `light_visibility`,
+`probe_lighting`, and `resource_lifetimes` executables also accept `--debug-layer`.
+This explicitly requires the API debug layer and checks the same warning/error
+queue while leaving GPU-based shader instrumentation disabled. If both flags are
+present, `--validate` wins regardless of argument order. With neither flag, the
+existing build-preset diagnostic behavior applies. The distinction is represented
+by `graphics::ValidationMode::{Default, Api, Gpu}`; the existing Boolean `Device`
+constructor still maps `false` to `Default` and `true` to `Gpu`. Select explicit
+validation before device creation. API-only validation is useful for WARP runs
+where instrumented software shader execution would exceed the test budget, but
+does not establish GPU-based validation coverage.
+
+The Python authoring test takes the built editor executable and an optional new
+`--artifacts` directory for its isolated project and semantic traces. See
+[toolchain](toolchain.md) for the pinned shader target and native validation
+workflow.
+
+A test's existence is not a recorded result. Keep native build/shader success,
+WARP behavior, hardware/debug validation, visual review, and performance measurements
+separate when reporting an exact revision. This document makes no performance
+claim or claim of complete source-feature parity.

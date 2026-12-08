@@ -1,5 +1,6 @@
 import frame.frame_data;
 import transport.ray_query;
+import emitters.lights;
 
 cbuffer ShadowReceiverCamera : register(b1)
 {
@@ -14,6 +15,10 @@ float RayVisibility(float4 position : SV_Position, float2 uv : TEXCOORD0) : SV_T
     if (depth >= 1.0)
     {
         return 0.12;
+    }
+    if (!directional_shadows_enabled())
+    {
+        return 1.0;
     }
     const float3 normal = normalize(geometric_normals.Load(pixel).xyz);
     const float3 direction = direction_to_light.xyz;

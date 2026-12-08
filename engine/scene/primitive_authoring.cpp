@@ -1,10 +1,13 @@
 #include "engine/scene/primitive_authoring.h"
 
 #include <algorithm>
+#include <array>
 #include <cwchar>
 #include <format>
 #include <span>
+#include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace tajs::scene {
 namespace {
@@ -53,39 +56,72 @@ bool same_geometry(MeshAsset const& left, MeshAsset const& right) {
 }
 } // namespace
 
+assets::AssetId primitive_asset_id(assets::PrimitiveKind kind) {
+    constexpr std::array identities{
+        AssetId{0xf6f9da64f221557aULL, 0x80142a5a3da2fda2ULL}, AssetId{0x7333147869b8579eULL, 0xb05674519b2b5b7dULL},
+        AssetId{0x56736a1f82985ff1ULL, 0x91610c806ec3b265ULL}, AssetId{0x1131f99cd0b95ef4ULL, 0xac99fbe404c9cf6cULL},
+        AssetId{0xf48f375140e65b58ULL, 0x88021acf84de5365ULL}, AssetId{0xf762fd2c78e75a9dULL, 0x9d112bcba0f3be04ULL},
+        AssetId{0x1ebb65eefc75577cULL, 0x85e2c3bd9cad2375ULL},
+    };
+    static_assert(identities.size() == primitive_descriptors.size());
+    return identities.at(static_cast<std::size_t>(kind));
+}
+
+assets::AssetId ensure_default_material_asset(assets::AssetDatabase& database) {
+    if (auto const* record = database.find(default_material_asset_id)) {
+        if (record->kind() != AssetKind::Material) {
+            throw std::invalid_argument("The built-in default material ID belongs to an asset of another kind.");
+        }
+        return record->id;
+    }
+    MaterialAsset material;
+    material.surface.base_color = {.5F, .5F, .5F};
+    material.surface.roughness = .5F;
+    return database.create_with_id(default_material_asset_id, available_name(database, material_folder, "Default Surface"),
+                                   std::move(material), material_folder);
+}
+
 assets::AssetId ensure_primitive_asset(assets::AssetDatabase& database, assets::PrimitiveKind kind) {
-    auto const             geometry = primitive_mesh(kind);
-    bool const             column = kind == PrimitiveKind::Column;
-    std::string_view const name = column ? "Column" : "Box";
-    for (auto const& record : database.records()) {
-        if (record.kind() != AssetKind::StaticMesh || record.folder != primitive_folder ||
-            (record.name != name && !record.name.starts_with(std::string(name) + ' '))) {
-            continue;
-        }
+    auto const  geometry = primitive_mesh(kind);
+    auto const& descriptor = primitive_descriptor(kind);
+    auto const  identity = primitive_asset_id(kind);
+    auto const  matches = [&](AssetRecord const& record) {
         auto const* mesh = record.get<StaticMeshAsset>();
-        if (mesh->primitives.size() != 1U || mesh->slots.size() != 1U || mesh->slots.front().identifier() != surface_slot) {
-            continue;
+        if (!mesh || mesh->primitives.size() != 1U || mesh->slots.size() != 1U || mesh->slots.front().identifier() != surface_slot) {
+            return false;
         }
-        if (auto const& primitive = mesh->primitives.front();
-            primitive.authored_outward_normals && primitive.cylindrical_bounds == column &&
-            (primitive.mesh == geometry || (primitive.mesh && same_geometry(*primitive.mesh, *geometry)))) {
+        auto const& primitive = mesh->primitives.front();
+        return primitive.authored_outward_normals == descriptor.legacy_winding &&
+               primitive.cylindrical_bounds == descriptor.cylindrical_bounds &&
+               (primitive.mesh == geometry || (primitive.mesh && same_geometry(*primitive.mesh, *geometry)));
+    };
+    auto const* canonical = database.find(identity);
+    if (canonical) {
+        if (canonical->kind() != AssetKind::StaticMesh) {
+            throw std::invalid_argument("The built-in primitive ID belongs to an asset of another kind.");
+        }
+        if (matches(*canonical)) {
+            return identity;
+        }
+    }
+    // Old or deliberately edited built-ins remain ordinary project assets. Matching geometry can
+    // be reused after a rename/move, while changed geometry is never silently restored in place.
+    for (auto const& record : database.records()) {
+        if (record.kind() == AssetKind::StaticMesh && record.source.empty() && matches(record)) {
             return record.id;
         }
     }
-    AssetId material;
-    for (auto const& record : database.records()) {
-        if (record.kind() == AssetKind::Material && record.folder == material_folder && record.name == "Default Surface") {
-            material = record.id;
-            break;
-        }
+    bool const      occupied = canonical != nullptr;
+    auto const      material = ensure_default_material_asset(database);
+    StaticMeshAsset mesh{.primitives = {{.mesh = geometry,
+                                         .slot = 0U,
+                                         .authored_outward_normals = descriptor.legacy_winding,
+                                         .cylindrical_bounds = descriptor.cylindrical_bounds}},
+                         .slots = {{.name = "Surface", .material = material, .id = surface_slot, .source_key = {}}}};
+    auto            name = available_name(database, primitive_folder, std::string(descriptor.label));
+    if (occupied) {
+        return database.create(std::move(name), std::move(mesh), primitive_folder);
     }
-    if (!material) {
-        material = database.create(available_name(database, material_folder, "Default Surface"), MaterialAsset{}, material_folder);
-    }
-    return database.create(
-        available_name(database, primitive_folder, std::string(name)),
-        StaticMeshAsset{.primitives = {{.mesh = geometry, .slot = 0U, .authored_outward_normals = true, .cylindrical_bounds = column}},
-                        .slots = {{.name = "Surface", .material = material, .id = surface_slot, .source_key = {}}}},
-        primitive_folder);
+    return database.create_with_id(identity, std::move(name), std::move(mesh), primitive_folder);
 }
 } // namespace tajs::scene

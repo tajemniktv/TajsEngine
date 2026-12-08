@@ -40,16 +40,35 @@ struct UploadStagingStats {
     std::size_t   deferred_resources = 0;
 };
 
+struct DeviceCapabilities {
+    D3D_SHADER_MODEL            shader_model = D3D_SHADER_MODEL_6_0;
+    D3D12_RESOURCE_BINDING_TIER resource_binding = D3D12_RESOURCE_BINDING_TIER_1;
+    D3D12_RAYTRACING_TIER       raytracing = D3D12_RAYTRACING_TIER_NOT_SUPPORTED;
+    D3D12_MESH_SHADER_TIER      mesh_shaders = D3D12_MESH_SHADER_TIER_NOT_SUPPORTED;
+    bool                        wave_operations = false;
+    bool                        native_16bit_operations = false;
+    bool                        enhanced_barriers = false;
+    unsigned                    wave_lane_minimum = 0;
+    unsigned                    wave_lane_maximum = 0;
+};
+
+// Explicit modes require the debug layer and check all reported warnings/errors.
+// Default retains the build preset's existing diagnostic behavior.
+enum class ValidationMode { Default, Api, Gpu };
+
 class Device {
 public:
     static constexpr DXGI_FORMAT color_format = DXGI_FORMAT_R8G8B8A8_UNORM;
 
     Device(bool warp, bool validation);
+    Device(bool warp, ValidationMode validation);
     ~Device();
     Device(Device const&) = delete;
     Device& operator=(Device const&) = delete;
 
     ID3D12Device& native() const { return *device_.Get(); }
+    HRESULT check_feature_support(D3D12_FEATURE feature, void* data, UINT size) const;
+    DeviceCapabilities const& capabilities() const { return capabilities_; }
     std::uint64_t timestamp_frequency() const;
     std::optional<VideoMemoryBudget> video_memory_budget(DXGI_MEMORY_SEGMENT_GROUP segment = DXGI_MEMORY_SEGMENT_GROUP_LOCAL) const;
     ID3D12GraphicsCommandList& begin();
@@ -86,7 +105,8 @@ private:
     void submit_to(SwapChain* surface, bool vsync, bool wait);
     void validate(bool clear);
 
-    Microsoft::WRL::ComPtr<ID3D12Device>                                         device_;
+    Microsoft::WRL::ComPtr<ID3D12Device16>                                       device_;
+    DeviceCapabilities                                                           capabilities_;
     Microsoft::WRL::ComPtr<IDXGIFactory6>                                        factory_;
     Microsoft::WRL::ComPtr<IDXGIAdapter3>                                        adapter_;
     Microsoft::WRL::ComPtr<ID3D12InfoQueue>                                      info_;

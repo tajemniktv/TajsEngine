@@ -16,6 +16,82 @@ public struct AnalyticLight
 
 public StructuredBuffer<AnalyticLight> scene_lights : register(t116);
 
+public bool directional_shadows_enabled()
+{
+    uint count, stride;
+    scene_lights.GetDimensions(count, stride);
+    if (count == 0u)
+    {
+        return false;
+    }
+    // The selected directional sun always occupies the first published light row.
+    return scene_lights[0].shadows != 0u;
+}
+
+// Keep this 32-byte node layout aligned with emitters/light_tree.h.
+public struct LightTreeNode
+{
+    public float3 minimum;
+    public uint light_index;
+    public float3 maximum;
+    public uint next;
+};
+
+public static const uint invalid_light_index = 0xffffffffu;
+public StructuredBuffer<LightTreeNode> scene_light_tree : register(t128);
+
+public struct LightIterator
+{
+    public float3 position;
+    public uint cursor;
+    public uint light_count;
+    public uint node_count;
+    public bool linear;
+};
+
+public LightIterator light_iterator(float3 position)
+{
+    uint count, stride, node_count;
+    scene_lights.GetDimensions(count, stride);
+    scene_light_tree.GetDimensions(node_count, stride);
+    // Small lists avoid bounds loads. A missing spatial publication also falls back
+    // to the complete table instead of losing lighting.
+    return {position, 0u, count, node_count,
+        count <= 8u || node_count < count || !all(isfinite(position))};
+}
+
+public bool next_light(inout LightIterator iterator, out uint index)
+{
+    if (iterator.linear)
+    {
+        index = iterator.cursor++;
+        return index < iterator.light_count;
+    }
+    [loop] while (iterator.cursor < iterator.node_count)
+    {
+        const LightTreeNode node = scene_light_tree[iterator.cursor];
+        if (any(iterator.position < node.minimum) || any(iterator.position > node.maximum))
+        {
+            iterator.cursor = node.next;
+        }
+        else if (node.light_index != invalid_light_index)
+        {
+            iterator.cursor = node.next;
+            if (node.light_index < iterator.light_count)
+            {
+                index = node.light_index;
+                return true;
+            }
+        }
+        else
+        {
+            ++iterator.cursor;
+        }
+    }
+    index = invalid_light_index;
+    return false;
+}
+
 public bool local_light_incident(AnalyticLight light, float3 world, out float3 direction_to_emitter,
         out float3 incident, out float distance)
 {

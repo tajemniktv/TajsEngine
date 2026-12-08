@@ -6,6 +6,37 @@ import emitters.environment;
 import materials.pbr;
 import materials.environment_lighting;
 
+struct ProbeUpdate
+{
+    int3 coordinate;
+    uint slot;
+};
+
+StructuredBuffer<ProbeUpdate> diffuse_probe_updates : register(t132);
+
+struct ProbeRaster
+{
+    float4 position : SV_Position;
+    nointerpolation uint request_index : TEXCOORD0;
+};
+
+ProbeRaster ProbeUpdateVertex(uint vertex : SV_VertexID, uint instance : SV_InstanceID)
+{
+    static const float2 corners[6] =
+    {
+        float2(0, 0), float2(1, 0), float2(0, 1),
+        float2(0, 1), float2(1, 0), float2(1, 1)
+    };
+    const uint slot = diffuse_probe_updates[instance].slot;
+    const float2 pixel = float2(slot % probe_atlas_width, (slot / probe_atlas_width) * probe_axis_count) +
+    corners[vertex] * float2(1.0, float(probe_axis_count));
+    ProbeRaster output;
+    output.position = float4(pixel.x * (2.0 / float(probe_atlas_width)) - 1.0,
+            1.0 - pixel.y * (2.0 / float(probe_atlas_height)), 0.0, 1.0);
+    output.request_index = instance;
+    return output;
+}
+
 static const uint probe_samples_per_axis = 8u;
 static const float3 probe_axes[probe_axis_count] =
 {
@@ -54,29 +85,25 @@ float3 probe_first_hit_radiance(RayHit hit, float3 view)
                     hit.position)) + diffuse_environment;
 }
 
-float4 UpdateDiffuseProbes(float4 position : SV_Position) : SV_Target0
+float4 UpdateDiffuseProbes(ProbeRaster input) : SV_Target0
 {
     if (!probe_grid_valid())
     {
         return 0.0;
     }
-    const uint3 dimensions = probe_dimensions.xyz;
-    const uint2 pixel = uint2(position.xy);
-    const uint width = dimensions.x * dimensions.y;
-    if (pixel.x >= width || pixel.y >= dimensions.z * probe_axis_count)
-    {
-        return 0.0;
-    }
-    const uint3 cell = uint3(pixel.x % dimensions.x, pixel.x / dimensions.x,
-            pixel.y / probe_axis_count);
-    const uint axis_index = pixel.y % probe_axis_count;
+    const ProbeUpdate request = diffuse_probe_updates[input.request_index];
+    const uint axis_index = uint(input.position.y) % probe_axis_count;
     const float3 axis = probe_axes[axis_index];
     const float3 auxiliary = abs(axis.z) < 0.5 ? float3(0, 0, 1) : float3(0, 1, 0);
     const float3 tangent = cross(auxiliary, axis);
     const float3 bitangent = cross(axis, tangent);
-    const float3 origin = probe_origin_spacing.xyz + float3(cell) * probe_origin_spacing.w;
+    const float3 origin = (float3(request.coordinate) + 0.5) * probe_origin_spacing.w;
     const float radius = probe_controls.x;
-    const float azimuth_offset = probe_azimuth_offset(pixel.x + pixel.y * width);
+    // World-cell seeds make retained, incrementally updated and freshly rebuilt
+    // neighborhoods evaluate the same rays, independent of their physical atlas slots.
+    const uint seed = asuint(request.coordinate.x) * 73856093u ^
+    asuint(request.coordinate.y) * 19349663u ^ asuint(request.coordinate.z) * 83492791u ^ axis_index * 2654435761u;
+    const float azimuth_offset = probe_azimuth_offset(seed);
     float3 sum = 0.0;
     float free_distance = 0.0;
     [loop] for (uint sample = 0u; sample < probe_samples_per_axis; ++sample)

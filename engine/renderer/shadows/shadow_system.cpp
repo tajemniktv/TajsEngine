@@ -16,7 +16,7 @@ using graphics::Device;
 using graphics::create_texture_2d;
 
 ShadowSystem::ShadowSystem(Device& graphics, graphics::DescriptorHeap const& dsvs, graphics::DescriptorHeap const& srvs)
-    : dsvs_(dsvs), local_shadows_(graphics), layer_budget_(LocalShadowMaps::layer_budget(graphics)) {
+    : dsvs_(dsvs), local_shadows_(graphics), cascades_(graphics, srvs), layer_budget_(LocalShadowMaps::layer_budget(graphics)) {
     auto&                       device = graphics.native();
     constexpr D3D12_CLEAR_VALUE clear{.Format = depth_format, .DepthStencil = {.Depth = 1.0F, .Stencil = 0U}};
     shadow_ = create_texture_2d(device, shadow_size, shadow_size, DXGI_FORMAT_R32_TYPELESS, D3D12_RESOURCE_FLAG_ALLOW_DEPTH_STENCIL,
@@ -44,28 +44,41 @@ void ShadowSystem::publish(scene::Bounds const& bounds, XMFLOAT3 const direction
     if (casters_changed ||
         !std::ranges::equal(std::as_bytes(std::span(&light_view_projection_, 1U)), std::as_bytes(std::span(&light_view_projection, 1U)))) {
         directional_ready_ = false;
+        cascades_.invalidate();
     }
     if (casters_changed || local_views_changed) {
         local_ready_ = false;
     }
     light_view_projection_ = light_view_projection;
+    bounds_ = bounds;
     XMStoreFloat4(&direction_to_light_, light);
+}
+
+void ShadowSystem::prepare_view(scene::Camera const& camera, float aspect) {
+    cascades_.prepare(camera, aspect, bounds_, {direction_to_light_.x, direction_to_light_.y, direction_to_light_.z});
 }
 
 void ShadowSystem::finish_frame(bool const directional, bool const local) {
     directional_ready_ = directional_ready_ || directional;
+    if (directional) {
+        cascades_.finish_update();
+    }
     local_ready_ = local_ready_ || local;
 }
 
-void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const {
-    Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
-    viewport(list, shadow_size, shadow_size);
-    auto const depth = dsvs_.cpu(0U);
-    list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
-    list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
-    list.SetPipelineState(&pipeline);
-    scene.draw_shadows(list);
-    Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+void ShadowSystem::record_directional(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline,
+                                      ID3D12PipelineState& cascade_pipeline) const {
+    if (!directional_ready_) {
+        Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE, D3D12_RESOURCE_STATE_DEPTH_WRITE);
+        viewport(list, shadow_size, shadow_size);
+        auto const depth = dsvs_.cpu(0U);
+        list.OMSetRenderTargets(0U, nullptr, FALSE, &depth);
+        list.ClearDepthStencilView(depth, D3D12_CLEAR_FLAG_DEPTH, 1.0F, 0U, 0U, nullptr);
+        list.SetPipelineState(&pipeline);
+        scene.draw_shadows(list);
+        Device::transition(list, *shadow_.Get(), D3D12_RESOURCE_STATE_DEPTH_WRITE, D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE);
+    }
+    cascades_.record(list, scene, cascade_pipeline);
 }
 
 void ShadowSystem::record_local(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const {

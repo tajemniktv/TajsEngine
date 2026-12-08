@@ -17,6 +17,17 @@ constexpr unsigned    temporal_target_rtv = path_target_rtv + 2;
 constexpr unsigned    probe_rtv = temporal_target_rtv + 4;
 constexpr unsigned    motion_rtv = probe_rtv + 1;
 constexpr unsigned    surface_id_rtv = motion_rtv + 1;
+constexpr unsigned    opaque_radiance_rtv = surface_id_rtv + 1;
+constexpr unsigned    composited_radiance_rtv = opaque_radiance_rtv + 1;
+constexpr unsigned    path_denoise_rtv = composited_radiance_rtv + 1;
+constexpr unsigned    primary_material_rtv = path_denoise_rtv + 2;
+constexpr unsigned    primary_uv_rtv = primary_material_rtv + 1;
+constexpr unsigned    primary_coat_rtv = primary_uv_rtv + 1;
+constexpr unsigned    frame_rtv_count = primary_coat_rtv + 1;
+constexpr unsigned    view_layer_depth_dsv = 3;
+constexpr unsigned    blended_refraction_depth_dsv = view_layer_depth_dsv + 1;
+constexpr unsigned    frame_dsv_count = blended_refraction_depth_dsv + 1;
+constexpr unsigned    path_denoise_iterations = 3;
 constexpr DXGI_FORMAT motion_format = DXGI_FORMAT_R32G32B32A32_FLOAT;
 constexpr DXGI_FORMAT surface_id_format = DXGI_FORMAT_R32G32_UINT;
 constexpr unsigned    temporal_phases = 8;
@@ -35,14 +46,30 @@ constexpr unsigned    surface_id_srv = lights_srv + 8;             // t124
 constexpr unsigned    reflection_source_srv = lights_srv + 9;      // t125 in the material and scene descriptor table
 constexpr unsigned    probe_atlas_srv = reflection_source_srv + 1; // t126
 constexpr unsigned    motion_srv = probe_atlas_srv + 1;            // t127
-constexpr unsigned    scene_table_size = motion_srv + 1 - lights_srv;
-constexpr unsigned    surface_instances_root = 9;
-constexpr unsigned    path_color_srv = motion_srv + 1;
-constexpr unsigned    temporal_color_srv = path_color_srv + 2;
-constexpr unsigned    temporal_depth_srv = temporal_color_srv + 2;
-constexpr unsigned    material_texture_srv = temporal_depth_srv + 2;
-constexpr unsigned    pass_constant_count = 16;
-constexpr auto        sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
+// Fixed scene register t116 begins at lights_srv. t128..135 belong to lighting/GI;
+// t136..143 belong to primary surfaces, ordered view layers and reconstruction.
+constexpr unsigned lighting_extension_srv = lights_srv + (128U - 116U);
+constexpr unsigned directional_cascade_srv = lights_srv + (129U - 116U);
+constexpr unsigned directional_cascade_data_srv = lights_srv + (130U - 116U);
+constexpr unsigned probe_metadata_srv = lights_srv + (131U - 116U);
+constexpr unsigned probe_updates_srv = lights_srv + (132U - 116U);
+constexpr unsigned opaque_radiance_srv = lights_srv + (136U - 116U);
+constexpr unsigned composited_radiance_srv = lights_srv + (137U - 116U);
+constexpr unsigned primary_instances_srv = lights_srv + (138U - 116U);
+constexpr unsigned primary_material_srv = lights_srv + (139U - 116U);
+constexpr unsigned primary_uv_srv = lights_srv + (140U - 116U);
+constexpr unsigned primary_coat_srv = lights_srv + (141U - 116U);
+constexpr unsigned primary_depth_srv = lights_srv + (142U - 116U);
+constexpr unsigned primary_normal_srv = lights_srv + (143U - 116U);
+constexpr unsigned scene_table_size = 144U - 116U;
+constexpr unsigned surface_instances_root = 9;
+constexpr unsigned path_color_srv = lights_srv + scene_table_size;
+constexpr unsigned temporal_color_srv = path_color_srv + 2;
+constexpr unsigned temporal_depth_srv = temporal_color_srv + 2;
+constexpr unsigned path_denoise_srv = temporal_depth_srv + 2;
+constexpr unsigned material_texture_srv = path_denoise_srv + 2;
+constexpr unsigned pass_constant_count = 16;
+constexpr auto     sampled_depth = D3D12_RESOURCE_STATE_DEPTH_READ | D3D12_RESOURCE_STATE_PIXEL_SHADER_RESOURCE;
 
 constexpr std::array light_background{0.13F, 0.26F, 0.47F, 1.0F};
 constexpr std::array visibility_background{0.12F, 0.0F, 0.0F, 1.0F};

@@ -72,6 +72,7 @@ struct RaySegment
     float3 direction;
     float3 inverse_direction;
     float minimum;
+    uint coverage_seed;
 };
 
 struct RayWork
@@ -89,7 +90,7 @@ struct RayCandidate
     bool front_face;
 };
 
-RaySegment ray_segment(float3 origin, float3 direction, float minimum)
+RaySegment ray_segment(float3 origin, float3 direction, float minimum, uint coverage_seed = 0u)
 {
     RaySegment ray;
     ray.origin = origin;
@@ -98,7 +99,16 @@ RaySegment ray_segment(float3 origin, float3 direction, float minimum)
             direction.y == 0.0 ? 0.0 : rcp(direction.y),
             direction.z == 0.0 ? 0.0 : rcp(direction.z));
     ray.minimum = minimum;
+    ray.coverage_seed = coverage_seed;
     return ray;
+}
+
+uint ray_coverage_seed(float3 origin, float3 direction, uint sample_seed)
+{
+    const uint3 o = asuint(origin);
+    const uint3 d = asuint(direction);
+    return coverage_hash(sample_seed ^ coverage_hash(o.x) ^ coverage_hash(o.y + 1u) ^
+            coverage_hash(o.z + 2u) ^ coverage_hash(d.x + 3u) ^ coverage_hash(d.y + 4u) ^ coverage_hash(d.z + 5u));
 }
 
 bool ray_intersects_bounds(RaySegment ray, RayBvhNode node, float maximum, out float entry)
@@ -180,6 +190,11 @@ float2 ray_interpolate_uv(float2 a, float2 b, float2 c, float2 barycentrics)
     return a + barycentrics.x *(b - a) + barycentrics.y *(c - a);
 }
 
+bool ray_material_is_constant_metal(RayGpuMaterial material)
+{
+    return material.material_factors.y == 1.0 && (material.textures.y & 65535u) == 0u;
+}
+
 bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGpuMaterial material,
         float maximum,
         bool reverse_sidedness, bool optical_boundaries,
@@ -194,8 +209,9 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     const float determinant = dot(edge_ab, perpendicular);
     // The ray is in mesh space. The determinant already excludes the instance's mirror.
     front_face = determinant > 0.0;
-    const bool volume_boundary =
-    optical_boundaries && material.layers.transmission.y > 0.0 &&(material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0);
+    const bool volume_boundary = optical_boundaries && !material_is_unlit(material.layers) &&
+            !ray_material_is_constant_metal(material) && material.layers.transmission.y > 0.0 &&
+            (material.layers.transmission.x > 0.0 || material.layers.attenuation.w > 0.0);
     if (determinant == 0.0 || !isfinite(
                     determinant) ||(material.emissive_sided.y == 0u && !volume_boundary && front_face == reverse_sidedness))
     {
@@ -214,13 +230,15 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     }
     barycentrics = float2(u, v);
     const float cutoff = material.emission_cutoff.w;
-    if (cutoff > 0.0)
+    const bool blended = material_is_blended(material.layers);
+    if (cutoff > 0.0 || blended)
     {
         const uint binding = material.textures.x;
         const float2 uv =(binding & 65536u) == 0u ?
         ray_interpolate_uv(triangle.uv0_a, triangle.uv0_b, triangle.uv0_c, barycentrics) :
         ray_interpolate_uv(triangle.uv1_a, triangle.uv1_b, triangle.uv1_c, barycentrics);
-        if (material.color_opacity.w * sample_alpha(binding, uv) < cutoff)
+        const float opacity = saturate(material.color_opacity.w * sample_alpha(binding, uv));
+        if (opacity < cutoff || (blended && opacity <= coverage_sample(ray.coverage_seed ^ coverage_hash(triangle.source_triangle))))
         {
             return false;
         }
@@ -229,21 +247,27 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     return true;
 }
 
-bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries,
+bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only,
         inout RayCandidate candidate)
 {
+    const RayGpuMaterial material = ray_materials[instance_slot];
+    if (opaque_only && (material_is_blended(material.layers) ||
+            (!material_is_unlit(material.layers) && !ray_material_is_constant_metal(material) &&
+                    material.layers.transmission.x > 0.0 && material.layers.dielectric.w >= 1.0)))
+    {
+        return false;
+    }
     const RayGpuInstance instance = ray_instances[instance_slot];
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
     // Do not normalize the transformed direction. The local intersection uses world-ray t.
     const float3 direction = mul(float4(world.direction, 0.0), instance.world_to_local).xyz;
-    const RaySegment ray = ray_segment(origin, direction, world.minimum);
+    const RaySegment ray = ray_segment(origin, direction, world.minimum, world.coverage_seed ^ coverage_hash(instance_slot));
     float entry;
     if (!ray_intersects_bounds(ray, blas_nodes[instance.blas_root], candidate.distance, entry))
     {
         return false;
     }
 
-    const RayGpuMaterial material = ray_materials[instance_slot];
     RayWork stack[ray_stack_size];
     uint pending = 1;
     stack[0] =
@@ -286,7 +310,7 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     return hit;
 }
 
-bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries,
+bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only,
         out RayCandidate candidate)
 {
     candidate =
@@ -324,7 +348,7 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries,
             ray_queue_children(world, node, tlas_nodes, candidate.distance, pending, stack);
             continue;
         }
-        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, candidate))
+        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, candidate))
         {
             hit = true;
         }
@@ -333,7 +357,7 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries,
 }
 
 // Shadow queries from receiver to light reverse the sidedness of single-sided casters.
-bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query)
+bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, bool shadow_query, uint coverage_seed)
 {
     uint count, stride;
     tlas_nodes.GetDimensions(count, stride);
@@ -342,7 +366,7 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
         return false;
     }
 
-    const RaySegment world = ray_segment(origin, direction, minimum);
+    const RaySegment world = ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed));
     RaySegment local = world;
     RayGpuMaterial material =
     {};
@@ -405,7 +429,8 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
                     continue;
                 }
                 local = ray_segment(mul(float4(origin, 1.0), instance.world_to_local).xyz,
-                        mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum);
+                        mul(float4(direction, 0.0), instance.world_to_local).xyz, minimum,
+                        world.coverage_seed ^ coverage_hash(instance_slot));
                 material = ray_materials[instance_slot];
                 blas_stack[blas_pending++] = instance.blas_root;
             }
@@ -414,14 +439,14 @@ bool ray_any_hit(float3 origin, float3 direction, float minimum, float maximum, 
     return blocked;
 }
 
-public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum)
+public bool ray_occluded(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {
-    return ray_any_hit(origin, direction, minimum, maximum, false);
+    return ray_any_hit(origin, direction, minimum, maximum, false, coverage_seed);
 }
 
-public bool ray_shadowed(float3 origin, float3 direction, float minimum, float maximum)
+public bool ray_shadowed(float3 origin, float3 direction, float minimum, float maximum, uint coverage_seed = 0u)
 {
-    return ray_any_hit(origin, direction, minimum, maximum, true);
+    return ray_any_hit(origin, direction, minimum, maximum, true, coverage_seed);
 }
 
 public float3 ray_unpack_normal(uint code, float3 fallback)
@@ -439,12 +464,12 @@ public float3 ray_unpack_normal(uint code, float3 fallback)
 
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
         out RayHit hit,
-        bool optical_boundaries = false)
+        bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false)
 {
     hit =
     {};
     RayCandidate candidate;
-    if (!ray_walk_scene(ray_segment(origin, direction, minimum), maximum, optical_boundaries,
+    if (!ray_walk_scene(ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed)), maximum, optical_boundaries, opaque_only,
                     candidate))
     {
         return false;

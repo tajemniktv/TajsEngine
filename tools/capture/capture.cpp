@@ -21,12 +21,12 @@ scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
     using namespace scene;
     using namespace DirectX;
     OpenedLevel opened{.document = create_default_level(), .assets = {}};
-    auto const  composition_asset = assets::import_gltf_composition(opened.assets, source, assets::load_gltf(source));
+    auto const  composition_asset = assets::import_model_composition(opened.assets, source, assets::load_model_source(source));
     auto const& composition = *opened.assets.find(composition_asset)->get<assets::CompositionAsset>();
     static_cast<void>(instantiate_composition(opened.document, composition, opened.assets));
     auto const world = extract_render_world(opened.document, opened.assets);
     if (world.sections.empty()) {
-        throw std::runtime_error("The selected glTF has no mesh placements.");
+        throw std::runtime_error("The selected model has no mesh placements.");
     }
     auto const minimum = XMLoadFloat3(&world.bounds.min);
     auto const maximum = XMLoadFloat3(&world.bounds.max);
@@ -38,7 +38,7 @@ scene::OpenedLevel open_source_model(std::filesystem::path const& source) {
     double const distance = radius > 0.0 ? radius * 2.65 : 0.25;
     double const far_distance = distance + radius * 2.0;
     if (!std::isfinite(far_distance) || far_distance > std::numeric_limits<float>::max()) {
-        throw std::runtime_error("The glTF is too large to frame.");
+        throw std::runtime_error("The model is too large to frame.");
     }
     auto const camera_offset = XMVector3Normalize(XMVectorSet(-0.28F, 0.18F, -1.0F, 0.0F));
     auto       camera = *authored_camera(opened.document);
@@ -171,20 +171,22 @@ void print_frame_report(std::wostream& out, const FrameReport& frame, bool timin
     }
     out << frame.display.filename().wstring();
     if (timings) {
-        const auto& [culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference, reconstruction,
-                     preview] = frame.timings.milliseconds;
-        out << std::format(L" | GPU ms: culling {:.3f}, shadow {:.3f}, surfaces {:.3f}, visibility {:.3f}, AO {:.3f}, probes {:.3f}, "
-                           L"lighting {:.3f}, reflections {:.3f}, materials {:.3f}, reference {:.3f}, temporal {:.3f}, preview {:.3f}",
-                           culling, shadow, surfaces, visibility, occlusion, probes, lighting, reflections, materials, reference,
-                           reconstruction, preview);
+        out << L" | GPU ms: ";
+        for (unsigned index = 0; index < stages.size(); ++index) {
+            out << std::format(L"{}{} {:.3f}", index == 0 ? L"" : L", ", stages[index].label, frame.timings.milliseconds[index]);
+        }
     }
     out << L'\n';
 }
 
 FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, FrameOptions frame, const std::filesystem::path& stem,
                           const CaptureOptions& options) {
-    const bool reference = frame.output == Output::PathReference;
-    const auto frame_count = reference ? frame.reference_samples : 1U;
+    const bool reference = frame_uses_path_transport(frame);
+    // Capture exactly the requested budget even when the interactive preference is continuous.
+    frame.continuous_reference = false;
+    auto const samples_per_frame =
+        std::clamp(frame.reference_samples_per_frame, 1U, scene::RenderSettings::max_reference_samples_per_frame);
+    const auto frame_count = reference ? (frame.reference_samples + samples_per_frame - 1U) / samples_per_frame : 1U;
     for (unsigned index = 0; index < frame_count; ++index) {
         renderer.draw(camera, frame);
         if (!renderer.frame_plan().available()) {
@@ -192,7 +194,8 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
                                                : "The selected output requires a published ray scene.");
         }
     }
-    while (frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending()) {
+    while (renderer.probes_pending() != 0U ||
+           (!reference && frame.output == Output::Lighting && frame.temporal_antialiasing && renderer.temporal_pending())) {
         renderer.draw(camera, frame);
     }
 
@@ -201,6 +204,7 @@ FrameReport capture_frame(Renderer& renderer, const scene::Camera& camera, Frame
         .timings = renderer.timings(),
         .samples_per_pixel = reference ? std::optional{renderer.path_samples()} : std::nullopt,
         .display = stem,
+        .camera = camera,
     };
     report.display += L".png";
     platform::write_png(report.display, options.width, options.height, renderer.capture());
@@ -255,7 +259,7 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
             renderer.emplace(*graphics, assets);
             renderer->resize(options.width, options.height);
         }
-        const auto opened = scene::is_gltf(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
+        const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
         auto       world = scene::extract_render_world(opened.document, opened.assets);
         const auto camera = world.camera;
         const auto frames = capture_frames(options, opened.render_settings);

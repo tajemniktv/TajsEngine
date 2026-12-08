@@ -24,6 +24,38 @@ uint local_shadow_point_face(float3 separation)
     return separation.z >= 0 ? 4u : 5u;
 }
 
+float2 local_receiver_gradient(float4x4 view_projection, float3 ndc, float3 normal)
+{
+    const float3 clip_x = float3(view_projection[0][0], view_projection[1][0], view_projection[2][0]);
+    const float3 clip_y = float3(view_projection[0][1], view_projection[1][1], view_projection[2][1]);
+    const float3 clip_z = float3(view_projection[0][2], view_projection[1][2], view_projection[2][2]);
+    const float3 clip_w = float3(view_projection[0][3], view_projection[1][3], view_projection[2][3]);
+    // Projection Jacobian at the biased receiver; the common 1/w cancels.
+    // An analytic plane avoids screen derivatives inside divergent light loops.
+    const float3 dx = clip_x - ndc.x * clip_w;
+    const float3 dy = clip_y - ndc.y * clip_w;
+    const float3 dz = clip_z - ndc.z * clip_w;
+    const float3 tangent_x = cross(dy, normal);
+    const float3 tangent_y = cross(normal, dx);
+    const float determinant = dot(dx, tangent_x);
+    const float scale = sqrt(dot(dx, dx) * dot(tangent_x, tangent_x));
+    if (!isfinite(scale) || scale <= 1e-20 || abs(determinant) <= scale * 1e-5)
+    {
+        return float2(0.0);
+    }
+    const float2 gradient = float2(2.0, -2.0) *
+            float2(dot(dz, tangent_x), dot(dz, tangent_y)) / determinant;
+    return all(isfinite(gradient)) ? gradient : float2(0.0);
+}
+
+float local_receiver_visibility(uint slice, int2 tap, float2 size, float2 uv,
+        float depth, float2 gradient)
+{
+    const float2 center = (float2(tap) + 0.5) / size;
+    const float receiver = depth + dot(gradient, center - uv);
+    return receiver <= local_shadow_depth.Load(int4(tap, int(slice), 0)) ? 1.0 : 0.0;
+}
+
 public float raster_local_visibility(AnalyticLight light, float3 world, float3 normal,
         uint filtered)
 {
@@ -71,9 +103,10 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
     const int2 size = int2(width, height);
     const int2 center = clamp(int2(uv * size), int2(0), size - 1);
     const float receiver_depth = ndc.z - 2e-7;
+    const float2 gradient = local_receiver_gradient(view_projection, ndc, normal);
     if (filtered == 0u)
     {
-        return receiver_depth <= local_shadow_depth.Load(int4(center, int(slice), 0)) ? 1.0 : 0.0;
+        return local_receiver_visibility(slice, center, float2(size), uv, receiver_depth, gradient);
     }
     float visible = 0.0;
     [unroll] for (int y = -1; y <= 1; ++y)
@@ -81,8 +114,7 @@ public float raster_local_visibility(AnalyticLight light, float3 world, float3 n
         [unroll] for (int x = -1; x <= 1; ++x)
         {
             const int2 tap = clamp(center + int2(x, y), int2(0), size - 1);
-            visible += receiver_depth <= local_shadow_depth.Load(int4(tap, int(slice),
-                            0)) ? 1.0 : 0.0;
+            visible += local_receiver_visibility(slice, tap, float2(size), uv, receiver_depth, gradient);
         }
     }
     return visible / 9.0;

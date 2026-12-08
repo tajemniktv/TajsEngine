@@ -1,6 +1,6 @@
 # Asset and level authoring
 
-Select an asset in the Content Browser, then double-click or press Enter to open its dedicated editor in the document tab strip. A single Content Browser selection leaves the active document and Details unchanged. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a glTF or GLB to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place a Composition to add a linked instance of its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
+Select an asset in the Content Browser, then double-click or press Enter to open its dedicated editor in the document tab strip. A single Content Browser selection leaves the active document and Details unchanged. An asset view can detach into a separate window and dock back into the workspace. Both hosts edit the same project draft. Import a glTF, GLB, OBJ, or static FBX to create Static Mesh assets, Materials, Texture assets, and a Composition for the source hierarchy. Place a Composition to add a linked instance of its hierarchy. Place a Static Mesh directly to add its geometry. The Lab's Native Textured Level places two entities that share one mesh and material.
 
 Assets have persistent 128-bit IDs. Names and folders organize the library. Moving or renaming a `.tasset` among the project's content roots preserves references. Native Levels open and render after an import source is removed.
 
@@ -8,17 +8,40 @@ The Content Browser can rename or move a folder containing native assets, Levels
 
 ## Source import and reimport
 
-An import records its source path, subobject key, importer version and options, import group, and SHA-256 fingerprint of the source file closure. Standalone imports can reimport from the external source. **Import with managed source** copies the glTF/GLB or image into the project's `Sources/Imports/` store. For glTF this includes external buffers and images and preserves their relative layout. Managed source snapshots are separate from native bulk and derived data.
+An import records its source path, subobject key, importer version and options, import group, and SHA-256 fingerprint of the source file closure and recovery policy. Standalone imports can reimport from the external source. **Import with managed source** copies the model or image into the project's `Sources/Imports/` store. This includes glTF buffers/images, OBJ material libraries and their images, or FBX external images, with their relative layout preserved. FBX embedded images remain inside the copied FBX. Managed source snapshots are separate from native bulk and derived data. Source decoding and validation finish before the native catalog changes; a dependency changing during a new managed copy rejects that staged import.
 
 Content Browser imports and source-file drops create new native assets in the selected folder. Importing without a destination uses the project's default asset folders. Reimport preserves the file locations of existing assets. New source objects join the existing folder when the whole import group shares one.
 
 TajsEngine supports paths longer than `MAX_PATH` when Windows has the **Enable Win32 long paths** policy enabled. [Windows long-path requirements](https://learn.microsoft.com/en-us/windows/win32/fileio/maximum-file-path-limitation)
 
-Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group. Matching mesh, material, and texture assets keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique glTF names give these assets stable subobject keys. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations.
+Use **Reimport** from an imported asset's menu to refresh its import group. Use **Relink source** to select a replacement locator for the same group and model format. Matching mesh, material, and texture assets keep their asset IDs, authored material edits, mesh settings, and slot assignments. Unique source mesh/material names provide stable subobject keys. Reordered material sections follow those keys and retain native slot IDs. FBX objects with repeated or missing names use the file's original object IDs; an exporter recreating those objects can change their source identity. FBX instances with identical material bindings share one native mesh; distinct binding variants use source-node identities. When changed input leaves only an index match, the engine retains the existing asset and reports the ambiguity in the Output Log. Missing source objects are also reported and retained. The CLI accepts `--allow-index-matches` when you have verified those associations. Renaming a native asset changes its catalog name, independently of its source path and source-object key.
 
 Geometry and image reimports preserve Composition entity IDs and linked instance overrides when the imported hierarchy is unchanged. Any change to the imported hierarchy, including node order, names, transforms, or mesh assignments, offers **Preserve**, **Replace**, and **Cancel**. **Preserve** keeps the current native hierarchy and its instance overrides while allowing mesh and image assets to refresh. **Replace** gives the incoming hierarchy fresh entity IDs; linked instances follow the replacement, and overrides targeting old members remain dormant instead of being applied to a different imported node. The CLI preserves the hierarchy by default and accepts `--replace-imported-hierarchy` when replacement is intended. Saving the refreshed asset catalog publishes the new provenance alongside the native payloads.
 
 Imported nodes currently have no persistent source-node key. Display names and source array indices cannot establish their identity safely across hierarchy replacement. Preserving individual imported node identities through structural reimport requires a future source-node mapping. Ordinary edits inside the native Composition editor already preserve entity IDs and propagate to linked instances as described below.
+
+### Supported source formats
+
+| Source | Imported data and limits |
+| --- | --- |
+| glTF / GLB | Static indexed geometry, hierarchy, PBR materials, images, and supported material extensions. `BLEND` retains opacity blending independently of physical transmission; `MASK` retains its alpha cutoff. |
+| OBJ + MTL | Polygon objects/groups, concave polygon triangulation, explicit or smoothing-group normals, UVs, named material sections, and relative MTL/image dependencies. Source coordinates are interpreted as right-handed Y-up meters. Rational curves/surfaces and vertex-color extensions are rejected. |
+| FBX | Static polygon meshes, shared instances, node hierarchy, source units/axes, pivots, affine transforms, geometry-only transforms, material sections, and external or embedded images. Supported recognized PBR shaders map to native properties; legacy Lambert/Phong materials are approximated with native GGX shading. |
+| PNG / JPEG | Texture 2D image data through the native image codec. |
+| TGA | Uncompressed and RLE RGB(A), grayscale, and indexed images, including origin and alpha metadata. |
+| DDS | One 2D surface in BC1, BC2, BC3, BC4, or BC5 UNORM, or supported uncompressed RGB(A)/R/RG layouts. Cube maps, volumes, arrays, BC6/BC7, signed, floating-point, and typeless source variants are rejected with a format diagnostic. |
+
+OBJ and FBX texture conversions produce native images where channels need repacking. Separate roughness and metalness maps occupy the native green and blue channels; opacity can be combined with base color. MTL dissolve and legacy FBX transparency control opacity, independently of transmission. Normal maps follow the converted UV convention, and supported height maps become tangent-space normals. Two distinct UV sets/transforms per material are supported; incompatible packed-map coordinates and unsupported procedural/layered textures require baking in the source authoring tool. Conversion approximations and unsupported shading properties appear in the import diagnostics.
+
+FBX imports the file's default static node pose. Animation, skinning, morphs, and geometry caches are not imported; affected meshes retain undeformed source geometry and report that limitation. Camera and light nodes retain transforms but do not create camera/light components. Hidden mesh nodes do not create render geometry. An unavailable stored texture path can resolve to one unambiguous nearby file; that recovery is reported. Unrelated texture files are not guessed into material slots.
+
+Model imports are strict about missing external images by default. After that specific failure, **Import without missing textures** retries with the original destination and import context. The CLI exposes the same choice through `--allow-missing-textures`. This retains geometry, material parameters, and every usable referenced image while reporting each omitted image for manual material repair. Missing geometry buffers or MTL libraries, corrupt images, and ambiguous texture paths still fail. The recovery choice is stored in import provenance and inherited by reimport.
+
+After restoring a missing image, **Reimport** reads it from a standalone external source. A managed import reads its owned snapshot, so use **Relink source** to select the repaired external source and copy the newly available bytes. The resulting Texture asset is available for explicit assignment in the Material editor. Existing authored material bindings, including empty or deliberately cleared slots, remain unchanged; reimport does not infer which empty binding should be filled.
+
+Texture dimensions are limited to 16384 pixels per axis. DDS source mip lengths are validated, then native texture products start from mip zero and apply the authored mip/compression settings. BC4/BC5 decoding preserves R/RG as data with missing color channels set to zero. Reconstructing normal Z happens only for a normal-map role; generic two-channel images are not implicitly interpreted as normals.
+
+The FBX parser is the unmodified, vendored **ufbx 0.23.1** source under its MIT license. TajsEngine's staging, material, dependency, and native-asset adapter is implemented in `engine/assets/fbx.cpp`. This source dependency needs no separate SDK, runtime library, or converter. OBJ/MTL, TGA, and DDS parsing add no third-party dependency. See `thirdparty/ufbx/README.tajs.md` for provenance and the retained license.
 
 ## Ownership and inheritance
 
@@ -76,9 +99,13 @@ TajsEngine --project Survey/Survey.tproject --init-project Survey --content-root
 TajsEngine --project Study/Study.tproject --import-asset Chair.glb --list-assets
 TajsEngine --project Study/Study.tproject --import-asset Chair.glb --import-destination "Content/Furniture"
 TajsEngine --project Study/Study.tproject --import-asset Room.gltf --managed-source
+TajsEngine --project Study/Study.tproject --import-asset Archive/Chair.fbx --managed-source --allow-missing-textures
 TajsEngine --project Study/Study.tproject --reimport-asset COMPOSITION_ID
 TajsEngine --project Study/Study.tproject --relink-source COMPOSITION_ID Moved/Room.gltf
 TajsEngine --project Study/Study.tproject --set-asset-property MATERIAL_ID roughness 0.45
+TajsEngine --project Study/Study.tproject --set-material-texture MATERIAL_ID base_color_texture TEXTURE_ID
+TajsEngine --project Study/Study.tproject --clear-material-texture MATERIAL_INSTANCE_ID base_color_texture
+TajsEngine --project Study/Study.tproject --reset-material-texture MATERIAL_INSTANCE_ID base_color_texture
 TajsEngine --project Study/Study.tproject --set-asset-property MESH_ID geometry.weld_vertices true
 TajsEngine --project Study/Study.tproject --find-references ASSET_ID
 TajsEngine --project Study/Study.tproject --place-asset COMPOSITION_ID --open Study/Content/Levels/Main.tlevel --save-level Study/Content/Levels/Main.tlevel
@@ -87,6 +114,8 @@ TajsEngine --open Study/Content/Levels/Main.tlevel --set-property ENTITY_ID ligh
 TajsEngine --open Study/Content/Levels/Main.tlevel --revert-composition ENTITY_ID --save-level Study/Content/Levels/Main.tlevel
 TajsEngine --open Study/Content/Levels/Main.tlevel --detach-composition INSTANCE_ID --save-level Study/Content/Levels/Independent.tlevel
 ```
+
+Material texture commands use native texture-property keys such as `base_color_texture`, `normal_texture`, or `metallic_roughness_texture`. **Set** assigns an existing Texture 2D asset with UV channel 0 and repeat addressing. **Clear** stores an explicitly empty binding; **Reset** restores inheritance on a Material Instance and removes the binding on a base Material. Scalar and texture asset edits run in command-line order as one validated batch: a rejected edit leaves the saved assets unchanged.
 
 For a native project from the earlier layout, move `Levels/` into `Content/` and rename `.tajs-bulk/` to `Bulk/`. Level and asset references continue to resolve by ID. Keep any original sources at their recorded paths if you plan to reimport them.
 

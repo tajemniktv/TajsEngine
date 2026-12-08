@@ -382,7 +382,7 @@ void Workspace::State::open_content_create(Box anchor) {
          .label = L"Import asset",
          .enabled = !assets_busy,
          .children = {{.id = "content.asset_import.mesh",
-                       .label = L"glTF / GLB",
+                       .label = L"Model (glTF / GLB / OBJ / FBX)",
                        .choose = [this, destination] { send_asset({.action = AssetAction::Import, .destination = destination}); }},
                       {.id = "content.asset_import.image",
                        .label = L"Texture",
@@ -401,7 +401,7 @@ void Workspace::State::open_content_create(Box anchor) {
          .label = L"Import with managed source",
          .enabled = project_open && !assets_busy,
          .children = {{.id = "content.asset_import.managed_mesh",
-                       .label = L"glTF / GLB",
+                       .label = L"Model (glTF / GLB / OBJ / FBX)",
                        .choose =
                            [this, destination] {
                                send_asset({.action = AssetAction::Import, .managed_source = true, .destination = destination});
@@ -877,7 +877,8 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     static_assert(binding_properties.size() == assets::material_texture_count);
     auto const section_for = [](unsigned const index) {
         if (index <= static_cast<unsigned>(assets::MaterialProperty::DoubleSided) ||
-            index == static_cast<unsigned>(assets::MaterialProperty::Unlit)) {
+            index == static_cast<unsigned>(assets::MaterialProperty::Unlit) ||
+            index == static_cast<unsigned>(assets::MaterialProperty::AlphaBlend)) {
             return 0U;
         }
         return 1U;
@@ -886,6 +887,12 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
     std::vector<unsigned> material_order;
     if (material) {
         for (unsigned i = 0U; i < first_binding; ++i) {
+            if (i == static_cast<unsigned>(MaterialProperty::AlphaBlend)) {
+                continue;
+            }
+            if (i == static_cast<unsigned>(MaterialProperty::Opacity)) {
+                material_order.push_back(static_cast<unsigned>(MaterialProperty::AlphaBlend));
+            }
             material_order.push_back(i);
             for (unsigned binding = 0U; binding < binding_properties.size(); ++binding) {
                 if (binding_properties[binding] == static_cast<MaterialProperty>(i)) {
@@ -1054,8 +1061,10 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                 auto const  property = std::string(metadata.name);
                 auto const  widget_id = "asset_inspector.material." + property;
                 bool const  inherited = instance && !instance->overridden.test(i);
-                auto const  value_color = inherited ? muted : instance ? accent : text;
-                auto const  title =
+                bool const  editable =
+                    property_id != MaterialProperty::Opacity || authored.surface.alpha_blend || authored.surface.alpha_cutoff > 0.F;
+                auto const value_color = !editable || inherited ? muted : instance ? accent : text;
+                auto const title =
                     std::wstring(metadata.label) + (metadata.unit == assets::MaterialPropertyUnit::Luminance ? L" (cd/m\u00b2)" : L"");
                 if (is_binding) {
                     auto const binding = authored.textures.at(i - first_binding);
@@ -1171,10 +1180,25 @@ void Workspace::State::build_asset_inspector(Item& root, Box b, DocumentTab cons
                     auto const value_text = metadata.unit == assets::MaterialPropertyUnit::Meters
                                                 ? scene::format_distance_meters(*numeric, meters)
                                                 : number(*numeric);
-                    edit_field(list, widget_id, row_field, title, value_text, [change](std::wstring result) { change(std::move(result)); });
+                    edit_field(
+                        list, widget_id, row_field, title, value_text, [change](std::wstring result) { change(std::move(result)); },
+                        editable);
                     if (inherited) {
                         tooltips[widget_id] = L"Inherited from the parent material";
                     }
+                }
+                std::wstring_view coverage_hint;
+                if (property_id == MaterialProperty::AlphaBlend) {
+                    coverage_hint = L"Blend opacity and base-color alpha with surfaces behind this material.";
+                } else if (property_id == MaterialProperty::AlphaCutoff) {
+                    coverage_hint = L"Discard pixels below this alpha; 0 disables masking.";
+                } else if (property_id == MaterialProperty::Opacity) {
+                    coverage_hint = editable ? L"Multiplies base-color alpha for blending or masking."
+                                             : L"Enable Alpha blending or set a Mask cutoff to use opacity.";
+                }
+                if (!coverage_hint.empty()) {
+                    tooltips[widget_id] =
+                        (inherited ? std::wstring(L"Inherited from parent. ") : std::wstring{}) + std::wstring(coverage_hint);
                 }
                 if (reset_width > 0) {
                     style_button(button(list, widget_id + ".reset", {.x = w - 25.0F, .y = y, .width = 25.0F, .height = 25.0F},

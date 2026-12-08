@@ -10,10 +10,10 @@ struct ImportSourceFile {
 };
 
 struct NativeImportSource {
-    std::filesystem::path                 path;
-    std::variant<GltfAsset, AssetPayload> payload;
-    std::vector<ImportSourceFile>         files;
-    std::string                           fingerprint;
+    std::filesystem::path                   path;
+    std::variant<ModelSource, AssetPayload> payload;
+    std::vector<ImportSourceFile>           files;
+    std::string                             fingerprint;
 };
 
 struct NativeImportOptions {
@@ -23,6 +23,7 @@ struct NativeImportOptions {
     bool                            refresh = false;
     bool                            relink = false;
     bool                            allow_index_matches = false;
+    std::optional<bool>             allow_missing_textures{};
     // Catalog folder for newly created assets. An engaged empty path selects the primary content root.
     std::optional<std::filesystem::path> destination_folder{};
 };
@@ -40,15 +41,27 @@ struct NativeImportResult {
     std::optional<ImportHierarchyReplacement> replace_hierarchy;
 };
 
-NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false);
+NativeImportSource read_native_import(std::filesystem::path const& input, AssetKind kind, bool managed = false,
+                                      ModelImportOptions options = {});
+bool is_model_source(std::filesystem::path const& path);
+ModelSource load_model_source(std::filesystem::path const& path, ModelSourceFile const& observe = {}, bool include_unused_images = false,
+                              ModelImportOptions options = {});
 // Managed groups retain their source-file closure when imported again by path or by asset ID.
 bool native_import_reads_managed_source(AssetDatabase const& database, std::filesystem::path const& source,
                                         NativeImportOptions const& options);
+ModelImportOptions native_import_model_options(AssetDatabase const& database, std::filesystem::path const& source,
+                                               NativeImportOptions const& options);
 // Stages and validates a source group. Edited or legacy hierarchies require an explicit second operation.
 NativeImportResult apply_native_import(AssetDatabase& database, NativeImportSource source, NativeImportOptions const& options);
 void replace_imported_hierarchy(AssetDatabase& database, ImportHierarchyReplacement replacement);
 
-// IDs are in GltfAsset::mesh_sources order. Empty entries represent unused source meshes.
+// IDs follow ModelSource::mesh_sources. Empty entries represent unused meshes.
+std::vector<AssetId> import_model_assets(AssetDatabase& database, std::filesystem::path const& input, ModelSource const& model,
+                                         bool reimport = false);
+AssetId import_model_composition(AssetDatabase& database, std::filesystem::path const& input, ModelSource const& model,
+                                 bool reimport = false);
+
+// Compatibility entry points for existing glTF callers.
 std::vector<AssetId> import_gltf_assets(AssetDatabase& database, std::filesystem::path const& input, GltfAsset const& gltf,
                                         bool reimport = false);
 AssetId import_gltf_composition(AssetDatabase& database, std::filesystem::path const& input, GltfAsset const& gltf, bool reimport = false);

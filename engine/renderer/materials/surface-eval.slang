@@ -32,11 +32,34 @@ public struct EvaluatedMaterial
     public PbrSurface pbr;
 };
 
-public float3 material_geometric_normal(Surface input, bool front_face)
+public float3 material_vertex_normal(Surface input, bool front_face)
 {
     const bool front = input.orientation >= 0.0 ? front_face : !front_face;
     // Procedural primitives have a legacy winding and always use their authored outward normals.
-    return normalize(input.normal) *(front || input.emissive_sided.y == 2u ? 1.0 : -1.0);
+    float3 normal = input.normal;
+    float squared_length = dot(normal, normal);
+    if (squared_length <= 1e-20 || !isfinite(squared_length))
+    {
+        normal = cross(ddx(input.world), ddy(input.world));
+        squared_length = dot(normal, normal);
+    }
+    normal = squared_length > 1e-20 && isfinite(squared_length) ?
+            normal * rsqrt(squared_length) : float3(0.0, 1.0, 0.0);
+    return normal *(front || input.emissive_sided.y == 2u ? 1.0 : -1.0);
+}
+
+public float3 material_geometric_normal(Surface input, bool front_face)
+{
+    const float3 vertex = material_vertex_normal(input, front_face);
+    const float3 face = cross(ddx(input.world), ddy(input.world));
+    const float squared_length = dot(face, face);
+    if (squared_length <= 1e-20 || !isfinite(squared_length))
+    {
+        return vertex;
+    }
+    // Screen derivatives recover the triangle plane, including for smooth meshes.
+    // Its orientation still follows the material's authored/two-sided convention.
+    return face * ((dot(face, vertex) >= 0.0 ? 1.0 : -1.0) * rsqrt(squared_length));
 }
 
 float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
@@ -82,7 +105,7 @@ float3 mapped_normal(Surface input, float3 normal, uint binding, float scale,
 
 public float3 shading_normal(Surface input, bool front_face)
 {
-    return mapped_normal(input, material_geometric_normal(input, front_face), input.textures.z,
+    return mapped_normal(input, material_vertex_normal(input, front_face), input.textures.z,
             input.material_factors.z, true);
 }
 
@@ -108,7 +131,7 @@ public EvaluatedMaterial evaluate_material(Surface input, bool front_face)
         sample_material_texture(input.emissive_sided.x, texture_uv(input.emissive_sided.x,
                     input.uv)).rgb;
     material.normal = shading_normal(input, front_face);
-    const float3 coat_normal = mapped_normal(input, material_geometric_normal(input, front_face),
+    const float3 coat_normal = mapped_normal(input, material_vertex_normal(input, front_face),
             input.maps1.x, input.coat.w, false);
     material.pbr = evaluate_layers(surface_layers(input), material.base_color, material.roughness,
             material.metallic,

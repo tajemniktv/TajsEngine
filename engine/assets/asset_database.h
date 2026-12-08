@@ -118,6 +118,7 @@ struct ImportProvenance {
     std::filesystem::path original_source;
     ImportSourceMode      mode = ImportSourceMode::Standalone;
     bool                  allow_index_matches = false;
+    bool                  allow_missing_textures = false;
 
     bool operator==(ImportProvenance const&) const = default;
 };
@@ -184,6 +185,10 @@ public:
     [[nodiscard]] AssetRecord const* find(std::filesystem::path const& source, std::string_view source_key) const;
     AssetId create(std::string name, AssetPayload payload, std::filesystem::path folder = {}, std::filesystem::path const& source = {},
                    std::string source_key = {}, std::optional<ImportProvenance> import_provenance = {});
+    // Creates an explicit persistent identity; an occupied or empty ID is rejected without changing the catalog.
+    AssetId create_with_id(AssetId id, std::string name, AssetPayload payload, std::filesystem::path folder = {},
+                           std::filesystem::path const& source = {}, std::string source_key = {},
+                           std::optional<ImportProvenance> import_provenance = {});
     void replace(AssetId id, AssetPayload payload);
     void set_import_source(AssetId id, std::filesystem::path const& source, ImportProvenance provenance);
     void rename(AssetId id, std::string name);

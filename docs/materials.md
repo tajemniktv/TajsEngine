@@ -1,16 +1,27 @@
 # Author materials
 
-Select a box, column, or imported mesh to edit its material directly in **Details**. **Surface** edits the base factors, **Optics** edits reflection and transmission, and **Textures** edits the image bindings. Edits apply to the viewport, are undoable, and are saved with the scene.
+Open the assigned Material or Material Instance from a mesh placement's Details, or activate it in Content. **Surface** edits the base factors and coverage; **Optics** edits reflection and transmission. Texture bindings appear next to their related parameters. Edits update dependent previews, participate in project undo, and save in native asset documents. A placement can keep the shared mesh material or assign its own Material Instance.
 
-- **Base color** uses an sRGB picker. Its linear RGB value multiplies the base-color texture.
+New primitives share a neutral default Material: linear base color `(0.5, 0.5, 0.5)`, roughness `0.5`, metallic `0`, and opaque coverage. The default has a stable asset ID within each project. Renaming or editing it does not create another default when the next primitive is added.
+
+- **Base color** opens linear RGB entry and shows a display-space swatch. Its linear RGB value multiplies the base-color texture.
 - **Roughness** and **Metallic** are factors from 0 to 1. The packed metallic/roughness map supplies roughness from green and metallic from blue.
-- **Mask cutoff** enables cutout coverage when it is greater than zero. The renderer compares the cutoff with the product of **Mask opacity** and the base-color texture's alpha. Use zero cutoff for opaque coverage or when authoring optical transmission.
+- **Alpha blend** enables fractional coverage. **Opacity** multiplies the base-color texture's alpha. The opacity field is active when blending or a nonzero mask cutoff uses it; disabling both retains the value without affecting opaque rendering.
+- **Mask cutoff** enables cutout coverage when greater than zero. Camera, shadow, software-ray, and editor picking paths evaluate base-level texture coverage. Opaque materials with a zero cutoff ignore opacity, including imported glTF `OPAQUE` materials.
 - **Normal map scale** controls tangent-space detail. **Occlusion weight** controls the contribution of the occlusion texture's red channel to raster ambient lighting.
 - **Emission** stores scene-linear RGB in cd/m² and multiplies the emission map. **Double-sided** controls back-face visibility on imported meshes.
 
-Base-color and emission maps are sampled as sRGB. Metallic/roughness, occlusion, and normal maps use linear data. Choose PNG or JPEG. Boxes map each face across UV0. Columns wrap the side around UV0 and use planar maps on the caps. Imported meshes use their authored UVs. Replacing an imported texture preserves its UV and address modes when it already has a binding.
+With Texture **Color space** set to **Automatic**, base-color and emission maps are sampled as sRGB; metallic/roughness, occlusion, and normal maps use linear data. Explicit **sRGB** or **Linear** settings override that role default. PNG, JPEG, TGA, and supported 2D DDS images can become native Texture assets. DDS support covers BC1 through BC5 UNORM and common uncompressed layouts; BC6H, BC7, arrays, and cubemaps are rejected. BC5 preserves two-channel data and reconstructs normal Z only when interpreted as a normal map. Every engine primitive supplies UVs and tangent frames. Imported meshes retain their authored UV channels.
 
-The imported asset is the source for inherited values. Each placed instance can override a property or clear an inherited texture independently. Reimport updates the inherited values. Use **Reset overrides** to restore one property or all of them. For boxes and columns this restores the native defaults. Images assigned in the editor remain external files, so keep them alongside the scene or at their referenced paths.
+Material Instances inherit their parent before applying sparse overrides. A texture binding can inherit, replace, or explicitly clear its parent reference. Reimport preserves authored material edits and durable material-slot assignments when source identities match. Imported pixels are stored in project-owned bulk, so reopening a saved project does not require the original external image files. Source locators and optional managed copies are retained for reimport.
+
+## Transparent and refractive layers
+
+Blended and optically transmissive sections are ordered from far to near and composed in scene-linear light after opaque lighting and reflections. They retain depth testing against opaque geometry and write the nearest covered entity ID. Zero-opacity fragments contribute neither radiance nor IDs. The editor's CPU picker continues through fully transparent fragments and cutout holes, including multiple triangles inside one mesh.
+
+Refraction samples a separate opaque scene-color image, using authored slab thickness, normal, IOR, roughness, absorption, and RGB dispersion. The central sample falls back to the original pixel if the projected exit is outside the image or occluded by foreground opaque geometry. Additional roughness taps have the screen-space limits described in the [renderer port](renderer-port.md#coverage-ordered-layers-and-refraction). Layer coverage marks reactive pixels so TAA rejects incompatible old color when layers move.
+
+This is section-sorted raster transparency and screen-space slab refraction. Intersecting transparent sections and multiple refractive volumes do not receive exact per-pixel depth sorting or recursive screen refraction. Path Reference traces scene geometry for optical transport and remains the comparison path for nested media. Index-of-refraction `1` has zero interface reflection at every angle; IOR `0` retains glTF compatibility reflectance and stays in opaque camera batches unless alpha blending is independently enabled.
 
 ## Optics and glTF
 
@@ -29,11 +40,11 @@ The metallic/roughness material supports the following glTF extensions. Native f
 | `KHR_materials_unlit` | Displays base color without scene lighting. |
 | `KHR_materials_emissive_strength` | Imported strength multiplies the native linear emission. |
 
-Raster lighting uses the shared reflective BSDF and an environment preview for optical transmission. It estimates volume thickness from the authored value, thickness texture, and instance scale. Path Reference samples GGX visible normals and traces rough transmission through the scene. Positive thickness selects a closed volume, so use closed and properly nested meshes. Reference absorption uses actual travel distance in world meters. Punctual-light visibility uses straight shadow segments, so it cannot connect caustic paths through glass.
+Raster lighting uses the shared reflective BSDF and the slab approximation above for optical transmission. It estimates volume thickness from the authored value, thickness texture, and instance scale. Path Reference samples GGX visible normals and traces rough transmission through the scene. Positive thickness selects a closed volume, so use closed and properly nested meshes. Reference absorption uses actual travel distance in world meters. Punctual-light visibility uses straight shadow segments, so it cannot connect caustic paths through glass.
 
-The importer accepts opaque and cutout coverage, two UV channels, and PNG/JPEG glTF images. The current scope leaves alpha-blended coverage, texture transforms, anisotropy, and iridescence outside the native optical pipeline. Unsupported required rendering extensions produce an import error. Optional extensions can use the glTF base material.
+The glTF importer accepts opaque, cutout, and blended coverage, two UV channels, and PNG/JPEG images. Software rays use deterministic stochastic alpha coverage for blended materials. glTF texture transforms, anisotropy, and iridescence remain outside the native optical pipeline. Unsupported required rendering extensions produce an import error. Optional extensions can use the glTF base material.
 
-For comparison captures, use MetalRoughSpheresNoTextures for the core model and CompareIor, SpecularTest, CompareClearcoat, SheenTestGrid, TransmissionTest, CompareVolume, CompareDispersion, and UnlitTest for extensions. DiffuseTransmissionTest needs an opaque subset for the current importer because the original includes blended labels and requires punctual-light import. [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea)
+For comparison captures, use MetalRoughSpheresNoTextures for the core model and CompareIor, SpecularTest, CompareClearcoat, SheenTestGrid, TransmissionTest, CompareVolume, CompareDispersion, and UnlitTest for extensions. glTF punctual-light import remains separate from material support; a fixture requiring that extension needs native lights or an explicit adapted fixture. [Khronos glTF Sample Assets](https://github.com/KhronosGroup/glTF-Sample-Assets/tree/e124e8d8d7330a5372bc2b4d00d39a4a9d7997ea)
 
 ## Lab levels
 

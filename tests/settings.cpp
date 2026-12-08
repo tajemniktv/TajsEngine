@@ -1,6 +1,8 @@
 #include "editor/render_preferences.h"
 #include "engine/assets/derived_data_preferences.h"
 #include "engine/scene/render_settings.h"
+#include "engine/scene/native_level.h"
+#include "engine/renderer/frame/frame_options.h"
 
 #include <algorithm>
 #include <cstdlib>
@@ -101,6 +103,33 @@ void check_render() {
     expect(scene::edit_render_setting(settings, "ao_radius_m", std::nullopt) && settings.fields.none() &&
                settings.values.ao_radius == scene::RenderSettings{}.ao_radius,
            "Reset must remove the authored value and restore its default storage value.");
+
+    expect(!scene::RenderSettings{}.continuous_reference && !scene::decode_render_settings("{}").values.continuous_reference,
+           "New and existing projects without an explicit continuous setting must use a finite path sample limit.");
+    scene::edit_render_setting(settings, "path_transport", "true");
+    scene::edit_render_setting(settings, "software_primary", "true");
+    scene::edit_render_setting(settings, "reference_samples", "5");
+    scene::edit_render_setting(settings, "reference_samples_per_frame", "2");
+    scene::edit_render_setting(settings, "reference_denoise", "true");
+    scene::edit_render_setting(settings, "continuous_reference", "true");
+    scene::edit_render_setting(settings, "probe_updates_per_frame", "17");
+    auto const reopened = scene::decode_render_settings(scene::encode_render_settings(settings));
+    expect(reopened == settings, "Path modes, sampling, denoising and bounded probe updates must round-trip their authored fields.");
+    auto const frame = renderer::frame_options(reopened.values);
+    expect(frame.path_transport && frame.software_primary && frame.reference_samples == 5 && frame.reference_samples_per_frame == 2 &&
+               frame.reference_denoise && frame.continuous_reference && frame.probe_updates_per_frame == 17,
+           "The effective renderer must receive the authored path and probe controls.");
+
+    scene::ProjectRenderSettings project;
+    project.defaults = reopened;
+    project.selected_profile = "Finite";
+    auto& profile = project.profiles[project.selected_profile];
+    scene::edit_render_setting(profile, "continuous_reference", "false");
+    expect(!scene::resolve_render_settings(project).values.continuous_reference,
+           "A quality profile must be able to cap continuous project path accumulation.");
+    scene::edit_render_setting(profile, "continuous_reference", std::nullopt);
+    expect(scene::resolve_render_settings(project).values.continuous_reference,
+           "Resetting the profile's continuous setting must restore project inheritance.");
 }
 
 } // namespace

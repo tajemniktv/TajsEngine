@@ -61,12 +61,14 @@ struct Options {
     bool                               list_entities = false;
     bool                               list_render_settings = false;
     bool                               list_setting_schema = false;
+    bool                               graphics_info = false;
     std::filesystem::path              import_asset;
     std::filesystem::path              import_destination;
     std::optional<assets::AssetId>     import_target;
     bool                               relink_source = false;
     bool                               managed_source = false;
     bool                               allow_index_matches = false;
+    bool                               allow_missing_textures = false;
     bool                               replace_imported_hierarchy = false;
     std::filesystem::path              native_project;
     std::optional<std::string>         initialize_project;
@@ -75,13 +77,7 @@ struct Options {
     std::optional<assets::AssetId>     place_asset;
     std::optional<assets::AssetId>     find_references;
 
-    struct AssetPropertyEdit {
-        assets::AssetId            id;
-        std::string                property;
-        std::optional<std::string> value;
-    };
-
-    std::vector<AssetPropertyEdit> asset_edits;
+    std::vector<tajs::scene::AssetEdit> asset_edits;
 
     struct RenderEdit {
         std::string                property;
@@ -201,6 +197,8 @@ Options parse_options(int argc, wchar_t** argv) {
             }
         } else if (flag == L"--managed-source") {
             options.managed_source = true;
+        } else if (flag == L"--allow-missing-textures") {
+            options.allow_missing_textures = true;
         } else if (flag == L"--allow-index-matches") {
             options.allow_index_matches = true;
         } else if (flag == L"--replace-imported-hierarchy") {
@@ -231,7 +229,33 @@ Options parse_options(int argc, wchar_t** argv) {
             auto const id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
             auto       property = tajs::editor::utf8(argv[++index]);
             auto       value = set ? std::optional(tajs::editor::utf8(argv[++index])) : std::nullopt;
-            options.asset_edits.push_back({.id = id, .property = std::move(property), .value = std::move(value)});
+            auto const operation = property == "geometry.weld_vertices" || property == "collision.bounds_padding_m"
+                                       ? tajs::scene::AssetOperation::SetMeshBuildSetting
+                                       : tajs::scene::AssetOperation::SetMaterialParameter;
+            options.asset_edits.push_back(
+                {.operation = operation, .asset = id, .property = std::move(property), .value = std::move(value)});
+        } else if (flag == L"--set-material-texture" || flag == L"--clear-material-texture" || flag == L"--reset-material-texture") {
+            bool const set = flag == L"--set-material-texture";
+            if (argc - index <= (set ? 3 : 2)) {
+                throw std::runtime_error(set ? "--set-material-texture expects MATERIAL_ID PROPERTY TEXTURE_ID."
+                                             : "--clear-material-texture and --reset-material-texture expect MATERIAL_ID PROPERTY.");
+            }
+            auto const                                 id = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
+            auto                                       property = tajs::editor::utf8(argv[++index]);
+            std::optional<assets::AssetTextureBinding> binding;
+            if (set || flag == L"--clear-material-texture") {
+                binding.emplace();
+            }
+            if (set) {
+                binding->texture = assets::parse_asset_id(tajs::editor::utf8(argv[++index]));
+                if (!binding->texture) {
+                    throw std::invalid_argument("Select a nonzero Texture 2D asset ID; use --clear-material-texture to clear a binding.");
+                }
+            }
+            options.asset_edits.push_back({.operation = tajs::scene::AssetOperation::SetMaterialTexture,
+                                           .asset = id,
+                                           .property = std::move(property),
+                                           .texture = binding});
         } else if (flag == L"--set-render-setting" || flag == L"--reset-render-setting") {
             bool const set = flag == L"--set-render-setting";
             if (argc - index <= (set ? 2 : 1)) {
@@ -260,6 +284,8 @@ Options parse_options(int argc, wchar_t** argv) {
             options.list_render_settings = true;
         } else if (flag == L"--list-setting-schema") {
             options.list_setting_schema = true;
+        } else if (flag == L"--graphics-info") {
+            options.graphics_info = true;
         } else if (flag == L"--all-levels") {
             capture.all_levels = true;
         } else if (flag == L"--warp") {
@@ -559,7 +585,10 @@ void author_native_assets(Options const& options) {
     bool const                   importing = !options.import_asset.empty() || options.import_target.has_value();
     std::vector<assets::AssetId> needed;
     for (auto const& edit : options.asset_edits) {
-        needed.push_back(edit.id);
+        needed.push_back(edit.asset);
+        if (edit.texture && edit.texture->texture) {
+            needed.push_back(edit.texture->texture);
+        }
     }
     std::optional<scene::NativeLevelSnapshot> opened;
     if (options.place_asset) {
@@ -603,11 +632,13 @@ void author_native_assets(Options const& options) {
             .refresh = true,
             .relink = options.relink_source,
             .allow_index_matches = options.allow_index_matches,
+            .allow_missing_textures = options.allow_missing_textures ? std::optional(true) : std::nullopt,
             .destination_folder = std::move(destination_folder),
         };
         auto const managed = assets::native_import_reads_managed_source(database, *source, import_options);
+        auto const model_options = assets::native_import_model_options(database, *source, import_options);
         imported = assets::apply_native_import(
-            database, assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed),
+            database, assets::read_native_import(*source, target ? target->kind() : assets::AssetKind::StaticMesh, managed, model_options),
             import_options);
         if (imported.replace_hierarchy) {
             if (options.replace_imported_hierarchy) {
@@ -619,10 +650,7 @@ void author_native_assets(Options const& options) {
         }
     }
     for (auto const& edit : options.asset_edits) {
-        auto const operation = edit.property == "geometry.weld_vertices" || edit.property == "collision.bounds_padding_m"
-                                   ? scene::AssetOperation::SetMeshBuildSetting
-                                   : scene::AssetOperation::SetMaterialParameter;
-        scene::apply_asset_edit(database, {.operation = operation, .asset = edit.id, .property = edit.property, .value = edit.value});
+        scene::apply_asset_edit(database, edit);
     }
     if (importing || !options.asset_edits.empty()) {
         static_cast<void>(session.commit({.database = std::make_shared<assets::AssetDatabase const>(std::move(database))}));
@@ -691,20 +719,25 @@ int wmain(int const argc, wchar_t** argv) {
             std::cout << "TajsEngine --open FILE.tlevel --detach-composition ENTITY --save-level FILE.tlevel\n";
             std::cout << "TajsEngine --open FILE.tproject --list-render-settings\n";
             std::cout << "TajsEngine --list-setting-schema\n";
+            std::cout << "TajsEngine --graphics-info [--warp] [--validate]\n";
             std::cout << "TajsEngine --project FILE.tproject --init-project NAME [--content-root DIRECTORY]... [--levels-root DIRECTORY]\n";
             std::cout
                 << "TajsEngine --project FILE.tproject [--list-assets] [--import-asset FILE] [--set-asset-property ID PROPERTY VALUE]\n";
             std::cout
-                << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source]\n";
+                << "TajsEngine --project FILE.tproject --import-asset FILE [--import-destination PROJECT_RELATIVE_FOLDER] [--managed-source] [--allow-missing-textures]\n";
             std::cout
-                << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches]\n";
+                << "TajsEngine --project FILE.tproject --reimport-asset ASSET_ID [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
             std::cout
-                << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches]\n";
+                << "TajsEngine --project FILE.tproject --relink-source ASSET_ID FILE [--managed-source] [--replace-imported-hierarchy] [--allow-index-matches] [--allow-missing-textures]\n";
+            std::cout << "TajsEngine --project FILE.tproject --set-material-texture MATERIAL_ID PROPERTY TEXTURE_ID\n";
+            std::cout << "TajsEngine --project FILE.tproject --clear-material-texture MATERIAL_ID PROPERTY\n";
+            std::cout << "TajsEngine --project FILE.tproject --reset-material-texture MATERIAL_ID PROPERTY\n";
             std::cout << "TajsEngine --project FILE.tproject --find-references ASSET_ID\n";
             std::cout << "TajsEngine --project FILE.tproject --set-render-setting KEY VALUE [--reset-render-setting KEY]\n";
             std::cout << "TajsEngine --project FILE.tproject --place-asset ID [--open FILE.tlevel] --save-level FILE.tlevel\n";
             std::cout << "TajsEngine --ui-script FILE [--open FILE] [--warp] [--validate]\n";
-            std::cout << "Open a .tproject or .tlevel. Import glTF/GLB as project assets. Save levels inside Content/Levels.\n";
+            std::cout
+                << "Open a .tproject or .tlevel. Import glTF, GLB, OBJ, or FBX as project assets. Save levels inside Content/Levels.\n";
             return 0;
         }
         if (options.list_properties) {
@@ -737,6 +770,25 @@ int wmain(int const argc, wchar_t** argv) {
         }
         open_application_log(capture.validation);
         logging_attempted = true;
+        if (options.graphics_info) {
+            for (int index = 1; index < argc; ++index) {
+                std::wstring_view const flag(argv[index]);
+                if (flag != L"--graphics-info" && flag != L"--warp" && flag != L"--validate") {
+                    throw std::invalid_argument("--graphics-info accepts only --warp and --validate.");
+                }
+            }
+            tajs::graphics::Device device(capture.warp, capture.validation);
+            auto const&            caps = device.capabilities();
+            std::cout << std::format("Agility SDK {}\nShader Model {}.{} (renderer target 6.8)\nResource binding tier {}\n"
+                                     "Wave operations: {} ({}-{} lanes)\nNative 16-bit arithmetic: {}\n"
+                                     "Enhanced barriers: {}\nDXR tier: {}\nMesh shader tier: {}\n",
+                                     TAJS_D3D12_SDK_VERSION, static_cast<unsigned>(caps.shader_model) >> 4U,
+                                     static_cast<unsigned>(caps.shader_model) & 15U, static_cast<unsigned>(caps.resource_binding),
+                                     caps.wave_operations, caps.wave_lane_minimum, caps.wave_lane_maximum, caps.native_16bit_operations,
+                                     caps.enhanced_barriers, static_cast<unsigned>(caps.raytracing),
+                                     static_cast<unsigned>(caps.mesh_shaders));
+            return 0;
+        }
         assets::initialize_derived_data_preferences();
         bool const has_capture_options = capture.all_levels || !capture.report_path.empty() || capture.linear_capture ||
                                          capture.path_samples != 0 || capture.path_bounces || capture.technique || capture.output ||
@@ -746,7 +798,8 @@ int wmain(int const argc, wchar_t** argv) {
                                capture.validation;
         scripted = !options.ui_script.empty();
         bool const importing = !options.import_asset.empty() || options.import_target.has_value();
-        if ((!importing && (options.managed_source || options.allow_index_matches || options.replace_imported_hierarchy)) ||
+        if ((!importing && (options.managed_source || options.allow_index_matches || options.allow_missing_textures ||
+                            options.replace_imported_hierarchy)) ||
             (options.import_target && !options.relink_source && !options.import_asset.empty())) {
             throw std::runtime_error("Source options require one import, reimport, or relink operation.");
         }

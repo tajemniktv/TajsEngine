@@ -1,5 +1,7 @@
 #include "editor/scene_tools.h"
 
+#include "engine/platform/image.h"
+
 #include <DirectXCollision.h>
 #include <windows.h>
 
@@ -39,7 +41,68 @@ Ray viewport_ray(scene::Camera const& camera, float const x, float const y, floa
     return ray;
 }
 
-float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh) {
+class PickCoverage {
+public:
+    bool covered(assets::SurfaceMaterial const& material, XMFLOAT2 const uv) {
+        if (!material.alpha_blend && material.alpha_cutoff <= 0.0F) {
+            return true;
+        }
+        auto        opacity = std::clamp(material.opacity, 0.0F, 1.0F);
+        auto const& binding = material.base_color_texture;
+        if (opacity > 0.0F && binding.image) {
+            auto found = images_.find(binding.image.get());
+            if (found == images_.end()) {
+                found = images_.emplace(binding.image.get(), platform::decode_texture_image(binding.image->encoded)).first;
+            }
+            opacity *= sample_alpha(found->second, binding, uv);
+        }
+        return opacity >= material.alpha_cutoff && (!material.alpha_blend || opacity > 0.0F);
+    }
+
+private:
+    static float normalized(float value, assets::TextureAddress const address) {
+        if (!std::isfinite(value)) {
+            return 0.0F;
+        }
+        if (address == assets::TextureAddress::Repeat) {
+            return value - std::floor(value);
+        }
+        if (address == assets::TextureAddress::Mirror) {
+            value = std::fmod(std::abs(value), 2.0F);
+            return value <= 1.0F ? value : 2.0F - value;
+        }
+        return std::clamp(value, 0.0F, 1.0F);
+    }
+
+    static unsigned texel(int const coordinate, unsigned const size, assets::TextureAddress const address) {
+        auto const extent = static_cast<int>(size);
+        if (address == assets::TextureAddress::Repeat) {
+            return static_cast<unsigned>((coordinate % extent + extent) % extent);
+        }
+        return static_cast<unsigned>(std::clamp(coordinate, 0, extent - 1));
+    }
+
+    static float sample_alpha(platform::RgbaImage const& image, assets::TextureBinding const& binding, XMFLOAT2 const uv) {
+        // The camera and ray shaders use bilinear level-zero coverage. Alpha is
+        // linear for both color/data views, so picking needs no color conversion.
+        float const x = normalized(uv.x, binding.address_u) * static_cast<float>(image.width) - 0.5F;
+        float const y = normalized(uv.y, binding.address_v) * static_cast<float>(image.height) - 0.5F;
+        auto const  left = static_cast<int>(std::floor(x));
+        auto const  top = static_cast<int>(std::floor(y));
+        auto const  at = [&](int const column, int const row) {
+            auto const offset = (static_cast<std::size_t>(texel(row, image.height, binding.address_v)) * image.width +
+                                 texel(column, image.width, binding.address_u)) *
+                                4U;
+            return static_cast<float>(image.pixels[offset + 3U]) / 255.0F;
+        };
+        return std::lerp(std::lerp(at(left, top), at(left + 1, top), x - static_cast<float>(left)),
+                         std::lerp(at(left, top + 1), at(left + 1, top + 1), x - static_cast<float>(left)), y - static_cast<float>(top));
+    }
+
+    std::unordered_map<assets::ImageAsset const*, platform::RgbaImage> images_;
+};
+
+float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh, assets::SurfaceMaterial const& material, PickCoverage& coverage) {
     auto const  origin = XMLoadFloat3(&ray.origin);
     auto const  direction = XMLoadFloat3(&ray.direction);
     auto const  min = XMLoadFloat3(&mesh.min);
@@ -54,17 +117,44 @@ float mesh_hit(Ray const& ray, assets::MeshAsset const& mesh) {
 
     float nearest = std::numeric_limits<float>::infinity();
     for (std::size_t triangle = 0ULL; triangle + 2ULL < mesh.indices.size(); triangle += 3ULL) {
-        auto const a = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle]].position);
-        auto const b = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 1ULL]].position);
-        auto const c = XMLoadFloat3(&mesh.vertices[mesh.indices[triangle + 2ULL]].position);
-        if (TriangleTests::Intersects(origin, direction, a, b, c, distance)) {
-            nearest = std::min(nearest, distance);
+        auto const& va = mesh.vertices[mesh.indices[triangle]];
+        auto const& vb = mesh.vertices[mesh.indices[triangle + 1ULL]];
+        auto const& vc = mesh.vertices[mesh.indices[triangle + 2ULL]];
+        auto const  a = XMLoadFloat3(&va.position);
+        auto const  b = XMLoadFloat3(&vb.position);
+        auto const  c = XMLoadFloat3(&vc.position);
+        if (TriangleTests::Intersects(origin, direction, a, b, c, distance) && distance < nearest && distance < ray.limit) {
+            XMFLOAT2 uv{};
+            if ((material.alpha_blend || material.alpha_cutoff > 0.0F) && material.base_color_texture.image) {
+                auto const   ab = b - a;
+                auto const   ac = c - a;
+                auto const   ap = origin + direction * distance - a;
+                double const aa = XMVectorGetX(XMVector3Dot(ab, ab));
+                double const bb = XMVectorGetX(XMVector3Dot(ac, ac));
+                double const cross = XMVectorGetX(XMVector3Dot(ab, ac));
+                double const pa = XMVectorGetX(XMVector3Dot(ap, ab));
+                double const pc = XMVectorGetX(XMVector3Dot(ap, ac));
+                double const denominator = aa * bb - cross * cross;
+                if (!(denominator > 0.0)) {
+                    continue;
+                }
+                auto const  weight_b = static_cast<float>((bb * pa - cross * pc) / denominator);
+                auto const  weight_c = static_cast<float>((aa * pc - cross * pa) / denominator);
+                auto const& ua = material.base_color_texture.texcoord == 0 ? va.uv : va.uv1;
+                auto const& ub = material.base_color_texture.texcoord == 0 ? vb.uv : vb.uv1;
+                auto const& uc = material.base_color_texture.texcoord == 0 ? vc.uv : vc.uv1;
+                uv = {ua.x + weight_b * (ub.x - ua.x) + weight_c * (uc.x - ua.x),
+                      ua.y + weight_b * (ub.y - ua.y) + weight_c * (uc.y - ua.y)};
+            }
+            if (coverage.covered(material, uv)) {
+                nearest = distance;
+            }
         }
     }
     return nearest;
 }
 
-float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section) {
+float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& section, PickCoverage& coverage) {
     auto const inverse = XMMatrixInverse(nullptr, XMLoadFloat4x4(&section.transform));
     auto const direction = XMVector3TransformNormal(XMLoadFloat3(&ray.direction), inverse);
     auto const scale = XMVectorGetX(XMVector3Length(direction));
@@ -75,7 +165,7 @@ float section_hit(Ray const& ray, scene::EvaluatedStaticMeshSection const& secti
     XMStoreFloat3(&local.origin, XMVector3TransformCoord(XMLoadFloat3(&ray.origin), inverse));
     XMStoreFloat3(&local.direction, direction / scale);
     local.limit = ray.limit * scale;
-    return mesh_hit(local, *section.mesh) / scale;
+    return mesh_hit(local, *section.mesh, section.material, coverage) / scale;
 }
 } // namespace
 
@@ -157,6 +247,7 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
     auto const      ray = viewport_ray(camera, x, y, width, height);
     scene::EntityId selected = 0ULL;
     float           nearest = ray.limit;
+    PickCoverage    coverage;
     auto const      consider = [&](scene::EntityId entity, float const distance) {
         if (distance < nearest) {
             nearest = distance;
@@ -164,7 +255,7 @@ scene::EntityId pick_object(scene::RenderWorldSnapshot const& world, scene::Came
         }
     };
     for (auto const& section : world.sections) {
-        consider(section.id, section_hit(ray, section));
+        consider(section.id, section_hit(ray, section, coverage));
     }
     for (auto const& light : world.local_lights) {
         BoundingSphere const marker{light.position, scene::local_light_marker_radius};

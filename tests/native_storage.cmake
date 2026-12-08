@@ -105,6 +105,132 @@ if(NOT result MATCHES "imported\t${composition}" OR NOT result MATCHES "${materi
     message(FATAL_ERROR "Reimport replaced stable identities or changed an authored material revision.")
 endif()
 
+# Keep texture-command fixtures independent of the rendered imported material. The first
+# assignment must load a texture that is not already in the target material's dependency closure.
+file(READ "${material_file}" material_json)
+string(JSON base_texture GET "${material_json}" payload parameters base_color_texture texture)
+string(JSON other_texture GET "${material_json}" payload parameters emissive_texture texture)
+set(binding_material "de50474c-e93a-4bc6-a979-fb81b8c46906")
+set(binding_instance "e0941c40-19ca-4b33-b66a-2442dcb40827")
+set(binding_material_file "${project_dir}/Content/Materials/CLI texture material.tasset")
+set(binding_instance_file "${project_dir}/Content/Materials/CLI texture instance.tasset")
+string(JSON binding_json REMOVE "${material_json}" source)
+string(JSON binding_json SET "${binding_json}" id "\"${binding_material}\"")
+string(JSON binding_json SET "${binding_json}" name "\"CLI texture material\"")
+string(JSON binding_json SET "${binding_json}" revision 1)
+string(JSON binding_json SET "${binding_json}" payload "{\"shading_model\":\"pbr\",\"parameters\":{}}")
+file(MAKE_DIRECTORY "${project_dir}/Content/Materials")
+file(WRITE "${binding_material_file}" "${binding_json}\n")
+string(JSON binding_json SET "${binding_json}" id "\"${binding_instance}\"")
+string(JSON binding_json SET "${binding_json}" kind "\"material_instance\"")
+string(JSON binding_json SET "${binding_json}" name "\"CLI texture instance\"")
+string(JSON binding_json SET "${binding_json}" payload "{\"parent\":\"${binding_material}\",\"overrides\":{}}")
+file(WRITE "${binding_instance_file}" "${binding_json}\n")
+
+function(assert_texture_binding descriptor member expected)
+    file(READ "${descriptor}" document)
+    string(JSON binding_type ERROR_VARIABLE binding_error TYPE "${document}" payload "${member}" base_color_texture)
+    if(expected STREQUAL "absent")
+        if(binding_error STREQUAL "NOTFOUND")
+            message(FATAL_ERROR "Reset retained an explicit material texture binding in ${descriptor}.")
+        endif()
+    elseif(expected STREQUAL "clear")
+        if(NOT binding_error STREQUAL "NOTFOUND" OR NOT binding_type STREQUAL "NULL")
+            message(FATAL_ERROR "Clear must persist an explicit empty Material Instance binding.")
+        endif()
+    else()
+        if(NOT binding_error STREQUAL "NOTFOUND" OR NOT binding_type STREQUAL "OBJECT")
+            message(FATAL_ERROR "Texture assignment did not persist a native binding in ${descriptor}.")
+        endif()
+        string(JSON actual GET "${document}" payload "${member}" base_color_texture texture)
+        string(JSON uv GET "${document}" payload "${member}" base_color_texture texcoord)
+        string(JSON wrap_u GET "${document}" payload "${member}" base_color_texture address_u)
+        string(JSON wrap_v GET "${document}" payload "${member}" base_color_texture address_v)
+        if(NOT actual STREQUAL expected OR NOT uv EQUAL 0 OR NOT wrap_u STREQUAL "repeat" OR NOT wrap_v STREQUAL "repeat")
+            message(FATAL_ERROR "CLI texture assignment changed the ID or default sampling contract in ${descriptor}.")
+        endif()
+    endif()
+endfunction()
+
+function(authored_documents_hash output)
+    file(GLOB_RECURSE documents "${project_dir}/*.tasset" "${project_dir}/*.tlevel" "${project_dir}/*.tproject")
+    list(SORT documents)
+    set(hashes)
+    foreach(document IN LISTS documents)
+        file(SHA256 "${document}" digest)
+        list(APPEND hashes "${document}:${digest}")
+    endforeach()
+    string(SHA256 combined "${hashes}")
+    set("${output}" "${combined}" PARENT_SCOPE)
+endfunction()
+
+function(reject_asset_batch reason)
+    authored_documents_hash(before)
+    execute_process(COMMAND "${ENGINE}" --project "${project}" ${ARGN}
+        RESULT_VARIABLE rejected OUTPUT_QUIET ERROR_QUIET)
+    authored_documents_hash(after)
+    if(rejected EQUAL 0 OR NOT before STREQUAL after)
+        message(FATAL_ERROR "Rejected texture edit batch wrote authored documents: ${reason}")
+    endif()
+endfunction()
+
+engine(--project "${project}"
+    --set-material-texture "${binding_material}" base_color_texture "${base_texture}"
+    --set-asset-property "${binding_material}" roughness 0.375
+    --clear-material-texture "${binding_material}" base_color_texture
+    --set-material-texture "${binding_material}" base_color_texture "${base_texture}")
+assert_texture_binding("${binding_material_file}" parameters "${base_texture}")
+file(READ "${binding_material_file}" assigned_material)
+string(JSON assigned_roughness GET "${assigned_material}" payload parameters roughness)
+if(NOT assigned_roughness STREQUAL "0.375")
+    message(FATAL_ERROR "A mixed scalar/texture edit batch lost its scalar edit.")
+endif()
+
+reject_asset_batch("unknown texture ID"
+    --set-asset-property "${binding_material}" roughness 0.75
+    --set-material-texture "${binding_material}" base_color_texture "8f59e269-85fa-4287-b95e-ffffcce81531")
+reject_asset_batch("non-texture reference"
+    --set-asset-property "${binding_material}" roughness 0.75
+    --set-material-texture "${binding_material}" base_color_texture "${composition}")
+reject_asset_batch("non-material owner"
+    --set-asset-property "${binding_material}" roughness 0.75
+    --set-material-texture "${base_texture}" base_color_texture "${other_texture}")
+reject_asset_batch("non-texture property"
+    --set-asset-property "${binding_material}" roughness 0.75
+    --set-material-texture "${binding_material}" roughness "${other_texture}")
+reject_asset_batch("zero texture ID must not implicitly clear"
+    --set-asset-property "${binding_material}" roughness 0.75
+    --set-material-texture "${binding_material}" base_color_texture "00000000-0000-0000-0000-000000000000")
+reject_asset_batch("a later invalid scalar must roll back a texture edit"
+    --set-material-texture "${binding_material}" base_color_texture "${other_texture}"
+    --set-asset-property "${binding_material}" roughness not-a-number)
+
+engine(--project "${project}" --clear-material-texture "${binding_material}" base_color_texture)
+assert_texture_binding("${binding_material_file}" parameters absent)
+engine(--project "${project}" --set-material-texture "${binding_material}" base_color_texture "${base_texture}"
+    --reset-material-texture "${binding_material}" base_color_texture)
+assert_texture_binding("${binding_material_file}" parameters absent)
+engine(--project "${project}" --set-material-texture "${binding_material}" base_color_texture "${base_texture}")
+engine(--project "${project}" --set-material-texture "${binding_instance}" base_color_texture "${other_texture}")
+assert_texture_binding("${binding_instance_file}" overrides "${other_texture}")
+engine(--project "${project}" --clear-material-texture "${binding_instance}" base_color_texture)
+assert_texture_binding("${binding_instance_file}" overrides clear)
+assert_texture_binding("${binding_material_file}" parameters "${base_texture}")
+engine(--project "${project}" --reset-material-texture "${binding_instance}" base_color_texture)
+assert_texture_binding("${binding_instance_file}" overrides absent)
+engine(--project "${project}" --set-material-texture "${binding_instance}" base_color_texture "${other_texture}"
+    --reset-material-texture "${binding_instance}" base_color_texture)
+assert_texture_binding("${binding_instance_file}" overrides absent)
+file(READ "${binding_instance_file}" inherited_material)
+string(JSON inherited_parent GET "${inherited_material}" payload parent)
+if(NOT inherited_parent STREQUAL binding_material)
+    message(FATAL_ERROR "Reset must keep the Material Instance parent for inherited texture resolution.")
+endif()
+file(SHA256 "${material_file}" unchanged_imported_material)
+if(NOT unchanged_imported_material STREQUAL valid_material)
+    message(FATAL_ERROR "Texture edits rewrote an unrelated imported material.")
+endif()
+
 engine(--project "${project}" --place-asset "${composition}" --open "${level}" --save-level "${level}")
 file(READ "${level}" level_json)
 string(JSON camera GET "${level_json}" settings active_camera)

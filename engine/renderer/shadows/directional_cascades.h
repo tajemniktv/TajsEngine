@@ -1,0 +1,52 @@
+#pragma once
+
+#include "engine/graphics/d3d12/device.h"
+#include "engine/graphics/descriptors/descriptor_heap.h"
+#include "engine/scene/document.h"
+
+#include <array>
+#include <cstddef>
+#include <type_traits>
+
+namespace tajs::renderer {
+class RenderScene;
+
+struct DirectionalCascade {
+    DirectX::XMFLOAT4X4 view_projection{};
+    DirectX::XMFLOAT4   distances{}; // Split near/far, world-space texel width, depth span.
+    DirectX::XMFLOAT4   view{};      // Camera forward, inverse shadow extent.
+};
+static_assert(sizeof(DirectionalCascade) == 96U);
+static_assert(offsetof(DirectionalCascade, distances) == 64U);
+static_assert(std::is_trivially_copyable_v<DirectionalCascade>);
+
+inline constexpr unsigned directional_cascade_count = 4;
+inline constexpr unsigned directional_cascade_extent = 1024;
+using DirectionalCascadePlan = std::array<DirectionalCascade, directional_cascade_count>;
+
+// Fits stable camera slices in XY and includes off-camera scene casters in depth.
+DirectionalCascadePlan plan_directional_cascades(scene::Camera const& camera, float aspect, scene::Bounds const& bounds,
+                                                 DirectX::XMFLOAT3 direction);
+
+class DirectionalCascades {
+public:
+    DirectionalCascades(graphics::Device& graphics, graphics::DescriptorHeap const& srvs);
+    void prepare(scene::Camera const& camera, float aspect, scene::Bounds const& bounds, DirectX::XMFLOAT3 direction);
+    void invalidate();
+    bool ready() const;
+    void record(ID3D12GraphicsCommandList& list, RenderScene const& scene, ID3D12PipelineState& pipeline) const;
+    void finish_update();
+
+private:
+    void allocate();
+    void write_depth_view() const;
+
+    graphics::Device&                                                                      graphics_;
+    graphics::DescriptorHeap const&                                                        srvs_;
+    graphics::DescriptorHeap                                                               dsvs_;
+    Microsoft::WRL::ComPtr<ID3D12Resource>                                                 depth_;
+    std::array<Microsoft::WRL::ComPtr<ID3D12Resource>, graphics::CommandQueue::slot_count> metadata_;
+    DirectionalCascadePlan                                                                 plan_{};
+    std::array<bool, directional_cascade_count>                                            valid_{};
+};
+} // namespace tajs::renderer

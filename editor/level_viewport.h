@@ -9,6 +9,8 @@ struct ViewportWork {
     bool render = false;
     bool refresh_overlay = false;
     bool waiting_for_submission = false;
+    // Actual scene or overlay demand, including work yielding this presentation to UI.
+    bool pending = false;
 };
 
 scene::Camera frame_level_bounds(scene::Bounds const& bounds);
@@ -37,6 +39,10 @@ public:
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
     [[nodiscard]] ViewportScene const& visibility() const { return visibility_; }
     [[nodiscard]] unsigned path_samples() const { return renderer_ ? renderer_->path_samples() : 0U; }
+    [[nodiscard]] unsigned probes_pending() const { return renderer_ ? renderer_->probes_pending() : 0U; }
+    [[nodiscard]] bool temporal_pending() const {
+        return renderer_ && renderer_->frame_plan().effective.temporal_antialiasing && renderer_->temporal_pending();
+    }
 
     [[nodiscard]] ViewportWork plan(graphics::Device const& device, SIZE viewport, bool moving, bool ui_pending, bool waiting_for_ui);
     void resize(SIZE viewport);

@@ -1,10 +1,20 @@
+add_library(tajs_ufbx STATIC "${PROJECT_SOURCE_DIR}/thirdparty/ufbx/ufbx.c")
+set_source_files_properties("${PROJECT_SOURCE_DIR}/thirdparty/ufbx/ufbx.c" PROPERTIES LANGUAGE CXX)
+target_compile_features(tajs_ufbx PRIVATE cxx_std_11)
+set_target_properties(tajs_ufbx PROPERTIES CXX_CLANG_TIDY "" CXX_SCAN_FOR_MODULES OFF)
+if(MSVC)
+    target_compile_options(tajs_ufbx PRIVATE /W0)
+endif()
+
 add_library(tajs_engine STATIC
         assets/asset_database.cpp
         assets/derived_data.cpp
         assets/derived_data_preferences.cpp
         assets/gltf.cpp
+        assets/fbx.cpp
         assets/material_edit.cpp
         assets/native_import.cpp
+        assets/obj.cpp
         assets/native_asset_codec.cpp
         assets/native_asset_store.cpp
         assets/primitive_mesh.cpp
@@ -31,23 +41,28 @@ add_library(tajs_engine STATIC
         platform/clipboard.cpp
         platform/hdr_image.cpp
         platform/image.cpp
+        platform/dds_image.cpp
+        platform/tga_image.cpp
         platform/png.cpp
         platform/system_utilization.cpp
         ui/windows_automation.cpp
         platform/window.cpp
         platform/native_file_transaction.cpp
         renderer/emitters/lights.cpp
+        renderer/emitters/light_tree.cpp
         renderer/frame/renderer.cpp
         renderer/frame/frame_plan.cpp
         renderer/frame/frame_pipelines.cpp
         renderer/frame/frame_targets.cpp
         renderer/indirect/diffuse_probes.cpp
+        renderer/indirect/probe_updates.cpp
         renderer/geometry/indexed_mesh.cpp
         renderer/geometry/render_resources.cpp
         renderer/geometry/render_scene.cpp
         renderer/materials/material_textures.cpp
         renderer/reconstruction/view_history.cpp
         renderer/shadows/local_shadow_maps.cpp
+        renderer/shadows/directional_cascades.cpp
         renderer/shadows/shadow_system.cpp
         renderer/transport/ray_acceleration.cpp
         renderer/transport/ray_scene.cpp
@@ -78,7 +93,8 @@ add_library(tajs_engine STATIC
 add_library(Tajs::Engine ALIAS tajs_engine)
 
 target_compile_features(tajs_engine PUBLIC cxx_std_23)
-target_link_libraries(tajs_engine PUBLIC Tajs::ECS)
+target_link_libraries(tajs_engine PUBLIC Tajs::ECS Tajs::GraphicsSDK)
+target_link_libraries(tajs_engine PRIVATE tajs_ufbx)
 target_include_directories(tajs_engine PUBLIC "${PROJECT_SOURCE_DIR}")
 target_include_directories(tajs_engine SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 target_compile_definitions(tajs_engine PUBLIC UNICODE _UNICODE WIN32_LEAN_AND_MEAN NOMINMAX)

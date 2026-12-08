@@ -1,4 +1,5 @@
 #include "engine/scene/authoring.h"
+#include "engine/scene/primitive_authoring.h"
 #include "engine/platform/png.h"
 #include "engine/project/project_authoring_session.h"
 #include "engine/scene/components.h"
@@ -35,7 +36,7 @@ struct Fixture {
     explicit Fixture(fs::path const& root)
         : directory(fs::absolute(root) / assets::asset_id_string(assets::new_asset_id())), project(directory / L"Documents.tproject") {
         assets::AssetDatabase catalog;
-        first_material = catalog.create("Default Surface", assets::MaterialAsset{}, L"Materials");
+        first_material = ensure_default_material_asset(catalog);
         second_material = catalog.create("Second material", assets::MaterialAsset{}, L"Materials");
         create_native_project(project, "Documents", {.id = first_level, .name = "Main", .document = create_default_level()}, catalog);
     }

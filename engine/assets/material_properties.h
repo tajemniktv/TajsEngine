@@ -30,7 +30,7 @@ inline constexpr auto material_properties = [] {
         MaterialPropertyMetadata{.name = "roughness", .label = L"Roughness"},
         MaterialPropertyMetadata{.name = "metallic", .label = L"Metallic"},
         MaterialPropertyMetadata{.name = "emission", .label = L"Emission", .kind = Color, .unit = Luminance, .range = Nonnegative},
-        MaterialPropertyMetadata{.name = "opacity", .label = L"Mask opacity"},
+        MaterialPropertyMetadata{.name = "opacity", .label = L"Opacity"},
         MaterialPropertyMetadata{
             .name = "alpha_cutoff", .label = L"Mask cutoff (0 off)", .kind = Number, .unit = None, .range = Nonnegative},
         MaterialPropertyMetadata{.name = "normal_scale", .label = L"Normal map scale", .kind = Number, .unit = None, .range = Finite},
@@ -53,6 +53,7 @@ inline constexpr auto material_properties = [] {
         MaterialPropertyMetadata{.name = "diffuse_transmission_color", .label = L"Diffuse transmission color", .kind = Color},
         MaterialPropertyMetadata{.name = "dispersion", .label = L"Dispersion", .kind = Number, .unit = None, .range = Nonnegative},
         MaterialPropertyMetadata{.name = "unlit", .label = L"Unlit", .kind = Toggle, .unit = None, .range = NotNumeric},
+        MaterialPropertyMetadata{.name = "alpha_blend", .label = L"Alpha blending", .kind = Toggle, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{
             .name = "base_color_texture", .label = L"Base color map", .kind = Texture, .unit = None, .range = NotNumeric},
         MaterialPropertyMetadata{

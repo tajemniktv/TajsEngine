@@ -1,5 +1,23 @@
 # Windows compiler and shader toolchain
 
+## Pinned graphics packages
+
+The Windows build compiles every Slang entry and material-binding variant to **Shader Model 6.8**. It uses these project-local packages:
+
+| Package | Version | Purpose |
+| --- | --- | --- |
+| Direct3D 12 Agility SDK | `1.722.1-preview`, exported SDK version `722` | Headers and application-local D3D12 runtime |
+| Slang | `2026.23.1` | Source modules and shader compilation |
+| DirectX Shader Compiler | `1.10.2611` | The explicitly selected DXIL backend for Slang |
+
+`cmake/TajsGraphicsToolchain.cmake` pins archive SHA-256 values and stages the packages under `.codex/tools/graphics`. `TAJS_GRAPHICS_TOOLCHAIN_DIR` selects another cache; `TAJS_GRAPHICS_DOWNLOADS=OFF` requires the pinned archives to be present. Configuring does not change the machine-wide SDK or PATH. Version upgrades must update both the version and verified archive hash. These versions were selected from the public releases available on December 8, 2026. [Agility releases](https://devblogs.microsoft.com/directx/directx12agility/) · [DXC release](https://github.com/microsoft/DirectXShaderCompiler/releases/tag/v1.10.2611) · [Slang release](https://github.com/shader-slang/slang/releases/tag/v2026.23.1)
+
+Developer executable directories receive `D3D12/D3D12Core.dll` and the matching validation layer. Installation includes the core runtime and its notices, and omits the developer validation DLL. The application exports the matching SDK version and relative path. [Agility integration](https://devblogs.microsoft.com/directx/gettingstarted-dx12agility/)
+
+`TajsEngine --graphics-info` reports the selected adapter's shader model, binding tier, wave sizes, native 16-bit operations, enhanced barriers, DXR, and mesh-shader tiers. Use `--warp` to query WARP separately. Startup rejects adapters below SM 6.8 with a direct diagnostic. Software tracing works independently of DXR or mesh-shader support; a newer runtime does not manufacture those hardware capabilities. The portable `TAJS_ECS_ONLY` build bypasses the graphics packages entirely.
+
+The device uses `ID3D12Device16::CheckFeatureSupport1` with the pinned SDK version for D3D12 capability queries. This keeps reported features tied to the headers the engine was compiled against and avoids the older query's deprecation warning in the preview validation layer. [Version-aware feature queries](https://microsoft.github.io/DirectX-Specs/d3d/D3D12CheckFeatureSupportWithSDKVersion.html)
+
 ## Profiles
 
 Run the configure and build presets from a Visual Studio x64 Developer PowerShell. The main presets use clang-cl and LLD with Zen 3 code generation. The `msvc-` presets use MSVC and the baseline Windows x64 instruction set. Both use the Visual Studio C++ headers and runtime and the Windows SDK.
@@ -41,8 +59,8 @@ C++ builds keep fast math and implicit contraction disabled by default. DirectXM
 
 - Shared renderer code already uses source modules. Frame data, raster-surface evaluation, material sampling and layers, PBR, ray queries, and path scattering are imported by their consumers. Preserve the existing module boundaries and use them for new shared logic. Precompiled modules would also need distinct artifacts and correct tracking for the material-binding variants.
 - The any-hit ray query has two callers with constant ordinary-occlusion and shadow-caster policies. A Boolean value generic made this specialization explicit in an experiment. At O1 and O2 it produced identical DXIL for the standard and extended variants of ray visibility, ray AO, hybrid reflections, and path reference. Both variants of `Shade` and `UpdateDiffuseProbes` changed bytes with unchanged sizes. The existing constant arguments already specialize the main ray entries, so the generic remains a candidate when further policy variants are needed.
-- Keep the explicit Tier 1 and extended variants for resources with different declarations. Their material table is `t0, space1` with either 112 descriptors or an unbounded shader declaration. A value generic inside a helper does not replace those two global declarations. Keep SM 6.0 and the software ray path.
-- Use optional build-time reflection to audit the native root signature and CPU-side layouts. All 41 reflection files matched byte for byte across O1, O2, and O3. For example, `TraceReference` reported `Frame` at `b0`, material samplers at `s1` with count 9, and the ray SRVs at `t2`, `t3`, and `t117`–`t119`. The Frame fields matched native offsets through `surface_controls` at byte 432. DXIL disassembly confirmed row-major matrix storage. Runtime root signatures remain explicitly owned by the renderer.
+- Keep the explicit Tier 1 and extended variants for resources with different declarations. Their material table is `t0, space1` with either 96 descriptors or an unbounded shader declaration. The bounded pixel layout reserves four per-pass SRVs and 28 scene SRVs, staying within the 128-SRV Tier 1 limit. A value generic inside a helper does not replace those two global declarations. Both variants use SM 6.8 and preserve the software ray path.
+- Use optional build-time reflection to audit the native root signature and CPU-side layouts. The earlier 41-entry SM 6.0 comparison matched byte for byte across O1, O2, and O3; it is historical evidence, not a qualification of the expanded SM 6.8 set. The current 512-byte Frame block retains the original offsets through `surface_controls` at byte 432 and appends the inverse view-projection matrix at byte 448. Runtime root signatures remain explicitly owned by the renderer.
 - Each shader has a Slang depfile. Touching `ray-query.slang` made Ninja rebuild its 13 dependent DXIL outputs, including both binding variants where applicable. The reflection sidecars are optional Ninja byproducts and stay out of packaged assets. The Tier 1 binding layout was checked in reflection and DXIL. Runtime coverage used the Radeon and WARP.
 
 ## Native compiler measurements

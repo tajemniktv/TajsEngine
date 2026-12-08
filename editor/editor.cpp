@@ -83,7 +83,7 @@ public:
             preference_issue = L"Using default editor settings. " + wide(error.what());
         }
         main_window().workspace.restore_layout(preferences_.workspace);
-        if (scene.empty() || scene::is_gltf(scene)) {
+        if (scene.empty() || assets::is_model_source(scene)) {
             auto       document = scene.empty() ? LevelDocument{} : tajs::scene::create_default_level();
             auto const id = project_.session().add_level(std::move(document), "Untitled", {}, {}, true);
             open_document({DocumentKind::Level, id});
@@ -493,11 +493,12 @@ private:
                 auto const ext = [&](wchar_t const* value) {
                     return CompareStringOrdinal(extension.c_str(), -1, value, -1, TRUE) == CSTR_EQUAL;
                 };
-                if (scene::is_gltf(source)) {
+                if (assets::is_model_source(source)) {
                     begin_native_import(source, assets::AssetKind::StaticMesh, {}, false, false, import.destination);
                 } else if (ext(L".hdr")) {
                     begin_native_import(source, assets::AssetKind::EnvironmentTexture, {}, false, false, import.destination);
-                } else if (ext(L".png") || ext(L".jpg") || ext(L".jpeg") || ext(L".tif") || ext(L".tiff") || ext(L".bmp")) {
+                } else if (ext(L".png") || ext(L".jpg") || ext(L".jpeg") || ext(L".tif") || ext(L".tiff") || ext(L".bmp") || ext(L".tga") ||
+                           ext(L".dds")) {
                     begin_native_import(source, assets::AssetKind::Texture2D, {}, false, false, import.destination);
                 } else {
                     context_workspace().set_status(L"No native importer for " + source.filename().wstring());
@@ -526,7 +527,10 @@ private:
     }
 
     bool step_script(UiScript& script, UiScriptState& state, Clock::time_point tick, std::chrono::milliseconds& delay) {
-        state.path_samples = level_runtime().viewport.path_samples();
+        auto const& viewport = level_runtime().viewport;
+        state.path_samples = viewport.path_samples();
+        state.probes_pending = viewport.probes_pending();
+        state.temporal_pending = viewport.temporal_pending();
         state.resident_render_views = static_cast<std::uint64_t>(
             std::ranges::count_if(level_runtimes_, [](auto const& entry) { return entry.second.viewport.available(); }));
         state.resident_render_views += static_cast<std::uint64_t>(
@@ -539,7 +543,15 @@ private:
             auto*       host = view && view->host != main_document_host ? windows_.secondary(view->host) : nullptr;
             return host && !host->closing ? &host->workspace.semantic_tree() : nullptr;
         };
-        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick)) {
+        auto const drop_file = [this](std::filesystem::path const& source, ui::Point point) {
+            auto& workspace = main_window().workspace;
+            if (!workspace.content_interactive(point)) {
+                return false;
+            }
+            content_imports_.push_back({main_document_host, source, workspace.import_destination()});
+            return true;
+        };
+        if (script.step(main_window().workspace.semantic_tree(), state, detached_asset, tick, drop_file)) {
             return true;
         }
 
@@ -865,7 +877,7 @@ private:
             auto&      level = level_runtime().viewport;
             bool const prioritize_ui = preferences_.frame_limit == 0U && host->dirty;
             auto       work = level.plan(graphics_, viewport, input.moving_camera, prioritize_ui, host->viewport_waits_for_ui);
-            host->viewport_pending = viewport.cx > 0 && viewport.cy > 0 && level.available() && !level.failed();
+            host->viewport_pending = work.pending;
             host->set_frame_limit(preferences_.frame_limit);
             auto const start = Clock::now();
             if (start < host->next_frame || (!host->dirty && !work.render && !work.refresh_overlay) ||
@@ -1022,10 +1034,10 @@ private:
         auto const path = std::filesystem::weakly_canonical(std::filesystem::absolute(source));
         if (scene::is_native_project(path) || scene::is_native_level(path)) {
             open_native(path);
-        } else if (scene::is_gltf(path)) {
+        } else if (assets::is_model_source(path)) {
             begin_native_import(path, assets::AssetKind::StaticMesh);
         } else {
-            throw std::invalid_argument("Open a .tproject or .tlevel file, or import a glTF or GLB.");
+            throw std::invalid_argument("Open a .tproject or .tlevel file, or import a glTF, GLB, OBJ, or FBX.");
         }
     }
 
@@ -1149,9 +1161,12 @@ private:
         for (auto const& note : draft.imported.diagnostics) {
             core::log(core::LogLevel::Warning, "assets", note);
         }
-        context_workspace().set_status(draft.imported.diagnostics.empty()
-                                           ? (draft.refreshing ? L"Reimported " : L"Imported ") + draft.source.filename().wstring()
-                                           : wide(draft.imported.diagnostics.front()));
+        auto status = (draft.refreshing ? L"Reimported " : L"Imported ") + draft.source.filename().wstring();
+        if (!draft.imported.diagnostics.empty()) {
+            status +=
+                std::format(L" ({} warning{})", draft.imported.diagnostics.size(), draft.imported.diagnostics.size() == 1U ? L"" : L"s");
+        }
+        context_workspace().set_status(std::move(status));
     }
 
     void finish_native_import() {
@@ -1189,6 +1204,37 @@ private:
                         true, host);
                 },
                 L"Preserve", L"Replace");
+            begin_transition(host);
+        } catch (assets::MissingTextureDependency const& error) {
+            core::log_format(core::LogLevel::Warning, "assets", "Import failed: {}", error.what());
+            context_workspace().set_status(wide(error.what()));
+            if (!asset_import_.missing_texture_retry_available()) {
+                return;
+            }
+            context_workspace().show_prompt(
+                L"Missing textures",
+                wide(error.what()) + L"\n\nImport the available geometry, materials, and textures. Missing texture slots will stay empty; "
+                                     L"assign replacement textures in the materials.",
+                [this, host](unsigned answer) {
+                    enqueue_dialog_action(
+                        [this, answer] {
+                            return [this, answer] {
+                                if (answer != 0U) {
+                                    asset_import_.discard_retry();
+                                    context_workspace().set_status(L"Import canceled.");
+                                    return;
+                                }
+                                if (auto source = asset_import_.retry_without_missing_textures(project_.session(), project_.generation())) {
+                                    import_host_ = context_host_;
+                                    set_import_busy(true);
+                                    context_workspace().set_status(L"Importing " + source->filename().wstring() +
+                                                                   L" without missing textures");
+                                }
+                            };
+                        },
+                        true, host);
+                },
+                L"Import without missing textures", {});
             begin_transition(host);
         } catch (std::exception const& error) {
             core::log_format(core::LogLevel::Warning, "assets", "Import failed: {}", error.what());
@@ -1480,10 +1526,8 @@ private:
                     }
                     auto       position = level && !event.entity ? placement_position(5.0F) : XMFLOAT3{};
                     auto const kind = descriptor->kind;
-                    if (level && !event.entity &&
-                        (kind == scene::EntityTemplate::Group || kind == scene::EntityTemplate::Box ||
-                         kind == scene::EntityTemplate::Column)) {
-                        position.y = std::max(kind == scene::EntityTemplate::Box ? 0.5F : 0.0F, position.y);
+                    if (level && !event.entity && (descriptor->primitive || kind == scene::EntityTemplate::Group)) {
+                        position.y = std::max(descriptor->ground_clearance_m, position.y);
                     }
                     auto const created = scene::create_entity(graph, assets.write(), kind, position);
                     if (event.entity) {
@@ -1792,11 +1836,11 @@ private:
         bool const relink = event.action == AssetAction::Relink;
         auto       source = record->source;
         if (relink) {
-            bool const gltf = kind == assets::AssetKind::StaticMesh || kind == assets::AssetKind::Material ||
-                              kind == assets::AssetKind::Composition || record->source_key.starts_with("texture:");
+            bool const model_source = kind == assets::AssetKind::StaticMesh || kind == assets::AssetKind::Material ||
+                                      kind == assets::AssetKind::Composition || record->source_key.starts_with("texture:");
             if (event.value) {
                 source = std::filesystem::path(*event.value);
-            } else if (gltf) {
+            } else if (model_source) {
                 source = context_window().select_mesh_asset();
             } else {
                 source = kind == assets::AssetKind::Texture2D ? context_window().select_material_texture()
@@ -2022,7 +2066,6 @@ private:
 
     FrameOptions effective_frame(scene::ProjectRenderSettings const* settings) const {
         auto frame = frame_options(settings ? scene::resolve_render_settings(*settings).values : scene::RenderSettings{});
-        frame.continuous_reference = true;
         frame.ambient_occlusion = frame.ambient_occlusion && !no_ao_override_;
         return frame;
     }
@@ -2307,7 +2350,7 @@ private:
         if (path.empty()) {
             return;
         }
-        if (scene::is_gltf(path)) {
+        if (assets::is_model_source(path)) {
             begin_native_import(path, assets::AssetKind::StaticMesh);
             return;
         }

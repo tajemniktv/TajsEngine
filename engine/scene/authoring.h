@@ -2,6 +2,7 @@
 
 #include "engine/scene/document.h"
 #include "engine/assets/asset_database.h"
+#include "engine/assets/primitive_mesh.h"
 #include "engine/scene/component_edit.h"
 
 #include <optional>
@@ -46,13 +47,29 @@ bool apply_property_edits(EntityWorld& document, std::span<PropertyEdit const> e
 bool set_entity_name(EntityWorld& document, EntityId entity, std::string_view name);
 bool set_local_position_component(EntityWorld& document, EntityId entity, unsigned component, std::string_view distance);
 
-enum class EntityTemplate { Group, Box, Column, PointLight, SpotLight, DirectionalLight, Camera, Environment };
+enum class EntityTemplate {
+    Group,
+    Box,
+    Column,
+    PointLight,
+    SpotLight,
+    DirectionalLight,
+    Camera,
+    Environment,
+    Plane,
+    Sphere,
+    Cylinder,
+    Cone,
+    Capsule
+};
 
 struct EntityTemplateDescriptor {
-    EntityTemplate               kind;
-    std::string_view             key;
-    std::string_view             label{};
-    std::optional<ComponentKind> component{};
+    EntityTemplate                       kind;
+    std::string_view                     key;
+    std::string_view                     label{};
+    std::optional<ComponentKind>         component{};
+    std::optional<assets::PrimitiveKind> primitive{};
+    float                                ground_clearance_m = 0.F;
 };
 
 constexpr EntityTemplateDescriptor component_entity_template(EntityTemplate kind, ComponentKind component) {
@@ -60,15 +77,25 @@ constexpr EntityTemplateDescriptor component_entity_template(EntityTemplate kind
     return {kind, descriptor.key, descriptor.label, component};
 }
 
+constexpr EntityTemplateDescriptor primitive_entity_template(EntityTemplate kind, assets::PrimitiveKind primitive) {
+    auto const& descriptor = assets::primitive_descriptor(primitive);
+    return {kind, descriptor.key, descriptor.label, ComponentKind::StaticMesh, primitive, -descriptor.minimum.y};
+}
+
 inline constexpr std::array entity_template_descriptors{
     EntityTemplateDescriptor{EntityTemplate::Group, "empty", "Empty Entity"},
-    EntityTemplateDescriptor{EntityTemplate::Box, "box", "Box", ComponentKind::StaticMesh},
-    EntityTemplateDescriptor{EntityTemplate::Column, "column", "Column", ComponentKind::StaticMesh},
+    primitive_entity_template(EntityTemplate::Box, assets::PrimitiveKind::Box),
+    primitive_entity_template(EntityTemplate::Column, assets::PrimitiveKind::Column),
     component_entity_template(EntityTemplate::PointLight, ComponentKind::PointLight),
     component_entity_template(EntityTemplate::SpotLight, ComponentKind::SpotLight),
     component_entity_template(EntityTemplate::DirectionalLight, ComponentKind::DirectionalLight),
     component_entity_template(EntityTemplate::Camera, ComponentKind::Camera),
     component_entity_template(EntityTemplate::Environment, ComponentKind::Environment),
+    primitive_entity_template(EntityTemplate::Plane, assets::PrimitiveKind::Plane),
+    primitive_entity_template(EntityTemplate::Sphere, assets::PrimitiveKind::Sphere),
+    primitive_entity_template(EntityTemplate::Cylinder, assets::PrimitiveKind::Cylinder),
+    primitive_entity_template(EntityTemplate::Cone, assets::PrimitiveKind::Cone),
+    primitive_entity_template(EntityTemplate::Capsule, assets::PrimitiveKind::Capsule),
 };
 
 EntityId create_entity(EntityWorld& document, assets::AssetDatabase& database, EntityTemplate kind, DirectX::XMFLOAT3 position);

@@ -1,35 +1,14 @@
 import frame.frame_data;
 import frame.raster_surface;
+import frame.surface_history;
+import frame.primary_targets;
 import materials.surface_eval;
-
-struct SurfaceInstance
-{
-    row_major float4x4 previous_transform;
-    uint2 entity_id;
-    uint has_previous;
-    uint padding;
-};
-
-StructuredBuffer<SurfaceInstance> surface_instances : register(t0, space2);
-
-struct RasterSurface
-{
-    Surface surface;
-    float4 previous_clip : TEXCOORD5;
-    nointerpolation uint2 entity_id : TEXCOORD6;
-    nointerpolation uint has_previous : TEXCOORD7;
-};
+import materials.material_sampling;
+import materials.material_layers;
 
 RasterSurface SurfaceVertex(Vertex input)
 {
-    RasterSurface output;
-    output.surface = instance_surface(input);
-    const SurfaceInstance instance = surface_instances[input.source_row_orientation & 0x7fffffffu];
-    const float4 previous_world = mul(float4(input.position, 1.0), instance.previous_transform);
-    output.previous_clip = mul(previous_world, previous_surface_view_projection);
-    output.entity_id = instance.entity_id;
-    output.has_previous = instance.has_previous;
-    return output;
+    return surface_vertex(input);
 }
 
 struct SurfaceTargets
@@ -40,25 +19,6 @@ struct SurfaceTargets
     uint2 entity_id : SV_Target3;
 };
 
-float4 project_motion(RasterSurface input)
-{
-    const float4 previous = input.previous_clip;
-    if (surface_controls.z == 0.0 || input.has_previous == 0u || previous.w <= 0.0 || !all(isfinite(
-                            previous)))
-    {
-        return 0.0;
-    }
-    const float3 previous_ndc = previous.xyz / previous.w;
-    const float2 previous_uv = previous_ndc.xy * float2(0.5, -0.5) + 0.5;
-    if (any(previous_uv < 0.0) || any(
-                    previous_uv >= 1.0) || previous_ndc.z < 0.0 || previous_ndc.z > 1.0)
-    {
-        return 0.0;
-    }
-    const float2 current_uv = input.surface.position.xy * surface_controls.xy;
-    return float4(previous_uv - current_uv, previous_ndc.z, 1.0);
-}
-
 SurfaceTargets SurfaceProducts(RasterSurface input, bool front_face : SV_IsFrontFace)
 {
     require_coverage(input.surface, front_face);
@@ -68,5 +28,34 @@ SurfaceTargets SurfaceProducts(RasterSurface input, bool front_face : SV_IsFront
     output.geometric_normal = float4(material_geometric_normal(input.surface, front_face), 1.0);
     output.motion = project_motion(input);
     output.entity_id = input.entity_id;
+    return output;
+}
+
+PrimaryTargets SurfaceProductsShared(RasterSurface input, bool front_face : SV_IsFrontFace)
+{
+    require_coverage(input.surface, front_face);
+    if (surface_controls.w != 0.0 && material_is_blended(surface_layers(input.surface)))
+    {
+        const float opacity = saturate(input.surface.color_opacity.w * sample_alpha(input.surface.textures.x,
+                texture_uv(input.surface.textures.x, input.surface.uv)));
+        const uint2 pixel = uint2(input.surface.position.xy);
+        if (opacity <= coverage_sample(pixel.x ^ coverage_hash(pixel.y) ^ coverage_hash(path_options.x + 1u) ^ coverage_hash(input.source_row)))
+        {
+            discard;
+        }
+    }
+    const EvaluatedMaterial material = evaluate_material(input.surface, front_face);
+    const float3 geometric = material_geometric_normal(input.surface, front_face);
+    const bool physical_front = input.surface.emissive_sided.y == 2u ?
+            dot(input.surface.normal, camera_position.xyz - input.surface.world) >= 0.0 :
+            (input.surface.orientation >= 0.0 ? front_face : !front_face);
+    PrimaryTargets output;
+    output.shading_normal_roughness = float4(material.normal, material.roughness);
+    output.geometric_normal = float4(geometric, 1.0);
+    output.motion = project_motion(input);
+    output.entity_id = input.entity_id;
+    output.material_reference = pack_primary_reference(input.source_row, physical_front, material.base_color);
+    output.coordinates = input.surface.uv;
+    output.coat_normal = float4(material.pbr.coat_normal, 0.0);
     return output;
 }

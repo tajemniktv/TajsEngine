@@ -37,25 +37,26 @@ double linear_sum(const platform::LinearImage& image) {
 void check_probe_grid_validation(graphics::Device& device) {
     using namespace renderer::frame_layout;
     graphics::DescriptorHeap rtvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, probe_rtv + 1);
-    graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, probe_atlas_srv + 1);
+    graphics::DescriptorHeap srvs(device.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, probe_updates_srv + 1);
     renderer::DiffuseProbes  probes(device, rtvs, srvs);
-    const scene::Bounds      bounds{{-1, -1, -1}, {1, 1, 1}};
-    require(probes.prepare(bounds, 1.0f, 10.0f) && probes.dimensions() == std::array<std::uint32_t, 3>{4, 4, 4},
-            "The probe grid must cover the authored box and its padding.");
+    DirectX::XMFLOAT3 const  camera{};
+    require(probes.prepare(camera, 1.0F, 10.0F, 512U) && probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} &&
+                probes.pending_count() == 512U && probes.origin_spacing().x == -3.5F,
+            "The camera neighborhood must retain the requested spacing and schedule its cells.");
     probes.finish_update();
 
-    const auto require_invalid = [&](const scene::Bounds& test_bounds, float spacing, float radius) {
-        require(!probes.prepare(test_bounds, spacing, radius), "Invalid probe grids must be rejected before GPU allocation.");
+    auto const require_invalid = [&](DirectX::XMFLOAT3 const position, float const spacing, float const radius) {
+        require(!probes.prepare(position, spacing, radius), "Invalid probe grids must be rejected before GPU allocation.");
     };
     constexpr auto huge = std::numeric_limits<float>::max();
-    require_invalid(bounds, 0.0f, 10.0f);
-    require_invalid(bounds, std::numeric_limits<float>::quiet_NaN(), 10.0f);
-    require_invalid(bounds, 1.0f, std::numeric_limits<float>::infinity());
-    require_invalid({{-huge, 0, 0}, {huge, 0, 0}}, 1.0f, 10.0f);
-    require_invalid({{-huge, 0, 0}, {-huge, 0, 0}}, huge, 10.0f);
-    require_invalid({{huge, 0, 0}, {huge, 0, 0}}, huge, 10.0f);
-    require(!probes.needs_update() && probes.dimensions() == std::array<std::uint32_t, 3>{4, 4, 4} && probes.origin_spacing().w == 1.0f &&
-                probes.radius() == 10.0f,
+    require_invalid(camera, 0.0F, 10.0F);
+    require_invalid(camera, std::numeric_limits<float>::quiet_NaN(), 10.0F);
+    require_invalid(camera, 1.0F, std::numeric_limits<float>::infinity());
+    require_invalid({huge, 0, 0}, 1.0F, 10.0F);
+    require_invalid({-huge, 0, 0}, huge, 10.0F);
+    require_invalid({huge, 0, 0}, huge, 10.0F);
+    require(!probes.needs_update() && probes.pending_count() == 0U && probes.dimensions() == std::array<std::uint32_t, 3>{8, 8, 8} &&
+                probes.origin_spacing().w == 1.0F && probes.radius() == 10.0F,
             "Rejected updates must leave the cached probe grid usable.");
 }
 

@@ -129,7 +129,8 @@ NativeAssetMetadata read_metadata(Json const& document) {
                                  .imported_graph = source->value("imported_graph", std::string{}),
                                  .original_source = read_path(source->at("original_path")),
                                  .mode = read_enum<ImportSourceMode>(options.at("source_mode"), import_source_modes),
-                                 .allow_index_matches = options.at("allow_index_matches").get<bool>()};
+                                 .allow_index_matches = options.at("allow_index_matches").get<bool>(),
+                                 .allow_missing_textures = options.value("allow_missing_textures", false)};
             auto const is_hash = [](std::string_view const value) {
                 return value.size() == 64U && value.find_first_not_of(hex_digits) == std::string_view::npos;
             };
@@ -636,7 +637,8 @@ std::string encode_native_asset(AssetRecord const& record, std::filesystem::path
             source["fingerprint"] = provenance->fingerprint;
             source["original_path"] = path_string(provenance->original_source);
             source["options"] = {{"source_mode", import_source_modes.at(static_cast<std::size_t>(provenance->mode))},
-                                 {"allow_index_matches", provenance->allow_index_matches}};
+                                 {"allow_index_matches", provenance->allow_index_matches},
+                                 {"allow_missing_textures", provenance->allow_missing_textures}};
             if (!provenance->imported_graph.empty()) {
                 source["imported_graph"] = provenance->imported_graph;
             }

@@ -29,12 +29,14 @@ struct RenderSettings {
     static constexpr unsigned default_reference_bounces = 3;
     static constexpr unsigned max_reference_samples = 4096;
     static constexpr unsigned max_reference_bounces = 8;
+    static constexpr unsigned max_reference_samples_per_frame = 16;
     static constexpr float    min_probe_spacing = 0.25F;
     static constexpr float    max_probe_spacing = 32;
     static constexpr float    min_probe_radius = 0.5F;
     static constexpr float    max_probe_radius = 128;
     static constexpr float    min_probe_strength = 0;
     static constexpr float    max_probe_strength = 4;
+    static constexpr unsigned max_probe_updates_per_frame = 512;
 
     unsigned shadow_technique = 0;
     bool     ambient_occlusion = true;
@@ -55,11 +57,17 @@ struct RenderSettings {
     float    probe_spacing = 1.25F;
     float    probe_radius = 12;
     float    probe_strength = 1;
+    unsigned reference_samples_per_frame = 1;
+    bool     reference_denoise = false;
+    bool     software_primary = false;
+    bool     path_transport = false;
+    unsigned probe_updates_per_frame = 64;
+    bool     continuous_reference = false;
 
     bool operator==(RenderSettings const&) const = default;
 };
 
-inline constexpr unsigned render_setting_count = 19;
+inline constexpr unsigned render_setting_count = 25;
 using RenderSettingMask = std::bitset<render_setting_count>;
 
 enum class RenderSettingGroup { Lighting, Indirect, Display, Geometry, Reference };
