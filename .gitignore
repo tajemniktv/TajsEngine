@@ -8,4 +8,4 @@
 /CMakeUserPresets.json
 __pycache__/
 *.py[cod]
-Projects/
+projects/
