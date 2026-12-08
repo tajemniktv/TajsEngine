@@ -9,7 +9,7 @@ help us understand the engine and choose work; they are not prerequisites for ma
 2. Reuse an existing issue or create one when useful. Small fixes and experiments can start without one.
 3. Implement the requested change, respecting existing architecture, dependencies and other active work.
 4. Validate the relevant behavior. Report what passed, what was not tested, and any important limitations.
-5. When relevant, update the issue and affected capability records with the result and a commit, PR or evidence link.
+5. When relevant, update the issue with the result and a commit, PR or evidence link.
 
 Keep issue descriptions as short as the task allows. Record scope or acceptance criteria when they clarify the work.
 If work is interrupted or shared with another agent, leave enough context to resume safely. Check for overlapping
@@ -17,15 +17,17 @@ changes before editing; do not overwrite another person's or agent's work. Recon
 
 ## Using the board
 
-- Use native Type, Area and Priority when classifying substantive issues. Set Maturity mainly on capabilities,
-  based on documented evidence. Verified means verified within that scope, not universally production-ready.
-- Use native status and dependencies. Status sync can close or reopen issues; change state intentionally.
+- Use native Type, Priority and Status. New tickets describe finite work: Feature, Bug, Task, Research,
+  Refactor, Validation, Audit or Decision. Priority: Parked means unscheduled.
+- Area is a project-specific field in Project #8, not an account-wide issue field. Add the ticket to the project
+  when useful and choose its primary subsystem. Use the existing Area options and their descriptions.
+  Repository Views do not filter by this project-only field; use Project views for subsystem filtering.
+- Native dependencies and sub-issues are optional. Status sync can close or reopen issues; change state intentionally.
   Mark a duplicate using the native Duplicate action and its canonical issue. Archived items are existing records.
-- Capability and milestone issues describe functionality and goals, not assignments. Priority: Parked means unscheduled.
-  Existing bracketed identifiers are historical references; use native issue numbers for new work.
-- Native Area, Priority and Maturity are linked to Projects. Labels are optional search facets and useful for PRs.
-  The project Work type field temporarily mirrors native Type because native project filters have omitted valid issues.
-  Keep it consistent when classifying items; remove the mirror when native filters are reliable.
+- Milestones describe achievable development outcomes. Legacy Capability records and Maturity remain for review;
+  they are not permanent assignments or proof of current functionality. Do not create new permanent capability issues.
+- Labels are optional and are not synchronized with Area or Type. The temporary project Work type field mirrors
+  native Type for reliable filters; keep it consistent until native filtering is reliable.
 
 Use the GitHub UI, native tools or authenticated CLI. For bulk operations, include archived items and follow pagination;
 for issue-field GraphQL requests, use the issue_fields feature header where required. Do not expose credentials.
