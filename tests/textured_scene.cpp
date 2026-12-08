@@ -292,13 +292,35 @@ void run(const std::filesystem::path& assets, bool warp, bool validate) {
 
     const auto base_color = capture(renderer::Output::BaseColor);
     {
-        renderer::Renderer second(device, assets, resources);
+        renderer::Renderer second(device, assets, resources, scene::DescriptorBinding::Bounded);
         second.resize(width, height);
-        auto const shared = test::publish(second, document, false);
+        require(second.descriptor_binding() == scene::DescriptorBinding::Bounded &&
+                    second.material_capacity() == renderer::MaterialTextures::tier1_capacity,
+                "Forcing bounded descriptors must select the bounded material table on a capable adapter.");
+        auto const shared = test::publish(second, document, true);
         require(shared.meshes_in_use == 1 && shared.mesh_uploads == 0 && shared.texture_uploads == 0,
                 "Independent views should reuse immutable geometry and texture uploads through the shared owner.");
-        second.draw(document.camera, frame);
+        auto bounded_frame = frame;
+        bounded_frame.descriptor_binding = scene::DescriptorBinding::Bounded;
+        second.draw(document.camera, bounded_frame);
         require(second.capture() == base_color, "A second view should render the same inputs with its own descriptors and targets.");
+        bool mismatched_policy = false;
+        try {
+            second.prepare(document.camera, frame);
+        } catch (std::invalid_argument const&) {
+            mismatched_policy = true;
+        }
+        require(mismatched_policy, "A frame must not silently use a descriptor policy different from the renderer's publication.");
+        auto reference = frame;
+        reference.output = renderer::Output::PathReference;
+        reference.reference_samples = reference.reference_bounces = 1U;
+        viewer.draw(document.camera, reference);
+        reference.descriptor_binding = scene::DescriptorBinding::Bounded;
+        second.draw(document.camera, reference);
+        require(second.capture_linear(renderer::Output::PathReference).pixels ==
+                    viewer.capture_linear(renderer::Output::PathReference).pixels,
+                "Bounded and automatic material shader variants must preserve the same textured path radiance.");
+        viewer.draw(document.camera, frame);
         second.resize(width / 2U, height / 2U);
         require(viewer.capture() == base_color, "Resizing another view must preserve the first view's rendering products.");
     }

@@ -267,10 +267,22 @@ bool ray_intersects_triangle(RaySegment ray, RayGeometryTriangle triangle, RayGp
     return true;
 }
 
-bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query, float2 visible_range,
+bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,
+        float2 visible_range, bool ignore_occluders,
         inout RayCandidate candidate)
 {
     const RayGpuMaterial material = ray_materials[instance_slot];
+    const RayGpuInstance instance = ray_instances[instance_slot];
+    // Ordinary nonblocking surfaces do not change a light connection's medium.
+    // Skip them in the BVH rather than spending the finite boundary-crossing
+    // budget. Optical/volume interfaces remain visible even without shadows.
+    const bool connection_boundary = material_has_explicit_boundary(material.layers) ||
+            (!material_is_unlit(material.layers) &&
+                    (material.layers.transmission.y > 0.0 || material.layers.transmission.x > 0.0));
+    if (shadow_query && (ignore_occluders || instance.casts_shadows == 0u) && !connection_boundary)
+    {
+        return false;
+    }
     if (skip_null && material_is_null_interface(material.layers))
     {
         return false;
@@ -282,7 +294,6 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     {
         return false;
     }
-    const RayGpuInstance instance = ray_instances[instance_slot];
     const float3 origin = mul(float4(world.origin, 1.0), instance.world_to_local).xyz;
     // Do not normalize the transformed direction. The local intersection uses world-ray t.
     const float3 direction = mul(float4(world.direction, 0.0), instance.world_to_local).xyz;
@@ -335,7 +346,8 @@ bool ray_walk_mesh(RaySegment world, uint instance_slot, bool optical_boundaries
     return hit;
 }
 
-bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query, float2 visible_range,
+bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bool opaque_only, bool skip_null, bool shadow_query,
+        float2 visible_range, bool ignore_occluders,
         out RayCandidate candidate)
 {
     candidate =
@@ -373,7 +385,8 @@ bool ray_walk_scene(RaySegment world, float maximum, bool optical_boundaries, bo
             ray_queue_children(world, node, tlas_nodes, candidate.distance, pending, stack);
             continue;
         }
-        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range, candidate))
+        if (ray_walk_mesh(world, node.left_or_first, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range,
+                ignore_occluders, candidate))
         {
             hit = true;
         }
@@ -503,12 +516,13 @@ public float4 ray_unpack_tangent(uint code)
 public bool ray_nearest(float3 origin, float3 direction, float minimum, float maximum,
         out RayHit hit,
         bool optical_boundaries = false, uint coverage_seed = 0u, bool opaque_only = false, bool skip_null = false, bool shadow_query = false,
-        float2 visible_range = float2(0.0, 3.402823466e38))
+        float2 visible_range = float2(0.0, 3.402823466e38), bool ignore_occluders = false)
 {
     hit =
     {};
     RayCandidate candidate;
-    if (!ray_walk_scene(ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed)), maximum, optical_boundaries, opaque_only, skip_null, shadow_query, visible_range,
+    if (!ray_walk_scene(ray_segment(origin, direction, minimum, ray_coverage_seed(origin, direction, coverage_seed)), maximum,
+                    optical_boundaries, opaque_only, skip_null, shadow_query, visible_range, ignore_occluders,
                     candidate))
     {
         return false;

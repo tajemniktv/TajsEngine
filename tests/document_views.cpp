@@ -26,6 +26,8 @@ int main() {
         auto const            level_state = registry.find(level)->level_state;
         auto const            material_state = registry.find(material)->asset_state;
         level_state->selected_entity = 72;
+        level_state->output = renderer::Output::Normals;
+        level_state->reference_override = true;
         material_state->y = 125.F;
 
         require(registry.open(material) == material_view && registry.ordered().size() == 2,
@@ -39,15 +41,20 @@ int main() {
         require(registry.move(material_view, editor::main_document_host), "A floating document must dock.");
         require(registry.find(material)->asset_state == material_state && registry.find(material)->asset_state->y == 125.F,
                 "Docking must preserve the view state itself.");
-        require(registry.find(level)->level_state == level_state && level_state->selected_entity == 72,
-                "Moving another view must preserve the Level's selection.");
+        require(registry.find(level)->level_state == level_state && level_state->selected_entity == 72 &&
+                    level_state->output == renderer::Output::Normals && level_state->render_output() == renderer::Output::PathReference,
+                "Moving another view must preserve the Level's selection and independent reference override.");
+        level_state->reference_override = false;
+        require(level_state->render_output() == renderer::Output::Normals,
+                "Disabling the reference override must reveal the retained ordinary output.");
 
         auto const settings_view = registry.open(settings);
         auto const settings_state = registry.find(settings)->project_settings_state;
-        settings_state->layer = "Custom";
+        settings_state->search = L"Shadows";
+        settings_state->group = 1U;
         require(registry.move(settings_view, floating) && registry.active() == material_view &&
                     registry.active(floating) == settings_view && registry.find(settings)->project_settings_state == settings_state &&
-                    settings_state->layer == "Custom",
+                    settings_state->search == L"Shadows" && settings_state->group == 1U,
                 "Project Settings must share document hosting and preserve its view state.");
         require(registry.close(settings_view) && registry.active(floating) == 0, "Closing Project Settings must clear its floating host.");
         require(registry.close(material_view) && registry.close(level_view) && registry.active() == 0 && registry.ordered().empty(),

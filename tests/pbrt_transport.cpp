@@ -8,8 +8,10 @@
 #include <format>
 #include <iostream>
 #include <numbers>
+#include <span>
 #include <stdexcept>
 #include <string_view>
+#include <utility>
 
 namespace {
 using namespace tajs;
@@ -214,6 +216,56 @@ void scattering(renderer::Renderer& viewer) {
     }
 }
 
+void light_connections(renderer::Renderer& viewer) {
+    assets::SurfaceMaterial diffuse;
+    diffuse.base_color = {1, 1, 1};
+    diffuse.specular_factor = 0;
+    Rgb const lit{10 / pi, 10 / pi, 10 / pi};
+    for (bool const complex : {false, true}) {
+        auto world = base_world();
+        world.environment.strength = 0;
+        world.camera.projection_kind = scene::CameraProjection::Perspective;
+        world.camera.vertical_fov_degrees = .01F;
+        world.camera.near_distance_m = 3.75F;
+        world.camera.far_distance_m = 6.F;
+        world.sun.illuminance = 10;
+        world.sections = {slab_face(1, 0, false, diffuse)};
+        if (complex) {
+            // An off-axis interface selects the full medium-aware implementation
+            // without changing the independent vacuum lighting oracle.
+            assets::SurfaceMaterial medium;
+            medium.null_interface = medium.medium_interface = true;
+            auto boundary = slab_face(2, 0, false, medium);
+            test::set_translation(boundary, {20, 0, 0});
+            world.sections.push_back(std::move(boundary));
+        }
+        auto const first_occluder = world.sections.size();
+        for (unsigned i = 0; i < 40; ++i)
+            world.sections.push_back(slab_face(100 + i, -3.5F + .075F * static_cast<float>(i), false, diffuse));
+        // These faces precede the camera near plane, but lie along the surface's
+        // connection to the sun. They exceed the medium crossing budget.
+        world.sun.shadows = false;
+        expect(reference(viewer, world), lit, .00002,
+               "Disabling light shadows must skip ordinary surfaces without exhausting medium boundary crossings");
+        world.sun.shadows = true;
+        for (auto& face : std::span(world.sections).subspan(first_occluder))
+            face.casts_shadows = false;
+        expect(reference(viewer, world), lit, .00002,
+               "Non-shadow-casting ordinary surfaces must not exhaust the medium boundary crossing budget");
+        auto& blocker = world.sections[first_occluder];
+        blocker.casts_shadows = true;
+        expect(reference(viewer, world), {}, .000001, "An ordinary shadow caster must still block the direct connection");
+        blocker.material.opacity = 0;
+        blocker.material.alpha_cutoff = .5F;
+        expect(reference(viewer, world), lit, .00002, "Both binary and medium-aware light queries must retain alpha-mask coverage");
+        blocker.material.alpha_cutoff = 0;
+        blocker.material.alpha_blend = true;
+        expect(reference(viewer, world), lit, .00002, "Both binary and medium-aware light queries must retain zero-alpha blend coverage");
+        blocker.material.opacity = 1;
+        expect(reference(viewer, world), {}, .000001, "Unit-alpha blended geometry must still shadow a light connection");
+    }
+}
+
 void camera_medium(renderer::Renderer& viewer) {
     auto world = base_world();
     world.environment.encoded = white_environment();
@@ -292,8 +344,9 @@ int wmain(int count, wchar_t** arguments) try {
     viewer.resize(extent, extent);
     boundaries(viewer);
     scattering(viewer);
+    light_connections(viewer);
     camera_medium(viewer);
-    std::cout << "PBRT relative dielectric, thin sheet, homogeneous media, null traversal, clipping, shadows and camera history passed.\n";
+    std::cout << "PBRT optical/media transport, clipped boundaries, opaque light connections, alpha shadows and camera history passed.\n";
     return 0;
 } catch (std::exception const& error) {
     std::cerr << error.what() << '\n';

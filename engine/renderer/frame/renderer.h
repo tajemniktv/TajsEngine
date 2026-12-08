@@ -34,7 +34,8 @@ struct LightingDrawCounts {
 
 class Renderer {
 public:
-    Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {});
+    Renderer(graphics::Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources = {},
+             scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
     ~Renderer();
 
     // Independent views can reuse immutable resources published on the same device.
@@ -69,6 +70,8 @@ public:
     // Scene radiance or raw floating diagnostics (world normals/roughness, UV motion/depth/validity).
     platform::LinearImage capture_linear(Output output = Output::Lighting);
     unsigned path_samples() const { return history_.path_samples(); }
+    scene::DescriptorBinding descriptor_binding() const { return descriptor_binding_; }
+    unsigned material_capacity() const { return material_capacity_; }
     bool temporal_pending() const { return fsr_.active() ? fsr_.pending() : history_.temporal_pending(); }
     UpscalingStatus const& upscaling_status() const { return fsr_.status(); }
     unsigned probes_pending() const { return last_plan_.uses_probes ? probes_.pending_count() : 0U; }
@@ -128,20 +131,21 @@ private:
         void read_timings(PassTimings& timings) const;
     };
 
-    std::vector<FrameSlot>    frame_slots_;
-    unsigned const            material_capacity_;
-    graphics::DescriptorHeap  rtvs_, dsvs_, srvs_, material_samplers_;
-    RenderScene               scene_;
-    ShadowSystem              shadows_;
-    FramePipelines            pipelines_;
-    FrameTargets              targets_;
-    DepthPyramid              depth_pyramid_;
-    DiffuseProbes             probes_;
-    ViewHistory               history_;
-    FsrUpscaler               fsr_;
-    DirectX::XMFLOAT4X4       previous_surface_view_{};
-    bool                      previous_surface_valid_ = false;
-    bool                      camera_culling_ = false;
-    D3D12_GPU_VIRTUAL_ADDRESS surface_instances_address_ = 0;
+    std::vector<FrameSlot>         frame_slots_;
+    scene::DescriptorBinding const descriptor_binding_;
+    unsigned const                 material_capacity_;
+    graphics::DescriptorHeap       rtvs_, dsvs_, srvs_, material_samplers_;
+    RenderScene                    scene_;
+    ShadowSystem                   shadows_;
+    FramePipelines                 pipelines_;
+    FrameTargets                   targets_;
+    DepthPyramid                   depth_pyramid_;
+    DiffuseProbes                  probes_;
+    ViewHistory                    history_;
+    FsrUpscaler                    fsr_;
+    DirectX::XMFLOAT4X4            previous_surface_view_{};
+    bool                           previous_surface_valid_ = false;
+    bool                           camera_culling_ = false;
+    D3D12_GPU_VIRTUAL_ADDRESS      surface_instances_address_ = 0;
 };
 } // namespace tajs::renderer

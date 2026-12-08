@@ -41,8 +41,7 @@ struct AssetDocumentViewState {
 };
 
 struct ProjectSettingsViewState {
-    std::string                layer;
-    std::wstring               profile_name, search;
+    std::wstring               search;
     float                      scroll_y = 0.F;
     std::optional<std::size_t> group;
 };
@@ -57,6 +56,7 @@ struct LevelDocumentViewState {
     std::unordered_set<scene::EntityId> collapsed_entities;
     TransformTool                       transform_tool = TransformTool::Select;
     renderer::Output                    output = renderer::Output::Lighting;
+    bool                                reference_override = false;
     bool                                framed = false;
     float                               outliner_y = 0.F, details_y = 0.F;
     std::wstring                        outliner_search;
@@ -66,6 +66,8 @@ struct LevelDocumentViewState {
     scene::EntityId                     inspected_entity = 0;
     std::string                         inspected_component;
     bool                                focus_component = false;
+
+    [[nodiscard]] renderer::Output render_output() const { return reference_override ? renderer::Output::PathReference : output; }
 };
 
 struct DocumentView {

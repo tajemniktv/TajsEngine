@@ -96,7 +96,8 @@ def main():
         return log
 
     run("configure", "--project", project, "--set-render-setting", "frame_generation", "true",
-        "--set-render-setting", "fsr_quality", "0", "--set-render-setting", "temporal_antialiasing", "true")
+        "--set-render-setting", "reconstruction_method", "taa",
+        "--set-render-setting", "lighting_transport", "composable")
     script = args.output / "workflow.tsv"
     script.write_text(script_text(), encoding="utf-8")
     log = run("editor", "--open", level, "--ui-script", script)

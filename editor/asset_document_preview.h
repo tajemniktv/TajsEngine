@@ -17,7 +17,8 @@ public:
 
     // Prepare uploads and target sizes before starting the host's command list.
     void prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width, unsigned height,
-                 std::unordered_set<scene::EntityId> const* hidden = nullptr, scene::EntityId selected = {});
+                 std::unordered_set<scene::EntityId> const* hidden = nullptr, scene::EntityId selected = {},
+                 scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
     [[nodiscard]] std::optional<scene::EntityId> pick(ui::Point normalized) const;
     [[nodiscard]] scene::Camera camera() const;
     [[nodiscard]] scene::RenderWorldSnapshot const& world() const { return world_; }
@@ -50,6 +51,7 @@ private:
     std::future<AssetPreviewSource>              pending_;
     std::uint64_t                                requested_ = 0, running_ = 0;
     std::unique_ptr<renderer::Renderer>          renderer_;
+    scene::DescriptorBinding                     descriptor_binding_ = scene::DescriptorBinding::Automatic;
     scene::RenderWorldSnapshot                   world_;
     scene::EntityWorld                           graph_;
     scene::AnimationSystem                       animation_;

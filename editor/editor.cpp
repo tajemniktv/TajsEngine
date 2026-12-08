@@ -120,7 +120,8 @@ public:
         while (!closed_ && main_window().window.poll()) {
             auto const tick = Clock::now();
             main_window().workspace.poll();
-            if (thumbnails_.prepare(graphics_)) {
+            if (thumbnails_.prepare(graphics_, native_project() ? project_.session().settings().values.descriptor_binding
+                                                                : scene::DescriptorBinding::Automatic)) {
                 main_window().workspace.refresh_asset_previews();
                 for (auto& tool : windows_.secondary()) {
                     tool->workspace.refresh_asset_previews();
@@ -298,7 +299,8 @@ private:
         auto const extent = [scale](float dip) { return static_cast<unsigned>(std::clamp(std::lround(dip * scale), 1L, 2048L)); };
         preview->prepare(view->document.id, project_.session().database(), extent(bounds.width), extent(bounds.height),
                          view->level_state ? &view->level_state->hidden : nullptr,
-                         view->level_state ? view->level_state->selected_entity : scene::EntityId{});
+                         view->level_state ? view->level_state->selected_entity : scene::EntityId{},
+                         project_.session().settings().values.descriptor_binding);
         if (view->level_state) {
             view->level_state->camera = preview->camera();
             sync_outline(selection_index());
@@ -2179,7 +2181,7 @@ private:
     }
 
     FrameOptions effective_frame(scene::ProjectRenderSettings const* settings) const {
-        auto frame = frame_options(settings ? scene::resolve_render_settings(*settings).values : scene::RenderSettings{});
+        auto frame = frame_options(settings ? settings->values : scene::RenderSettings{});
         frame.ambient_occlusion = frame.ambient_occlusion && !no_ao_override_;
         return frame;
     }
@@ -2349,57 +2351,9 @@ private:
             return;
         }
         auto       settings = project_.session().settings();
-        auto const name = command.value ? utf8(*command.value) : std::string{};
-        auto const existing = settings.profiles.find(command.layer);
-        auto const profile = !command.layer.empty();
-        if (profile && existing == settings.profiles.end()) {
-            throw std::invalid_argument("This quality profile no longer exists.");
-        }
-        std::optional<std::string> selection;
-        switch (command.operation) {
-            case ProjectSettingsOperation::SetValue:
-                scene::edit_render_setting(profile ? existing->second : settings.defaults, command.property,
-                                           command.value ? std::optional<std::string_view>(name) : std::nullopt);
-                break;
-            case ProjectSettingsOperation::ActivateLayer:
-                settings.selected_profile = command.layer;
-                break;
-            case ProjectSettingsOperation::RenameProfile:
-                if (!profile || name == command.layer) {
-                    return;
-                }
-                if (!settings.profiles.emplace(name, existing->second).second) {
-                    throw std::invalid_argument("A quality profile already uses that name.");
-                }
-                if (settings.selected_profile == command.layer) {
-                    settings.selected_profile = name;
-                }
-                settings.profiles.erase(existing);
-                selection = name;
-                break;
-            case ProjectSettingsOperation::AddProfile:
-                if (!settings.profiles.emplace(name, scene::RenderSettingsLayer{}).second) {
-                    throw std::invalid_argument("A quality profile already uses that name.");
-                }
-                selection = name;
-                break;
-            case ProjectSettingsOperation::RemoveProfile:
-                if (!profile) {
-                    return;
-                }
-                if (settings.selected_profile == command.layer) {
-                    settings.selected_profile.clear();
-                }
-                settings.profiles.erase(existing);
-                selection.emplace();
-                break;
-        }
+        auto const value = command.value ? std::optional(utf8(*command.value)) : std::nullopt;
+        scene::edit_render_setting(settings.values, command.property, value ? std::optional<std::string_view>(*value) : std::nullopt);
         auto const edited = project_.session().commit({.settings = std::move(settings)});
-        if (selection) {
-            view->project_settings_state->layer = *selection;
-            view->project_settings_state->profile_name = wide(*selection);
-            view->project_settings_state->scroll_y = 0.F;
-        }
         context_workspace().set_status({});
         invalidate_level_views(edited);
         sync_active_document();
@@ -2569,10 +2523,12 @@ private:
         }
         auto const output = static_cast<Output>(index);
         auto&      viewport = level_runtime().viewport;
-        if (viewport.frame().output != output && core::log_enabled(core::LogLevel::Debug)) {
-            core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}", utf8(outputs[static_cast<std::size_t>(index)].name));
-        }
+        auto const previous = viewport.frame().output;
         viewport.set_output(level_document(), *project_.session().database(), level_view(), output);
+        if (previous != viewport.frame().output && core::log_enabled(core::LogLevel::Debug)) {
+            core::log_format(core::LogLevel::Debug, "editor", "Viewport view: {}",
+                             utf8(outputs[static_cast<std::size_t>(viewport.frame().output)].name));
+        }
         context_workspace().set_status({});
         sync_view();
     }

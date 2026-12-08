@@ -1,13 +1,11 @@
 #pragma once
 
+#include "engine/scene/render_settings.h"
+
 #include <array>
 #include <cstddef>
 #include <cstdint>
 #include <string>
-
-namespace tajs::scene {
-struct RenderSettings;
-}
 
 namespace tajs::renderer {
 enum class FrameExecution { Wait, Queued };
@@ -86,37 +84,38 @@ inline constexpr std::array stages{
 static_assert(stages.size() == static_cast<unsigned>(Stage::Count));
 
 struct FrameOptions {
-    Technique technique = Technique::Hard;
-    Output    output = Output::Lighting;
-    bool      ambient_occlusion = true;
-    bool      ray_ambient_occlusion = false;
-    bool      screen_reflections = false;
-    bool      hybrid_reflections = false;
-    bool      temporal_antialiasing = false;
-    float     exposure_ev = 0;
-    float     ao_radius = 1.15F;
-    float     ao_intensity = 2.4F;
-    float     reflection_range = 28;
-    float     reflection_strength = 0.35F;
-    float     shadow_filter_scale = 1;
-    bool      gpu_frustum_culling = true;
-    bool      gpu_occlusion_culling = false;
-    bool      visibility_buffer = false;
-    unsigned  reference_samples = 32;
-    bool      continuous_reference = false;
-    unsigned  reference_bounces = 3;
-    unsigned  reference_samples_per_frame = 1;
-    bool      reference_denoise = false;
-    bool      diffuse_probes = false;
-    float     probe_spacing = 1.25F;
-    float     probe_radius = 12.0F;
-    float     probe_strength = 1.0F;
-    bool      software_primary = false;
-    bool      path_transport = false;
-    unsigned  probe_updates_per_frame = 64;
-    unsigned  fsr_quality = 0;
-    float     fsr_sharpness = 0.2F;
-    bool      frame_generation = false;
+    Technique                technique = Technique::Hard;
+    Output                   output = Output::Lighting;
+    bool                     ambient_occlusion = true;
+    bool                     ray_ambient_occlusion = false;
+    bool                     screen_reflections = false;
+    bool                     hybrid_reflections = false;
+    bool                     temporal_antialiasing = false;
+    float                    exposure_ev = 0;
+    float                    ao_radius = 1.15F;
+    float                    ao_intensity = 2.4F;
+    float                    reflection_range = 28;
+    float                    reflection_strength = 0.35F;
+    float                    shadow_filter_scale = 1;
+    bool                     gpu_frustum_culling = true;
+    bool                     gpu_occlusion_culling = false;
+    bool                     visibility_buffer = false;
+    unsigned                 reference_samples = 32;
+    bool                     continuous_reference = false;
+    unsigned                 reference_bounces = 3;
+    unsigned                 reference_samples_per_frame = 1;
+    bool                     reference_denoise = false;
+    bool                     diffuse_probes = false;
+    float                    probe_spacing = 1.25F;
+    float                    probe_radius = 12.0F;
+    float                    probe_strength = 1.0F;
+    bool                     software_primary = false;
+    bool                     path_transport = false;
+    unsigned                 probe_updates_per_frame = 64;
+    unsigned                 fsr_quality = 0;
+    float                    fsr_sharpness = 0.2F;
+    bool                     frame_generation = false;
+    scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic;
 };
 
 inline constexpr std::array fsr_quality_labels{L"Off", L"Native AA", L"Quality", L"Balanced", L"Performance", L"Ultra performance"};

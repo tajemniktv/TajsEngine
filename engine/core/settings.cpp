@@ -143,10 +143,10 @@ std::string format_setting_constraint(SettingDefinition const& definition) {
 }
 
 std::string format_setting_scopes(SettingScopeMask const scopes) {
-    constexpr std::array names{std::pair{SettingScope::Editor, "editor"},   std::pair{SettingScope::Engine, "engine"},
-                               std::pair{SettingScope::Project, "project"}, std::pair{SettingScope::QualityProfile, "quality_profile"},
-                               std::pair{SettingScope::Level, "level"},     std::pair{SettingScope::Platform, "platform"},
-                               std::pair{SettingScope::Build, "build"},     std::pair{SettingScope::Session, "session"}};
+    constexpr std::array names{std::pair{SettingScope::Editor, "editor"},     std::pair{SettingScope::Engine, "engine"},
+                               std::pair{SettingScope::Project, "project"},   std::pair{SettingScope::Level, "level"},
+                               std::pair{SettingScope::Platform, "platform"}, std::pair{SettingScope::Build, "build"},
+                               std::pair{SettingScope::Session, "session"}};
     std::string          result;
     for (auto const& [scope, name] : names) {
         if ((scopes & static_cast<SettingScopeMask>(scope)) == 0U) {

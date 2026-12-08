@@ -67,7 +67,7 @@ def popup_reuse(label, current_output=2):
         "click\toutliner.entities",
         "assert-missing\tmenu.viewport",
         "assert-state\tscene_frames\teq\t$settled_frames",
-        perform("command.608"), perform(f"output.{current_output}"),
+        perform("command.608"), ("key\tEscape" if current_output == 12 else perform(f"output.{current_output}")),
         "assert-state\tscene_frames\teq\t$settled_frames",
         "assert-state\tpath_samples\teq\t$settled_samples",
     ]
@@ -92,9 +92,9 @@ level = json.loads((project.parent / "Content" / "Levels" / "Main.tlevel").read_
 entities = level["graph"]["entities"]
 assert len(entities) >= 2, level
 
-configure(path_transport=True, reference_samples=5, reference_samples_per_frame=2, reference_bounces=1,
-          continuous_reference=False, reference_denoise=False, ambient_occlusion=False,
-          diffuse_probes=False, temporal_antialiasing=False)
+configure(lighting_transport="path", path_sample_limit=5, path_samples_per_frame=2, path_max_bounces=1,
+          path_continuous=False, path_denoise=False, ao_enabled=False,
+          diffuse_indirect="environment", reconstruction_method="none")
 snapshots = execute("path-controls-and-reuse", [
     "wait-for\tviewport.samples\tlabel\t5 spp",
     "assert-state\tpath_samples\teq\t5",
@@ -106,20 +106,20 @@ snapshots = execute("path-controls-and-reuse", [
     "assert-state\tpath_samples\teq\t$settled_samples",
     *path_settings(),
     "assert\tproject.settings.group.5\tlabel\tPath transport",
-    "assert\tproject.render.reference_samples.value\tvalue\t5",
-    "assert\tproject.render.reference_samples_per_frame.value\tvalue\t2",
-    "assert\tproject.render.reference_denoise.value\tvalue\tOff",
-    "assert\tproject.render.continuous_reference.value\tvalue\tOff",
-    perform("project.render.reference_samples_per_frame.value", "set-value", "3"),
-    perform("project.render.reference_samples.value", "set-value", "7"),
-    perform("project.render.reference_denoise.value"),
+    "assert\tproject.render.path_sample_limit.value\tvalue\t5",
+    "assert\tproject.render.path_samples_per_frame.value\tvalue\t2",
+    "assert\tproject.render.path_denoise.value\tvalue\tOff",
+    "assert\tproject.render.path_continuous.value\tvalue\tOff",
+    perform("project.render.path_samples_per_frame.value", "set-value", "3"),
+    perform("project.render.path_sample_limit.value", "set-value", "7"),
+    perform("project.render.path_denoise.value"),
     perform("project.settings.save"),
     perform("document.tab.1"),
     "wait-for\tviewport.samples\tlabel\t7 spp",
     "assert-state\tpath_samples\teq\t7",
     "assert\tviewport.samples\tlabel\t7 spp",
     *path_settings(),
-    perform("project.render.continuous_reference.value"),
+    perform("project.render.path_continuous.value"),
     perform("document.tab.1"),
     "wait-state\tpath_samples\tgt\t7",
     "assert-state\tpath_samples\tgt\t7",
@@ -127,7 +127,7 @@ snapshots = execute("path-controls-and-reuse", [
     "wait-state\tpath_samples\tgt\t$continuous_samples",
     "assert-state\tpath_samples\tgt\t$continuous_samples",
     *path_settings(),
-    perform("project.render.continuous_reference.value"),
+    perform("project.render.path_continuous.value"),
     perform("project.settings.save"),
     "remember\tstopped_frames\tscene_frames",
     perform("document.tab.1"),
@@ -147,24 +147,24 @@ for label in ["Path Lighting", "Stopped continuous path", "Independent Path Refe
     assert viewport_bounds(before) == viewport_bounds(opened), (label, viewport_bounds(before), viewport_bounds(opened))
     assert before["scene_frames"] == opened["scene_frames"] and before["path_samples"] == opened["path_samples"], label
     assert opened["presented"] > before["presented"], label
-saved = json.loads(project.read_bytes())["render_defaults"]
-assert saved["path_transport"] and saved["reference_samples"] == 7 and saved["reference_samples_per_frame"] == 3, saved
-assert saved["reference_denoise"] and saved["continuous_reference"] is False, saved
+saved = json.loads(project.read_bytes())["render_settings"]
+assert saved["lighting_transport"] == "path" and saved["path_sample_limit"] == 7 and saved["path_samples_per_frame"] == 3, saved
+assert saved["path_denoise"] and saved["path_continuous"] is False, saved
 print("PASS path controls: both modes expose sample progress; finite and continuous budgets work; settings save; settled popups and selection reuse the scene.", flush=True)
 
 execute("reopen-path-settings", [
     "wait-for\tviewport.samples\tlabel\t7 spp",
     "assert-state\tpath_samples\teq\t7",
     *path_settings(),
-    "assert\tproject.render.reference_samples.value\tvalue\t7",
-    "assert\tproject.render.reference_samples_per_frame.value\tvalue\t3",
-    "assert\tproject.render.reference_denoise.value\tvalue\tOn",
-    "assert\tproject.render.continuous_reference.value\tvalue\tOff",
+    "assert\tproject.render.path_sample_limit.value\tvalue\t7",
+    "assert\tproject.render.path_samples_per_frame.value\tvalue\t3",
+    "assert\tproject.render.path_denoise.value\tvalue\tOn",
+    "assert\tproject.render.path_continuous.value\tvalue\tOff",
 ])
 print("PASS reopen: persisted sampling, denoising and continuous-mode settings remain editable.", flush=True)
 
-configure(path_transport=False, continuous_reference=False, diffuse_probes=True, probe_updates_per_frame=64,
-          temporal_antialiasing=True)
+configure(lighting_transport="composable", path_continuous=False, diffuse_indirect="probes", probe_updates_per_frame=64,
+          reconstruction_method="taa")
 snapshots = execute("probe-temporal-settle", [
     "snapshot\tProbe refinement started",
     "remember\trefinement_start_frames\tscene_frames",

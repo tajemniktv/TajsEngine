@@ -428,13 +428,14 @@ void write_render_settings_list(std::filesystem::path const& source) {
     if (scene::is_native_level(source)) {
         static_cast<void>(project.read_level(source));
     }
-    auto const  settings = scene::resolve_render_settings(project.descriptor().render_settings);
+    auto const& settings = project.descriptor().render_settings.values;
     auto const& schema = scene::render_setting_schema();
-    std::cout << "setting\teffective_value\tscope\n" << std::boolalpha;
+    std::cout << "setting\tvalue\tdefault\tmodified\n" << std::boolalpha;
     for (std::size_t index = 0; index < schema.size(); ++index) {
         std::cout << schema[index].key << '\t';
-        std::visit([](auto value) { std::cout << value; }, scene::render_setting_value(settings.values, index));
-        std::cout << '\t' << scene::render_setting_scope_name(settings.scopes[index]) << '\n';
+        std::cout << core::format_setting_value(scene::render_setting_value(settings, index)) << '\t'
+                  << core::format_setting_value(schema[index].default_value) << '\t' << !scene::render_setting_is_default(settings, index)
+                  << '\n';
     }
 }
 
@@ -575,7 +576,7 @@ void apply_project_render_edits(Options const& options) {
     session.reset(std::make_unique<scene::NativeProject>(options.native_project), std::make_shared<assets::AssetDatabase const>());
     auto settings = session.settings();
     for (auto const& edit : options.render_edits) {
-        scene::edit_render_setting(settings.defaults, edit.property,
+        scene::edit_render_setting(settings.values, edit.property,
                                    edit.value ? std::optional<std::string_view>(*edit.value) : std::nullopt);
     }
     static_cast<void>(session.commit({.settings = std::move(settings)}));
@@ -850,7 +851,7 @@ int wmain(int const argc, wchar_t** argv) {
         if (!options.native_project.empty() && !options.render_edits.empty()) {
             if (options.list_assets || options.find_references || options.place_asset || !options.asset_edits.empty() || importing ||
                 !options.edits.empty() || !capture.input.empty() || !options.save_level.empty() || scripted || rendering) {
-                throw std::runtime_error("Edit project render defaults with --project FILE.tproject and render setting edits.");
+                throw std::runtime_error("Edit project render settings with --project FILE.tproject and render setting edits.");
             }
             apply_project_render_edits(options);
             return 0;

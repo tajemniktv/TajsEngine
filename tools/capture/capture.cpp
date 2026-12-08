@@ -253,14 +253,17 @@ CaptureReport capture_batch(const CaptureOptions& options, const std::filesystem
     CaptureReport batch{.width = options.width, .height = options.height};
     batch.scenes.reserve(levels.size());
     for (const auto& level : levels) {
+        const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
         // Keep GPU validation state local to each level, as in a standalone validation run.
-        if (!renderer || options.validation) {
+        if (!graphics || options.validation) {
             renderer.reset();
             graphics.emplace(options.warp, options.validation);
-            renderer.emplace(*graphics, assets);
+        }
+        if (!renderer || renderer->descriptor_binding() != opened.render_settings.descriptor_binding) {
+            renderer.reset();
+            renderer.emplace(*graphics, assets, nullptr, opened.render_settings.descriptor_binding);
             renderer->resize(options.width, options.height);
         }
-        const auto opened = assets::is_model_source(level.path) ? open_source_model(level.path) : scene::open_level(level.path);
         auto       world = scene::extract_render_world(opened.document, opened.assets);
         const auto camera = world.camera;
         const auto frames = capture_frames(options, opened.render_settings);

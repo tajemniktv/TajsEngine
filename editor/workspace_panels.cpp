@@ -61,9 +61,9 @@ std::optional<scene::LightKind> light_kind(scene::EntityRecord const& object) {
     return object.components.light ? std::optional(object.components.light->kind) : std::nullopt;
 }
 
-constexpr std::array category_names{L"Geometry",          L"Shadows",        L"Global illumination", L"Reflections",
-                                    L"Ambient occlusion", L"Path transport", L"Reconstruction",      L"Display"};
-static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Display) + 1U);
+constexpr std::array category_names{L"Geometry",       L"Shadows",        L"Global illumination", L"Reflections", L"Ambient occlusion",
+                                    L"Path transport", L"Reconstruction", L"Presentation",        L"Display",     L"Implementation"};
+static_assert(category_names.size() == static_cast<std::size_t>(scene::RenderSettingGroup::Implementation) + 1U);
 constexpr std::array field_names{L"Name",       L"X",          L"Y",       L"Z",           L"Red",         L"Green",
                                  L"Blue",       L"Intensity",  L"Range",   L"Inner angle", L"Outer angle", L"Rotation X",
                                  L"Rotation Y", L"Rotation Z", L"Scale X", L"Scale Y",     L"Scale Z"};
@@ -1390,68 +1390,66 @@ void Workspace::State::build_diagnostics(Item& root, Box b) {
 }
 
 void Workspace::State::render_setting_row(Item& list, std::string const& id, float const y, float const w, std::size_t const index,
-                                          scene::EffectiveRenderSettings const& settings, bool overridden,
-                                          std::function<void(std::optional<std::wstring>)> commit) {
+                                          scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit) {
     auto const& definition = scene::render_setting_schema()[index];
-    auto const  scalar = scene::render_setting_value(settings.values, index);
+    auto const  scalar = scene::render_setting_value(settings, index);
     auto const  title = wide(definition.label) + (definition.unit.empty() ? L"" : L" (" + wide(definition.unit) + L")");
-    auto const  value = std::visit(
-        [](auto value) -> std::wstring {
-            if constexpr (std::is_same_v<decltype(value), bool>) {
-                return value ? L"true" : L"false";
-            } else {
-                return std::format(L"{}", value);
-            }
-        },
-        scalar);
-    constexpr float value_width = 112.0F;
-    Box const       control{.x = w - value_width, .y = y, .width = value_width, .height = 26.0F};
-    label(list, id + ".label", {.x = 4.0F, .y = y, .width = w - value_width - 9.0F, .height = 26.0F}, title);
+    auto const  value = wide(core::format_setting_value(scalar));
+    auto const  choices = std::get_if<core::SettingChoices>(&definition.constraint);
+    auto const  choice_label = [&definition](std::size_t choice, std::string_view key) {
+        return wide(choice < definition.choice_labels.size() ? definition.choice_labels[choice] : key);
+    };
+    auto const      value_width = std::clamp(w * .38F, 132.F, 220.F);
+    Box const       control{.x = w - value_width, .y = y, .width = value_width, .height = 26.F};
+    constexpr float label_left = 33.F;
+    label(list, id + ".label", {.x = label_left, .y = y, .width = w - value_width - label_left - 9.F, .height = 26.F}, title);
     tooltips[id + ".label"] = wide(definition.description);
+    if (definition.restart_required) {
+        tooltips[id + ".label"] += L" Requires a restart.";
+    }
     if (auto const* toggle = std::get_if<bool>(&scalar)) {
         button(
             list, id + ".value", control, title, [commit, on = *toggle] { commit(on ? L"false" : L"true"); }, true, false, Role::Toggle,
             *toggle ? L"On" : L"Off");
-    } else if (definition.key == "fsr_quality") {
-        auto const quality = std::get<unsigned>(scalar);
-        auto&      picker = button(list, id + ".value", control, renderer::fsr_quality_labels.at(quality), [this, id, commit] {
-            auto const* widget = tree.find(id + ".value");
-            if (!widget)
-                return;
-            std::vector<MenuItem> choices;
-            for (std::size_t i = 0; i < renderer::fsr_quality_labels.size(); ++i) {
-                choices.push_back({.id = id + ".quality." + std::to_string(i),
-                                   .label = renderer::fsr_quality_labels[i],
-                                   .choose = [commit, i] { commit(std::to_wstring(i)); }});
-            }
-            open_menu("menu.render.upscaling", widget->bounds, std::move(choices));
-        });
-        style_button(picker, Icon::None, false, false, false, true);
-    } else if (definition.key == "shadow_technique") {
-        auto const technique = std::get<unsigned>(scalar);
-        auto&      picker = button(list, id + ".value", control, renderer::techniques[technique].label, [this, id, commit] {
-            auto const* widget = tree.find(id + ".value");
-            if (!widget) {
-                return;
-            }
-            std::vector<MenuItem> choices;
-            for (std::size_t i = 0ULL; i < renderer::techniques.size(); ++i) {
-                choices.push_back({.id = id + ".technique." + std::to_string(i),
-                                   .label = renderer::techniques[i].label,
-                                   .choose = [commit, i] { commit(std::to_wstring(i)); }});
-            }
-            open_menu("menu.render.technique", widget->bounds, std::move(choices));
-        });
+    } else if (choices) {
+        auto const& selected = std::get<std::string>(scalar);
+        auto const  found = std::ranges::find(*choices, selected);
+        auto const  selected_index = static_cast<std::size_t>(found - choices->begin());
+        auto&       picker = button(list, id + ".value", control, choice_label(selected_index, selected),
+                                    [this, id, commit, options = *choices, labels = definition.choice_labels, selected] {
+                                  auto const* widget = tree.find(id + ".value");
+                                  if (!widget) {
+                                      return;
+                                  }
+                                  std::vector<MenuItem> items;
+                                  for (std::size_t i = 0; i < options.size(); ++i) {
+                                      auto const key = std::string(options[i]);
+                                      auto const name = wide(i < labels.size() ? labels[i] : options[i]);
+                                      items.push_back({.id = id + ".choice." + key,
+                                                       .label = selected == key ? L"✓ " + name : name,
+                                                       .choose = [commit, key] { commit(wide(key)); }});
+                                  }
+                                  open_menu("menu." + id, widget->bounds, std::move(items));
+                                    });
         style_button(picker, Icon::None, false, false, false, true);
     } else {
         auto const display = definition.unit == "m" ? scene::format_distance_meters(std::get<float>(scalar), meters) : value;
         edit_field(list, id + ".value", control, title, display, [commit](std::wstring input) { commit(std::move(input)); });
     }
-    constexpr std::array scopes{L"Engine default", L"Project default", L"Quality profile"};
-    auto const           scope = scopes[static_cast<unsigned>(settings.scopes[index])];
-    label(list, id + ".scope", {.x = 4.0F, .y = y + 27.0F, .width = w - 83.0F, .height = 20.0F}, scope, overridden ? accent : muted);
-    button(list, id + ".override", {.x = w - 76.0F, .y = y + 27.0F, .width = 76.0F, .height = 21.0F}, overridden ? L"Reset" : L"Override",
-           [commit = std::move(commit), overridden, value] { commit(overridden ? std::nullopt : std::optional(value)); });
+    if (!scene::render_setting_is_default(settings, index)) {
+        auto default_label = wide(core::format_setting_value(definition.default_value));
+        if (auto const* toggle = std::get_if<bool>(&definition.default_value)) {
+            default_label = *toggle ? L"On" : L"Off";
+        } else if (choices) {
+            auto const& default_key = std::get<std::string>(definition.default_value);
+            auto const  found = std::ranges::find(*choices, default_key);
+            default_label = choice_label(static_cast<std::size_t>(found - choices->begin()), default_key);
+        }
+        style_button(button(list, id + ".reset", {.x = 3.F, .y = y, .width = 25.F, .height = 26.F}, L"Reset " + wide(definition.label),
+                            [commit] { commit(std::nullopt); }),
+                     Icon::Reset, false, true, true);
+        tooltips[id + ".reset"] = L"Reset to " + default_label + (definition.unit.empty() ? L"" : L" " + wide(definition.unit));
+    }
 }
 
 void Workspace::show_prompt(std::wstring title, std::wstring message, std::function<void(unsigned)> respond, std::wstring accept,
@@ -1697,76 +1695,15 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
     auto const& state = tab.project_settings_state;
     auto&       form = *state;
     auto const& settings = *tab.project_settings;
-    if (!form.layer.empty() && !settings.profiles.contains(form.layer)) {
-        form.layer.clear();
-        form.profile_name.clear();
-        form.scroll_y = 0.F;
-    }
-    auto const edit = [this, view = tab.view, document = tab.document](ProjectSettingsCommand change) {
+    auto const  edit = [this, view = tab.view, document = tab.document](ProjectSettingsCommand change) {
         change.view = view;
         change.document = document;
         if (command_sink) {
             command_sink(std::move(change));
         }
     };
-    bool const quality = !form.layer.empty();
-    bool const active = form.layer == settings.selected_profile;
-    auto const active_label =
-        settings.selected_profile.empty() ? L"Active layer · Project defaults" : L"Active profile · " + wide(settings.selected_profile);
-    label(dialog, "project.settings.active_layer", {.x = 16.0F, .y = 43.0F, .width = w - 34.0F, .height = 21.0F}, active_label, muted);
-
-    auto& layer_picker =
-        button(dialog, "project.settings.layer", {.x = 16.0F, .y = 69.0F, .width = w - 153.0F, .height = 29.0F},
-               quality ? wide(form.layer) : L"Project defaults", [this, state, snapshot = tab.project_settings] {
-                   auto const* anchor = tree.find("project.settings.layer");
-                   if (!anchor) {
-                       return;
-                   }
-                   auto const select = [this, state](std::string layer) {
-                       auto& form = *state;
-                       form.layer = std::move(layer);
-                       form.profile_name = wide(form.layer);
-                       form.scroll_y = 0.0F;
-                       request();
-                   };
-                   std::vector<MenuItem> layers{
-                       {.id = "project.settings.layer.default", .label = L"Project defaults", .choose = [select] { select({}); }}};
-                   for (auto const& [name, values] : snapshot->profiles) {
-                       static_cast<void>(values);
-                       layers.push_back({.id = key("project.settings.layer.profile", layers.size()),
-                                         .label = wide(name),
-                                         .choose = [select, name] { select(name); }});
-                   }
-                   open_menu("menu.project.settings.layer", anchor->bounds, std::move(layers));
-               });
-    style_button(layer_picker, Icon::None, false, false, false, true);
-    button(
-        dialog, "project.settings.activate", {.x = w - 126.0F, .y = 69.0F, .width = 110.0F, .height = 29.0F},
-        active    ? L"Active"
-        : quality ? L"Use profile"
-                  : L"Use defaults",
-        [edit, layer = form.layer] { edit({.operation = ProjectSettingsOperation::ActivateLayer, .layer = layer}); }, !active);
-
-    edit_field(dialog, "project.settings.profile_name", {.x = 16.0F, .y = 108.0F, .width = w - 259.0F, .height = 27.0F},
-               L"Quality profile name", form.profile_name, [this, state](std::wstring name) {
-                   state->profile_name = std::move(name);
-                   request();
-               });
-    auto const save_profile = [this, state, edit](ProjectSettingsOperation operation) {
-        flush_edit();
-        edit({.operation = operation, .layer = state->layer, .value = state->profile_name});
-    };
-    button(dialog, "project.settings.add_profile", {.x = w - 235.0F, .y = 108.0F, .width = 62.0F, .height = 27.0F}, L"New",
-           [save_profile] { save_profile(ProjectSettingsOperation::AddProfile); });
-    button(
-        dialog, "project.settings.rename_profile", {.x = w - 166.0F, .y = 108.0F, .width = 73.0F, .height = 27.0F}, L"Rename",
-        [save_profile] { save_profile(ProjectSettingsOperation::RenameProfile); }, quality);
-    button(
-        dialog, "project.settings.remove_profile", {.x = w - 86.0F, .y = 108.0F, .width = 70.0F, .height = 27.0F}, L"Remove",
-        [edit, layer = form.layer] { edit({.operation = ProjectSettingsOperation::RemoveProfile, .layer = layer}); }, quality);
-
     edit_field(
-        dialog, "project.settings.search", {.x = 16.0F, .y = 149.0F, .width = w - 32.0F, .height = 27.0F}, L"Search settings", form.search,
+        dialog, "project.settings.search", {.x = 16.0F, .y = 43.0F, .width = w - 32.0F, .height = 27.0F}, L"Search settings", form.search,
         [this, state](std::wstring query) {
             auto& current = *state;
             current.search = std::move(query);
@@ -1776,7 +1713,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
         },
         true, true);
 
-    constexpr float category_top = 187.0F;
+    constexpr float category_top = 81.0F;
     constexpr float category_width = 147.0F;
     constexpr float category_height = 29.0F;
     auto const      select_group = [this, state](std::optional<std::size_t> group) {
@@ -1809,7 +1746,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
             groups[group].push_back(index);
         }
     }
-    constexpr float row = 54.0F, heading = 28.0F;
+    constexpr float row = 32.0F, heading = 28.0F;
     float           extent = 0.0F;
     for (auto const& group : groups) {
         if (!group.empty()) {
@@ -1824,11 +1761,7 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
         return;
     }
     auto& list = scroll(dialog, "project.settings.render", bounds, L"Project render settings", form.scroll_y, extent);
-    auto  displayed = settings;
-    displayed.selected_profile = form.layer;
-    auto const  resolved = scene::resolve_render_settings(displayed);
-    auto const& layer = quality ? settings.profiles.at(form.layer) : settings.defaults;
-    float       y = -form.scroll_y;
+    float y = -form.scroll_y;
     for (std::size_t group = 0U; group < groups.size(); ++group) {
         if (groups[group].empty()) {
             continue;
@@ -1838,12 +1771,9 @@ void Workspace::State::build_project_settings(Item& dialog, float w, float h, Do
         y += heading;
         for (auto const index : groups[group]) {
             auto const setting = schema[index].key;
-            render_setting_row(list, "project.render." + std::string(setting), y, bounds.width, index, resolved, layer.fields.test(index),
-                               [edit, setting, layer = form.layer](std::optional<std::wstring> value) {
-                                   edit({.operation = ProjectSettingsOperation::SetValue,
-                                         .layer = layer,
-                                         .property = std::string(setting),
-                                         .value = std::move(value)});
+            render_setting_row(list, "project.render." + std::string(setting), y, bounds.width, index, settings.values,
+                               [edit, setting](std::optional<std::wstring> value) {
+                                   edit({.property = std::string(setting), .value = std::move(value)});
                                });
             y += row;
         }

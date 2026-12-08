@@ -13,7 +13,6 @@ enum class SettingScope : unsigned {
     Editor = 1U << 0,
     Engine = 1U << 1,
     Project = 1U << 2,
-    QualityProfile = 1U << 3,
     Level = 1U << 4,
     Platform = 1U << 5,
     Build = 1U << 6,

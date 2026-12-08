@@ -460,6 +460,7 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     auto const material_ps = load_material_shader("MaterialPreview.dxil");
     auto const sky_ps = load_shader(assets / "SkyPreview.dxil");
     auto const path_ps = load_material_shader("TraceReference.dxil");
+    auto const path_opaque_ps = load_material_shader("TraceReferenceOpaque.dxil");
 
     auto desc = geometry_pipeline;
     desc.pRootSignature = root_.Get();
@@ -640,6 +641,10 @@ FramePipelines::FramePipelines(Device& graphics, std::filesystem::path const& as
     desc.PS = bytecode(path_ps);
     desc.RTVFormats[0] = reference_format;
     check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&path_pipeline_)), "Create software reference pipeline");
+    check(path_pipeline_->SetName(L"Path transport: optical and participating media"), "Name general path pipeline");
+    desc.PS = bytecode(path_opaque_ps);
+    check(device.CreateGraphicsPipelineState(&desc, IID_PPV_ARGS(&path_opaque_pipeline_)), "Create opaque software reference pipeline");
+    check(path_opaque_pipeline_->SetName(L"Path transport: opaque vacuum"), "Name opaque path pipeline");
     desc.PS = bytecode(probes_ps);
     desc.VS = bytecode(probes_vs);
     desc.RTVFormats[0] = lighting_format;

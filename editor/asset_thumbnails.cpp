@@ -102,7 +102,17 @@ void AssetThumbnails::fail(Request request, std::string diagnostic) {
     }
 }
 
-bool AssetThumbnails::prepare(graphics::Device& device) {
+bool AssetThumbnails::prepare(graphics::Device& device, scene::DescriptorBinding const descriptor_binding) {
+    if (descriptor_binding_ != descriptor_binding) {
+        // In-flight UI can still reference image-only entries with no renderer.
+        device.wait_idle();
+        entries_.clear();
+        prepared_.reset();
+        draw_.reset();
+        renderer_.reset();
+        descriptor_binding_ = descriptor_binding;
+        changed_ = true;
+    }
     if (pending_ && pending_->result.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
         auto pending = std::move(*pending_);
         pending_.reset();
@@ -127,7 +137,7 @@ bool AssetThumbnails::prepare(graphics::Device& device) {
         if (find(prepared.request) != nullptr) {
             try {
                 if (renderer_ == nullptr) {
-                    renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_);
+                    renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_, descriptor_binding_);
                     renderer_->resize(extent, extent);
                 }
                 auto const camera = prepared.world.camera;
@@ -185,7 +195,7 @@ void AssetThumbnails::render(graphics::Device& device, ID3D12GraphicsCommandList
         return;
     }
     auto texture = preview_texture_target(device);
-    renderer_->record(draw.camera, {.ambient_occlusion = false, .gpu_frustum_culling = false});
+    renderer_->record(draw.camera, {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
     auto const display = renderer_->preview_texture();
     if (display.resource == nullptr) {
         fail(draw.request, "The renderer did not produce a preview image.");

@@ -5,11 +5,14 @@
 #include "engine/scene/native_level.h"
 #include "engine/renderer/frame/frame_options.h"
 
+#include <nlohmann/json.hpp>
+
 #include <algorithm>
 #include <array>
 #include <cstdlib>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <limits>
 #include <stdexcept>
 
@@ -87,95 +90,86 @@ void check_cache(const std::filesystem::path& root) {
 }
 
 void check_render() {
-    const auto& schema = scene::render_setting_schema();
-    const auto  accepts = [](const auto& definition, core::SettingScope scope) {
-        return (definition.scopes & static_cast<core::SettingScopeMask>(scope)) != 0U;
+    auto const schema = scene::render_setting_schema();
+    auto const index_of = [&](std::string_view key) {
+        auto const field = std::ranges::find(schema, key, &scene::RenderSettingDefinition::key);
+        expect(field != schema.end(), "Every project render control must be discoverable.");
+        return static_cast<std::size_t>(field - schema.begin());
     };
-    expect(std::ranges::none_of(schema, [&](const auto& definition) { return accepts(definition, core::SettingScope::Level); }),
-           "Render settings must have no Level scope.");
-    const auto bounces = std::ranges::find(schema, "reference_bounces", &scene::RenderSettingDefinition::key);
-    expect(bounces != schema.end() && accepts(*bounces, core::SettingScope::Session),
-           "The Path Reference bounce limit should permit per-capture overrides.");
-    scene::RenderSettingsLayer settings;
-    expect(scene::edit_render_setting(settings, "ao_radius_m", "125 cm") && settings.values.ao_radius == 1.25f,
-           "Render settings should convert supported distance input before validation.");
+    auto const project_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Project);
+    expect(std::ranges::all_of(schema, [&](auto const& field) { return field.scopes == project_scope; }),
+           "Render values have one project owner without layers or profile scopes.");
+    scene::RenderSettings settings;
+    expect(scene::render_setting_is_default(settings, index_of("ao_radius_m")), "A shipped value needs no reset affordance.");
+    expect(!scene::edit_render_setting(settings, "ao_radius_m", std::nullopt), "Resetting a shipped value must be a no-op.");
+    expect(scene::edit_render_setting(settings, "ao_radius_m", "125 cm") && settings.ao_radius == 1.25F,
+           "Render distances must convert authored units before storage.");
+    expect(!scene::render_setting_is_default(settings, index_of("ao_radius_m")), "A changed concrete value needs a reset affordance.");
     expect_invalid([&] { scene::edit_render_setting(settings, "ao_radius_m", "11 m"); },
-                   "Converted render distances must respect the schema range.");
-    expect(settings.values.ao_radius == 1.25f, "Rejected render input must preserve the authored value.");
-    expect(scene::edit_render_setting(settings, "ao_radius_m", std::nullopt) && settings.fields.none() &&
-               settings.values.ao_radius == scene::RenderSettings{}.ao_radius,
-           "Reset must remove the authored value and restore its default storage value.");
+                   "Converted distances must respect the setting's range.");
+    expect(settings.ao_radius == 1.25F, "Rejected input must leave the value unchanged.");
+    expect(scene::edit_render_setting(settings, "ao_radius_m", std::nullopt) && settings.ao_radius == 1.15F &&
+               scene::render_setting_is_default(settings, index_of("ao_radius_m")),
+           "Reset restores the shipped value and clears the reset affordance.");
 
-    expect(!scene::RenderSettings{}.continuous_reference && !scene::decode_render_settings("{}").values.continuous_reference,
-           "New and existing projects without an explicit continuous setting must use a finite path sample limit.");
-    scene::edit_render_setting(settings, "path_transport", "true");
-    scene::edit_render_setting(settings, "software_primary", "true");
-    scene::edit_render_setting(settings, "reference_samples", "5");
-    scene::edit_render_setting(settings, "reference_samples_per_frame", "2");
-    scene::edit_render_setting(settings, "reference_denoise", "true");
-    scene::edit_render_setting(settings, "continuous_reference", "true");
+    scene::edit_render_setting(settings, "ao_method", "ray_traced");
+    scene::edit_render_setting(settings, "ao_enabled", "false");
+    expect(!settings.ao_enabled && settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
+           "Disabling an effect must retain its selected method.");
+    scene::edit_render_setting(settings, "lighting_transport", "path");
+    scene::edit_render_setting(settings, "primary_visibility", "software_ray");
+    scene::edit_render_setting(settings, "path_sample_limit", "5");
+    scene::edit_render_setting(settings, "path_samples_per_frame", "2");
+    scene::edit_render_setting(settings, "path_denoise", "true");
+    scene::edit_render_setting(settings, "path_continuous", "true");
     scene::edit_render_setting(settings, "probe_updates_per_frame", "17");
     auto const reopened = scene::decode_render_settings(scene::encode_render_settings(settings));
-    expect(reopened == settings, "Path modes, sampling, denoising and bounded probe updates must round-trip their authored fields.");
-    auto const frame = renderer::frame_options(reopened.values);
+    expect(reopened == settings, "Concrete path, retained method and scheduling values must round-trip exactly.");
+    auto const frame = renderer::frame_options(reopened);
     expect(frame.path_transport && frame.software_primary && frame.reference_samples == 5 && frame.reference_samples_per_frame == 2 &&
                frame.reference_denoise && frame.continuous_reference && frame.probe_updates_per_frame == 17,
-           "The effective renderer must receive the authored path and probe controls.");
+           "The renderer must receive the concrete path and probe controls.");
 
-    scene::ProjectRenderSettings project;
-    project.defaults = reopened;
-    project.selected_profile = "Finite";
-    auto& profile = project.profiles[project.selected_profile];
-    scene::edit_render_setting(profile, "continuous_reference", "false");
-    expect(!scene::resolve_render_settings(project).values.continuous_reference,
-           "A quality profile must be able to cap continuous project path accumulation.");
-    scene::edit_render_setting(profile, "continuous_reference", std::nullopt);
-    expect(scene::resolve_render_settings(project).values.continuous_reference,
-           "Resetting the profile's continuous setting must restore project inheritance.");
+    for (std::size_t index = 0; index < schema.size(); ++index) {
+        auto const& field = schema[index];
+        if (auto const* choices = std::get_if<core::SettingChoices>(&field.constraint)) {
+            expect(field.choice_labels.size() == choices->size(), "Each named method needs a matching human-readable choice label.");
+            for (auto const choice : *choices) {
+                scene::edit_render_setting(settings, field.key, choice);
+                expect(std::get<std::string>(scene::render_setting_value(settings, index)) == choice &&
+                           scene::decode_render_settings(scene::encode_render_settings(settings)) == settings,
+                       "Every exposed method must survive native encoding as its stable named value.");
+            }
+            auto const before = settings;
+            expect_invalid([&] { scene::edit_render_setting(settings, field.key, "unsupported_method"); },
+                           "Unknown methods must fail before editing.");
+            expect(settings == before, "A rejected method must not change any other setting.");
+        }
+    }
+    expect_invalid([&] { scene::edit_render_setting(settings, "path_transport", "true"); },
+                   "Legacy settings are migrated at the document boundary, not accepted as hidden current controls.");
+}
+
+std::string read_text(std::filesystem::path const& path) {
+    std::ifstream input(path, std::ios::binary);
+    return {std::istreambuf_iterator<char>(input), std::istreambuf_iterator<char>()};
+}
+
+void write_text(std::filesystem::path const& path, std::string const& text) {
+    std::ofstream output(path, std::ios::binary | std::ios::trunc);
+    output << text;
+    output.close();
+    expect(static_cast<bool>(output), "Could not publish a settings fixture.");
 }
 
 void check_render_pipeline_settings(std::filesystem::path const& root) {
-    using Group = scene::RenderSettingGroup;
-    using Scope = scene::RenderSettingScope;
-    constexpr std::array fields{
-        std::pair{"visibility_buffer", Group::Geometry}, std::pair{"gpu_occlusion_culling", Group::Geometry},
-        std::pair{"fsr_quality", Group::Reconstruction}, std::pair{"fsr_sharpness", Group::Reconstruction},
-        std::pair{"frame_generation", Group::Display},
-    };
-    auto const& schema = scene::render_setting_schema();
-    auto const  check_scopes = [&](scene::EffectiveRenderSettings const& effective, Scope scope) {
-        for (auto const& [key, group] : fields) {
-            auto const field = std::ranges::find(schema, key, &scene::RenderSettingDefinition::key);
-            expect(field != schema.end() && field->group == group,
-                   "Pipeline settings must be discoverable in their Project Settings categories.");
-            auto const authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile;
-            expect((field->scopes & authored_scopes) == authored_scopes,
-                   "Pipeline settings must support both project defaults and quality profiles.");
-            expect(effective.scopes[static_cast<std::size_t>(field - schema.begin())] == scope,
-                   "Effective pipeline settings must report the layer that supplies their value.");
-        }
-    };
-
-    scene::ProjectRenderSettings settings;
-    settings.defaults = scene::decode_render_settings(
-        R"({"visibility_buffer":true,"gpu_occlusion_culling":true,"fsr_quality":3,"fsr_sharpness":0.75,"frame_generation":true})");
-    auto const project_values = settings.defaults.values;
-    expect(settings.defaults.fields.count() == fields.size() &&
-               scene::decode_render_settings(scene::encode_render_settings(settings.defaults)) == settings.defaults,
-           "Visibility, culling, upscaling and frame generation must retain all explicitly authored fields through serialization.");
-    auto const frame = renderer::frame_options(scene::resolve_render_settings(settings).values);
+    scene::ProjectRenderSettings settings{
+        .values = scene::decode_render_settings(
+            R"({"primary_visibility":"visibility_buffer","gpu_occlusion_culling":true,"reconstruction_method":"fsr","fsr_quality":"balanced","fsr_fallback":"taa","fsr_sharpness":0.75,"frame_generation":true,"descriptor_binding":"bounded"})")};
+    auto const frame = renderer::frame_options(settings.values);
     expect(frame.visibility_buffer && frame.gpu_occlusion_culling && frame.fsr_quality == 3U && frame.fsr_sharpness == 0.75F &&
-               frame.frame_generation,
-           "The renderer must receive nondefault project visibility and reconstruction controls without dropping a field.");
-    check_scopes(scene::resolve_render_settings(settings), Scope::Project);
-
-    settings.selected_profile = "Native";
-    auto& profile = settings.profiles[settings.selected_profile];
-    profile = scene::decode_render_settings(
-        R"({"visibility_buffer":false,"gpu_occlusion_culling":false,"fsr_quality":0,"fsr_sharpness":0.25,"frame_generation":false})");
-    auto const profile_values = profile.values;
-    scene::validate_project_render_settings(settings);
-    check_scopes(scene::resolve_render_settings(settings), Scope::QualityProfile);
+               frame.temporal_antialiasing && frame.frame_generation,
+           "Concrete visibility and reconstruction methods must reach the renderer, including the selected FSR fallback.");
 
     auto const path = root / "pipeline" / assets::asset_id_string(assets::new_asset_id()) / "Pipeline.tproject";
     scene::create_native_project(path, "Pipeline settings");
@@ -183,52 +177,111 @@ void check_render_pipeline_settings(std::filesystem::path const& root) {
     auto const           write = project.settings_write(settings);
     project.write({}, std::span(&write, 1U));
     scene::NativeProject const reopened(path);
-    expect(reopened.descriptor().render_settings == settings,
-           "A saved project must preserve pipeline defaults, explicit disabled profile values and the selected profile.");
-    auto const opened = scene::open_level(path);
-    auto const profile_frame = renderer::frame_options(opened.render_settings);
-    expect(!profile_frame.visibility_buffer && !profile_frame.gpu_occlusion_culling && profile_frame.fsr_quality == 0U &&
-               profile_frame.fsr_sharpness == 0.25F && !profile_frame.frame_generation,
-           "Opening a project's startup Level must apply explicit false and zero profile values over enabled project defaults.");
-
-    for (auto const& [key, group] : fields) {
-        static_cast<void>(group);
-        expect(scene::edit_render_setting(profile, key, std::nullopt), "Reset must remove each explicitly authored profile field.");
-    }
-    expect(profile.fields.none() && scene::resolve_render_settings(settings).values == project_values,
-           "Resetting every pipeline profile field must restore project inheritance without losing the profile itself.");
-    check_scopes(scene::resolve_render_settings(settings), Scope::Project);
-
-    profile = settings.defaults;
-    settings.defaults.values = profile_values;
-    expect(scene::resolve_render_settings(settings).values == project_values,
-           "Explicit overrides equal to inherited values must stay pinned when project defaults change later.");
-    for (auto const& [key, group] : fields) {
-        static_cast<void>(group);
-        scene::edit_render_setting(profile, key, std::nullopt);
-        scene::edit_render_setting(settings.defaults, key, std::nullopt);
-    }
-    expect(settings.defaults.fields.none() && scene::resolve_render_settings(settings).values == scene::RenderSettings{} &&
-               scene::decode_render_settings("{}").values == scene::RenderSettings{},
-           "An unconfigured or fully reset project must retain engine defaults instead of enabling new rendering features implicitly.");
-    check_scopes(scene::resolve_render_settings(settings), Scope::EngineDefault);
+    expect(reopened.descriptor().render_settings == settings && scene::open_level(path).render_settings == settings.values,
+           "Opening the project or its Level must retain the same concrete render settings.");
+    auto const json = nlohmann::json::parse(read_text(path));
+    expect(json.at("schema_version") == 2 && json.contains("render_settings") && !json.contains("render_defaults") &&
+               !json.contains("quality_profiles") && !json.contains("quality_profile"),
+           "New project storage must contain one settings object without legacy layer keys.");
+    expect(json.at("render_settings").size() == scene::render_setting_schema().size() &&
+               json.at("render_settings").at("shadow_method") == "hard" && json.at("render_settings").at("ao_enabled") == true,
+           "Saving concrete values includes values equal to shipped defaults, preventing default changes from changing saved projects.");
 
     constexpr std::array invalid_values{
-        std::pair{"fsr_quality", "6"},       std::pair{"fsr_quality", "-1"},     std::pair{"fsr_quality", "1.5"},
-        std::pair{"fsr_sharpness", "-0.01"}, std::pair{"fsr_sharpness", "1.01"}, std::pair{"fsr_sharpness", "nan"},
-        std::pair{"fsr_sharpness", "inf"},
+        std::pair{"fsr_quality", "6"},        std::pair{"fsr_quality", "off"},
+        std::pair{"fsr_fallback", "fsr"},     std::pair{"descriptor_binding", "bindless"},
+        std::pair{"fsr_sharpness", "-0.01"},  std::pair{"fsr_sharpness", "1.01"},
+        std::pair{"fsr_sharpness", "nan"},    std::pair{"fsr_sharpness", "inf"},
+        std::pair{"path_max_bounces", "200"},
     };
-    profile = scene::decode_render_settings(R"({"fsr_quality":5,"fsr_sharpness":1})");
-    auto const before = profile;
     for (auto const& [key, value] : invalid_values) {
-        expect_invalid([&] { scene::edit_render_setting(profile, key, value); },
-                       "Invalid FSR modes and nonfinite or out-of-range sharpness must be rejected before editing a profile.");
-        expect(profile == before && profile.values == before.values, "Rejected pipeline edits must preserve values and override bits.");
+        auto const before = settings;
+        expect_invalid([&] { scene::edit_render_setting(settings.values, key, value); },
+                       "Unsupported methods and invalid numeric values must fail before a concrete settings edit.");
+        expect(settings == before, "Rejected settings edits must be atomic.");
     }
-    expect_invalid([&] { static_cast<void>(scene::decode_render_settings(R"({"fsr_quality":6})")); },
-                   "Project loading must reject an unsupported FSR mode even when it bypasses interactive editing.");
-    expect_invalid([&] { static_cast<void>(scene::decode_render_settings(R"({"fsr_sharpness":1.01})")); },
-                   "Project loading must enforce the same sharpness bounds as interactive editing.");
+    for (auto const invalid : {R"({"fsr_quality":3})", R"({"ao_enabled":1})", R"({"primary_visibility":"mesh_shader"})",
+                               R"({"path_max_bounces":1.5})", R"({"fsr_sharpness":1.01})", R"({"future_unknown":false})"}) {
+        expect_invalid([&] { static_cast<void>(scene::decode_render_settings(invalid)); },
+                       "Native settings must reject incompatible types, unknown keys and unsupported methods.");
+    }
+}
+
+void check_legacy_migration(std::filesystem::path const& root) {
+    auto const empty = scene::migrate_legacy_render_settings("{}", "{}", "");
+    expect(empty.primary_visibility == scene::PrimaryVisibility::Raster &&
+               empty.lighting_transport == scene::LightingTransport::Composable && empty.shadow_method == scene::ShadowMethod::Hard &&
+               empty.ao_enabled && empty.ao_radius == 1.15F && empty.ao_intensity == 2.4F && empty.path_sample_limit == 32 &&
+               empty.path_max_bounces == 3 && empty.path_samples_per_frame == 1 && !empty.path_continuous && !empty.path_denoise &&
+               empty.reconstruction_method == scene::ReconstructionMethod::None,
+           "Schema-one migration must retain the original fixed rendering defaults.");
+    constexpr std::string_view defaults =
+        R"({"software_primary":true,"visibility_buffer":true,"shadow_technique":2,"ambient_occlusion":true,"ray_ambient_occlusion":true,"screen_reflections":true,"hybrid_reflections":true,"diffuse_probes":true,"fsr_quality":3,"temporal_antialiasing":true,"reference_samples":64,"reference_bounces":7,"reference_samples_per_frame":4,"continuous_reference":true,"reference_denoise":true,"path_transport":true,"exposure_ev":2})";
+    constexpr std::string_view profiles =
+        R"({"Unused":{"ao_radius_m":0.25},"Selected":{"software_primary":false,"ambient_occlusion":false,"screen_reflections":false,"fsr_quality":0,"continuous_reference":false,"exposure_ev":0}})";
+    auto const migrated = scene::migrate_legacy_render_settings(defaults, profiles, "Selected");
+    expect(migrated.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer && !migrated.ao_enabled &&
+               migrated.ao_method == scene::AmbientOcclusionMethod::RayTraced && !migrated.reflections_enabled &&
+               migrated.reflection_method == scene::ReflectionMethod::ScreenSpaceWithRayFallback && migrated.exposure_ev == 0 &&
+               !migrated.path_continuous && migrated.path_sample_limit == 64 && migrated.path_max_bounces == 7 &&
+               migrated.path_samples_per_frame == 4 && migrated.path_denoise &&
+               migrated.diffuse_indirect == scene::DiffuseIndirect::Probes &&
+               migrated.reconstruction_method == scene::ReconstructionMethod::TemporalAA,
+           "An active legacy profile must flatten false/zero values while retaining unmodified transport and disabled-effect selections.");
+    auto const base = scene::migrate_legacy_render_settings(defaults, profiles, "");
+    expect(base.primary_visibility == scene::PrimaryVisibility::SoftwareRay &&
+               base.reconstruction_method == scene::ReconstructionMethod::Fsr && base.fsr_quality == scene::FsrQuality::Balanced &&
+               base.fsr_fallback == scene::FsrFallback::TemporalAA,
+           "Legacy precedence must retain software primary and the TAA fallback of an FSR request.");
+    auto const base_frame = renderer::frame_options(base);
+    expect(base_frame.software_primary && !base_frame.visibility_buffer && base_frame.fsr_quality == 3 && base_frame.temporal_antialiasing,
+           "Migrated typed values must retain the old runtime primary and FSR-fallback choices.");
+    expect_invalid([&] { scene::migrate_legacy_render_settings(defaults, profiles, "Missing"); }, "Missing legacy profiles must fail.");
+    expect_invalid([&] { scene::migrate_legacy_render_settings("{}", R"({"Unused":{"unknown":false}})", ""); },
+                   "Unknown keys in unused legacy profiles must not be silently discarded.");
+    expect_invalid([&] { scene::migrate_legacy_render_settings(R"({"fsr_quality":6})", "{}", ""); },
+                   "Invalid legacy enum indices must fail before conversion.");
+    expect_invalid([&] { scene::migrate_legacy_render_settings("{}", R"({" bad ":{}})", ""); },
+                   "Legacy profile names retain their validation contract.");
+
+    auto const path = root / "migration" / assets::asset_id_string(assets::new_asset_id()) / "Migration.tproject";
+    scene::create_native_project(path, "Legacy migration");
+    scene::NativeProject const created(path);
+    auto const                 level_path = created.startup_level();
+    auto const                 level_before = read_text(level_path);
+    auto                       old = nlohmann::json::parse(read_text(path));
+    old["schema_version"] = 1;
+    old.erase("render_settings");
+    old["render_defaults"] = nlohmann::json::parse(defaults);
+    old["quality_profiles"] = nlohmann::json::parse(profiles);
+    old["quality_profile"] = "Selected";
+    auto const old_bytes = old.dump(2) + "\n";
+    write_text(path, old_bytes);
+    scene::NativeProject project(path);
+    expect(project.descriptor().render_settings.values == migrated && scene::open_level(level_path).render_settings == migrated &&
+               read_text(path) == old_bytes && read_text(level_path) == level_before,
+           "Opening schema one must flatten in memory without rewriting either project or Level.");
+    auto const write = project.settings_write(project.descriptor().render_settings);
+    project.write({}, std::span(&write, 1U));
+    auto const saved = nlohmann::json::parse(read_text(path));
+    expect(
+        saved.at("schema_version") == 2 && !saved.contains("render_defaults") && !saved.contains("quality_profiles") &&
+            !saved.contains("quality_profile") && scene::NativeProject(path).descriptor().render_settings.values == migrated &&
+            read_text(level_path) == level_before,
+        "An explicit settings save must migrate to one complete concrete snapshot without changing effective rendering or Level content.");
+    for (auto const& invalid : {"render_defaults", "quality_profiles", "quality_profile"}) {
+        auto mixed = saved;
+        mixed[invalid] = invalid == std::string_view("quality_profile") ? nlohmann::json("") : nlohmann::json::object();
+        write_text(path, mixed.dump());
+        bool rejected = false;
+        try {
+            static_cast<void>(scene::NativeProject(path));
+        } catch (std::exception const&) {
+            rejected = true;
+        }
+        expect(rejected, "Schema-two storage must not accept ambiguous legacy render layers.");
+    }
+    write_text(path, saved.dump(2) + "\n");
 }
 
 } // namespace
@@ -242,6 +295,7 @@ int wmain(int argc, wchar_t** argv) {
         check_cache(root);
         check_render();
         check_render_pipeline_settings(root);
+        check_legacy_migration(root);
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';

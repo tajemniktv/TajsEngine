@@ -85,13 +85,12 @@ void project_settings_lifecycle(fs::path const& root) {
     auto const id = session.open_level(session.project()->startup_level());
     auto const saved_level = session.find_level(id)->saved->contents;
     rename_camera(session, id, "Unsaved camera");
-    auto draft = session.settings();
-    draft.profiles.emplace("Preview", RenderSettingsLayer{});
-    auto const profile = session.commit({.settings = draft});
-    expect(profile.documents == std::vector{key} && profile.render_inputs.empty() && session.dirty(key),
-           "An inactive profile changes the settings document without invalidating Level render inputs.");
+    auto       draft = session.settings();
+    auto const unchanged = session.commit({.settings = draft});
+    expect(unchanged.documents.empty() && unchanged.render_inputs.empty() && !session.dirty(key),
+           "Committing identical concrete settings must not dirty or invalidate any document.");
 
-    edit_render_setting(draft.defaults, "exposure_ev", "2");
+    edit_render_setting(draft.values, "exposure_ev", "2");
     auto const exposure = session.commit({.settings = draft});
     expect(exposure.documents == std::vector{key} && exposure.render_inputs == std::vector{key},
            "A change to effective exposure identifies the settings render input.");
@@ -271,7 +270,7 @@ void refresh_external_documents(fs::path const& root) {
     rename_camera(external, first, "Camera changed externally");
     roughness(external, fixture.first_material, "0.41");
     auto settings = external.settings();
-    edit_render_setting(settings.defaults, "exposure_ev", "2");
+    edit_render_setting(settings.values, "exposure_ev", "2");
     external.commit({.settings = settings});
     external.save_all();
     auto const moved = external.project()->levels_directory() / L"Renamed.tlevel";

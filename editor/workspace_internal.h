@@ -196,8 +196,7 @@ struct Workspace::State {
     void build_project_settings_document(Item& root, Box bounds, DocumentTab const& tab);
     void build_project_settings(Item& dialog, float width, float height, DocumentTab const& tab);
     void render_setting_row(Item& list, std::string const& id, float y, float width, std::size_t index,
-                            scene::EffectiveRenderSettings const& settings, bool overridden,
-                            std::function<void(std::optional<std::wstring>)> commit);
+                            scene::RenderSettings const& settings, std::function<void(std::optional<std::wstring>)> commit);
     void finish_modal(unsigned choice);
     void build_header(Item& root);
     void build_document_tabs(Item& root);

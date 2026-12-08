@@ -16,26 +16,31 @@ workflows, actual reference imports, and native rendering checks. The
 [visibility pipeline](visibility-pipeline.md), [sky and terrain](terrain-and-sky.md),
 [source import contracts](asset-import-formats.md), and
 [frame-generation presentation](frame-generation.md) describe the subsequent ports.
+[Project render settings](project-render-settings.md) defines the current controls,
+reset behavior and project-file migration.
 
 ## Primary visibility and lighting
 
 Primary visibility determines the first camera interaction. Lighting determines
 what happens at that interaction. The settings select these independently:
 
-| Output | Software primary visibility | Path lighting | Executed behavior |
+| Output | Primary visibility | Lighting transport | Executed behavior |
 | --- | --- | --- | --- |
-| Final lighting | Off | Off | Raster surfaces with composable lighting, shadow, AO, probe, and reflection providers |
-| Final lighting | On | Off | Software triangle queries produce shared surfaces; composable lighting consumes them |
-| Final lighting | Off | On | Raster surfaces supply the first interaction; the path integrator follows subsequent interactions |
-| Final lighting | On | On | The path integrator traces the camera interaction and subsequent interactions |
-| Path Reference | Either | Either | Independent full-ray camera and path integration |
+| Final lighting | Raster | Composable | Raster surfaces with composable lighting, shadow, AO, probe, and reflection providers |
+| Final lighting | Visibility buffer | Composable | Triangle visibility resolves shared surfaces for composable lighting |
+| Final lighting | Software rays | Composable | Software triangle queries produce shared surfaces; composable lighting consumes them |
+| Final lighting | Raster or Visibility buffer | Path | The selected primary surfaces supply the first interaction; the path integrator follows subsequent interactions |
+| Final lighting | Software rays | Path | The path integrator traces the camera interaction and subsequent interactions |
+| Path Reference | Any saved choice | Any saved choice | View override requests independent camera rays and raw path integration |
 
-The Project Settings keys are `software_primary` and `path_transport`. Both default
-to `false`. Diagnostic outputs remain diagnostic products; turning on Path lighting
+The Project Settings keys are `primary_visibility` and `lighting_transport`, defaulting
+to `raster` and `composable`. Diagnostic outputs remain diagnostic products; turning on Path lighting
 does not replace a requested material, depth, motion, or visibility view with beauty.
 
 **Path Reference traces its own camera rays for triangle scenes.** It does not read the
-composited raster image, screen reflections, probe lighting, ordered layers, or TAA.
+composited raster image, screen reflections, probe lighting or ordered layers, and it
+bypasses display denoising, TAA, FSR and frame generation. The per-view Reference toggle
+preserves Project Settings and returns to the previous ordinary output when toggled off.
 This keeps an independently evaluated comparison available while composable
 providers evolve. Full-ray Final lighting and Path Reference use the same physical
 integrator. A renderer owns one path accumulation history for its current view;
@@ -121,7 +126,11 @@ The fixed scene descriptor table covers shader registers `t116` through `t146`.
 The bounded material variant reserves 93 texture SRVs (including the fallback),
 leaving room for four per-pass SRVs and 31 scene SRVs within the Tier 1
 pixel-stage limit. Extended tables and direct heap indexing use queried device
-capabilities. Tier 4 GPU descriptor publication retains immutable source heaps
+capabilities. Project Settings can force `descriptor_binding=bounded`, selecting the
+bounded shaders and descriptor table even on a capable adapter. The selected route
+allows 92 unique scene material texture views after reserving the fallback slot;
+exceeding it reports a capacity error. Changing the policy rebuilds affected view
+renderers and their histories. Tier 4 GPU descriptor publication retains immutable source heaps
 until every queued copy consumer has retired. Frame slots snapshot descriptors
 before recording consumers. Surface-history, cascade, and
 probe metadata refer to the current queue slot, whose previous submission has
@@ -216,20 +225,20 @@ overlay the view-layer result afterward.
 
 ## Path accumulation and denoising
 
-The **Path transport** category in Project Settings contains controls shared by Path
-Lighting and Path Reference:
+The **Path transport** category in Project Settings contains the common accumulation
+budget and ordinary Path Lighting's display filtering:
 
 | Key | Default | Meaning |
 | --- | --- | --- |
-| `reference_samples` | 32 | Finite samples-per-pixel limit; offscreen CLI captures always respect it |
-| `reference_bounces` | 3 | Maximum scattering bounces |
-| `reference_samples_per_frame` | 1 | Samples submitted per pixel in one frame, from 1 through 16 |
-| `reference_denoise` | `false` | Filter the displayed path result |
-| `continuous_reference` | `false` | Keep interactive path views accumulating beyond the finite limit |
+| `path_sample_limit` | 32 | Finite samples-per-pixel limit, from 1 through 4096; offscreen CLI captures always respect it |
+| `path_max_bounces` | 3 | Maximum scattering events, from 1 through 8 |
+| `path_samples_per_frame` | 1 | Samples submitted per pixel in one frame, from 1 through 16 |
+| `path_denoise` | `false` | Filter ordinary Path Lighting's displayed result; Reference stays raw |
+| `path_continuous` | `false` | Keep interactive path views accumulating beyond the finite limit |
 
-The finite default is a deliberate change from the previous editor behavior,
-which forced continuous accumulation. Existing projects without the new key use
-the finite default. Enable **Continuous path accumulation** when an interactive
+The existing finite defaults remain unchanged. Legacy project values migrate to
+these keys when the old defaults and selected profile are flattened. Opening the
+project does not rewrite its files. Enable **Continuous accumulation** when an interactive
 view should continue refining. Offscreen CLI capture explicitly disables continuous mode,
 independently of the project's interactive setting.
 
@@ -249,8 +258,9 @@ requires physical first-hit guides even when a full-ray path view otherwise need
 no separate primary-surface pass.
 
 Filtered radiance never feeds the running path mean. `capture_linear` for physical
-Lighting or Path Reference returns raw accumulated radiance, while the preview and
-display capture may show the denoised version. This is a spatial display filter;
+Lighting or Path Reference returns raw accumulated radiance. Ordinary Path Lighting's
+preview and display capture may show the denoised version; Reference bypasses the
+filter even when the saved project choice enables it. This is a spatial display filter;
 it has no learned model, temporal denoising history, or external denoiser dependency.
 Its quality should be judged separately from the raw estimator.
 
@@ -346,8 +356,10 @@ retain that demand until their fence and presentation slot permit recording.
 
 Both physical Lighting and Path Reference display samples per pixel. Sampling,
 denoising, and continuous accumulation stay accessible in Project Settings while
-either mode is selected. Project defaults and quality profiles use the existing
-typed schema, override/reset behavior, codec, and project transaction history.
+either mode is selected; Reference bypasses the saved denoise choice. Each project
+owns concrete typed values with per-field reset to shipped defaults and project
+transaction history. Schema-one defaults and the selected profile migrate to one
+effective snapshot; schema-two saves every value without profile inheritance.
 
 ## Remaining source capabilities and boundaries
 
@@ -377,7 +389,7 @@ The relevant tests specify these contracts:
 
 | Test | Checks |
 | --- | --- |
-| `renderer.frame_plan` | Product dependencies, requested/effective providers, minimal passes, and the four primary/transport choices |
+| `renderer.frame_plan` | Product dependencies, requested/effective providers, minimal passes, primary/transport choices and the raw Reference override |
 | `renderer.camera_projection` | Finite/infinite perspective, orthographic and reflected film mapping across seven primary routes; sidedness, tangent normals, sky rays and TAA/path history |
 | `renderer.primary_modes` | Shared material/identity output, inactive optical settings on unlit materials, software motion, raster-assisted accumulation, estimator switches, and missing-ray fallback |
 | `renderer.view_layers` | Alpha order and two-face accumulation, cutoff and zero coverage, classification, opaque occlusion, reactive history, matched-index and IOR-1.52 closed-slab refraction, absorption, triangle-order independence, and partial coverage |
@@ -385,7 +397,7 @@ The relevant tests specify these contracts:
 | `renderer.light_tree`, `renderer.directional_cascades` | CPU light-bound traversal and cascade geometry/stability |
 | `renderer.light_visibility` | More than eight GPU light rows, warm-versus-fresh camera/caster shadow rendering, local receiver self-shadowing, and independent sun/local shadow controls across primary modes |
 | `renderer.probe_updates`, `renderer.probe_lighting` | Bounded scheduling, retained cells, invalidation, fallback, and incremental/fresh HDR equivalence |
-| `settings.typed_scopes` | New-control persistence, renderer mapping, finite defaults, and quality-profile inheritance |
+| `settings.typed_scopes` | Concrete project values, reset behavior, typed method persistence, renderer mapping, finite defaults and strict legacy migration |
 | `renderer.visibility_pipeline` | Visibility resolve, depth pyramid, conservative culling, identity and provider controls |
 | `graphics.descriptor_publication`, `graphics.descriptor_tier4` | Descriptor publication, queued snapshot lifetime and Tier 4 GPU-copy execution |
 | `renderer.material_extensions`, `renderer.bump_mapping` | Source material behavior, physical height derivatives and shared raster/visibility/ray normals |

@@ -113,9 +113,10 @@ std::shared_ptr<RenderResources> resources_for(Device& device, std::shared_ptr<R
 }
 } // namespace
 
-Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources)
-    : graphics_(graphics), resources_(resources_for(graphics, std::move(resources))),
-      material_capacity_(MaterialTextures::capacity_for(graphics)),
+Renderer::Renderer(Device& graphics, std::filesystem::path const& assets, std::shared_ptr<RenderResources> resources,
+                   scene::DescriptorBinding const descriptor_binding)
+    : graphics_(graphics), resources_(resources_for(graphics, std::move(resources))), descriptor_binding_(descriptor_binding),
+      material_capacity_(MaterialTextures::capacity_for(graphics, descriptor_binding)),
       rtvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_RTV, frame_rtv_count),
       dsvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_DSV, frame_dsv_count),
       srvs_(graphics.native(), D3D12_DESCRIPTOR_HEAP_TYPE_CBV_SRV_UAV, material_texture_srv + material_capacity_,
@@ -184,12 +185,14 @@ void Renderer::FrameSlot::read_timings(PassTimings& timings) const {
 }
 
 FrameOptions frame_options(scene::RenderSettings const& settings) {
-    return {.technique = static_cast<Technique>(settings.shadow_technique),
-            .ambient_occlusion = settings.ambient_occlusion,
-            .ray_ambient_occlusion = settings.ray_ambient_occlusion,
-            .screen_reflections = settings.screen_reflections,
-            .hybrid_reflections = settings.hybrid_reflections,
-            .temporal_antialiasing = settings.temporal_antialiasing,
+    return {.technique = static_cast<Technique>(settings.shadow_method),
+            .ambient_occlusion = settings.ao_enabled,
+            .ray_ambient_occlusion = settings.ao_method == scene::AmbientOcclusionMethod::RayTraced,
+            .screen_reflections = settings.reflections_enabled,
+            .hybrid_reflections = settings.reflection_method == scene::ReflectionMethod::ScreenSpaceWithRayFallback,
+            .temporal_antialiasing = settings.reconstruction_method == scene::ReconstructionMethod::TemporalAA ||
+                                     (settings.reconstruction_method == scene::ReconstructionMethod::Fsr &&
+                                      settings.fsr_fallback == scene::FsrFallback::TemporalAA),
             .exposure_ev = settings.exposure_ev,
             .ao_radius = settings.ao_radius,
             .ao_intensity = settings.ao_intensity,
@@ -198,22 +201,24 @@ FrameOptions frame_options(scene::RenderSettings const& settings) {
             .shadow_filter_scale = settings.shadow_filter_scale,
             .gpu_frustum_culling = settings.gpu_frustum_culling,
             .gpu_occlusion_culling = settings.gpu_occlusion_culling,
-            .visibility_buffer = settings.visibility_buffer,
-            .reference_samples = settings.reference_samples,
-            .continuous_reference = settings.continuous_reference,
-            .reference_bounces = settings.reference_bounces,
-            .reference_samples_per_frame = settings.reference_samples_per_frame,
-            .reference_denoise = settings.reference_denoise,
-            .diffuse_probes = settings.diffuse_probes,
+            .visibility_buffer = settings.primary_visibility == scene::PrimaryVisibility::VisibilityBuffer,
+            .reference_samples = settings.path_sample_limit,
+            .continuous_reference = settings.path_continuous,
+            .reference_bounces = settings.path_max_bounces,
+            .reference_samples_per_frame = settings.path_samples_per_frame,
+            .reference_denoise = settings.path_denoise,
+            .diffuse_probes = settings.diffuse_indirect == scene::DiffuseIndirect::Probes,
             .probe_spacing = settings.probe_spacing,
             .probe_radius = settings.probe_radius,
             .probe_strength = settings.probe_strength,
-            .software_primary = settings.software_primary,
-            .path_transport = settings.path_transport,
+            .software_primary = settings.primary_visibility == scene::PrimaryVisibility::SoftwareRay,
+            .path_transport = settings.lighting_transport == scene::LightingTransport::Path,
             .probe_updates_per_frame = settings.probe_updates_per_frame,
-            .fsr_quality = settings.fsr_quality,
+            .fsr_quality =
+                settings.reconstruction_method == scene::ReconstructionMethod::Fsr ? static_cast<unsigned>(settings.fsr_quality) : 0U,
             .fsr_sharpness = settings.fsr_sharpness,
-            .frame_generation = settings.frame_generation};
+            .frame_generation = settings.frame_generation,
+            .descriptor_binding = settings.descriptor_binding};
 }
 
 SceneUploadStats Renderer::set_world(scene::RenderWorldSnapshot world, bool const ray_queries) {
@@ -258,6 +263,9 @@ void Renderer::resize(unsigned const width, unsigned const height) {
 }
 
 void Renderer::prepare(Camera const& camera, FrameOptions const& requested) {
+    if (requested.descriptor_binding != descriptor_binding_) {
+        throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
+    }
     if (targets_.display_width_ == 0U || targets_.display_height_ == 0U)
         return;
     if (terrain_source_) {
@@ -302,6 +310,9 @@ void Renderer::draw(Camera const& camera, FrameOptions requested, FrameExecution
 }
 
 void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const* selection, std::span<OverlayTriangle const> overlay) {
+    if (requested.descriptor_binding != descriptor_binding_) {
+        throw std::invalid_argument("Descriptor binding changes require recreating the renderer before scene publication.");
+    }
     auto& list = graphics_.recording_list();
     if (targets_.preview_ == nullptr) {
         throw std::logic_error("Resize the renderer to a nonempty resolution before recording.");
@@ -323,7 +334,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
                                    .has_medium_interfaces = scene_.has_medium_interfaces() || camera.medium_absorption.x > 0.F ||
                                                             camera.medium_absorption.y > 0.F || camera.medium_absorption.z > 0.F ||
                                                             camera.medium_scattering.x > 0.F || camera.medium_scattering.y > 0.F ||
-                                                            camera.medium_scattering.z > 0.F};
+                                                            camera.medium_scattering.z > 0.F,
+                                   .has_complex_path_transport = scene_.has_complex_path_transport()};
     auto              plan = make_frame_plan(requested, availability);
     if (plan.pass(Stage::Shadow).required) {
         shadows_.prepare_view(camera, static_cast<float>(targets_.width_) / static_cast<float>(targets_.height_));
@@ -381,8 +393,9 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     frame.camera_position = {camera.position.x, camera.position.y, camera.position.z, 1.0F};
     frame.camera_medium_absorption = {camera.medium_absorption.x, camera.medium_absorption.y, camera.medium_absorption.z,
                                       camera.medium_anisotropy};
-    frame.camera_medium_scattering = {camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
-                                      scene_.has_medium_interfaces() ? 1.F : 0.F};
+    frame.camera_medium_scattering = {
+        camera.medium_scattering.x, camera.medium_scattering.y, camera.medium_scattering.z,
+        static_cast<float>((scene_.has_medium_interfaces() ? 1U : 0U) | (scene_.has_complex_path_transport() ? 2U : 0U))};
     frame.reflection_distance = options.reflection_range;
     frame.material_descriptor_base = material_texture_srv;
     frame.camera_clip_distances = {camera.near_distance_m, camera.far_distance_m,
@@ -498,7 +511,8 @@ void Renderer::record(Camera const& camera, FrameOptions requested, Bounds const
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Reference));
     if (accumulate) {
-        history_.record_path(list, centered_inverse_projection, *pipelines_.path_pipeline_.Get());
+        auto* pipeline = plan.complex_path_transport ? pipelines_.path_pipeline_.Get() : pipelines_.path_opaque_pipeline_.Get();
+        history_.record_path(list, centered_inverse_projection, *pipeline);
     }
     slot.timestamps.stamp(list, static_cast<unsigned>(Stage::Denoise));
     if (plan.executes(Stage::Denoise)) {

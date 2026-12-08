@@ -3,202 +3,220 @@
 #include "engine/core/units.h"
 
 #include <algorithm>
+#include <array>
 #include <format>
 #include <stdexcept>
 #include <type_traits>
+#include <utility>
 
 namespace tajs::scene {
 namespace {
 using Group = RenderSettingGroup;
 using Settings = RenderSettings;
+using Constraint = decltype(core::SettingDefinition::constraint);
+constexpr auto project_scope = static_cast<core::SettingScopeMask>(core::SettingScope::Project);
 
-constexpr auto authored_scopes = core::SettingScope::Project | core::SettingScope::QualityProfile;
+struct Choices {
+    core::SettingChoices names;
+    core::SettingChoices labels;
+    unsigned             first = 0;
+};
 
-RenderSettingDefinition field(std::string_view const key, std::string_view const label, std::string_view const description, Group group,
-                              bool Settings::* member, bool const session_override = false) {
-    auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
-    return {{.key = key, .label = label, .description = description, .scopes = scopes, .default_value = Settings{}.*member}, group, member};
-}
-
-template <class T>
-RenderSettingDefinition field(std::string_view key, std::string_view label, std::string_view description, Group group, T Settings::* member,
-                              std::string_view unit, long double const minimum, long double maximum, bool const session_override = false) {
-    auto const scopes = session_override ? authored_scopes | core::SettingScope::Session : authored_scopes;
-    return {{key, label, description, scopes, Settings{}.*member, unit, core::SettingRange{.minimum = minimum, .maximum = maximum}},
-            group,
-            member};
-}
-
-std::array<RenderSettingDefinition, render_setting_count> const schema{{
-    field("shadow_technique", "Shadow technique", "Selects the directional shadow method.", Group::Shadows, &Settings::shadow_technique, {},
-          0.0L, static_cast<long double>(Settings::max_shadow_technique), true),
-    field("ambient_occlusion", "Ambient occlusion", "Darkens contact regions where surrounding geometry reduces lighting.",
-          Group::AmbientOcclusion, &Settings::ambient_occlusion, true),
-    field("screen_reflections", "Screen-space reflections", "Traces reflections against the current view.", Group::Reflections,
-          &Settings::screen_reflections, true),
-    field("exposure_ev", "Exposure", "Applies an exposure offset to the displayed image.", Group::Display, &Settings::exposure_ev, "EV",
-          Settings::min_exposure_ev, Settings::max_exposure_ev),
-    field("ao_radius_m", "AO radius", "Maximum distance used by ambient occlusion.", Group::AmbientOcclusion, &Settings::ao_radius, "m",
-          Settings::min_ao_radius, Settings::max_ao_radius),
-    field("ao_intensity", "AO strength", "Scales ambient occlusion in lighting.", Group::AmbientOcclusion, &Settings::ao_intensity, {},
-          Settings::min_ao_intensity, Settings::max_ao_intensity),
-    field("reflection_range_m", "Reflection distance", "Maximum distance used by screen-space reflections.", Group::Reflections,
-          &Settings::reflection_range, "m", Settings::min_reflection_range, Settings::max_reflection_range),
-    field("reflection_strength", "Reflection strength", "Scales the reflection contribution in lighting.", Group::Reflections,
-          &Settings::reflection_strength, {}, Settings::min_reflection_strength, Settings::max_reflection_strength),
-    field("shadow_filter_scale", "Shadow filter scale", "Scales the filter used by filtered and soft shadows.", Group::Shadows,
-          &Settings::shadow_filter_scale, {}, Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale),
-    field("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum on the GPU.", Group::Geometry,
-          &Settings::gpu_frustum_culling, true),
-    field("reference_samples", "Path sample limit", "Samples per pixel before a path view settles; captures always use this limit.",
-          Group::PathTransport, &Settings::reference_samples, {}, 1.0L, static_cast<long double>(Settings::max_reference_samples), true),
-    field("reference_bounces", "Maximum bounces", "Maximum scattering bounces in Path Lighting and Path Reference.", Group::PathTransport,
-          &Settings::reference_bounces, {}, 1.0L, static_cast<long double>(Settings::max_reference_bounces), true),
-    field("ray_ambient_occlusion", "Ray-traced AO", "Uses ray tracing for ambient occlusion when enabled and available.",
-          Group::AmbientOcclusion, &Settings::ray_ambient_occlusion),
-    field("hybrid_reflections", "Ray-traced reflection fallback", "Traces reflections that miss the screen-space data.", Group::Reflections,
-          &Settings::hybrid_reflections),
-    field("temporal_antialiasing", "Temporal anti-aliasing", "Accumulates previous frames to reduce raster aliasing.",
-          Group::Reconstruction, &Settings::temporal_antialiasing),
-    field("diffuse_probes", "Diffuse probes", "Estimates indirect lighting from a grid of probes.", Group::GlobalIllumination,
-          &Settings::diffuse_probes),
-    field("probe_spacing_m", "Probe spacing", "Distance between adjacent diffuse probes.", Group::GlobalIllumination,
-          &Settings::probe_spacing, "m", Settings::min_probe_spacing, Settings::max_probe_spacing),
-    field("probe_radius_m", "Probe trace radius", "Maximum trace distance of a diffuse probe.", Group::GlobalIllumination,
-          &Settings::probe_radius, "m", Settings::min_probe_radius, Settings::max_probe_radius),
-    field("probe_strength", "Probe strength", "Scales the diffuse probe contribution.", Group::GlobalIllumination,
-          &Settings::probe_strength, {}, Settings::min_probe_strength, Settings::max_probe_strength),
-    field("reference_samples_per_frame", "Samples per frame", "Path samples per pixel submitted in one frame, within the sample limit.",
-          Group::PathTransport, &Settings::reference_samples_per_frame, {}, 1.0L,
-          static_cast<long double>(Settings::max_reference_samples_per_frame)),
-    field("reference_denoise", "Path denoising", "Filters the displayed path image while preserving raw accumulated radiance.",
-          Group::PathTransport, &Settings::reference_denoise),
-    field("software_primary", "Software primary visibility", "Traces the first visible surface in software instead of rasterizing it.",
-          Group::Geometry, &Settings::software_primary),
-    field("path_transport", "Path lighting",
-          "Uses physical path transport for final lighting, with the selected primary visibility method.", Group::PathTransport,
-          &Settings::path_transport),
-    field("probe_updates_per_frame", "Probe updates per frame", "Maximum camera-near diffuse probes traced in one frame.",
-          Group::GlobalIllumination, &Settings::probe_updates_per_frame, {}, 1.0L,
-          static_cast<long double>(Settings::max_probe_updates_per_frame)),
-    field("continuous_reference", "Continuous path accumulation", "Keeps interactive path views accumulating beyond the sample limit.",
-          Group::PathTransport, &Settings::continuous_reference),
-    field("visibility_buffer", "Visibility buffer", "Reconstructs opaque and cutout surface attributes from triangle visibility.",
-          Group::Geometry, &Settings::visibility_buffer),
-    field("gpu_occlusion_culling", "GPU occlusion culling", "Rejects occluded camera draws against conservative current-frame depth.",
-          Group::Geometry, &Settings::gpu_occlusion_culling),
-    field("fsr_quality", "FSR upscaling", "Selects native-resolution anti-aliasing or temporal upscaling quality.", Group::Reconstruction,
-          &Settings::fsr_quality, {}, 0.0L, 5.0L),
-    field("fsr_sharpness", "FSR sharpness", "Strength of the optional FSR sharpening pass.", Group::Reconstruction,
-          &Settings::fsr_sharpness, {}, 0.0L, 1.0L),
-    field("frame_generation", "FSR frame generation", "Generates and paces additional presentation frames when supported.", Group::Display,
-          &Settings::frame_generation),
-}};
-
-std::string_view trim(std::string_view const text) {
-    constexpr std::string_view whitespace = " \t\r\n";
-    auto const                 first = text.find_first_not_of(whitespace);
-    return first == std::string_view::npos ? std::string_view{} : text.substr(first, text.find_last_not_of(whitespace) - first + 1U);
-}
-
-void resolve_layer(EffectiveRenderSettings& settings, RenderSettingsLayer const& layer, RenderSettingScope const scope) {
-    settings.values = apply_render_settings_layer(settings.values, layer);
-    for (std::size_t i = 0U; i < schema.size(); ++i) {
-        if (layer.fields.test(i)) {
-            settings.scopes[i] = scope;
-        }
+template <class T> Choices choices() {
+    using namespace std::literals;
+    if constexpr (std::is_same_v<T, PrimaryVisibility>) {
+        static constexpr std::array names{"raster"sv, "visibility_buffer"sv, "software_ray"sv};
+        static constexpr std::array labels{"Raster"sv, "Visibility buffer"sv, "Software rays"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, DescriptorBinding>) {
+        static constexpr std::array names{"automatic"sv, "bounded"sv};
+        static constexpr std::array labels{"Automatic"sv, "Bounded descriptors"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, LightingTransport>) {
+        static constexpr std::array names{"composable"sv, "path"sv};
+        static constexpr std::array labels{"Composable lighting"sv, "Path lighting"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, ShadowMethod>) {
+        static constexpr std::array names{"hard"sv, "filtered"sv, "contact_hardening"sv, "ray_traced"sv};
+        static constexpr std::array labels{"Hard maps"sv, "Filtered maps"sv, "Contact-hardening maps"sv, "Software rays"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, AmbientOcclusionMethod>) {
+        static constexpr std::array names{"screen_space"sv, "ray_traced"sv};
+        static constexpr std::array labels{"Screen space"sv, "Software rays"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, ReflectionMethod>) {
+        static constexpr std::array names{"screen_space"sv, "screen_space_with_ray_fallback"sv};
+        static constexpr std::array labels{"Screen space"sv, "Screen space with ray fallback"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, DiffuseIndirect>) {
+        static constexpr std::array names{"environment"sv, "probes"sv};
+        static constexpr std::array labels{"Environment"sv, "Diffuse probes"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, ReconstructionMethod>) {
+        static constexpr std::array names{"none"sv, "taa"sv, "fsr"sv};
+        static constexpr std::array labels{"None"sv, "TAA"sv, "FSR"sv};
+        return {names, labels};
+    } else if constexpr (std::is_same_v<T, FsrQuality>) {
+        static constexpr std::array names{"native_aa"sv, "quality"sv, "balanced"sv, "performance"sv, "ultra_performance"sv};
+        static constexpr std::array labels{"Native AA"sv, "Quality"sv, "Balanced"sv, "Performance"sv, "Ultra performance"sv};
+        return {names, labels, 1};
+    } else {
+        static_assert(std::is_same_v<T, FsrFallback>);
+        static constexpr std::array names{"none"sv, "taa"sv};
+        static constexpr std::array labels{"None"sv, "TAA"sv};
+        return {names, labels};
     }
 }
+
+template <auto Member>
+RenderSettingDefinition field(std::string_view key, std::string_view label, std::string_view description, Group group,
+                              std::string_view unit = {}, Constraint constraint = {}) {
+    using Value = std::remove_cvref_t<decltype(std::declval<Settings>().*Member)>;
+    auto const get = [](Settings const& settings) -> core::SettingValue {
+        if constexpr (std::is_enum_v<Value>) {
+            auto const names = choices<Value>();
+            auto const index = static_cast<unsigned>(settings.*Member) - names.first;
+            if (index >= names.names.size()) {
+                throw std::invalid_argument("A render method is outside its supported choices.");
+            }
+            return std::string(names.names[index]);
+        } else {
+            return settings.*Member;
+        }
+    };
+    auto const set = [](Settings& settings, core::SettingValue const& value) {
+        if constexpr (std::is_enum_v<Value>) {
+            auto const names = choices<Value>();
+            auto const position = std::ranges::find(names.names, std::get<std::string>(value));
+            if (position == names.names.end()) {
+                throw std::invalid_argument("Unknown render method.");
+            }
+            settings.*Member = static_cast<Value>(static_cast<unsigned>(position - names.names.begin()) + names.first);
+        } else {
+            settings.*Member = std::get<Value>(value);
+        }
+    };
+    core::SettingChoices labels;
+    if constexpr (std::is_enum_v<Value>) {
+        auto const names = choices<Value>();
+        constraint = names.names;
+        labels = names.labels;
+    }
+    return {{key, label, description, project_scope, get(Settings{}), unit, constraint}, group, get, set, labels};
+}
+
+std::array const schema{
+    field<&Settings::primary_visibility>("primary_visibility", "Primary visibility", "Selects how the first visible surface is found.",
+                                         Group::Geometry),
+    field<&Settings::gpu_frustum_culling>("gpu_frustum_culling", "GPU frustum culling", "Culls objects outside the camera frustum.",
+                                          Group::Geometry),
+    field<&Settings::gpu_occlusion_culling>("gpu_occlusion_culling", "GPU occlusion culling",
+                                            "Rejects occluded camera draws against conservative current-frame depth.", Group::Geometry),
+    field<&Settings::shadow_method>("shadow_method", "Shadow method", "Selects directional-light visibility for composable lighting.",
+                                    Group::Shadows),
+    field<&Settings::shadow_filter_scale>("shadow_filter_scale", "Filter scale", "Scales filtered and contact-hardening shadows.",
+                                          Group::Shadows, {},
+                                          core::SettingRange{Settings::min_shadow_filter_scale, Settings::max_shadow_filter_scale}),
+    field<&Settings::diffuse_indirect>("diffuse_indirect", "Diffuse indirect lighting",
+                                       "Selects the indirect diffuse estimate for composable lighting.", Group::GlobalIllumination),
+    field<&Settings::probe_spacing>("probe_spacing_m", "Probe spacing", "Distance between adjacent diffuse probes.",
+                                    Group::GlobalIllumination, "m",
+                                    core::SettingRange{Settings::min_probe_spacing, Settings::max_probe_spacing}),
+    field<&Settings::probe_radius>("probe_radius_m", "Probe trace radius", "Maximum trace distance of a diffuse probe.",
+                                   Group::GlobalIllumination, "m",
+                                   core::SettingRange{Settings::min_probe_radius, Settings::max_probe_radius}),
+    field<&Settings::probe_strength>("probe_strength", "Probe strength", "Scales the diffuse probe contribution.",
+                                     Group::GlobalIllumination, {},
+                                     core::SettingRange{Settings::min_probe_strength, Settings::max_probe_strength}),
+    field<&Settings::probe_updates_per_frame>("probe_updates_per_frame", "Probe updates per frame",
+                                              "Maximum camera-near diffuse probes traced in one frame.", Group::GlobalIllumination, {},
+                                              core::SettingRange{1, Settings::max_probe_updates_per_frame}),
+    field<&Settings::reflections_enabled>("reflections_enabled", "Reflection supplement",
+                                          "Enables the screen-space reflection supplement; material specular reflection remains active.",
+                                          Group::Reflections),
+    field<&Settings::reflection_method>("reflection_method", "Reflection method", "Selects how the reflection supplement fills misses.",
+                                        Group::Reflections),
+    field<&Settings::reflection_range>("reflection_range_m", "Trace distance", "Maximum distance used by screen-space reflections.",
+                                       Group::Reflections, "m",
+                                       core::SettingRange{Settings::min_reflection_range, Settings::max_reflection_range}),
+    field<&Settings::reflection_strength>("reflection_strength", "Strength", "Scales the reflection supplement in lighting.",
+                                          Group::Reflections, {},
+                                          core::SettingRange{Settings::min_reflection_strength, Settings::max_reflection_strength}),
+    field<&Settings::ao_enabled>("ao_enabled", "Ambient occlusion", "Enables the contact-occlusion approximation in composable lighting.",
+                                 Group::AmbientOcclusion),
+    field<&Settings::ao_method>("ao_method", "AO method", "Selects the ambient-occlusion estimate.", Group::AmbientOcclusion),
+    field<&Settings::ao_radius>("ao_radius_m", "Radius", "Maximum distance used by ambient occlusion.", Group::AmbientOcclusion, "m",
+                                core::SettingRange{Settings::min_ao_radius, Settings::max_ao_radius}),
+    field<&Settings::ao_intensity>("ao_intensity", "Strength", "Scales ambient occlusion in lighting.", Group::AmbientOcclusion, {},
+                                   core::SettingRange{Settings::min_ao_intensity, Settings::max_ao_intensity}),
+    field<&Settings::lighting_transport>("lighting_transport", "Lighting transport",
+                                         "Selects composable effects or physical path lighting with the chosen primary visibility.",
+                                         Group::PathTransport),
+    field<&Settings::path_sample_limit>("path_sample_limit", "Sample limit", "Samples per pixel before a finite path view settles.",
+                                        Group::PathTransport, "spp", core::SettingRange{1, Settings::max_path_samples}),
+    field<&Settings::path_max_bounces>("path_max_bounces", "Maximum bounces", "Maximum BSDF or phase-scattering events along a path.",
+                                       Group::PathTransport, {}, core::SettingRange{1, Settings::max_path_bounces}),
+    field<&Settings::path_samples_per_frame>("path_samples_per_frame", "Samples per frame",
+                                             "Path samples per pixel submitted in one frame.", Group::PathTransport, "spp",
+                                             core::SettingRange{1, Settings::max_path_samples_per_frame}),
+    field<&Settings::path_denoise>("path_denoise", "Denoising",
+                                   "Filters the displayed path image while preserving raw accumulated radiance.", Group::PathTransport),
+    field<&Settings::path_continuous>("path_continuous", "Continuous accumulation",
+                                      "Keeps interactive path views accumulating beyond the limit; captures remain finite.",
+                                      Group::PathTransport),
+    field<&Settings::reconstruction_method>("reconstruction_method", "Reconstruction", "Selects temporal anti-aliasing or upscaling.",
+                                            Group::Reconstruction),
+    field<&Settings::fsr_quality>("fsr_quality", "FSR quality", "Chooses native-resolution anti-aliasing or an upscaling ratio.",
+                                  Group::Reconstruction),
+    field<&Settings::fsr_fallback>("fsr_fallback", "FSR fallback", "Selects the reconstruction used when FSR cannot run for this view.",
+                                   Group::Reconstruction),
+    field<&Settings::fsr_sharpness>("fsr_sharpness", "FSR sharpness", "Strength of the optional FSR sharpening pass.",
+                                    Group::Reconstruction, {}, core::SettingRange{0, 1}),
+    field<&Settings::frame_generation>("frame_generation", "Frame generation",
+                                       "Generates and paces additional presentation frames when supported.", Group::Presentation),
+    field<&Settings::exposure_ev>("exposure_ev", "Exposure", "Applies an exposure offset after scene-linear accumulation.", Group::Display,
+                                  "EV", core::SettingRange{Settings::min_exposure_ev, Settings::max_exposure_ev}),
+    field<&Settings::descriptor_binding>(
+        "descriptor_binding", "Descriptor binding",
+        "Automatic uses supported direct heap indexing; bounded forces the bounded shader and binding path.", Group::Implementation),
+};
 } // namespace
 
-std::array<RenderSettingDefinition, render_setting_count> const& render_setting_schema() { return schema; }
+std::span<RenderSettingDefinition const> render_setting_schema() { return schema; }
 
-bool RenderSettingsLayer::operator==(RenderSettingsLayer const& other) const {
-    if (fields != other.fields) {
-        return false;
-    }
-    for (std::size_t i = 0U; i < schema.size(); ++i) {
-        if (fields.test(i) && render_setting_value(values, i) != render_setting_value(other.values, i)) {
-            return false;
-        }
-    }
-    return true;
-}
+core::SettingValue render_setting_value(RenderSettings const& settings, std::size_t const index) { return schema.at(index).get(settings); }
 
-std::string_view render_setting_scope_name(RenderSettingScope scope) {
-    constexpr std::array names{"engine_default", "project", "quality_profile"};
-    return names.at(static_cast<std::size_t>(scope));
-}
-
-RenderSettingScalar render_setting_value(RenderSettings const& values, std::size_t const index) {
-    return std::visit([&](auto member) -> RenderSettingScalar { return values.*member; }, schema.at(index).member);
-}
-
-RenderSettings apply_render_settings_layer(RenderSettings base, RenderSettingsLayer const& layer) {
-    for (std::size_t i = 0U; i < schema.size(); ++i) {
-        if (layer.fields.test(i)) {
-            std::visit([&](auto field) { base.*field = layer.values.*field; }, schema[i].member);
-        }
-    }
-    return base;
-}
-
-EffectiveRenderSettings resolve_render_settings(ProjectRenderSettings const& project) {
-    EffectiveRenderSettings result;
-    resolve_layer(result, project.defaults, RenderSettingScope::Project);
-    if (!project.selected_profile.empty()) {
-        resolve_layer(result, project.profiles.at(project.selected_profile), RenderSettingScope::QualityProfile);
-    }
-    return result;
+bool render_setting_is_default(RenderSettings const& settings, std::size_t const index) {
+    auto const& definition = schema.at(index);
+    return definition.get(settings) == definition.default_value;
 }
 
 void validate_render_settings(RenderSettings const& settings) {
-    for (auto const& entry : schema) {
-        std::visit([&](auto member) { core::validate_setting_value(entry, settings.*member); }, entry.member);
+    for (auto const& definition : schema) {
+        core::validate_setting_value(definition, definition.get(settings));
     }
 }
 
-void validate_project_render_settings(ProjectRenderSettings const& settings) {
-    validate_render_settings(apply_render_settings_layer({}, settings.defaults));
-    for (auto const& [name, layer] : settings.profiles) {
-        if (trim(name).empty() || trim(name) != name || name.find_first_of("\r\n\t") != std::string::npos ||
-            name.find('\0') != std::string::npos) {
-            throw std::invalid_argument("A quality profile needs a non-empty name on one line.");
-        }
-        validate_render_settings(apply_render_settings_layer({}, layer));
-    }
-    if (!settings.selected_profile.empty() && !settings.profiles.contains(settings.selected_profile)) {
-        throw std::invalid_argument("The project's selected quality profile does not exist.");
-    }
-}
+void validate_project_render_settings(ProjectRenderSettings const& settings) { validate_render_settings(settings.values); }
 
-bool edit_render_setting(RenderSettingsLayer& layer, std::string_view key, std::optional<std::string_view> value) {
-    auto const setting = std::ranges::find(schema, key, &RenderSettingDefinition::key);
-    if (setting == schema.end()) {
+bool edit_render_setting(RenderSettings& settings, std::string_view key, std::optional<std::string_view> value) {
+    auto const definition = std::ranges::find(schema, key, &RenderSettingDefinition::key);
+    if (definition == schema.end()) {
         throw std::invalid_argument(std::format("Unknown render setting '{}'.", key));
     }
-    auto const index = static_cast<std::size_t>(setting - schema.begin());
-    auto const authored = layer.fields.test(index);
-    auto       next_value = setting->default_value;
+    auto next = definition->default_value;
     if (value) {
-        if (setting->unit == "m") {
-            next_value = parse_distance_meters(*value);
-            core::validate_setting_value(*setting, next_value);
+        if (definition->unit == "m") {
+            next = parse_distance_meters(*value);
+            core::validate_setting_value(*definition, next);
         } else {
-            next_value = core::parse_setting_value(*setting, *value);
+            next = core::parse_setting_value(*definition, *value);
         }
     }
-    return std::visit(
-        [&](auto member) {
-            auto& field = layer.values.*member;
-            using T = std::remove_reference_t<decltype(field)>;
-            auto const next = std::get<T>(next_value);
-            bool const changed = authored != value.has_value() || (authored && field != next);
-            field = next;
-            static_cast<void>(layer.fields.set(index, value.has_value()));
-            return changed;
-        },
-        setting->member);
+    if (next == definition->get(settings)) {
+        return false;
+    }
+    definition->set(settings, next);
+    return true;
 }
-
 } // namespace tajs::scene

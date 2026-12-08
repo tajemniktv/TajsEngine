@@ -70,7 +70,7 @@ struct FrameNeeds {
 };
 
 void choose_providers(FramePlan& plan, FrameNeeds const& needs, FrameAvailability const& availability, bool ray_ready) {
-    auto const& requested = plan.requested;
+    auto const requested = plan.effective;
     plan.effective.temporal_antialiasing = !plan.path_transport && requested.output == Output::Lighting && requested.temporal_antialiasing;
     plan.effective.fsr_quality = 0U;
     if (requested.fsr_quality != 0U && requested.output == Output::Lighting) {
@@ -293,8 +293,20 @@ bool frame_uses_path_transport(FrameOptions const& requested) {
 FramePlan make_frame_plan(FrameOptions requested, FrameAvailability const& availability) {
     FramePlan plan{};
     plan.requested = requested;
+    if (requested.output == Output::PathReference) {
+        // A view-local reference selection preserves authored settings while using
+        // independent camera rays and unfiltered accumulated radiance.
+        requested.software_primary = true;
+        requested.visibility_buffer = false;
+        requested.path_transport = true;
+        requested.reference_denoise = false;
+        requested.temporal_antialiasing = false;
+        requested.fsr_quality = 0U;
+        requested.frame_generation = false;
+    }
     plan.effective = requested;
     plan.path_transport = frame_uses_path_transport(requested);
+    plan.complex_path_transport = plan.path_transport && (availability.has_medium_interfaces || availability.has_complex_path_transport);
     plan.raster_path_primary =
         plan.path_transport && !availability.has_medium_interfaces &&
         (availability.has_nontriangles || (requested.output != Output::PathReference && !requested.software_primary));

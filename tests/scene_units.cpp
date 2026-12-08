@@ -142,9 +142,7 @@ void check_project_settings(const std::filesystem::path& folder) {
     const auto    level_path = project.startup_level();
     const auto    before = project.read_level(level_path);
     auto          settings = project.descriptor().render_settings;
-    edit_render_setting(settings.defaults, "ao_radius_m", "125 cm");
-    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "75 cm");
-    settings.selected_profile = "Preview";
+    edit_render_setting(settings.values, "ao_radius_m", "125 cm");
     auto                              write = project.settings_write(settings);
     const tajs::assets::AssetDatabase empty;
     auto                              revisions = project_asset_revisions(project);
@@ -153,8 +151,8 @@ void check_project_settings(const std::filesystem::path& folder) {
     require(project.descriptor().render_settings == settings,
             "The project store must advance its descriptor state as part of publication.");
     const auto opened = open_level(level_path);
-    require(opened.render_settings.ao_radius == 0.75f && before.contents == project.read_level(level_path).contents,
-            "Opening a Level resolves the active quality profile without rewriting the Level.");
+    require(opened.render_settings.ao_radius == 1.25f && before.contents == project.read_level(level_path).contents,
+            "Opening a Level uses concrete project settings without rewriting the Level.");
 
     auto stale_write = stale.settings_write({});
     require_rejection([&] { write_project_changes(stale, empty, empty, revisions, std::span(&stale_write, 1)); },
@@ -162,10 +160,10 @@ void check_project_settings(const std::filesystem::path& folder) {
     NativeProject reopened(path);
     require(reopened.descriptor().render_settings == settings, "The project settings survive reopening.");
 
-    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", "250 cm");
-    require(resolve_render_settings(settings).values.ao_radius == 2.5f, "An active profile overrides the project default.");
-    edit_render_setting(settings.profiles["Preview"], "ao_radius_m", std::nullopt);
-    require(resolve_render_settings(settings).values.ao_radius == 1.25f, "Reset exposes the project default again.");
+    edit_render_setting(settings.values, "ao_radius_m", "250 cm");
+    require(settings.values.ao_radius == 2.5f, "Project settings store metric values directly.");
+    edit_render_setting(settings.values, "ao_radius_m", std::nullopt);
+    require(settings.values.ao_radius == RenderSettings{}.ao_radius, "Reset restores the shipped value.");
 }
 } // namespace
 

@@ -54,9 +54,9 @@ def main():
         raise ValueError("Expected one imported Composition")
     level = project.parent / "Content" / "Levels" / "Variants.tlevel"
     run("placement", "--project", project, "--place-asset", identities[0], "--save-level", level)
-    run("configure", "--project", project, "--set-render-setting", "path_transport", "false",
-        "--set-render-setting", "diffuse_probes", "false", "--set-render-setting", "temporal_antialiasing", "false",
-        "--set-render-setting", "frame_generation", "false", "--set-render-setting", "fsr_quality", "0")
+    run("configure", "--project", project, "--set-render-setting", "lighting_transport", "composable",
+        "--set-render-setting", "diffuse_indirect", "environment", "--set-render-setting", "reconstruction_method", "none",
+        "--set-render-setting", "frame_generation", "false")
     rows = list(csv.DictReader(io.StringIO(run("entities", "--open", level, "--list-entities")), delimiter="\t"))
     roots = [row for row in rows if row["origin"] == "linked-root"]
     if len(roots) != 1:

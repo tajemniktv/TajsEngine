@@ -10,7 +10,16 @@ import transport.ray_surface;
 import emitters.lights;
 
 public static const uint path_medium_capacity = 4u;
+// Packed by Renderer in camera_medium_scattering.w without changing the frame ABI.
+public static const uint path_scene_medium_interfaces = 1u;
+public static const uint path_scene_complex_transport = 2u;
 static const float medium_infinity = 3.402823466e38;
+
+public bool path_complex_transport()
+{
+    return (uint(camera_medium_scattering.w) & path_scene_complex_transport) != 0u ||
+            any(camera_medium_absorption.rgb > 0.0) || any(camera_medium_scattering.rgb > 0.0);
+}
 
 public struct PathMedium
 {
@@ -143,7 +152,8 @@ public float3 medium_light_connection(float3 origin, float3 direction, float max
     [loop] for (uint crossing = 0u; crossing < 32u; ++crossing)
     {
         RayHit hit = {};
-        const bool found = path_options.z != 0u && ray_nearest(origin, direction, 0.0, remaining, hit, true, coverage_seed, false, false, true);
+        const bool found = path_options.z != 0u && ray_nearest(origin, direction, 0.0, remaining,
+                hit, true, coverage_seed, false, false, true, float2(0.0, medium_infinity), !shadows);
         const PathMedium current = path_current_medium(stack, count, background);
         const float distance = found ? hit.distance : remaining;
         weight *= path_medium_transmittance(current, distance);

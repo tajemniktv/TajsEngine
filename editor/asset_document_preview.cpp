@@ -68,7 +68,8 @@ void AssetDocumentPreview::release_inactive_resources() {
 }
 
 void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets::AssetDatabase const> database, unsigned width,
-                                   unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected) {
+                                   unsigned height, std::unordered_set<scene::EntityId> const* hidden, scene::EntityId selected,
+                                   scene::DescriptorBinding const descriptor_binding) {
     if (selected_ != selected) {
         selected_ = selected;
         overlay_dirty_ = interactive_;
@@ -81,10 +82,10 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
             hidden_.clear();
         }
     }
-    auto const changed =
-        changed_visibility || asset != asset_ || (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
-                                                      return preview_input_changed(database_->find(dependency), database->find(dependency));
-                                                  }));
+    auto const changed = descriptor_binding != descriptor_binding_ || changed_visibility || asset != asset_ ||
+                         (database_ != database && std::ranges::any_of(dependencies_, [&](auto const dependency) {
+                              return preview_input_changed(database_->find(dependency), database->find(dependency));
+                          }));
     if (changed) {
         if (asset != asset_) {
             animation_.reset();
@@ -96,7 +97,18 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
         dependencies_ = asset_preview_dependencies(*database, asset);
     }
     database_ = std::move(database);
+    descriptor_binding_ = descriptor_binding;
     try {
+        if (renderer_ && staged_graph_ && renderer_->descriptor_binding() != descriptor_binding_) {
+            auto replacement = std::make_unique<renderer::Renderer>(resources_->device(), assets_, resources_, descriptor_binding_);
+            static_cast<void>(replacement->set_world(world_, false));
+            renderer_ = std::move(replacement);
+            image_extent_ = {};
+            submission_ = 0U;
+            has_frame_ = false;
+            dirty_ = true;
+            diagnostic_.clear();
+        }
         if (pending_.valid() && pending_.wait_for(std::chrono::seconds(0)) == std::future_status::ready) {
             try {
                 auto source = pending_.get();
@@ -115,7 +127,7 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 return build_asset_preview(*database, asset, 2048U, false, hidden);
             });
         }
-        if (renderer_ && interactive_ && width != 0 && height != 0) {
+        if (renderer_ && renderer_->descriptor_binding() == descriptor_binding_ && interactive_ && width != 0 && height != 0) {
             auto const size = ui::Size{static_cast<float>(width), static_cast<float>(height)};
             if (size != image_extent_) {
                 renderer_->resize(width, height);
@@ -123,7 +135,8 @@ void AssetDocumentPreview::prepare(assets::AssetId asset, std::shared_ptr<assets
                 dirty_ = true;
                 has_frame_ = false;
             }
-            renderer_->prepare(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false});
+            renderer_->prepare(camera(),
+                               {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_});
         }
     } catch (std::exception const& error) {
         diagnostic_ = error.what();
@@ -148,24 +161,33 @@ void AssetDocumentPreview::publish(AssetPreviewSource source) {
         has_frame_ = true;
         return;
     }
-    auto world = std::get<scene::RenderWorldSnapshot>(std::move(source));
-    if (!renderer_) {
-        renderer_ = std::make_unique<renderer::Renderer>(device, assets_, resources_);
+    auto                                world = std::get<scene::RenderWorldSnapshot>(std::move(source));
+    std::unique_ptr<renderer::Renderer> replacement;
+    if (!renderer_ || renderer_->descriptor_binding() != descriptor_binding_) {
+        replacement = std::make_unique<renderer::Renderer>(device, assets_, resources_, descriptor_binding_);
     }
+    auto*       target = replacement ? replacement.get() : renderer_.get();
     auto const  center = XMLoadFloat3(&world.bounds.min) * .5F + XMLoadFloat3(&world.bounds.max) * .5F;
     auto const  fitted = world.camera;
     auto const* record = database_->find(asset_);
     if (record && record->kind() == assets::AssetKind::Composition) {
         auto graph = scene::resolve_compositions(record->get<assets::CompositionAsset>()->graph, *database_).graph;
         world = build_composition_preview(graph, *database_, hidden_, &animation_);
-        static_cast<void>(renderer_->set_world(world, false));
+        static_cast<void>(target->set_world(world, false));
         world_ = std::move(world);
         graph_ = std::move(graph);
     } else {
         animation_.reset();
         animation_pending_ = false;
-        static_cast<void>(renderer_->set_world(std::move(world), false));
+        static_cast<void>(target->set_world(std::move(world), false));
     }
+    if (replacement) {
+        renderer_ = std::move(replacement);
+        image_extent_ = {};
+        submission_ = 0U;
+        has_frame_ = false;
+    }
+    diagnostic_.clear();
     XMStoreFloat3(&latest_center_, center);
     latest_fit_ = fitted;
     if (!interactive_) {
@@ -345,7 +367,7 @@ LiveAssetPreview AssetDocumentPreview::state() const {
 
 void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
     if (interactive_ && renderer_ && image_extent_.width > 0.F && image_extent_.height > 0.F) {
-        if (dirty_ || overlay_dirty_) {
+        if ((dirty_ || overlay_dirty_) && renderer_->descriptor_binding() == descriptor_binding_) {
             std::optional<scene::Bounds> selection;
             if (selected_ && diagnostic_.empty()) {
                 if (!graph_.empty()) {
@@ -361,8 +383,9 @@ void AssetDocumentPreview::record(std::vector<ui::ImageBinding>& images) {
                 }
             }
             if (dirty_) {
-                renderer_->record(camera(), {.ambient_occlusion = false, .gpu_frustum_culling = false}, selection ? &*selection : nullptr,
-                                  overlay_);
+                renderer_->record(camera(),
+                                  {.ambient_occlusion = false, .gpu_frustum_culling = false, .descriptor_binding = descriptor_binding_},
+                                  selection ? &*selection : nullptr, overlay_);
             } else {
                 renderer_->record_preview_overlay(selection ? &*selection : nullptr, overlay_);
             }

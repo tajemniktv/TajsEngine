@@ -643,7 +643,7 @@ SessionChange ProjectAuthoringSession::apply(Transaction const& transaction, boo
         if (*next_settings != *settings_) {
             auto const key = settings_document().value();
             result.documents.push_back(key);
-            if (resolve_render_settings(*next_settings).values != resolve_render_settings(*settings_).values) {
+            if (next_settings->values != settings_->values) {
                 result.render_inputs.push_back(key);
             }
         }

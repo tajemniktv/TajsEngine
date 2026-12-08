@@ -23,6 +23,7 @@ struct FrameAvailability {
     bool           presentation_inputs = false;
     bool           has_nontriangles = false;
     bool           has_medium_interfaces = false;
+    bool           has_complex_path_transport = false;
 };
 
 #if __has_cpp_attribute(clang::flag_enum)
@@ -143,6 +144,7 @@ struct FramePlan {
     bool           composite_reflections = false;
     bool           composite_radiance = false;
     bool           path_transport = false;
+    bool           complex_path_transport = false;
     bool           shared_surfaces = false;
     bool           raster_path_primary = false;
 

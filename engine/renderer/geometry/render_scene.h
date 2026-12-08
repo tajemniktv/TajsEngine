@@ -62,6 +62,7 @@ public:
     [[nodiscard]] bool has_nontriangles() const;
     [[nodiscard]] bool has_ray_geometry() const { return rays_.has_geometry(); }
     [[nodiscard]] bool has_medium_interfaces() const { return medium_interfaces_; }
+    [[nodiscard]] bool has_complex_path_transport() const { return complex_path_transport_; }
     [[nodiscard]] bool ray_ready() const { return rays_.ready(); }
     [[nodiscard]] bool has_view_layers() const { return !view_layers_.empty(); }
     [[nodiscard]] bool has_refractive_layers() const { return refractive_layers_; }
@@ -99,6 +100,7 @@ private:
     bool                                                                      refractive_layers_ = false;
     bool                                                                      blended_refractive_layers_ = false;
     bool                                                                      medium_interfaces_ = false;
+    bool                                                                      complex_path_transport_ = false;
 
     struct PreviousSurface {
         std::shared_ptr<assets::MeshAsset const> mesh;

@@ -3,7 +3,7 @@ if(MSVC)
     add_link_options("$<$<CONFIG:Debug>:/INCREMENTAL:NO>")
 endif()
 
-set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab")
+set(tajs_lab_directory "${PROJECT_SOURCE_DIR}/projects/Lab" CACHE PATH "Lab fixture project used by integration tests")
 add_compile_definitions(TAJS_LAB_DIR="${tajs_lab_directory}")
 
 add_executable(tajs_ecs_core_test ecs_core.cpp)
@@ -316,6 +316,7 @@ add_test(NAME assets.texture_products
 )
 add_executable(tajs_settings_test settings.cpp ../editor/render_preferences.cpp)
 target_link_libraries(tajs_settings_test PRIVATE Tajs::Engine)
+target_include_directories(tajs_settings_test SYSTEM PRIVATE "${PROJECT_SOURCE_DIR}/thirdparty")
 add_test(NAME settings.typed_scopes COMMAND tajs_settings_test "${CMAKE_CURRENT_BINARY_DIR}/typed-settings")
 
 add_executable(tajs_document_views_test document_views.cpp)

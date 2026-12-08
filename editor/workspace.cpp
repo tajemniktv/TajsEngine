@@ -1457,7 +1457,7 @@ void Workspace::show_view_picker() {
         auto const  index = static_cast<int>(value);
         auto const& info = view_catalog::hint(value);
         items.push_back({.id = State::key("output", index),
-                         .label = renderer::outputs[index].name,
+                         .label = (s.frame.output == value ? L"✓ " : L"") + std::wstring(renderer::outputs[index].name),
                          .choose = [&s, index] { s.send({.action = Action::SetOutput, .index = index}); },
                          .enabled = true,
                          .keywords = info.keywords,

@@ -97,7 +97,8 @@ void normalize_layout(ProjectContentLayout& layout) {
 
 NativeProjectDescriptor decode_project(std::string_view text) {
     auto const json = Json::parse(text);
-    if (json.at("schema_version") != 1 || json.at("kind") != "project") {
+    if (!json.at("schema_version").is_number_unsigned() || (json.at("schema_version") != 1 && json.at("schema_version") != 2) ||
+        json.at("kind") != "project") {
         throw std::runtime_error("Unsupported native project schema.");
     }
     NativeProjectDescriptor descriptor{
@@ -110,18 +111,21 @@ NativeProjectDescriptor decode_project(std::string_view text) {
     if (!descriptor.id || !descriptor.startup_level || descriptor.name.find_first_not_of(" \t\r\n") == std::string::npos) {
         throw std::runtime_error("A project requires an identity, name, and startup level.");
     }
-    if (auto const defaults = json.find("render_defaults"); defaults != json.end()) {
-        descriptor.render_settings.defaults = decode_render_settings(defaults->dump());
-    }
-    if (auto const profiles = json.find("quality_profiles"); profiles != json.end()) {
-        if (!profiles->is_object()) {
-            throw std::runtime_error("Project quality profiles must be an object.");
+    if (json.at("schema_version") == 1) {
+        if (json.contains("render_settings")) {
+            throw std::invalid_argument("Schema-one projects cannot contain schema-two render settings.");
         }
-        for (auto const& [name, settings] : profiles->items()) {
-            static_cast<void>(descriptor.render_settings.profiles.emplace(name, decode_render_settings(settings.dump())));
+        auto const defaults = json.find("render_defaults");
+        auto const profiles = json.find("quality_profiles");
+        descriptor.render_settings.values =
+            migrate_legacy_render_settings(defaults == json.end() ? "{}" : defaults->dump(),
+                                           profiles == json.end() ? "{}" : profiles->dump(), json.value("quality_profile", ""));
+    } else {
+        if (json.contains("render_defaults") || json.contains("quality_profiles") || json.contains("quality_profile")) {
+            throw std::invalid_argument("Schema-two projects contain concrete settings, not render layers.");
         }
+        descriptor.render_settings.values = decode_render_settings(json.at("render_settings").dump());
     }
-    descriptor.render_settings.selected_profile = json.value("quality_profile", "");
     validate_project_render_settings(descriptor.render_settings);
     if (auto const content = json.find("content_roots"); content != json.end()) {
         descriptor.layout.content_roots.clear();
@@ -138,23 +142,16 @@ NativeProjectDescriptor decode_project(std::string_view text) {
 
 void write_render_settings(Json& json, ProjectRenderSettings const& settings) {
     validate_project_render_settings(settings);
+    json["schema_version"] = 2;
     static_cast<void>(json.erase("render_defaults"));
     static_cast<void>(json.erase("quality_profiles"));
     static_cast<void>(json.erase("quality_profile"));
-    if (settings.defaults.fields.any()) {
-        json["render_defaults"] = Json::parse(encode_render_settings(settings.defaults));
-    }
-    for (auto const& [name, layer] : settings.profiles) {
-        json["quality_profiles"][name] = Json::parse(encode_render_settings(layer));
-    }
-    if (!settings.selected_profile.empty()) {
-        json["quality_profile"] = settings.selected_profile;
-    }
+    json["render_settings"] = Json::parse(encode_render_settings(settings.values));
 }
 
 std::string encode_project(NativeProjectDescriptor const& descriptor) {
     Json json{
-        {"schema_version", 1},
+        {"schema_version", 2},
         {"kind", "project"},
         {"id", assets::asset_id_string(descriptor.id)},
         {"name", descriptor.name},
@@ -312,7 +309,7 @@ fs::path NativeProject::startup_level() const {
     return entry->path;
 }
 
-RenderSettings NativeProject::effective_render_settings() const { return resolve_render_settings(descriptor_.render_settings).values; }
+RenderSettings NativeProject::effective_render_settings() const { return descriptor_.render_settings.values; }
 
 project::NativeDocumentWrite NativeProject::settings_write(ProjectRenderSettings const& settings) const {
     auto json = Json::parse(descriptor_contents_);

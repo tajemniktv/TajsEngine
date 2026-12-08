@@ -3,6 +3,7 @@
 #include "engine/assets/asset_database.h"
 #include "engine/platform/image.h"
 #include "engine/scene/render_world.h"
+#include "engine/scene/render_settings.h"
 #include "engine/ui/d3d12_compositor.h"
 
 #include <filesystem>
@@ -30,7 +31,7 @@ public:
     void set_database(std::shared_ptr<assets::AssetDatabase const> database);
     [[nodiscard]] AssetPreviewStatus status(assets::AssetId id) const;
     // Finish worker requests and publish a preview scene between command lists.
-    bool prepare(graphics::Device& device);
+    bool prepare(graphics::Device& device, scene::DescriptorBinding descriptor_binding = scene::DescriptorBinding::Automatic);
     [[nodiscard]] bool pending() const;
     void clear();
     void append(graphics::Device& device, ID3D12GraphicsCommandList& list, ui::DrawList const& draw, Workspace const& workspace,
@@ -72,6 +73,7 @@ private:
     std::filesystem::path                                           assets_;
     std::shared_ptr<assets::AssetDatabase const>                    database_;
     std::unique_ptr<renderer::Renderer>                             renderer_;
+    scene::DescriptorBinding                                        descriptor_binding_ = scene::DescriptorBinding::Automatic;
     std::unordered_map<assets::AssetId, Entry, assets::AssetIdHash> entries_;
     std::optional<Pending>                                          pending_;
     std::optional<Prepared>                                         prepared_;

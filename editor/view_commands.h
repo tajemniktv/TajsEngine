@@ -98,13 +98,10 @@ struct DocumentCommand {
     scene::DocumentKey document{};
 };
 
-enum class ProjectSettingsOperation { SetValue, ActivateLayer, AddProfile, RenameProfile, RemoveProfile };
-
 struct ProjectSettingsCommand {
-    ProjectSettingsOperation    operation;
     ViewId                      view = 0;
     scene::DocumentKey          document{};
-    std::string                 layer{}, property{};
+    std::string                 property{};
     std::optional<std::wstring> value{};
 };
 

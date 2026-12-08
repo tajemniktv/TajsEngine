@@ -27,7 +27,8 @@ void verify_reconstruction(renderer::Renderer& renderer) {
     static_cast<void>(test::publish(renderer, world, true));
 
     renderer::FrameOptions frame;
-    frame.output = renderer::Output::PathReference;
+    frame.path_transport = true;
+    frame.software_primary = true;
     frame.reference_samples = 5;
     frame.reference_bounces = 2;
     frame.reference_samples_per_frame = 3;
@@ -71,6 +72,11 @@ void verify_reconstruction(renderer::Renderer& renderer) {
     renderer.draw(world.camera, frame);
     require(renderer.path_samples() == 1 && renderer.capture() == raw_display,
             "Disabling denoising must recover the exact unfiltered display from the retained raw history.");
+    frame.reference_denoise = true;
+    frame.output = renderer::Output::PathReference;
+    renderer.draw(world.camera, frame);
+    require(!renderer.frame_plan().executes(renderer::Stage::Denoise) && renderer.capture() == raw_display,
+            "The temporary reference output must expose raw transport even when the project's normal path display is denoised.");
 }
 } // namespace
 

@@ -73,7 +73,8 @@ public:
     [[nodiscard]] std::vector<std::uint8_t> capture(SIZE extent, scene::Camera const& camera);
 
 private:
-    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries);
+    void publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
+                 std::unique_ptr<renderer::Renderer> replacement = {});
 
     std::unique_ptr<renderer::Renderer> renderer_;
     ViewportScene                       visibility_;

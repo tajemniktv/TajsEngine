@@ -18,35 +18,6 @@ void require_schema(Json const& object) {
     }
 }
 
-Json write_render_settings(RenderSettingsLayer const& settings) {
-    auto const& schema = render_setting_schema();
-    Json        value = Json::object();
-    for (std::size_t index = 0U; index < schema.size(); ++index) {
-        if (!settings.fields.test(index)) {
-            continue;
-        }
-        std::visit([&](auto member) { value[schema[index].key] = settings.values.*member; }, schema[index].member);
-    }
-    return value;
-}
-
-RenderSettingsLayer read_render_settings(Json const& value) {
-    require_object(value);
-    auto const&         schema = render_setting_schema();
-    RenderSettingsLayer settings;
-    for (auto entry = value.begin(); entry != value.end(); ++entry) {
-        auto const& key = entry.key();
-        auto const  field = std::ranges::find(schema, key, &RenderSettingDefinition::key);
-        if (field == schema.end()) {
-            throw std::invalid_argument("Unknown render setting '" + key + "'.");
-        }
-        auto const index = static_cast<std::size_t>(field - schema.begin());
-        std::visit([&](auto member) { read_field(value, key, settings.values.*member); }, field->member);
-        static_cast<void>(settings.fields.set(index));
-    }
-    return settings;
-}
-
 Json write_level_settings(LevelDocument const& document) {
     Json value = Json::object();
     if (document.active_camera != 0U) {
@@ -86,17 +57,6 @@ NativeLevelMetadata read_header(Json const& level) {
 }
 
 } // namespace
-
-std::string encode_render_settings(RenderSettingsLayer const& layer) {
-    validate_render_settings(apply_render_settings_layer({}, layer));
-    return write_render_settings(layer).dump();
-}
-
-RenderSettingsLayer decode_render_settings(std::string_view const source) {
-    auto const layer = read_render_settings(parse_json(source));
-    validate_render_settings(layer.values);
-    return layer;
-}
 
 std::string encode_native_level(NativeLevel const& level) {
     if (!level.id || level.revision == 0U) {

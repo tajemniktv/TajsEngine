@@ -32,7 +32,7 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
                             renderer::FrameOptions frame, std::filesystem::path const& shaders,
                             std::shared_ptr<renderer::RenderResources> const& resources) {
     publication_pending_ = false;
-    frame.output = view.output;
+    frame.output = view.render_output();
     auto staged = viewport_scene(document, view.hidden);
     auto world = scene::extract_render_world(staged.document(document), database, &animation_);
     if (!view.framed) {
@@ -40,10 +40,11 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
         view.framed = true;
     }
     world.camera = view.camera;
-    if (!renderer_) {
-        renderer_ = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources);
+    std::unique_ptr<renderer::Renderer> replacement;
+    if (!renderer_ || renderer_->descriptor_binding() != frame.descriptor_binding) {
+        replacement = std::make_unique<renderer::Renderer>(resources->device(), shaders, resources, frame.descriptor_binding);
     }
-    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame));
+    publish(std::move(staged), std::move(world), renderer::frame_needs_ray_scene(frame), std::move(replacement));
     frame_ = frame;
     if (failed_) {
         renderer_->reset_surface_history();
@@ -51,8 +52,15 @@ void LevelViewport::refresh(scene::LevelDocument const& document, assets::AssetD
     failed_ = false;
 }
 
-void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries) {
-    renderer_->set_world(world, ray_queries);
+void LevelViewport::publish(ViewportScene staged, scene::RenderWorldSnapshot world, bool ray_queries,
+                            std::unique_ptr<renderer::Renderer> replacement) {
+    auto& renderer = replacement ? *replacement : *renderer_;
+    renderer.set_world(world, ray_queries);
+    if (replacement) {
+        renderer_ = std::move(replacement);
+        extent_ = {};
+        submission_ = 0;
+    }
     world_ = std::move(world);
     visibility_ = std::move(staged);
     dirty_ = true;
@@ -125,16 +133,20 @@ void LevelViewport::animation_clip(scene::EntityId player, std::uint32_t clip) {
 
 void LevelViewport::set_output(scene::LevelDocument const& document, assets::AssetDatabase const& database, LevelDocumentViewState& view,
                                renderer::Output output) {
-    if (frame_.output == output) {
+    bool const reference_override = output == renderer::Output::PathReference ? !view.reference_override : false;
+    auto const ordinary_output = output == renderer::Output::PathReference ? view.output : output;
+    auto const selected_output = reference_override ? renderer::Output::PathReference : ordinary_output;
+    if (frame_.output == selected_output) {
         return;
     }
     auto frame = frame_;
-    frame.output = output;
+    frame.output = selected_output;
     if (renderer::frame_needs_ray_scene(frame) && !renderer::frame_needs_ray_scene(frame_)) {
         stage(document, database, view, true);
     }
     frame_ = frame;
-    view.output = output;
+    view.output = ordinary_output;
+    view.reference_override = reference_override;
     dirty_ = true;
 }
 

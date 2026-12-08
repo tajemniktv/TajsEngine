@@ -26,12 +26,12 @@ private:
     Microsoft::WRL::ComPtr<ID3D12RootSignature> root_;
     Microsoft::WRL::ComPtr<ID3D12PipelineState> shadow_pipeline_, local_shadow_pipeline_, lighting_pipeline_, preview_pipeline_,
         outline_pipeline_, overlay_pipeline_, occlusion_pipeline_, ray_ao_pipeline_, surface_pipeline_, reflections_pipeline_,
-        material_pipeline_, sky_pipeline_, path_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_, probe_pipeline_,
-        composition_pipeline_, view_layer_pipeline_, refractive_layer_pipeline_, path_denoise_pipeline_, shared_surface_pipeline_,
-        software_primary_pipeline_, primary_lighting_pipeline_, primary_visibility_pipeline_, primary_material_pipeline_,
-        blended_refraction_depth_pipeline_, blended_refraction_pipeline_, visibility_identity_pipeline_, visibility_depth_pipeline_,
-        visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_, surface_prepassed_pipeline_,
-        shared_surface_prepassed_pipeline_;
+        material_pipeline_, sky_pipeline_, path_pipeline_, path_opaque_pipeline_, hybrid_reflections_pipeline_, temporal_pipeline_,
+        probe_pipeline_, composition_pipeline_, view_layer_pipeline_, refractive_layer_pipeline_, path_denoise_pipeline_,
+        shared_surface_pipeline_, software_primary_pipeline_, primary_lighting_pipeline_, primary_visibility_pipeline_,
+        primary_material_pipeline_, blended_refraction_depth_pipeline_, blended_refraction_pipeline_, visibility_identity_pipeline_,
+        visibility_depth_pipeline_, visibility_resolve_pipeline_, visibility_resolve_shared_pipeline_, visibility_lighting_pipeline_,
+        surface_prepassed_pipeline_, shared_surface_prepassed_pipeline_;
     std::array<Microsoft::WRL::ComPtr<ID3D12PipelineState>, techniques.size()> visibility_pipelines_;
 };
 } // namespace tajs::renderer

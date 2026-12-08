@@ -3,6 +3,7 @@
 #include "engine/assets/native_asset_store.h"
 #include "engine/project/native_document_write.h"
 #include "engine/scene/native_level.h"
+#include "engine/scene/render_settings.h"
 
 #include <span>
 

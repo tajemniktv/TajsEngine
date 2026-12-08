@@ -166,6 +166,52 @@ void verify_temporal_inputs() {
     require(!same_temporal_lighting_inputs(current, previous), "Changing a diffuse provider must invalidate lighting history.");
 }
 
+void verify_reference_override() {
+    FrameOptions requested;
+    requested.output = Output::PathReference;
+    requested.visibility_buffer = true;
+    requested.reference_denoise = true;
+    requested.temporal_antialiasing = true;
+    requested.fsr_quality = 3;
+    requested.frame_generation = true;
+    requested.screen_reflections = true;
+    requested.diffuse_probes = true;
+    requested.reference_samples = 47;
+    requested.reference_bounces = 4;
+    requested.reference_samples_per_frame = 2;
+    FrameAvailability const available{
+        .ray_scene = RaySceneStatus::Populated, .has_instances = true, .fsr_available = true, .presentation_inputs = true};
+    auto const reference = make_frame_plan(requested, available);
+    verify_dependencies(reference);
+    require(reference.primary.effective == Provider::SoftwarePrimary && !reference.raster_path_primary &&
+                !reference.complex_path_transport && !reference.effective.visibility_buffer &&
+                reference.output_product == Product::ReferenceRadiance && reference.executes(Stage::Reference) &&
+                !reference.executes(Stage::Surface) && !reference.executes(Stage::Denoise) && !reference.executes(Stage::Lighting) &&
+                !reference.executes(Stage::Occlusion) && !reference.executes(Stage::Probes) && !reference.executes(Stage::Reflections) &&
+                !reference.executes(Stage::Reconstruction) && !reference.executes(Stage::Upscaling) &&
+                !reference.executes(Stage::PresentationInputs),
+            "Reference must trace independent camera paths and bypass composable lighting and display reconstruction.");
+    require(reference.requested.reference_denoise && reference.requested.visibility_buffer && reference.requested.frame_generation &&
+                reference.effective.reference_samples == 47 && reference.effective.reference_bounces == 4 &&
+                reference.effective.reference_samples_per_frame == 2,
+            "Reference must preserve authored choices and its explicit transport budget without silently raising work.");
+    requested.output = Output::Lighting;
+    auto const normal = make_frame_plan(requested, available);
+    verify_dependencies(normal);
+    require(normal.effective.visibility_buffer && normal.executes(Stage::Upscaling) && normal.executes(Stage::PresentationInputs) &&
+                normal.executes(Stage::Lighting),
+            "Leaving reference must restore ordinary requested visibility, lighting, reconstruction and presentation choices.");
+    auto optical = available;
+    optical.has_complex_path_transport = true;
+    requested.output = Output::PathReference;
+    require(make_frame_plan(requested, optical).complex_path_transport,
+            "Optical materials must retain the general path integrator even without explicit medium interfaces.");
+    optical.has_complex_path_transport = false;
+    optical.has_medium_interfaces = true;
+    require(make_frame_plan(requested, optical).complex_path_transport,
+            "Explicit scene or camera media must retain the general path integrator.");
+}
+
 void verify_primary_modes() {
     FrameOptions options;
     options.software_primary = true;
@@ -348,8 +394,8 @@ void verify_nontriangle_primary() {
         options.visibility_buffer = visibility;
         options.software_primary = true;
         auto const plan = make_frame_plan(options, available);
-        require(plan.raster_path_primary && plan.shared_surfaces && !plan.effective.software_primary &&
-                    plan.effective.visibility_buffer == visibility && plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
+        require(plan.raster_path_primary && plan.shared_surfaces && !plan.effective.software_primary && !plan.effective.visibility_buffer &&
+                    plan.primary.fallback == FrameFallback::NonTriangleRasterPrimary,
                 "Zero-area point/line primitives need explicit raster primary coverage in a path frame.");
         verify_dependencies(plan);
         options.output = Output::Lighting;
@@ -420,6 +466,7 @@ int main() {
         verify_minimal_views();
         verify_ray_availability();
         verify_temporal_inputs();
+        verify_reference_override();
         verify_primary_modes();
         verify_visibility_modes();
         verify_upscaling();

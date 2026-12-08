@@ -2,6 +2,7 @@
 
 #include "engine/renderer/geometry/render_resources.h"
 #include "engine/renderer/geometry/scene.h"
+#include "engine/scene/render_settings.h"
 
 #include <unordered_map>
 
@@ -43,7 +44,7 @@ public:
     // Tier 1 permits 128 SRVs per shader stage: 35 fixed inputs plus 93 material maps.
     static constexpr unsigned tier1_capacity = 93;
     static constexpr unsigned extended_capacity = 16'384;
-    static unsigned capacity_for(graphics::Device& device);
+    static unsigned capacity_for(graphics::Device& device, scene::DescriptorBinding binding = scene::DescriptorBinding::Automatic);
 
     struct Publication {
         using Slots = std::unordered_map<RenderTextureKey, unsigned, RenderTextureKeyHash>;

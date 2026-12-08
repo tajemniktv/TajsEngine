@@ -109,6 +109,7 @@ add_library(tajs_engine STATIC
         project/project_authoring.cpp
         project/project_authoring_session.cpp
         scene/render_settings.cpp
+        scene/render_settings_codec.cpp
         ui/tajs_ui.cpp
         ui/controls/containers.cpp
         ui/controls/controls.cpp
