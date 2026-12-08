@@ -17,4 +17,6 @@
 
 ## Work coordination
 
-- Follow the [development workflow](docs/development-workflow.md) and [development board](https://github.com/users/tajemniktv/projects/8). Read or create a bounded issue for substantive work, check dependencies and active claims, and record progress and validation evidence. Do not expand scope or promote parked capabilities without authorization. Keep the existing architectural and coding rules above.
+- Follow the [development workflow](docs/development-workflow.md) and [Overview](https://github.com/users/tajemniktv/projects/8/views/1)
+  for substantive work. Reuse existing issues, check claims and dependencies, and coordinate creation, admission and status writes
+  through one authorized coordinator. Keep changes bounded and record evidence; do not promote parked work without authorization.

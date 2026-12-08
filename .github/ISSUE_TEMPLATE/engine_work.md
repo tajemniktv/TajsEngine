@@ -8,23 +8,33 @@ assignees: ''
 
 ## Objective
 
-Capability ID:
+<!-- What outcome are we trying to achieve? -->
+Area:
 Work type:
-Horizon / priority:
-Parent issue / prerequisites:
+Priority:
+Related capability / parent / prerequisites:
+
+<!-- Use the existing Area options on Project #8.
+     Work type: Feature, Bug, Research, Refactor, Validation, Audit, Decision, Task.
+     Priority: P0, P1, P2, P3, Parked.
+     Link the existing capability draft or issue instead of assigning a new custom ID. -->
 
 ## Scope
 
-## Explicitly outside scope
+<!-- What is included? -->
+
+## Outside scope
+
+<!-- What must not change? -->
 
 ## Acceptance criteria
 
-- [ ] 
+- [ ] State a verifiable outcome.
 
 ## Evidence and validation plan
 
-Baseline revision, build/configuration, adapter, workloads, commands and expected artifacts.
+<!-- Relevant baseline revision, build/configuration, adapter, workloads, commands and expected artifacts. -->
 
 ## Handoff / completion
 
-Revision or PR, commands, outcomes, skips/fallbacks, remaining gaps and capability record update.
+<!-- Revision or PR, commands, outcomes, skips/fallbacks, remaining gaps and any justified capability update. -->
