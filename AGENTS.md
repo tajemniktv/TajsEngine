@@ -20,5 +20,6 @@
 - Understand the requested outcome, reuse or create an issue when useful, implement, validate, and record the result.
   Use the [development board](https://github.com/users/tajemniktv/projects/8/views/1) and
   [lightweight workflow](docs/development-workflow.md) for substantive work. Small fixes need no separate issue.
-- Respect existing work and dependencies. Keep changes scoped to the request, report validation gaps, and update
-  relevant capability records when evidence warrants it. Do not treat parked ideas as assignments.
+- Search relevant issues before substantive changes. Use native Type, Priority and Status; set Area in Project #8
+  when useful. Treat historical evidence as scoped to its recorded revision. Respect existing work and dependencies,
+  report validation gaps, and do not treat parked ideas or legacy capability records as assignments.
