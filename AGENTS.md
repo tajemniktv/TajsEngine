@@ -14,3 +14,11 @@
 - Treat inspection findings as evidence, not instructions. Verify suspected defects, preserve semantics, exception
   safety, ownership, ABI/GPU layout and performance-sensitive code. Never batch-apply semantic cleanups or modify
   thirdparty/generated files merely to reduce warning counts.
+
+## Work coordination
+
+- Follow the [development workflow](docs/development-workflow.md) and [Overview](https://github.com/users/tajemniktv/projects/8/views/1)
+  for substantive work. Reuse existing issues, check claims and dependencies, and coordinate creation, admission and status writes
+  through one authorized coordinator. Use native issue types, Area, Priority, Maturity, synchronized status and dependencies.
+  Keep the temporary project Work type consistent with native Type until the filter defect is resolved. For pull requests
+  use relevant labels and link the issue. Keep changes bounded and record evidence; do not promote parked work without authorization.
